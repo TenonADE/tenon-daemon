@@ -4,7 +4,7 @@ import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
-import type { OpenSession, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
+import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testCore, testProject } from "../helpers.js";
 import { runtimeContract, type Scenario } from "./adapter-contract.js";
 
@@ -65,7 +65,12 @@ function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallb
   const stream = session.sendTurn(turn, {
     signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected, ...overrides,
   });
-  return { turn, events: Array.fromAsync(stream) };
+  const events = (async () => {
+    const collected: RuntimeEvent[] = [];
+    for await (const event of stream) collected.push(event);
+    return collected;
+  })();
+  return { turn, events };
 }
 
 it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () => {
