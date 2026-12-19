@@ -1,6 +1,6 @@
 # tenon-daemon
 
-单机常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。CLI 和桌面端共用同一条 Unix socket。生产入口当前没有注册 Runtime，`ListRuntimes` 返回空列表。测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
+单机常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。CLI 和桌面端共用同一条 Unix socket。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
 
 ## 开发与验证
 
@@ -24,6 +24,7 @@ pnpm build
 | `src/storage/` | SQLite 迁移、事件、实体投影、待回复记录和幂等回执 |
 | `src/runtime/driver.ts` | 适配器接口和流式事件类型 |
 | `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
+| `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
 | `src/api/` | Unix socket、NDJSON、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
@@ -64,6 +65,20 @@ node dist/cli.js daemon stop
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。迁移按 `user_version` 递增。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
+
+## Claude Code
+
+启动 daemon 时在 PATH 中找到可执行的 `claude` 就注册 `claude` / `default`。认证由本机 Claude Code 处理，可沿用订阅登录或 API Key。SDK 以项目目录为工作目录，使用 Claude Code 原生提示和 `user`、`project`、`local` 设置。仅登记可信项目，已有规则和钩子会生效。Tenon 不读取凭据，不写 Claude 配置，不追加提示、工具或 MCP。
+
+- 新会话绑定原生 UUID。重启后按原 ID 和项目查找 Claude 的历史，找不到时明确报错。尚未发过消息的空会话可能没有可续接的原生记录。
+- 使用 `default` 权限模式。Claude 交给 `canUseTool` 的审批逐次交给用户，已有原生放行规则仍由 Claude 执行。`AskUserQuestion` 按题发送 `QuestionAsked`，客户端用 `AnswerQuestion` 回答，多选用逗号分隔的字符串。
+- 引导等待原生用户消息 UUID 确认。用量取每次原生结果的 `usage.input_tokens` 和 `usage.output_tokens`，不累加历史用量。未开放会话级 MCP、内置工具禁用、远程执行或子会话。
+
+`pnpm test` 用模拟 SDK 跑契约，不请求模型。仅在 MacBook 构建后单独执行真实冒烟，会消耗模型额度并留下 Claude 原生记录。脚本用临时 `TENON_HOME` 跑 CLI，检查流式回复、重启续接，以及批准指定临时文件的一次 Write。未登录时跳过。
+
+```sh
+TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs
+```
 
 ## 客户端约定
 

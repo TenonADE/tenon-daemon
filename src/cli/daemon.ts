@@ -6,7 +6,8 @@ import { paths } from "../paths.js";
 
 export async function startForeground() {
   const { startDaemon } = await import("../api/server.js");
-  const daemon = await startDaemon();
+  const { localClaudeDrivers } = await import("../runtime/claude/index.js");
+  const daemon = await startDaemon({ drivers: localClaudeDrivers() });
   const stop = () => {
     void daemon.close().catch(error => {
       console.error(error);

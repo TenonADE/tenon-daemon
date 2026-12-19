@@ -9,6 +9,8 @@ adapted for Tenon from agent-sdk-types.ts, provider.ts and owner-ipc.ts.
 t3code (https://github.com/pingdotgg/t3code)
 The event transaction, replay and adapter contract semantics are based on
 EventSink.ts and adapterContract.ts, reimplemented in TypeScript without Effect.
+The Claude SDK input queue, session binding and steer acknowledgement are
+adapted from ClaudeAdapter.ts and ClaudeAgentSdkQueryRunner.test.ts.
 
 MIT License
 

@@ -1,0 +1,250 @@
+// SDK query 夹具参考 t3code ClaudeAgentSdkQueryRunner.test.ts。
+// Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { randomUUID } from "node:crypto";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  getSessionInfo, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
+import type { OpenSession, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
+import { testProject } from "../helpers.js";
+import { runtimeContract } from "./adapter-contract.js";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), getSessionInfo: vi.fn() }));
+afterEach(() => {
+  vi.resetAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const usage = { input_tokens: 7, output_tokens: 3 };
+const result = { type: "result", subtype: "success", result: "ok", usage, is_error: false };
+const delta = {
+  type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "ok" } },
+};
+const answer = { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
+const questions = [{ question: "Which?", options: [{ label: "a" }, { label: "b" }] }];
+const tool = { toolUseID: "call", signal: new AbortController().signal };
+const file = { file_path: "/example" };
+
+type Script = (prompts: AsyncIterable<SDKUserMessage>, options: Options) => AsyncGenerator<unknown, void>;
+
+function mockSdk(script: Script) {
+  const init = vi.fn(async () => ({}));
+  const interrupt = vi.fn(async () => {});
+  const closed = vi.fn();
+  const sessions = new Set<string>();
+  vi.mocked(getSessionInfo).mockImplementation(async id =>
+    sessions.has(id) ? { sessionId: id } as SDKSessionInfo : undefined);
+  vi.mocked(query).mockImplementation(({ prompt, options = {} }) => {
+    if (typeof prompt === "string") throw new Error("Expected streaming prompts");
+    if (options.sessionId) sessions.add(options.sessionId);
+    const stream = script(prompt, options);
+    // 只模拟驱动使用的控制请求和流，不启动 CLI 或请求 API。
+    return {
+      next: () => stream.next(), initializationResult: init, interrupt,
+      return: async () => { closed(); return stream.return(); },
+    } as unknown as Query;
+  });
+  return { driver: createClaudeDriver(), init, interrupt, closed };
+}
+
+runtimeContract("Claude", scenario => {
+  const running = Promise.withResolvers<void>();
+  const stop = Promise.withResolvers<void>();
+  const replies: unknown[] = [];
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const prompt of prompts) {
+      const session_id = options.resume ?? options.sessionId;
+      yield { type: "system", subtype: "init", session_id };
+      running.resolve();
+      if (scenario === "crash" || scenario === "interrupt") {
+        await stop.promise;
+        if (scenario === "crash") throw new Error("Claude exited with code 1");
+      }
+      if (scenario === "steer") {
+        if (prompt.message.content === "one") continue;
+        yield { ...prompt, isReplay: true };
+      }
+      if (scenario === "approval") replies.push(await options.canUseTool!("Write", file, tool));
+      if (scenario === "question") replies.push(await options.canUseTool!("AskUserQuestion", { questions }, tool));
+      yield delta;
+      yield answer;
+      yield { ...result, session_id };
+    }
+  });
+  sdk.interrupt.mockImplementation(async () => stop.resolve());
+  return {
+    driver: sdk.driver, prompts: ["one", "two"],
+    whenRunning: () => running.promise,
+    crash: () => stop.resolve(),
+    verifyReply: reply => {
+      const expected = reply === "b"
+        ? { behavior: "allow", updatedInput: { questions, answers: { "Which?": "b" } } }
+        : reply === "allow" ? { behavior: "allow", updatedInput: file } : { behavior: "deny", message: expect.any(String) };
+      expect(replies).toEqual([{ ...expected, toolUseID: "call" }]);
+    },
+  };
+});
+
+function opening(): OpenSession {
+  const project = testProject();
+  return {
+    project, signal: new AbortController().signal,
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "claude" },
+  };
+}
+
+async function open(script: Script) {
+  const sdk = mockSdk(script);
+  const input = opening();
+  const session = await sdk.driver.startSession(input);
+  onTestFinished(() => session.close());
+  return { ...sdk, input, session };
+}
+
+function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = {}) {
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected question or permission request"); };
+  return Array.fromAsync(session.sendTurn({ type: "Turn", id: "turn", runId: "run", text: "one" }, {
+    signal: new AbortController().signal, askQuestion: unexpected, requestPermission: unexpected, ...callbacks,
+  }));
+}
+
+it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注入或预批准工具", async () => {
+  const input = opening();
+  const path = join(input.project.path, "claude");
+  vi.stubEnv("PATH", input.project.path);
+  writeFileSync(path, "", { mode: 0o600 });
+  expect(localClaudeDrivers()).toEqual([]);
+  chmodSync(path, 0o700);
+  mockSdk(async function* () { yield result; });
+  const [driver] = localClaudeDrivers();
+  expect(driver).toMatchObject({ harness: "claude", accountId: "default" });
+  const session = await driver!.startSession(input);
+  onTestFinished(() => session.close());
+  expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
+    pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
+    systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
+    canUseTool: expect.any(Function), permissionMode: "default", includePartialMessages: true,
+    extraArgs: { "replay-user-messages": null },
+  });
+});
+
+it("流式正文与完整消息 ID 对齐，工具结果保留错误标记，用量和终态不重复", async () => {
+  const { session } = await open(async function* () {
+    yield { ...delta, parent_tool_use_id: "nested" };
+    yield delta;
+    yield answer;
+    yield { type: "assistant", message: { content: [{ type: "tool_use", id: "call", name: "Write", input: file }] } };
+    yield { type: "user", message: { content: [{
+      type: "tool_result", tool_use_id: "call", is_error: true, content: [{ type: "text", text: "denied" }],
+    }] } };
+    yield result;
+  });
+  const events = await run(session);
+  const first = events[0];
+  if (first?.type !== "TextDelta") throw new Error("Expected a TextDelta");
+  expect(events).toEqual([
+    { type: "TextDelta", messageId: first.messageId, delta: "ok" },
+    { type: "MessageFinal", role: "assistant", messageId: first.messageId, text: "ok" },
+    { type: "ToolStarted", toolCallId: "call", name: "Write", input: JSON.stringify(file) },
+    { type: "ToolFinished", toolCallId: "call", success: false, output: "denied" },
+    { type: "UsageUpdated", inputTokens: 7, outputTokens: 3 },
+    { type: "TurnEnded", status: "completed" },
+  ]);
+});
+
+it("续接必须找到原生记录并且只传 resume，ID 变化时停止", async () => {
+  const { driver, session, input } = await open(async function* () {
+    yield { type: "system", subtype: "init", session_id: randomUUID() };
+  });
+  await session.close();
+  await expect(driver.resumeSession!(input, randomUUID())).rejects.toMatchObject({ detail: { code: "ClaudeResumeFailed" } });
+  expect(query).toHaveBeenCalledTimes(1);
+  const next = await driver.resumeSession!(input, session.nativeSessionId);
+  onTestFinished(() => next.close());
+  expect(getSessionInfo).toHaveBeenLastCalledWith(session.nativeSessionId, { dir: input.project.path });
+  const { options } = vi.mocked(query).mock.calls[1]![0];
+  expect(options?.resume).toBe(session.nativeSessionId);
+  expect(options).not.toHaveProperty("sessionId");
+  expect(await run(next)).toEqual([{ type: "TurnEnded", status: "failed", reason: expect.stringMatching(/session ID/) }]);
+});
+
+it("取消打开时终止尚未完成初始化的进程", async () => {
+  const { driver, init, closed } = mockSdk(async function* () { yield result; });
+  init.mockReturnValue(new Promise(() => {}));
+  const controller = new AbortController();
+  const session = driver.startSession({ ...opening(), signal: controller.signal });
+  controller.abort();
+  await expect(session).rejects.toThrow();
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+
+it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果等到真正送达", async () => {
+  const running = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const consume = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...prompt, uuid: randomUUID() };
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "completed" };
+      yield { ...result, queued_turn_count: 1 };
+      queued.resolve();
+      await consume.promise;
+      yield { ...delta, user_message_uuids: [prompt.uuid] };
+      yield { ...result, result: "ok" };
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  const confirmed = vi.fn();
+  const steer = session.steerTurn!("turn", "two", input.signal).then(confirmed);
+  await queued.promise;
+  expect(confirmed).not.toHaveBeenCalled();
+  consume.resolve();
+  await steer;
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  expect((await finished).filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
+});
+
+it("中断在 SDK 接受后立即返回，不等待审批和最终结果", async () => {
+  const asking = Promise.withResolvers<void>();
+  const accept = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const { session, input, interrupt } = await open(async function* (_prompts, options) {
+    await expect(options.canUseTool!("Write", file, tool)).rejects.toThrow(/cancelled/);
+    await finish.promise;
+    yield { ...result, is_error: true, terminal_reason: "aborted_tools" };
+  });
+  interrupt.mockReturnValue(accept.promise);
+  const finished = run(session, { requestPermission: () => { asking.resolve(); return new Promise(() => {}); } });
+  await asking.promise;
+  const accepted = vi.fn();
+  const cancel = session.cancelTurn("turn", input.signal).then(accepted);
+  await Promise.resolve();
+  expect(accepted).not.toHaveBeenCalled();
+  accept.resolve();
+  await cancel;
+  finish.resolve();
+  expect((await finished).at(-1)).toEqual({ type: "TurnEnded", status: "cancelled" });
+});
+
+it("SDK 无结果即结束时产生 failed，未确认的引导被拒绝", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "two") return;
+      yield delta;
+      running.resolve();
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await expect(session.steerTurn!("turn", "two", input.signal)).rejects.toThrow();
+  expect((await finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "failed" });
+});
