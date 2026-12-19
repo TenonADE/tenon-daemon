@@ -3,7 +3,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge } from "../core/errors.js";
-import { addProject, paths, readProjects } from "../paths.js";
+import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
 function print(value: unknown) {
@@ -58,6 +58,24 @@ export function program() {
   });
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").action(async () => print(await stop()));
+
+  const lan = cli.command("lan");
+  const configure = (enabled: boolean, port?: string) => {
+    if (port !== undefined && !/^\d+$/.test(port)) throw new Error("Expected a numeric port");
+    const config = setLan(paths().config, enabled, port === undefined ? undefined : Number(port));
+    print({ ...config, message: "重启 daemon 后生效" });
+  };
+  lan.command("enable").option("--port <N>", "监听端口").action(({ port }) => configure(true, port));
+  lan.command("disable").action(() => configure(false));
+  lan.command("status").action(() => print(readLan(paths().config)));
+  cli.command("pair").action(() => withClient(async client => {
+    const { link, expiresAt } = await client.request({ type: "CreatePairingOffer" });
+    return { link, expiresAt: new Date(expiresAt).toISOString() };
+  }));
+  const clients = cli.command("clients");
+  clients.command("list").action(() => withClient(client => client.request({ type: "ListTrustedClients" })));
+  clients.command("revoke <clientId>").action((clientId: string) =>
+    withClient(client => client.request({ type: "RevokeTrustedClient", clientId })));
 
   const project = cli.command("project");
   project.command("add <path>").action((path: string) => print(addProject(paths().config, path)));

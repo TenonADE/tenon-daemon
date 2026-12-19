@@ -10,6 +10,8 @@ import { encode } from "../wire.js";
 import { readFrames } from "./frames.js";
 
 const results = {
+  GetLanStatus: "LanStatus", CreatePairingOffer: "PairingOfferResult",
+  ListTrustedClients: "ListTrustedClientsResult", RevokeTrustedClient: "Ok",
   ListProjects: "ListProjectsResult", ListSessions: "ListSessionsResult",
   ListRuntimes: "ListRuntimesResult", CreateSession: "Session", SendTurn: "Turn",
   SteerTurn: "Ok", CancelTurn: "Ok", DecideApproval: "Ok", AnswerQuestion: "Ok",

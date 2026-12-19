@@ -1,11 +1,11 @@
 // 回放水位语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
-import type { Socket } from "node:net";
 import type { Credit, Subscribe, Subscribed } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { Store } from "../storage/store.js";
-import { encode } from "../wire.js";
+import { encodeFrame } from "../wire.js";
+import type { FrameSink } from "./frames.js";
 
 interface Stream {
   sessionId: string;
@@ -23,9 +23,9 @@ export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
   private scheduled = false;
 
-  constructor(private readonly socket: Socket, private readonly store: Store) {
-    socket.on("drain", () => this.schedule());
-    socket.once("close", () => {
+  constructor(private readonly sink: FrameSink, private readonly store: Store) {
+    sink.output.on("drain", () => this.schedule());
+    sink.output.once("close", () => {
       for (const stream of this.streams.values()) stream.dispose();
       this.streams.clear();
     });
@@ -64,39 +64,39 @@ export class Subscriptions {
     if (!stream) fail("StreamNotFound", "Unknown stream");
     stream.dispose();
     this.streams.delete(streamId);
-    this.socket.write(encode({ type: "StreamEnd", streamId }));
+    this.sink.send({ type: "StreamEnd", streamId });
   }
 
   private schedule() {
-    if (this.scheduled || this.socket.writableNeedDrain) return;
+    if (this.scheduled || this.sink.output.writableNeedDrain) return;
     this.scheduled = true;
     setImmediate(() => {
       this.scheduled = false;
-      if (this.socket.destroyed || this.socket.writableEnded) return;
+      if (!this.sink.output.writable) return;
       try {
         this.flush();
       } catch {
-        this.socket.destroy();
+        this.sink.output.destroy();
       }
     });
   }
 
   private flush() {
     for (const [streamId, stream] of this.streams) {
-      if (this.socket.writableNeedDrain) return;
+      if (this.sink.output.writableNeedDrain) return;
       const { sessionId, latest, cursor, highWater, credit } = stream;
       if (!credit || cursor === latest) continue;
       if (!stream.replayOnly && latest - cursor > maxBacklog) {
         // v1 没有快照分页。若响应放不进单帧，则保留原游标，继续逐页补推。
         try {
-          encode({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
+          encodeFrame({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
         } catch (error) {
           if (!isFrameTooLarge(error)) throw error;
           stream.replayOnly = true;
         }
         if (!stream.replayOnly) {
           const event = { type: "SnapshotRequired" as const, sessionId, seq: latest };
-          this.socket.write(encode({ type: "StreamData", streamId, event }));
+          this.sink.send({ type: "StreamData", streamId, event });
           this.end(streamId);
           continue;
         }
@@ -106,7 +106,7 @@ export class Subscriptions {
       for (const event of page) {
         stream.credit--;
         stream.cursor = event.seq;
-        if (!this.socket.write(encode({ type: "StreamData", streamId, event }))) return;
+        if (!this.sink.send({ type: "StreamData", streamId, event })) return;
       }
       if (stream.credit && stream.cursor < latest) this.schedule();
     }

@@ -1,4 +1,4 @@
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
@@ -205,6 +205,21 @@ it("CLI 保留已有配置，运行中同一连接能立即列出并使用新增
   expect(listed.projects).toMatchObject([existing, added]);
   expect(await client.request({ type: "CreateSession", projectId: added.id, runtimeId: runtime.id }))
     .toMatchObject({ projectId: path });
+});
+
+it("局域网默认关闭，CLI 保留项目和端口，运行状态只随重启改变", async () => {
+  const { home, files, client } = await launch();
+  const cli = useCli(home);
+  expect(await cli("lan", "status")).toEqual({ enabled: false, port: 43127 });
+  expect(existsSync(files.hostKey)).toBe(false);
+  await expect(cli("pair")).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
+  expect((await cli("clients", "list")).clients).toEqual([]);
+  await expect(cli("lan", "enable", "--port", "65536")).rejects.toThrow("port");
+  expect(await cli("lan", "enable", "--port", "43210")).toMatchObject({ enabled: true, port: 43210 });
+  expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false });
+  expect(await cli("lan", "disable")).toMatchObject({ enabled: false, port: 43210 });
+  expect(await cli("lan", "enable")).toMatchObject({ enabled: true, port: 43210 });
+  expect((await cli("project", "list")).projects).toMatchObject([{ id: "work", path: home }]);
 });
 
 it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () => {

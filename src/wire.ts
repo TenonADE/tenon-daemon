@@ -3,10 +3,14 @@ import { fail } from "./core/errors.js";
 
 export const maxFrameBytes = 1024 * 1024;
 
-export function encode(message: Message): string {
+export function encodeFrame(message: Message): string {
   const line = JSON.stringify(message);
   if (Buffer.byteLength(line) > maxFrameBytes) fail("FrameTooLarge", "Message exceeds 1 MiB");
-  return line + "\n";
+  return line;
+}
+
+export function encode(message: Message): string {
+  return encodeFrame(message) + "\n";
 }
 
 // StreamData 的 streamId 是固定长度的 UUID。写前保证这条事件可以通过 socket 补推。

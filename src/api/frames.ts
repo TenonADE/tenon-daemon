@@ -1,13 +1,24 @@
 import type { Socket } from "node:net";
+import type { Writable } from "node:stream";
 import { decodeMessage, type Message } from "@tenonade/protocol";
 import { maxFrameBytes } from "../wire.js";
+
+export interface FrameSink {
+  output: Writable;
+  send(message: Message): boolean;
+}
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+export function decodeFrame(frame: Uint8Array) {
+  return decodeMessage(JSON.parse(utf8.decode(frame)));
+}
 
 export function readFrames(
   socket: Socket,
   receive: (message: Message | undefined) => void,
   invalid: () => void,
 ) {
-  const utf8 = new TextDecoder("utf-8", { fatal: true });
   let chunks: Buffer[] = [];
   let size = 0;
   socket.on("data", (data: Buffer) => {
@@ -24,7 +35,7 @@ export function readFrames(
       if (newline === -1) return;
       let message: Message | undefined;
       try {
-        message = decodeMessage(JSON.parse(utf8.decode(Buffer.concat(chunks, size))));
+        message = decodeFrame(Buffer.concat(chunks, size));
       } catch {
         invalid();
         return;

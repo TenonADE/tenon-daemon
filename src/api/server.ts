@@ -2,23 +2,20 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { once } from "node:events";
 import {
-  chmodSync, lstatSync, mkdirSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { pino } from "pino";
 import { Core } from "../core/core.js";
-import { device, paths, readProjects } from "../paths.js";
+import { device, paths, privateDirectory, readProjects } from "../paths.js";
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
 import { Store } from "../storage/store.js";
+import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
-
-function privateDirectory(path: string) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.()) throw new Error(`Unsafe directory: ${path}`);
-  chmodSync(path, 0o700);
-}
+import { readFrames } from "./frames.js";
+import { LanAccess } from "./lan-access.js";
+import { listenLan } from "./lan-server.js";
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -46,14 +43,27 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   privateDirectory(files.run);
   await removeStaleSocket(files.socket);
   const clients = new Set<Socket>();
-  const server = createServer();
+  let ready = false;
+  let core: Core;
+  let access: LanAccess;
+  let closeLan: (() => Promise<void>) | undefined;
+  const server = createServer(socket => {
+    if (!ready) return socket.destroy();
+    clients.add(socket);
+    socket.once("close", () => clients.delete(socket));
+    socket.on("error", err => logger.debug({ err }, "Client disconnected"));
+    const handler = serveConnection({
+      output: socket, send: message => socket.write(encode(message)),
+    }, core, logger, access);
+    readFrames(socket, handler.receive, handler.invalid);
+  });
   server.listen(files.socket);
   await once(server, "listening");
 
   let store: Store | undefined;
-  let core: Core;
   try {
     chmodSync(files.socket, 0o600);
+    access = new LanAccess(files);
     privateDirectory(files.data);
     store = new Store(files.database);
     core = new Core(store, () => readProjects(files.config), registry, logger);
@@ -62,26 +72,23 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
       unlinkSync(files.pid);
     }
+    closeLan = await listenLan(access, core, logger);
     writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
+    ready = true;
   } catch (err) {
     server.close();
+    await closeLan?.();
     store?.close();
     throw err;
   }
 
-  let closing = false;
-  server.on("connection", socket => {
-    if (closing) return socket.destroy();
-    clients.add(socket);
-    socket.once("close", () => clients.delete(socket));
-    serveConnection(socket, core, logger);
-  });
   logger.info({ socket: files.socket }, "Daemon listening");
 
   async function close() {
-    closing = true;
+    ready = false;
     for (const socket of clients) socket.destroy();
     try {
+      await closeLan?.();
       await core.close();
     } finally {
       store?.close();

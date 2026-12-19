@@ -1,6 +1,6 @@
 # tenon-daemon
 
-单机常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。CLI 和桌面端共用同一条 Unix socket。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。本机 CLI 和桌面端共用 Unix socket。局域网加密连接默认关闭。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
 
 ## 开发与验证
 
@@ -27,7 +27,7 @@ pnpm build
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
 | `src/runtime/codex/` | 共享的 Codex app-server、stdio RPC 和 thread 事件映射 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
-| `src/api/` | Unix socket、NDJSON、连接路由、订阅和协议客户端 |
+| `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
 | `test/contract/` | 各驱动共用的 Vitest 契约和 FakeRuntime 的接入示例 |
 | `test/e2e.test.ts` | 临时数据目录、真实 socket、CLI、断线补推和重启测试 |
@@ -71,6 +71,26 @@ node dist/cli.js daemon stop
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。迁移按 `user_version` 递增。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
 
+## 局域网直连
+
+在主机上执行以下命令。源码检出时用 `node dist/cli.js` 代替 `tenon`。先登记可信项目并确认主机有可用的 Runtime。
+
+```sh
+tenon lan enable              # 可加 --port 43127
+tenon daemon stop
+tenon daemon start --detach
+tenon lan status
+tenon pair
+tenon clients list
+tenon clients revoke <clientId>
+```
+
+- `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。启用和关闭只改配置，`lan status` 读配置。执行 `tenon lan disable` 后同样需要重启 daemon。关闭监听保留信任列表。
+- 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。
+- `tenon pair` 输出含 `link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以在本机项目上聊天、运行工具和审批。
+- 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
+- 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
+
 ## Claude Code
 
 启动 daemon 时在 PATH 中找到可执行的 `claude` 就注册 `claude` / `default`。认证由本机 Claude Code 处理，可沿用订阅登录或 API Key。SDK 以项目目录为工作目录，使用 Claude Code 原生提示和 `user`、`project`、`local` 设置。仅登记可信项目，已有规则和钩子会生效。Tenon 不读取凭据，不写 Claude 配置，不追加提示、工具或 MCP。
@@ -96,11 +116,11 @@ TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs
 
 ## 客户端约定
 
-1. UTF-8 NDJSON，一行一条 protocol Message，行内容最多 1 MiB，超过即断开。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。
+1. 本机使用 UTF-8 NDJSON，一行一条 protocol Message。远端先完成 Noise 握手，每条 WebSocket 二进制消息承载一帧密文，解密后为一条 UTF-8 JSON 消息。明文最多 1 MiB。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。远端从 WebSocket 建立到 Hello 的超时为 10 秒。
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
 4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于发送 SnapshotRequired，随后 StreamEnd。用 GetSnapshot 获取实体、事件和同一水位的 cursor。快照省略已有 MessageFinal 的文本增量。应用快照后从该 cursor 重订，不能把提示事件的 seq 直接当成已消费进度。v1 没有快照分页，快照超限时服务端会按额度分批回放原日志。若收到提示后数据继续增长导致 GetSnapshot 返回 FrameTooLarge，从原 cursor 重订即可。
-5. ApprovalRequested 和 QuestionAsked 只接受客户端的 DecideApproval 和 AnswerQuestion。相同请求 ID 重试幂等，换 ID 重复回答会被拒绝。取消和退出使待答项失效，不替人作决定。v1 的信任边界是本机用户私有 socket，无法识别同一用户下的客户端是否由真人操作。
+5. ApprovalRequested 和 QuestionAsked 只接受客户端的 DecideApproval 和 AnswerQuestion。相同请求 ID 重试幂等，换 ID 重复回答会被拒绝。取消和退出使待答项失效，不替人作决定。只信任本机私有 socket 和已配对的客户端，无法识别客户端是否由真人操作。
 
 ## 接入 Runtime
 
