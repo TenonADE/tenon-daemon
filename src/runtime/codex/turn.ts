@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import type { Turn } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
-import { answer, itemEvent, turnEnded, usageEvent } from "./events.js";
+import { answer, itemEvent, preview, turnEnded, usageEvent } from "./events.js";
 import { fields, idOf, untilAbort, type AppServer, type Incoming } from "./rpc.js";
 
 function input(text: string) {
@@ -105,6 +105,8 @@ export class CodexTurn {
           }
           if (event?.type === "ToolFinished") this.tools.delete(event.toolCallId);
           if (event) yield event;
+        } else if (method === "item/fileChange/patchUpdated") {
+          this.tools.set(idOf(params.itemId), preview(params.changes));
         } else if (method === "thread/tokenUsage/updated") {
           yield usageEvent(params);
         } else if (method === "error" && params.willRetry === false) {

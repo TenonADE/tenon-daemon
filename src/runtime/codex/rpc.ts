@@ -83,10 +83,14 @@ export class AppServer {
     child.once("error", error => this.stop(error));
     child.stdin.on("error", error => this.stop(error));
     child.stdout.on("error", error => this.stop(error));
-    child.once("close", (code, signal) => {
+    child.stderr.on("error", error => this.stop(error));
+    const exited = (code: number | null, signal: NodeJS.Signals | null) => {
       this.exited.resolve();
       this.stop(new Error(`Codex app-server exited (${signal ?? code})`));
-    });
+    };
+    // 子进程继承了管道时 close 可能晚于 exit。启动失败时只有 close。
+    child.once("exit", exited);
+    child.once("close", exited);
     this.ready = this.request("initialize", {
       clientInfo: { name: "tenon-daemon", title: "Tenon", version: "0.1.0" },
       capabilities: { experimentalApi: true, requiredHumanApproval: true, requestAttestation: false },
@@ -106,7 +110,8 @@ export class AppServer {
     const request = this.pending.get(id);
     if (!request) return;
     if (error) request.reject(new Error(String(fields(error).message ?? "Codex RPC error")));
-    else request.resolve(fields(result ?? {}));
+    else if (result !== undefined) request.resolve(fields(result));
+    else request.reject(new Error("Missing Codex RPC result"));
   }
 
   private write(message: Fields) {

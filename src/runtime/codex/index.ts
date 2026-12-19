@@ -4,6 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import type { Turn } from "@tenonade/protocol";
+import { fail } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { CodexTurn } from "./turn.js";
@@ -47,7 +48,15 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
     },
     startSession: input => open(input),
-    resumeSession: (input, threadId) => open(input, threadId),
+    async resumeSession(input, threadId) {
+      try {
+        return await open(input, threadId);
+      } catch (error) {
+        input.signal.throwIfAborted();
+        // API 只会向客户端透传 RequestError。
+        fail("CodexResumeFailed", `Codex thread/resume failed: ${(error as Error).message}`);
+      }
+    },
   };
 }
 
@@ -89,21 +98,22 @@ class CodexRuntime {
       const request = resumeId === undefined
         ? this.server.request("thread/start", params)
         : this.server.request("thread/resume", { ...params, threadId: resumeId, excludeTurns: true });
-      const loaded = request.then(result => idOf(fields(result.thread).id));
-      let id: string;
-      try {
-        id = await untilAbort(loaded, signal);
-      } catch (error) {
+      const loaded = request.then(async result => {
+        const id = idOf(fields(result.thread).id);
         // 取消时别的会话仍可能在用此进程，迟到的 thread 也要释放。
-        if (signal.aborted) void loaded.then(late => {
-          if (!this.sessions.has(late)) return this.unsubscribe(late);
-        }).catch(() => {});
-        throw error;
-      }
+        if (signal.aborted && !this.sessions.has(id)) await this.unsubscribe(id);
+        signal.throwIfAborted();
+        return { id, reviewer: result.approvalsReviewer };
+      });
+      const { id, reviewer } = await untilAbort(loaded, signal);
       if (this.sessions.has(id)) throw new Error("Codex thread already open");
       if (resumeId !== undefined && id !== resumeId) {
         await this.unsubscribe(id);
         throw new Error("Codex thread/resume returned a different thread ID");
+      }
+      if (reviewer !== undefined && reviewer !== "user") {
+        await this.unsubscribe(id);
+        throw new Error("Codex did not select the human approvals reviewer");
       }
       const session = new CodexSession(this.server, id, async () => {
         try {

@@ -179,10 +179,25 @@ it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时
   }
 });
 
-it("续接失败或原生 ID 变化均明确报错，不新建替代会话", async () => {
+it("原生消息紧接轮次结束时，内核仍记入一次已送达的引导输入", async () => {
   const f = fixture();
-  await expect(f.driver.resumeSession!(f.input, "missing")).rejects.toThrow("Unknown native thread");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "wait", sessionId });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "last" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).events.slice(-2)).toMatchObject([
+    { type: "MessageFinal", role: "user", text: "last" }, { type: "TurnEnded", status: "completed" },
+  ]));
+});
+
+it("续接失败、原生 ID 变化或自动审查均明确报错，不新建替代会话", async () => {
+  const f = fixture();
+  await expect(f.driver.resumeSession!(f.input, "missing")).rejects.toMatchObject({
+    detail: { code: "CodexResumeFailed", message: expect.stringContaining("Unknown native thread") },
+  });
   await expect(f.driver.resumeSession!(f.input, "changed")).rejects.toThrow("different thread ID");
+  await expect(f.driver.resumeSession!(f.input, "auto")).rejects.toThrow("human approvals reviewer");
   expect(f.requests("thread/start")).toHaveLength(0);
 });
 

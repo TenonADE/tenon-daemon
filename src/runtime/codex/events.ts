@@ -2,7 +2,7 @@ import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { fields, idOf, type Fields } from "./rpc.js";
 
 // 工具输出可能包含大文件和 base64。给 v1 的 1 MiB 帧留足 JSON 转义和信封空间。
-function preview(value: unknown) {
+export function preview(value: unknown) {
   if (value == null) return undefined;
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return text.length > 128_000 ? text.slice(0, 128_000) + "\n…[truncated]" : text;
@@ -50,7 +50,7 @@ export function turnEnded(turn: Fields): Extract<RuntimeEvent, { type: "TurnEnde
 function approvalPrompt(p: Fields, patch: boolean, changes?: string) {
   const action = patch ? "apply_patch" : p.kind ?? "command";
   return [
-    action, p.command, p.cwd && `cwd: ${p.cwd}`,
+    action, typeof p.command === "string" && p.command.replaceAll("\n", "\\n"), p.cwd && `cwd: ${p.cwd}`,
     patch && changes, p.grantRoot && `grantRoot: ${p.grantRoot}`,
     p.networkApprovalContext && JSON.stringify(p.networkApprovalContext),
     p.additionalPermissions && JSON.stringify(p.additionalPermissions),

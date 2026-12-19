@@ -42,7 +42,8 @@ function turn(threadId, text, id) {
     case "approval":
       break;
     case "patch":
-      item("started", { type: "fileChange", id: "tool", changes: [{ path: "a.txt", diff: "+test" }] });
+      item("started", { type: "fileChange", id: "tool", changes: [] });
+      notify("item/fileChange/patchUpdated", { itemId: "tool", changes: [{ path: "a.txt", diff: "+test" }] });
       ask("item/fileChange/requestApproval", { grantRoot: "/project" });
       break;
     case "question":
@@ -83,6 +84,7 @@ function receive(frame) {
       return reply({ thread: { id: randomUUID() }, approvalsReviewer: "user" });
     case "thread/resume":
       if (p.threadId === "missing") return fail("Unknown native thread");
+      if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, approvalsReviewer: "auto_review" });
       if (p.threadId === "delayed") {
         process.once("message", () => reply({ thread: { id: p.threadId } }));
         return;
@@ -101,6 +103,7 @@ function receive(frame) {
       reply({ turnId: active.turnId });
       active.item("completed", { ...message, clientId: "unrelated" });
       if (text !== "early" && text !== "dropped") active.item("completed", message);
+      if (text === "last") return active.end();
       return active.finish(text);
     }
     case "turn/interrupt": {

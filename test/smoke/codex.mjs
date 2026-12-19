@@ -56,7 +56,7 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
         approved = true;
       }
       if (event.type !== "TurnEnded") continue;
-      console.log(seen.map(item => item.type).join(" → "), event.status);
+      console.log(seen.map(item => item.type).filter((type, i, all) => type !== all[i-1]).join(" → "), event.status);
       assert.equal(event.turnId, turn.id);
       assert.equal(event.status, "completed", event.reason);
       assert.equal(approved, approval);
@@ -70,7 +70,9 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
         assert(seen.some(item => item.type === "TextDelta" && item.delta));
         assert(seen.some(item => item.type === "MessageFinal" && /ok/i.test(item.text)));
       }
-      return event.seq;
+      const started = seen.find(item => item.type === "RunStarted");
+      assert(started?.run.nativeSessionId);
+      return { cursor: event.seq, threadId: started.run.nativeSessionId };
     }
     throw new Error("CLI watch ended before TurnEnded");
   } finally {
@@ -80,18 +82,24 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
 
 let daemon;
 let client;
+const start = () => startDaemon({ home, drivers: [
+  createCodexDriver({ approvalPolicy: "untrusted", sandbox: "read-only" }),
+] });
 try {
   mkdirSync(project);
   writeFileSync(paths(home).config, JSON.stringify({ projects: [project] }));
-  daemon = await startDaemon({ home, drivers: [
-    createCodexDriver({ approvalPolicy: "untrusted", sandbox: "read-only" }),
-  ] });
+  daemon = await start();
   client = await Client.connect(paths(home).socket);
   const { runtimes } = await client.request({ type: "ListRuntimes" });
   const { id } = await cli("session", "create", "--project", project, "--runtime", runtimes[0].id);
-  const cursor = await checkTurn(id, 0, "只回复 ok，不要调用工具。", false);
-  await checkTurn(id, cursor,
+  const first = await checkTurn(id, 0, "只回复 ok，不要调用工具。", false);
+  client.close();
+  await daemon.close();
+  daemon = await start();
+  const next = await checkTurn(id, first.cursor,
     "在当前目录用 shell 只执行一次命令 touch tenon-smoke-ok。请请求人工审批，执行成功后只回复 ok。", true);
+  assert.equal(next.threadId, first.threadId);
+  console.log("thread/resume confirmed after daemon restart");
 } finally {
   client?.close();
   await daemon?.close();
