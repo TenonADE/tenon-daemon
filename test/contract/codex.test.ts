@@ -52,9 +52,9 @@ runtimeContract("codex", (scenario, project) => {
   return {
     driver: f.driver, prompts: prompts[scenario], whenRunning: f.whenRunning,
     crash: () => { expect(f.children[0]!.kill("SIGKILL")).toBe(true); },
-    verifyReply(reply) {
-      expect(f.replies()).toEqual([reply === "b" ? { answers: { file: { answers: ["b"] } } }
-        : { decision: reply === "allow" ? "accept" : "decline" }]);
+    async verifyReply(reply) {
+      await vi.waitFor(() => expect(f.replies()).toEqual([reply === "b" ? { answers: { file: { answers: ["b"] } } }
+        : { decision: reply === "allow" ? "accept" : "decline" }]));
     },
   };
 });
@@ -93,6 +93,8 @@ it("同一进程并行开两个 thread，消息不串线，最后一次 close �
   const f = fixture();
   const [one, two] = await Promise.all([f.driver.startSession(f.input), f.driver.startSession(f.input)]);
   expect(f.children).toHaveLength(1);
+  // IPC 观察记录与 stdout 的 RPC 响应独立到达。
+  await vi.waitFor(() => expect(f.requests("thread/start")).toHaveLength(2));
   expect(f.requests("initialize")).toHaveLength(1);
   expect(f.requests("thread/start").map(frame => frame.params)).toEqual(
     Array(2).fill({ cwd: f.input.project.path, approvalsReviewer: "user" }),
@@ -148,7 +150,7 @@ it.each(["allow", "deny"] as const)("补丁审批仅按用户的 %s 决定回复
   expect(f.replies()).toEqual([]);
   decision.resolve(choice);
   expect((await events).at(-1)).toMatchObject({ status: "completed" });
-  expect(f.replies()).toEqual([{ decision: choice === "allow" ? "accept" : "decline" }]);
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ decision: choice === "allow" ? "accept" : "decline" }]));
 });
 
 it("中断等待审批的轮次无需等待回调，也不会自动作决定", async () => {
