@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { Client } from "../../dist/api/client.js";
 import { startDaemon } from "../../dist/api/server.js";
 import { paths } from "../../dist/paths.js";
 import { createCodexDriver } from "../../dist/runtime/codex/index.js";
+import { frames } from "../fixtures/ndjson.mjs";
 
 if (process.env.TENON_SMOKE_CODEX !== "1") {
   console.log("SKIP: set TENON_SMOKE_CODEX=1");
@@ -41,8 +41,7 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
   const seen = [];
   let approved = false;
   try {
-    for await (const line of createInterface({ input: watch.stdout })) {
-      const event = JSON.parse(line);
+    for await (const event of frames(watch.stdout)) {
       seen.push(event);
       if (event.type === "ApprovalRequested") {
         assert(approval && !approved, "Unexpected approval");

@@ -1,6 +1,6 @@
 // stdin/stdout 只走 Codex 的双向协议。IPC 让测试观察请求和控制回放时序。
 import { randomUUID } from "node:crypto";
-import { createInterface } from "node:readline";
+import { frames } from "./ndjson.mjs";
 
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const turns = new Map();
@@ -67,10 +67,7 @@ function turn(threadId, text, id) {
   }
 }
 
-const lines = createInterface({ input: process.stdin });
-lines.on("close", () => process.disconnect());
-lines.on("line", line => {
-  const frame = JSON.parse(line);
+function receive(frame) {
   process.send(frame);
   const { id, method, params: p } = frame;
   const reply = result => send({ id, result });
@@ -120,4 +117,7 @@ lines.on("line", line => {
     default:
       return fail("Unexpected request");
   }
-});
+}
+
+for await (const frame of frames(process.stdin)) receive(frame);
+process.disconnect();
