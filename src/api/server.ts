@@ -40,7 +40,6 @@ async function removeStaleSocket(path: string) {
 
 export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[] } = {}) {
   const files = paths(options.home);
-  const projects = readProjects(files.config);
   const registry = new RuntimeRegistry(device.id);
   for (const driver of options.drivers ?? []) registry.register(driver);
   const logger = pino({ name: "tenon-daemon" }, process.stderr);
@@ -57,7 +56,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     chmodSync(files.socket, 0o600);
     privateDirectory(files.data);
     store = new Store(files.database);
-    core = new Core(store, projects, registry, logger);
+    core = new Core(store, () => readProjects(files.config), registry, logger);
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");

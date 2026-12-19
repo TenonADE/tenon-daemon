@@ -3,7 +3,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge } from "../core/errors.js";
-import { paths } from "../paths.js";
+import { addProject, paths, readProjects } from "../paths.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
 function print(value: unknown) {
@@ -58,6 +58,10 @@ export function program() {
   });
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").action(async () => print(await stop()));
+
+  const project = cli.command("project");
+  project.command("add <path>").action((path: string) => print(addProject(paths().config, path)));
+  project.command("list").action(() => print({ type: "ListProjectsResult", projects: readProjects(paths().config) }));
 
   const session = cli.command("session");
   session.command("list").option("--project <id>").action(({ project }) =>

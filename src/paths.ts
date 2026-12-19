@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { hostname, homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { decodeEntity, type Device, type Project } from "@tenonade/protocol";
 
 export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")) {
@@ -20,18 +20,23 @@ export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")
 
 export const device: Device = { type: "Device", id: hostname(), name: hostname() };
 
-export function readProjects(file: string): Project[] {
+function readConfig(file: string) {
   let config;
   try {
     config = JSON.parse(readFileSync(file, "utf8"));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { projects: [] };
     throw err;
   }
-  const projects = config.projects ?? [];
-  if (!Array.isArray(projects)) throw new Error("Expected a projects array");
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Expected a config object");
+  if (config.projects === undefined) config.projects = [];
+  if (!Array.isArray(config.projects)) throw new Error("Expected a projects array");
+  return config;
+}
+
+function projectsFrom(entries: (string | { id?: string; name?: string; path: string })[]): Project[] {
   const ids = new Set<string>();
-  return projects.map(entry => {
+  return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
     const path = item.path;
     if (!isAbsolute(path)) throw new Error("Project path must be absolute");
@@ -43,4 +48,25 @@ export function readProjects(file: string): Project[] {
     ids.add(project.id);
     return project;
   });
+}
+
+export function readProjects(file: string) {
+  return projectsFrom(readConfig(file).projects);
+}
+
+export function addProject(file: string, directory: string) {
+  const path = resolve(directory);
+  if (!statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
+  const config = readConfig(file);
+  const existing = projectsFrom(config.projects).find(project => resolve(project.path) === path);
+  if (existing) return existing;
+  config.projects.push(path);
+  const project = projectsFrom(config.projects).at(-1)!;
+
+  // 同目录原子替换，避免运行中的 daemon 读到半份配置。
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  renameSync(temporary, file);
+  return project;
 }

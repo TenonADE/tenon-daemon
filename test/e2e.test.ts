@@ -1,8 +1,10 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import { program } from "../src/cli/commands.js";
 import { FakeRuntime } from "./fake-runtime.js";
+import { tempHome } from "./helpers.js";
 import { launch, subscribe } from "./socket.js";
 
 it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async () => {
@@ -157,19 +159,57 @@ it("客户端重连后可看到待审批项，不能跨会话或在取消后批�
   expect(driver.replies).toEqual([]);
 });
 
-it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () => {
-  const { home, client, runtime, driver } = await launch();
+function useCli(home: string) {
   vi.stubEnv("TENON_HOME", home);
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   onTestFinished(() => {
     vi.unstubAllEnvs();
     log.mockRestore();
   });
-  async function cli(...args: string[]) {
+  return async (...args: string[]) => {
     log.mockClear();
     await program().parseAsync(args, { from: "user" });
     return JSON.parse(log.mock.calls[0]![0]);
-  }
+  };
+}
+
+it("CLI 可离线登记项目，重复路径只登记一次，无效目录不改配置", async () => {
+  const path = tempHome();
+  const home = join(path, "home");
+  const cli = useCli(home);
+  expect((await cli("project", "list")).projects).toEqual([]);
+  const project = await cli("project", "add", relative(process.cwd(), path));
+  expect(project).toMatchObject({ type: "Project", id: path, path });
+  expect(await cli("project", "add", path)).toEqual(project);
+  const file = join(home, "config.json");
+  await expect(cli("project", "add", file)).rejects.toThrow("Not a directory");
+  await expect(cli("project", "add", join(home, "missing"))).rejects.toThrow("ENOENT");
+  expect((await cli("project", "list")).projects).toEqual([project]);
+  writeFileSync(file, "invalid");
+  await expect(cli("project", "add", home)).rejects.toThrow();
+  expect(readFileSync(file, "utf8")).toBe("invalid");
+});
+
+it("CLI 保留已有配置，运行中同一连接能立即列出并使用新增项目", async () => {
+  const { home, files, client, runtime } = await launch();
+  const cli = useCli(home);
+  const existing = { id: "work", name: "Existing", path: home };
+  writeFileSync(files.config, JSON.stringify({ projects: [existing], other: true }));
+  expect(await cli("project", "add", home)).toMatchObject(existing);
+  expect((await client.request({ type: "ListProjects" })).projects).toMatchObject([existing]);
+  const path = tempHome();
+  const added = await cli("project", "add", path);
+  expect(JSON.parse(readFileSync(files.config, "utf8"))).toEqual({ projects: [existing, path], other: true });
+  const listed = await client.request({ type: "ListProjects" });
+  expect(listed).toEqual(await cli("project", "list"));
+  expect(listed.projects).toMatchObject([existing, added]);
+  expect(await client.request({ type: "CreateSession", projectId: added.id, runtimeId: runtime.id }))
+    .toMatchObject({ projectId: path });
+});
+
+it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () => {
+  const { home, client, runtime, driver } = await launch();
+  const cli = useCli(home);
   const session = await cli("session", "create", "--project", "work", "--runtime", runtime.id);
   expect((await cli("session", "list")).sessions).toEqual([session]);
   const stream = await subscribe(client, session.id, 2);

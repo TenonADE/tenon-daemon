@@ -28,7 +28,7 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   const registry = new RuntimeRegistry(device.id);
   const runtime = registry.register(driver);
   const store = new Store(db);
-  const core = new Core(store, [project], registry, pino({ level: "silent" }));
+  const core = new Core(store, () => [project], registry, pino({ level: "silent" }));
   onTestFinished(async () => {
     await core.close();
     store.close();

@@ -29,7 +29,7 @@ export class Core {
 
   constructor(
     readonly store: Store,
-    private readonly projects: Project[],
+    private readonly getProjects: () => Project[],
     private readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
   ) {
@@ -40,7 +40,7 @@ export class Core {
     const { command, requestId } = request;
     checkCancelled(signal);
     switch (command.type) {
-      case "ListProjects": return { type: "ListProjectsResult", projects: this.projects };
+      case "ListProjects": return { type: "ListProjectsResult", projects: this.getProjects() };
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
@@ -108,7 +108,7 @@ export class Core {
 
   private async open(session: Session, signal: AbortSignal, previous?: Run): Promise<LiveRun> {
     const { runtime, driver } = this.registry.get(session.runtimeId);
-    const project = this.projects.find(item => item.id === session.projectId);
+    const project = this.getProjects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     const input = { session, project, signal };
     if (previous) requireCapability(runtime, "resume");

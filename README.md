@@ -34,7 +34,9 @@ pnpm build
 
 ## 运行与配置
 
-`TENON_HOME` 默认为 `~/.tenon`。在此目录的 `config.json` 里登记项目，修改后重启生效。省略配置时项目列表为空。项目路径必须是绝对路径，简写成字符串时路径本身就是项目 ID。
+`TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。两个命令直接读写 Tenon 的 `config.json`，无需先启动 daemon。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置，已打开的桌面端可刷新查看。
+
+省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
 
 ```json
 {
@@ -48,12 +50,14 @@ pnpm build
 入口是 `node dist/cli.js`，包的 bin 名为 `tenon`。以下命令从 daemon 仓库执行。
 
 ```sh
+node dist/cli.js project add /Users/me/Developer/demo
+node dist/cli.js project list
 node dist/cli.js daemon start
 # 后台运行时改用下面的启动命令，等 socket 就绪才返回
 node dist/cli.js daemon start --detach
 node dist/cli.js daemon status
 node dist/cli.js session list
-node dist/cli.js session create --project demo --runtime "$RUNTIME_ID"
+node dist/cli.js session create --project /Users/me/Developer/demo --runtime "$RUNTIME_ID"
 node dist/cli.js send "$SESSION_ID" "hello"
 node dist/cli.js watch "$SESSION_ID" --cursor 0
 node dist/cli.js approve "$APPROVAL_ID" allow
