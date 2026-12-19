@@ -1,11 +1,12 @@
 // 场景与断言思路参考 t3code adapterContract.ts，使用 Vitest 和 Tenon 协议重新实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
-import { decodeEvent, type Project, type Session, type Turn } from "@tenonade/protocol";
+import { decodeEvent, type Capability, type Project, type Runtime, type Session, type Turn } from "@tenonade/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks,
 } from "../../src/runtime/driver.js";
+import { requireCapability, RuntimeRegistry } from "../../src/runtime/registry.js";
 import { testCore, testProject } from "../helpers.js";
 
 export type Scenario = "multi" | "interrupt" | "approval" | "question" | "crash" | "resume" | "steer";
@@ -22,8 +23,14 @@ export interface ContractFixture {
 
 type Setup = (scenario: Scenario, project: Project) => ContractFixture | Promise<ContractFixture>;
 
-function collect(native: RuntimeSession, input: OpenSession, text: string) {
-  const turn: Turn = { type: "Turn", id: randomUUID(), runId: input.session.id, text };
+function expectUnsupported(runtime: Runtime, capability: Capability, native?: RuntimeSession) {
+  expect(() => requireCapability(runtime, capability, native)).toThrow(expect.objectContaining({
+    detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability },
+  }));
+}
+
+function collect(native: RuntimeSession, input: OpenSession, text: string, runId = randomUUID()) {
+  const turn: Turn = { type: "Turn", id: randomUUID(), runId, text };
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected interactive request"); };
   const callbacks: TurnCallbacks = {
     signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected,
@@ -55,8 +62,9 @@ export function runtimeContract(name: string, setup: Setup) {
 
   async function open(scenario: Scenario) {
     const fixture = await prepare(scenario);
+    const runtime = new RuntimeRegistry(fixture.project.deviceId).register(fixture.driver);
     const session: Session = {
-      type: "Session", id: randomUUID(), runtimeId: name, projectId: fixture.project.id,
+      type: "Session", id: randomUUID(), runtimeId: runtime.id, projectId: fixture.project.id,
     };
     const input: OpenSession = { project: fixture.project, session, signal: new AbortController().signal };
     const native = await fixture.driver.startSession(input);
@@ -67,14 +75,18 @@ export function runtimeContract(name: string, setup: Setup) {
     }
     onTestFinished(close);
     expect(native.nativeSessionId.length).toBeGreaterThan(0);
-    return { ...fixture, input, native, close };
+    return { ...fixture, input, native, close, runtime };
   }
 
   describe(`${name} RuntimeDriver 契约`, () => {
     it("在同一原生会话上连续对话，每轮恰好一个末尾终态", async () => {
-      const { native, input, prompts } = await open("multi");
+      const { native, input, prompts, runtime } = await open("multi");
+      const runId = randomUUID();
+      for (const capability of Object.keys(runtime.capabilities) as Capability[]) {
+        if (!runtime.capabilities[capability]) expectUnsupported(runtime, capability, native);
+      }
       for (const text of [prompts[0], prompts[1] ?? prompts[0]]) {
-        const { events, terminal } = await collect(native, input, text).finished;
+        const { events, terminal } = await collect(native, input, text, runId).finished;
         expect(terminal.status).toBe("completed");
         expect(events.some(e => e.type === "MessageFinal" && e.role === "assistant" && e.text)).toBe(true);
       }
@@ -101,7 +113,7 @@ export function runtimeContract(name: string, setup: Setup) {
 
     it("关闭后用原生 ID 续接，续接后能再跑一轮", async () => {
       const f = await open("resume");
-      expect(f.driver.capabilities.resume).toBe(true);
+      if (!f.runtime.capabilities.resume) return expectUnsupported(f.runtime, "resume");
       expect((await collect(f.native, f.input, f.prompts[0]).finished).terminal.status).toBe("completed");
       await f.close();
       const next = await f.driver.resumeSession!(f.input, f.native.nativeSessionId);
@@ -113,7 +125,9 @@ export function runtimeContract(name: string, setup: Setup) {
 
     it("声明 steer 时能在同一轮送达后续输入", async () => {
       const f = await open("steer");
-      if (!f.driver.capabilities.steer || f.native.capabilities?.steer === false) return;
+      if (!f.runtime.capabilities.steer || f.native.capabilities?.steer === false) {
+        return expectUnsupported(f.runtime, "steer", f.native);
+      }
       const { turn, finished } = collect(f.native, f.input, f.prompts[0]);
       await f.whenRunning?.();
       await f.native.steerTurn!(turn.id, f.prompts[1] ?? "continue", f.input.signal);
@@ -124,8 +138,15 @@ export function runtimeContract(name: string, setup: Setup) {
       const approval = reply !== "b";
       it(`人工回复 ${reply} 只交付一次，拒绝用其他请求重复决定`, async () => {
         const f = await prepare(approval ? "approval" : "question");
-        const { create, call, store } = testCore(f.driver, f.project);
+        const { create, call, store, runtime } = testCore(f.driver, f.project);
         const { id: sessionId } = await create();
+        if (approval && !runtime.capabilities.permissionRequest) {
+          await expect(call({ type: "DecideApproval", sessionId, approvalId: "unsupported", decision: reply }))
+            .rejects.toMatchObject({
+              detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionRequest" },
+            });
+          return;
+        }
         await call({ type: "SendTurn", sessionId, text: f.prompts[0] });
         const events = () => store.snapshot(sessionId).events;
         const pending = await vi.waitFor(() => {

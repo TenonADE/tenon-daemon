@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import { program } from "../src/cli/commands.js";
+import { FakeRuntime } from "./fake-runtime.js";
 import { launch, subscribe } from "./socket.js";
 
 it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async () => {
@@ -118,6 +119,42 @@ it("未声明 resume 时拒绝续接，不新建原生会话", async () => {
   });
   expect(driver.started).toHaveLength(1);
   expect(driver.resumed).toHaveLength(0);
+});
+
+it("未开启审批能力时向客户端返回 UnsupportedCapability", async () => {
+  const driver = new FakeRuntime();
+  driver.capabilities.permissionRequest = false;
+  const { client, create, runtime } = await launch(driver);
+  const { id: sessionId } = await create();
+  await expect(client.request({ type: "DecideApproval", sessionId, approvalId: "a", decision: "allow" }))
+    .rejects.toMatchObject({
+      detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionRequest" },
+    });
+  expect(driver.replies).toEqual([]);
+});
+
+it("客户端重连后可看到待审批项，不能跨会话或在取消后批准", async () => {
+  const { client, create, connect, driver } = await launch();
+  const { id: sessionId } = await create();
+  const other = await create();
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "approve" });
+  client.close();
+  const next = await connect();
+  const snapshot = await next.request({ type: "GetSnapshot", sessionId });
+  const pending = snapshot.events.at(-1);
+  if (pending?.type !== "ApprovalRequested") throw new Error("Expected approval");
+  const decision = {
+    type: "DecideApproval", sessionId, approvalId: pending.approvalId, decision: "allow",
+  } as const;
+  await expect(next.request({ ...decision, sessionId: other.id })).rejects.toMatchObject({
+    detail: { code: "NotPending" },
+  });
+  const stream = await subscribe(next, sessionId, snapshot.cursor);
+  stream.credit(1);
+  await next.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  expect(await stream.event()).toMatchObject({ type: "TurnEnded", turnId: turn.id, status: "cancelled" });
+  await expect(next.request(decision)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+  expect(driver.replies).toEqual([]);
 });
 
 it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () => {

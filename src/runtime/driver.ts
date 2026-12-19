@@ -14,7 +14,9 @@ export interface OpenSession {
 }
 
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
+  /** 打开时取得原生 ID，后续事件从 sendTurn 交付。 */
   startSession(input: OpenSession): Promise<RuntimeSession>;
+  /** 声明 resume 时必须实现。无法续接则拒绝，不新建替代会话。 */
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }
 
@@ -25,6 +27,7 @@ export type RuntimeEvent = Payload<
 >;
 
 export interface TurnCallbacks {
+  /** 中断或关闭后触发，等待中的权限和问答 Promise 也会被拒绝。 */
   readonly signal: AbortSignal;
   requestPermission(input: Pick<ApprovalRequested, "prompt" | "toolCallId">): Promise<ApprovalDecision>;
   askQuestion(input: Pick<QuestionAsked, "prompt" | "options">): Promise<string>;
@@ -32,7 +35,7 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
-  /** 会话可以收窄驱动声明的能力。缺省沿用驱动的声明。 */
+  /** 活动会话可以收窄驱动声明的能力，缺省沿用驱动的声明。 */
   readonly capabilities?: Partial<RuntimeCapabilities>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */
   sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent>;

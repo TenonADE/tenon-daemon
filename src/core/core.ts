@@ -76,9 +76,10 @@ export class Core {
       case "SendTurn": return this.send(request, command, signal);
       case "DecideApproval":
       case "AnswerQuestion": {
-        const active = this.runs.get(command.sessionId)?.active;
-        if (!active) fail("NotPending", "No pending request");
-        return active.dialogs.answer(request, command);
+        const live = this.runs.get(command.sessionId);
+        if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
+        if (!live?.active) fail("NotPending", "No pending request");
+        return live.active.dialogs.answer(request, command);
       }
       case "SteerTurn":
       case "CancelTurn": {
@@ -204,10 +205,12 @@ export class Core {
       this.recordEnd(run, turnId, end);
     } catch (err) {
       if (live.active !== active) return;
-      this.logger.warn({ err, turnId }, "Runtime stream failed");
-      end = dialogs.callbacks.signal.aborted
-        ? { type: "TurnEnded", status: "cancelled" }
-        : { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
+      if (dialogs.callbacks.signal.aborted) {
+        end = { type: "TurnEnded", status: "cancelled" };
+      } else {
+        this.logger.warn({ err, turnId }, "Runtime stream failed");
+        end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
+      }
       // 包括驱动给出不符合协议的终态，回滚后用内核的合法终态收尾。
       this.recordEnd(run, turnId, end);
     }

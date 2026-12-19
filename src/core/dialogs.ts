@@ -19,8 +19,8 @@ export class Dialogs {
     private readonly store: Store,
     private readonly sessionId: string,
     turnId: string,
-    private readonly runtime: Runtime,
-    private readonly native: RuntimeSession,
+    runtime: Runtime,
+    native: RuntimeSession,
   ) {
     const { signal } = this.controller;
     // 只交付请求入口。决定、回答和关闭由内核持有。
@@ -49,7 +49,6 @@ export class Dialogs {
   answer(request: Request, command: DecideApproval | AnswerQuestion) {
     const receipt = { request, result: { type: "Ok" } as const };
     if (command.type === "DecideApproval") {
-      requireCapability(this.runtime, "permissionRequest", this.native);
       const { approvalId, decision } = command;
       const pending = this.permissions.get(approvalId);
       if (!pending) fail("NotPending", "Approval is not pending");
