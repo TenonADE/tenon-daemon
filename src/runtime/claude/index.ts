@@ -72,6 +72,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
 
 interface ActiveTurn {
   id: string;
+  promptId: ReturnType<typeof randomUUID>;
   callbacks: TurnCallbacks;
   done: AbortController;
   steers: Map<string, PromiseWithResolvers<void>>;
@@ -84,7 +85,8 @@ type CommandLifecycle = { type: "command_lifecycle"; command_uuid: string; state
 function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
   const confirm = (id: string) => {
     active.steers.get(id)?.resolve();
-    active.steers.delete(id);
+    // 先收到用户回显也可能还在排队。等结果明确列出已消费的 UUID 再移除。
+    if (frame.type === "result") active.steers.delete(id);
   };
   if (frame.type === "user" && frame.uuid && !frame.isSynthetic) confirm(frame.uuid);
   if (frame.type === "assistant" || frame.type === "stream_event" || frame.type === "result") {
@@ -95,15 +97,21 @@ function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
     const id = frame.command_uuid;
     if (frame.state === "started") confirm(id);
     if (frame.state === "cancelled" || frame.state === "discarded" || frame.state === "refused") {
+      if (id === active.promptId) return frame.state;
       active.steers.get(id)?.reject(new Error(`Claude steer ${frame.state}`));
       active.steers.delete(id);
     }
   }
 }
 
+// SDK 0.3.353 支持 cancelQueued，但 Query 的声明只列出了无参形式。
+interface ClaudeQuery extends Query {
+  interrupt(options?: { cancelQueued: true }): ReturnType<Query["interrupt"]>;
+}
+
 class ClaudeSession implements RuntimeSession {
   private readonly input = new PassThrough({ objectMode: true });
-  private readonly sdk: Query;
+  private readonly sdk: ClaudeQuery;
   private active?: ActiveTurn;
   private closed = false;
 
@@ -138,13 +146,13 @@ class ClaudeSession implements RuntimeSession {
   async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (this.closed || this.active) throw new Error("Claude session unavailable");
     const active: ActiveTurn = {
-      id: turn.id, callbacks, done: new AbortController(), steers: new Map(),
+      id: turn.id, promptId: randomUUID(), callbacks, done: new AbortController(), steers: new Map(),
     };
     this.active = active;
     const output = new TurnOutput();
-    let end: Extract<RuntimeEvent, { type: "TurnEnded" }>;
+    let end: Extract<RuntimeEvent, { type: "TurnEnded" }> | undefined;
     try {
-      this.send(turn.text, randomUUID());
+      this.send(turn.text, active.promptId);
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
         const { done, value: frame } = await this.sdk.next();
@@ -153,21 +161,27 @@ class ClaudeSession implements RuntimeSession {
         if ("session_id" in frame && frame.session_id && frame.session_id !== this.nativeSessionId) {
           throw new Error("Claude changed the native session ID");
         }
-        if (active.steers.size) acknowledge(active, frame);
+        const dropped = acknowledge(active, frame);
+        if (dropped) {
+          end = { type: "TurnEnded", status: "failed", reason: `Claude prompt ${dropped}` };
+          break;
+        }
         if (frame.type !== "result") {
+          // 上一段已经结束，排队的引导全被撤销，原生端不会再发结果。
+          if (end && !active.steers.size) break;
           yield* output.read(frame);
           continue;
         }
-        if (active.interrupt) await active.interrupt;
-        end = active.interrupt ? { type: "TurnEnded", status: "cancelled" } : endOfTurn(frame);
+        end = endOfTurn(frame);
         // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
-        if (end.status === "completed" && active.steers.size && frame.queued_turn_count) {
-          yield* output.read(frame);
-          continue;
-        }
-        this.active = undefined;
+        const queued = end.status === "completed" && active.steers.size && frame.queued_turn_count;
+        if (!queued) this.active = undefined;
         yield* output.read(frame);
-        break;
+        if (!queued) break;
+      }
+      if (active.interrupt) {
+        await active.interrupt;
+        end = { type: "TurnEnded", status: "cancelled" };
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -197,15 +211,18 @@ class ClaudeSession implements RuntimeSession {
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
-    signal.throwIfAborted();
     const active = this.current(turnId);
-    active.interrupt ??= this.sdk.interrupt().then(() => {
-      active.done.abort(new Error("Claude turn cancelled"));
-    }, error => {
-      active.interrupt = undefined;
-      throw error;
+    await withSignal(signal, () => {
+      if (active.interrupt) return active.interrupt;
+      const request = active.steers.size ? this.sdk.interrupt({ cancelQueued: true }) : this.sdk.interrupt();
+      active.interrupt = request.then(() => {
+        active.done.abort(new Error("Claude turn cancelled"));
+      }, error => {
+        active.interrupt = undefined;
+        throw error;
+      });
+      return active.interrupt;
     });
-    await active.interrupt;
   }
 
   async close() {

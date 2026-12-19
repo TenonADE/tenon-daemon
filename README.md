@@ -72,7 +72,8 @@ node dist/cli.js daemon stop
 
 - 新会话绑定原生 UUID。重启后按原 ID 和项目查找 Claude 的历史，找不到时明确报错。尚未发过消息的空会话可能没有可续接的原生记录。
 - 使用 `default` 权限模式。Claude 交给 `canUseTool` 的审批逐次交给用户，已有原生放行规则仍由 Claude 执行。`AskUserQuestion` 按题发送 `QuestionAsked`，客户端用 `AnswerQuestion` 回答，多选用逗号分隔的字符串。
-- 引导等待原生用户消息 UUID 确认。用量取每次原生结果的 `usage.input_tokens` 和 `usage.output_tokens`，不累加历史用量。未开放会话级 MCP、内置工具禁用、远程执行或子会话。
+- 引导等待原生用户消息 UUID 确认。中断时有排队引导会一并请求撤回，需要 CLI 支持 `interrupt_cancel_queued_v1`。SDK 0.3.353 的 `interrupt({ cancelQueued: true })` 和 `command_lifecycle` 尚未列入公开类型，升级时应复核。
+- 用量取每次原生结果的 `usage.input_tokens` 和 `usage.output_tokens`，不累加历史用量。未开放会话级 MCP、内置工具禁用、远程执行或子会话。
 
 `pnpm test` 用模拟 SDK 跑契约，不请求模型。仅在 MacBook 构建后单独执行真实冒烟，会消耗模型额度并留下 Claude 原生记录。脚本用临时 `TENON_HOME` 跑 CLI，检查流式回复、重启续接，以及批准指定临时文件的一次 Write。未登录时跳过。
 

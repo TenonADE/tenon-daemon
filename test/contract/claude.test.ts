@@ -184,6 +184,22 @@ it("取消打开时终止尚未完成初始化的进程", async () => {
   expect(closed).toHaveBeenCalledTimes(1);
 });
 
+it("多道提问逐题交给用户，按原始题面回传自由文本和多选答案", async () => {
+  const input = { questions: [...questions, { ...questions[0], question: "More?", multiSelect: true }] };
+  const replies: unknown[] = [];
+  const { session } = await open(async function* (_prompts, options) {
+    replies.push(await options.canUseTool!("AskUserQuestion", input, tool));
+    yield result;
+  });
+  const askQuestion = vi.fn().mockResolvedValueOnce("other").mockResolvedValueOnce("a, b");
+  expect((await run(session, { askQuestion })).at(-1)).toMatchObject({ status: "completed" });
+  expect(askQuestion).toHaveBeenNthCalledWith(1, { prompt: "Which?", options: ["a", "b"] });
+  expect(askQuestion).toHaveBeenNthCalledWith(2, { prompt: expect.stringContaining("可多选"), options: ["a", "b"] });
+  expect(replies).toEqual([{
+    behavior: "allow", toolUseID: "call", updatedInput: { ...input, answers: { "Which?": "other", "More?": "a, b" } },
+  }]);
+});
+
 it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果等到真正送达", async () => {
   const running = Promise.withResolvers<void>();
   const queued = Promise.withResolvers<void>();
@@ -213,6 +229,54 @@ it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果
   await steer;
   expect(confirmed).toHaveBeenCalledTimes(1);
   expect((await finished).filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
+});
+
+it("已确认的引导还在排队时，收完第二段回复再结束这一轮", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...prompt, isReplay: true };
+      yield { ...result, result: "first", queued_turn_count: 1 };
+      yield { ...result, result: "second", user_message_uuid: prompt.uuid, queued_turn_count: 0 };
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await session.steerTurn!("turn", "two", input.signal);
+  const events = await finished;
+  expect(events.filter(event => event.type === "MessageFinal").map(event => event.text)).toEqual(["first", "second"]);
+  expect(events.filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
+});
+
+it("取消也撤回尚未消费的引导，原生端丢弃队列后不再等待下一段结果", async () => {
+  const running = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const { session, input, interrupt } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...result, queued_turn_count: 1 };
+      queued.resolve();
+      await stopped.promise;
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "cancelled" };
+    }
+  });
+  interrupt.mockImplementation(async () => stopped.resolve());
+  const finished = run(session);
+  await running.promise;
+  const steer = expect(session.steerTurn!("turn", "two", input.signal)).rejects.toThrow(/cancelled/);
+  await queued.promise;
+  await session.cancelTurn("turn", input.signal);
+  await steer;
+  expect(interrupt).toHaveBeenCalledWith({ cancelQueued: true });
+  expect((await finished).at(-1)).toEqual({ type: "TurnEnded", status: "cancelled" });
 });
 
 it("中断在 SDK 接受后立即返回，不等待审批和最终结果", async () => {
@@ -250,4 +314,11 @@ it("SDK 无结果即结束时产生 failed，未确认的引导被拒绝", async
   await running.promise;
   await expect(session.steerTurn!("turn", "two", input.signal)).rejects.toThrow();
   expect((await finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "failed" });
+});
+
+it("Claude 在 success 中标记错误时仍然报告 failed", async () => {
+  const { session } = await open(async function* () {
+    yield { ...result, result: "", is_error: true, terminal_reason: "api_error" };
+  });
+  expect((await run(session)).at(-1)).toEqual({ type: "TurnEnded", status: "failed", reason: "api_error" });
 });

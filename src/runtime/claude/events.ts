@@ -62,7 +62,8 @@ export class TurnOutput {
 export function endOfTurn(result: SDKResultMessage): Extract<RuntimeEvent, { type: "TurnEnded" }> {
   if (result.subtype !== "success" || result.is_error) {
     const reason = result.subtype === "success" ? result.result : result.errors.join("\n");
-    return { type: "TurnEnded", status: "failed", reason: preview(reason || result.subtype) };
+    const fallback = result.subtype === "success" ? "Claude returned an error" : result.subtype;
+    return { type: "TurnEnded", status: "failed", reason: preview(reason || result.terminal_reason || fallback) };
   }
   return { type: "TurnEnded", status: "completed" };
 }
