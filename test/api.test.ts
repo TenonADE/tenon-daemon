@@ -1,10 +1,12 @@
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { decodeMessage, PROTOCOL_VERSIONS } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { maxFrameBytes } from "../src/wire.js";
 import { startDaemon } from "../src/api/server.js";
+import { stop } from "../src/cli/daemon.js";
 import { paths } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
@@ -81,6 +83,29 @@ it("拒绝第二个实例且不对原进程执行异常恢复", async () => {
   await expect(startDaemon({ home })).rejects.toThrow("already running");
   const snapshot = await client.request({ type: "GetSnapshot", sessionId });
   expect(snapshot.events.at(-1)?.type).toBe("TurnStarted");
+});
+
+it("stop 等待慢速驱动关闭，不在关闭期间重新握手", async () => {
+  const driver = new FakeRuntime();
+  const open = driver.startSession.bind(driver);
+  const closed = vi.fn();
+  vi.spyOn(driver, "startSession").mockImplementation(async input =>
+    Object.assign(await open(input), { close: async () => { await delay(120); closed(); } }));
+  const { daemon, create, home } = await launch(driver);
+  await create();
+  vi.stubEnv("TENON_HOME", home);
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    void daemon.close();
+    return true;
+  });
+  try {
+    expect(await stop()).toEqual({ running: false });
+    expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, "SIGTERM");
+    expect(closed).toHaveBeenCalledOnce();
+  } finally {
+    kill.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 it("没有注入驱动时列表为空，不覆盖 socket 路径上的普通文件", async () => {

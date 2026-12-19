@@ -43,13 +43,24 @@ export async function startDetached() {
   return { running: true, pid: child.pid };
 }
 
+function readPid(path: string) {
+  try {
+    const pid = Number(readFileSync(path, "utf8"));
+    if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid daemon PID");
+    return pid;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+}
+
 export async function status() {
   const files = paths();
   try {
     const client = await Client.connect(files.socket);
     client.close();
-    const pid = Number(readFileSync(files.pid, "utf8"));
-    if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid daemon PID");
+    const pid = readPid(files.pid);
+    if (!pid) return { running: false } as const;
     return { running: true, pid } as const;
   } catch (err) {
     if (["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "")) {
@@ -63,11 +74,12 @@ export async function stop() {
   const current = await status();
   if (!current.running) return current;
   process.kill(current.pid, "SIGTERM");
+  // 关闭期间监听路径仍被占用，但服务端已停止握手。
+  const file = paths().pid;
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     await delay(50);
-    const next = await status();
-    if (!next.running || next.pid !== current.pid) return next;
+    if (readPid(file) !== current.pid) return { running: false } as const;
   }
   throw new Error("Daemon stop timed out");
 }
