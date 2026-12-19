@@ -79,7 +79,9 @@ interface ActiveTurn {
 }
 
 // Claude 的命令生命周期帧尚未列入 SDKMessage。排队和 completed 都不能证明已读取。
-function acknowledge(active: ActiveTurn, frame: SDKMessage) {
+type CommandLifecycle = { type: "command_lifecycle"; command_uuid: string; state: string };
+
+function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
   const confirm = (id: string) => {
     active.steers.get(id)?.resolve();
     active.steers.delete(id);
@@ -89,8 +91,7 @@ function acknowledge(active: ActiveTurn, frame: SDKMessage) {
     for (const uuid of frame.user_message_uuids ?? []) confirm(uuid);
     if (frame.user_message_uuid) confirm(frame.user_message_uuid);
   }
-  if (String(frame.type) === "command_lifecycle" && "command_uuid" in frame &&
-      typeof frame.command_uuid === "string" && "state" in frame) {
+  if (frame.type === "command_lifecycle") {
     const id = frame.command_uuid;
     if (frame.state === "started") confirm(id);
     if (frame.state === "cancelled" || frame.state === "discarded" || frame.state === "refused") {

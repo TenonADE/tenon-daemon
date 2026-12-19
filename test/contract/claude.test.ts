@@ -8,7 +8,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
-import type { OpenSession, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
+import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testProject } from "../helpers.js";
 import { runtimeContract } from "./adapter-contract.js";
 
@@ -25,7 +25,7 @@ const delta = {
 };
 const answer = { type: "assistant", message: { content: [{ type: "text", text: "ok" }] } };
 const questions = [{ question: "Which?", options: [{ label: "a" }, { label: "b" }] }];
-const tool = { toolUseID: "call", signal: new AbortController().signal };
+const tool = { toolUseID: "call", requestId: "request", signal: new AbortController().signal };
 const file = { file_path: "/example" };
 
 type Script = (prompts: AsyncIterable<SDKUserMessage>, options: Options) => AsyncGenerator<unknown, void>;
@@ -104,11 +104,14 @@ async function open(script: Script) {
   return { ...sdk, input, session };
 }
 
-function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = {}) {
+async function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = {}) {
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected question or permission request"); };
-  return Array.fromAsync(session.sendTurn({ type: "Turn", id: "turn", runId: "run", text: "one" }, {
+  const stream = session.sendTurn({ type: "Turn", id: "turn", runId: "run", text: "one" }, {
     signal: new AbortController().signal, askQuestion: unexpected, requestPermission: unexpected, ...callbacks,
-  }));
+  });
+  const events: RuntimeEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
 }
 
 it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注入或预批准工具", async () => {
