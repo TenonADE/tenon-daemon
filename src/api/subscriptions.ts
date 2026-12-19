@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { Socket } from "node:net";
 import type { Credit, Subscribe, Subscribed } from "@tenonade/protocol";
-import { fail } from "../core/errors.js";
+import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { Store } from "../storage/store.js";
 import { encode } from "../wire.js";
 
@@ -13,6 +13,7 @@ interface Stream {
   highWater: number;
   latest: number;
   credit: number;
+  replayOnly: boolean;
   dispose: () => void;
 }
 
@@ -34,7 +35,7 @@ export class Subscriptions {
     this.store.session(sessionId);
     const streamId = randomUUID();
     // 先监听提交，再取 H。监听器只记最新水位，事件正文始终从日志按序读取。
-    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0 };
+    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0, replayOnly: false };
     const dispose = this.store.subscribe(sessionId, seq => {
       if (seq <= stream.highWater) return;
       stream.latest = Math.max(stream.latest, seq);
@@ -85,11 +86,20 @@ export class Subscriptions {
       if (this.socket.writableNeedDrain) return;
       const { sessionId, latest, cursor, highWater, credit } = stream;
       if (!credit || cursor === latest) continue;
-      if (latest - cursor > maxBacklog) {
-        const event = { type: "SnapshotRequired" as const, sessionId, seq: latest };
-        this.socket.write(encode({ type: "StreamData", streamId, event }));
-        this.end(streamId);
-        continue;
+      if (!stream.replayOnly && latest - cursor > maxBacklog) {
+        // v1 没有快照分页。若响应放不进单帧，则保留原游标，继续逐页补推。
+        try {
+          encode({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
+        } catch (error) {
+          if (!isFrameTooLarge(error)) throw error;
+          stream.replayOnly = true;
+        }
+        if (!stream.replayOnly) {
+          const event = { type: "SnapshotRequired" as const, sessionId, seq: latest };
+          this.socket.write(encode({ type: "StreamData", streamId, event }));
+          this.end(streamId);
+          continue;
+        }
       }
       const through = cursor < highWater ? highWater : latest;
       const page = this.store.events(sessionId, cursor, through, Math.min(credit, 64));

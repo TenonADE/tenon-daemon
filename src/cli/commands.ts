@@ -2,6 +2,7 @@ import { on } from "node:events";
 import { Command, Option } from "commander";
 import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
+import { isFrameTooLarge } from "../core/errors.js";
 import { paths } from "../paths.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
@@ -38,9 +39,13 @@ async function watch(client: Client, sessionId: string, cursor: number) {
       client.credit(streamId, 1);
     }
     if (!snapshot) return;
-    const current = await client.request({ type: "GetSnapshot", sessionId });
-    for (const event of current.events) if (event.seq > cursor) print(event);
-    cursor = current.cursor;
+    try {
+      const current = await client.request({ type: "GetSnapshot", sessionId });
+      for (const event of current.events) if (event.seq > cursor) print(event);
+      cursor = current.cursor;
+    } catch (error) {
+      if (!isFrameTooLarge(error)) throw error;
+    }
   }
 }
 

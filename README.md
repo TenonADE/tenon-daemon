@@ -70,7 +70,7 @@ node dist/cli.js daemon stop
 1. UTF-8 NDJSON，一行一条 protocol Message，行内容最多 1 MiB，超过即断开。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
-4. 待推超过 5000 条时，下一份额度用于发送 SnapshotRequired，随后 StreamEnd。用 GetSnapshot 获取实体、事件和同一水位的 cursor。快照省略已有 MessageFinal 的文本增量。应用快照后从该 cursor 重订，不能把提示事件的 seq 直接当成已消费进度。v1 没有快照分页，单条响应超过上限时返回 FrameTooLarge。
+4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于发送 SnapshotRequired，随后 StreamEnd。用 GetSnapshot 获取实体、事件和同一水位的 cursor。快照省略已有 MessageFinal 的文本增量。应用快照后从该 cursor 重订，不能把提示事件的 seq 直接当成已消费进度。v1 没有快照分页，快照超限时服务端会按额度分批回放原日志。若收到提示后数据继续增长导致 GetSnapshot 返回 FrameTooLarge，从原 cursor 重订即可。
 5. ApprovalRequested 和 QuestionAsked 只接受客户端的 DecideApproval 和 AnswerQuestion。相同请求 ID 重试幂等，换 ID 重复回答会被拒绝。取消和退出使待答项失效，不替人作决定。v1 的信任边界是本机用户私有 socket，无法识别同一用户下的客户端是否由真人操作。
 
 ## 接入 Runtime

@@ -43,6 +43,14 @@ class FakeSession implements RuntimeSession {
     driver.turns.push(turn);
     const messageId = randomUUID();
     let text = turn.text;
+    if (text === "large-tools") {
+      for (let i = 0; i < 2501; i++) {
+        yield { type: "ToolStarted", toolCallId: String(i), name: "read" };
+        yield { type: "ToolFinished", toolCallId: String(i), success: true, output: "x".repeat(500) };
+      }
+      yield { type: "TurnEnded", status: "completed" };
+      return;
+    }
     if (text === "crash") {
       const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
       driver.child = child;

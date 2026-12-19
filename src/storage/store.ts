@@ -5,7 +5,7 @@ import {
   type CommandResult, type Request, type Run, type Session, type SessionEvent, type Snapshot,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
-import { checkEventSize } from "../wire.js";
+import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { openDatabase, transaction } from "./database.js";
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
@@ -71,18 +71,35 @@ export class Store {
     // 单写者，读取期间没有异步间隙。实体、事件和 cursor 属于同一水位。
     const session = this.session(sessionId);
     const cursor = this.highWater(sessionId);
-    const runs = this.db.prepare("SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid").all(sessionId);
+    const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor, entities: [session], events: [] };
+    let size = Buffer.byteLength(JSON.stringify(snapshot));
+    function include(row: { payload?: unknown }) {
+      size += Buffer.byteLength(String(row.payload));
+      if (size > maxFrameBytes) fail("FrameTooLarge", "Snapshot exceeds 1 MiB");
+    }
+    const runs = this.db.prepare("SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid");
     const turns = this.db.prepare(`
       SELECT t.payload FROM turns t JOIN runs r ON r.id = t.run_id
       WHERE r.session_id = ? ORDER BY t.rowid
-    `).all(sessionId);
-    const events = this.events(sessionId, 0, cursor);
-    const complete = new Set(events.filter(e => e.type === "MessageFinal").map(e => e.turnId + ":" + e.messageId));
-    return {
-      type: "Snapshot", sessionId, cursor,
-      entities: [session, ...runs.map(entity), ...turns.map(entity)],
-      events: events.filter(e => e.type !== "TextDelta" || !complete.has(e.turnId + ":" + e.messageId)),
-    };
+    `);
+    for (const query of [runs, turns]) {
+      for (const row of query.iterate(sessionId)) {
+        include(row);
+        snapshot.entities.push(entity(row));
+      }
+    }
+    // 倒序扫描，跳过已有最终消息的增量。过大的会话在超限时就停止读取。
+    const complete = new Set<string>();
+    const rows = this.db.prepare("SELECT payload FROM events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC");
+    for (const row of rows.iterate(sessionId, cursor)) {
+      const event = storedEvent(row);
+      if (event.type === "MessageFinal") complete.add(event.turnId + ":" + event.messageId);
+      if (event.type === "TextDelta" && complete.has(event.turnId + ":" + event.messageId)) continue;
+      include(row);
+      snapshot.events.push(event);
+    }
+    snapshot.events.reverse();
+    return snapshot;
   }
 
   subscribe(id: string, notify: Listener): () => void {

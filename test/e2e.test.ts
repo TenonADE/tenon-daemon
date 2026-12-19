@@ -68,6 +68,24 @@ it("积压超过 5000 条，获取同一水位的快照后从下一条继续", a
   expect(await again.event()).toMatchObject({ type: "TurnStarted", seq: snapshot.cursor + 1 });
 }, 20_000);
 
+it("紧凑快照也超过 1 MiB 时按额度回放完整日志，避免反复索要快照", async () => {
+  const { client, create } = await launch();
+  const { id: sessionId } = await create();
+  await client.request({ type: "SendTurn", sessionId, text: "large-tools" });
+  await expect(client.request({ type: "GetSnapshot", sessionId })).rejects.toMatchObject({
+    detail: { code: "FrameTooLarge" },
+  });
+  const stream = await subscribe(client, sessionId, 0);
+  const seqs: number[] = [];
+  stream.credit(5006);
+  for (;;) {
+    const event = await stream.event();
+    seqs.push(event.seq);
+    if (event.type === "TurnEnded") break;
+  }
+  expect(seqs).toEqual(Array.from({ length: 5006 }, (_, index) => index + 1));
+}, 20_000);
+
 it("重启后保留历史和幂等记录，下一轮用原生 ID 启动新 Run", async () => {
   const { driver, client, create, daemon, connect, home } = await launch();
   const { id: sessionId } = await create();
