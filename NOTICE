@@ -5,12 +5,16 @@ Copyright (c) 2025-present Mohamed Boudra
 Apache License, Version 2.0 (see LICENSE).
 Runtime driver design, capability checks and Unix socket safeguards are
 adapted for Tenon from agent-sdk-types.ts, provider.ts and owner-ipc.ts.
+The Codex stdio transport and bounded line reader are based on
+app-server-transport.ts and provider-line-reader.ts.
 
 t3code (https://github.com/pingdotgg/t3code)
 The event transaction, replay and adapter contract semantics are based on
 EventSink.ts and adapterContract.ts, reimplemented in TypeScript without Effect.
 The Claude SDK input queue, session binding and steer acknowledgement are
 adapted from ClaudeAdapter.ts and ClaudeAgentSdkQueryRunner.test.ts.
+The shared Codex process, thread routing and steer delivery semantics are
+based on CodexAdapter.ts and CodexSteerReceipts.ts.
 
 MIT License
 

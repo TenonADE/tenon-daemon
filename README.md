@@ -25,6 +25,7 @@ pnpm build
 | `src/runtime/driver.ts` | 适配器接口和流式事件类型 |
 | `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
+| `src/runtime/codex/` | 共享的 Codex app-server、stdio RPC 和 thread 事件映射 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
 | `src/api/` | Unix socket、NDJSON、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
@@ -99,3 +100,11 @@ TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs
 - 复制 [FakeRuntime 接入示例](test/contract/fake.test.ts) 的调用形式，用 `runtimeContract(name, setup)` 为每个场景提供独立驱动、提示词、就绪通知、进程退出触发器及回复校验。先跑 `pnpm test test/contract`。直接检查驱动的事件顺序和唯一终态，审批与问答通过内核验证去重与实际回传。
 
 参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
+
+## Codex
+
+安装并登录 Codex CLI 后重启 daemon，在 `ListRuntimes` 中选择 `harness=codex`、`accountId=default` 的条目。首次打开时启动 `codex app-server --stdio`，同一 Runtime 的会话共享一个进程。关闭会话用 `thread/unsubscribe`，关闭最后一个会话后退出进程。原生记录留在 Codex 目录，续接失败直接报错。
+
+- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts` 绑定实现。会话工作目录取项目路径，审批路由显式指定 `approvalsReviewer: "user"`，生产环境沿用本机的审批策略和沙箱设置。命令和补丁只回传单次允许或拒绝。普通提问逐题回答，v1 会明文记录回答，因此不接受标为 `isSecret` 的输入。
+- `turn/steer` 等到同一轮的原生用户消息匹配 `clientUserMessageId` 才算送达。用量取 `thread/tokenUsage/updated` 的累计输入和输出 token。工具输入和输出预览超过 128,000 个 UTF-16 码元时标记截断，以适应 v1 的帧上限。
+- `pnpm test` 使用模拟进程，无需登录或访问模型。真实冒烟仅在 MacBook 上构建后运行 `TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs`。它会使用当前账号发起两轮真实请求，未登录时跳过。临时项目使用只读沙箱和 `untrusted` 审批策略，测试只通过 CLI 批准该目录中的 `touch tenon-smoke-ok`。

@@ -1,0 +1,194 @@
+import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
+import type { OpenSession, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
+import { testCore, testProject } from "../helpers.js";
+import { runtimeContract, type Scenario } from "./adapter-contract.js";
+
+interface Frame {
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+}
+
+function fixture(project = testProject()) {
+  const frames: Frame[] = [];
+  const children: ChildProcessWithoutNullStreams[] = [];
+  const driver = createCodexDriver({
+    launch() {
+      const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), {
+        silent: true,
+      }) as ChildProcessWithoutNullStreams;
+      child.on("message", (frame: Frame) => frames.push(frame));
+      children.push(child);
+      return child;
+    },
+  });
+  onTestFinished(() => {
+    for (const child of children) if (child.exitCode === null && !child.signalCode) child.kill();
+  });
+  const input: OpenSession = {
+    project, signal: new AbortController().signal,
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "codex" },
+  };
+  const requests = (method: string) => frames.filter(frame => frame.method === method);
+  const replies = () => frames.filter(frame => frame.result !== undefined).map(frame => frame.result);
+  const whenRunning = async () => {
+    await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
+  };
+  return { driver, input, requests, replies, children, whenRunning };
+}
+
+const prompts = {
+  multi: ["one", "two"], interrupt: ["wait"], crash: ["wait"], resume: ["first", "next"],
+  approval: ["approval"], question: ["question"], steer: ["wait", "more"],
+} as const satisfies Record<Scenario, readonly [string, ...string[]]>;
+
+runtimeContract("codex", (scenario, project) => {
+  const f = fixture(project);
+  return {
+    driver: f.driver, prompts: prompts[scenario], whenRunning: f.whenRunning,
+    crash: () => { expect(f.children[0]!.kill("SIGKILL")).toBe(true); },
+    verifyReply(reply) {
+      expect(f.replies()).toEqual([reply === "b" ? { answers: { file: { answers: ["b"] } } }
+        : { decision: reply === "allow" ? "accept" : "decline" }]);
+    },
+  };
+});
+
+function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallbacks> = {}) {
+  const turn = { type: "Turn" as const, id: randomUUID(), runId: randomUUID(), text };
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected callback"); };
+  const stream = session.sendTurn(turn, {
+    signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected, ...overrides,
+  });
+  return { turn, events: Array.fromAsync(stream) };
+}
+
+it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () => {
+  const { path } = testProject();
+  const binary = join(path, "codex");
+  writeFileSync(binary, "not executable", { mode: 0o600 });
+  expect(localCodexDrivers(path)).toEqual([]);
+  const next = testProject().path;
+  symlinkSync(process.execPath, join(next, "codex"));
+  expect(localCodexDrivers(path + ":" + next)).toMatchObject([{
+    harness: "codex", accountId: "default",
+    capabilities: {
+      resume: true, steer: true, permissionRequest: true, usageReport: true,
+      nativeRemoteExec: false, subSessions: false, sessionMcp: false, disableBuiltinTools: false,
+    },
+  }]);
+});
+
+it("同一进程并行开两个 thread，消息不串线，最后一次 close 才退出", async () => {
+  const f = fixture();
+  const [one, two] = await Promise.all([f.driver.startSession(f.input), f.driver.startSession(f.input)]);
+  expect(f.children).toHaveLength(1);
+  expect(f.requests("initialize")).toHaveLength(1);
+  expect(f.requests("thread/start").map(frame => frame.params)).toEqual(
+    Array(2).fill({ cwd: f.input.project.path, approvalsReviewer: "user" }),
+  );
+  const a = run(one, "wait");
+  const b = run(two, "中文🦊\u2028next");
+  expect(await b.events).toEqual([
+    { type: "TextDelta", messageId: "msg", delta: b.turn.text },
+    { type: "MessageFinal", messageId: "msg", role: "assistant", text: b.turn.text },
+    { type: "UsageUpdated", inputTokens: 17, outputTokens: 5 },
+    { type: "TurnEnded", status: "completed" },
+  ]);
+  await two.close();
+  expect(f.children[0]!.exitCode).toBeNull();
+  await one.cancelTurn(a.turn.id, f.input.signal);
+  expect(await a.events).toMatchObject([
+    { type: "TextDelta", delta: "wait" }, { type: "TurnEnded", status: "cancelled" },
+  ]);
+  await one.close();
+  expect(f.requests("thread/unsubscribe").map(frame => frame.params?.threadId))
+    .toEqual([two.nativeSessionId, one.nativeSessionId]);
+  expect(f.children[0]!.exitCode).toBe(0);
+});
+
+it("映射命令、补丁与 MCP，忽略重复终态", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  expect(await run(session, "tools").events).toMatchObject([
+    { type: "TextDelta" },
+    { type: "ToolStarted", name: "exec_command", toolCallId: "cmd", input: "pwd" },
+    { type: "ToolFinished", toolCallId: "cmd", success: true, output: "/project" },
+    { type: "ToolStarted", name: "apply_patch", toolCallId: "patch", input: expect.stringContaining("a.txt") },
+    { type: "ToolFinished", toolCallId: "patch", success: true },
+    { type: "ToolStarted", name: "mcp__docs__get", toolCallId: "mcp", input: '{"id":1}' },
+    { type: "ToolFinished", toolCallId: "mcp", success: false, output: expect.stringContaining("missing") },
+    { type: "MessageFinal", role: "assistant", text: "tools" },
+    { type: "UsageUpdated", inputTokens: 17, outputTokens: 5 },
+    { type: "TurnEnded", status: "completed" },
+  ]);
+});
+
+it.each(["allow", "deny"] as const)("补丁审批仅按用户的 %s 决定回复一次", async choice => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const decision = Promise.withResolvers<typeof choice>();
+  const requestPermission = vi.fn(() => decision.promise);
+  const { events } = run(session, "patch", { requestPermission });
+  await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledWith({
+    prompt: expect.stringContaining("a.txt"), toolCallId: "tool",
+  }));
+  expect(f.replies()).toEqual([]);
+  decision.resolve(choice);
+  expect((await events).at(-1)).toMatchObject({ status: "completed" });
+  expect(f.replies()).toEqual([{ decision: choice === "allow" ? "accept" : "decline" }]);
+});
+
+it("中断等待审批的轮次无需等待回调，也不会自动作决定", async () => {
+  const f = fixture();
+  const { create, store, call } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "approval", sessionId });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  const last = () => store.snapshot(sessionId).events.at(-1);
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: "ApprovalRequested" }));
+  await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: "TurnEnded", status: "cancelled" }));
+  expect(f.replies()).toEqual([]);
+});
+
+it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时拒绝", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  for (const text of ["early", "dropped"]) {
+    const { turn, events } = run(session, "wait");
+    const steer = session.steerTurn!(turn.id, text, f.input.signal);
+    if (text === "early") await steer;
+    else await expect(steer).rejects.toThrow("not delivered");
+    expect((await events).filter(event => event.type === "MessageFinal")).toHaveLength(1);
+  }
+});
+
+it("续接失败或原生 ID 变化均明确报错，不新建替代会话", async () => {
+  const f = fixture();
+  await expect(f.driver.resumeSession!(f.input, "missing")).rejects.toThrow("Unknown native thread");
+  await expect(f.driver.resumeSession!(f.input, "changed")).rejects.toThrow("different thread ID");
+  expect(f.requests("thread/start")).toHaveLength(0);
+});
+
+it("取消一次打开后清理迟到的原生 thread，保留其他会话", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const controller = new AbortController();
+  const opening = f.driver.resumeSession!({ ...f.input, signal: controller.signal }, "delayed");
+  await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
+  controller.abort();
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  f.children[0]!.send("release");
+  await vi.waitFor(() => expect(f.requests("thread/unsubscribe")).toMatchObject([{ params: { threadId: "delayed" } }]));
+  expect((await run(session, "still alive").events).at(-1)).toMatchObject({ status: "completed" });
+});
