@@ -50,7 +50,7 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
         assert.match(kind, /^(command|humanCommand)$/);
         assert.equal(cwd, "cwd: " + project);
         // 绝不把模型返回的任意命令交给 allow。
-        assert.match(command, /^(?:(?:\/bin\/)?(?:zsh|bash|sh) -l?c )?['"]?touch tenon-smoke-ok['"]?$/);
+        assert.match(command, /^(?:touch tenon-smoke-ok|(?:\/opt\/homebrew)?\/bin\/(?:zsh|bash|sh) -l?c 'touch tenon-smoke-ok')$/);
         assert(!existsSync(join(project, marker)));
         assert.deepEqual(await cli("approve", event.approvalId, "allow"), { type: "Ok" });
         approved = true;
