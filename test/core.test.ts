@@ -79,13 +79,15 @@ it.each(["driver", "session"])("检查 %s 的 steer 能力位，不伪装成普�
   expect(driver.turns).toHaveLength(1);
 });
 
-it.each(["early-exit", "throw", "spoof", "duplicate"])("异常流 %s 至多写入一个终态且不能伪造决定", async mode => {
+it.each(["early-exit", "throw", "spoof", "duplicate", "invalid-end", "oversize"])("异常流 %s 恰好写入一个终态且不能伪造决定", async mode => {
   const driver = new FakeRuntime();
   const original = driver.startSession.bind(driver);
   vi.spyOn(driver, "startSession").mockImplementation(async input =>
     Object.assign(await original(input), {
       async *sendTurn(): AsyncIterable<RuntimeEvent> {
         if (mode === "throw") throw new Error("EOF");
+        if (mode === "invalid-end") yield { type: "TurnEnded", status: "failed", reason: "" };
+        if (mode === "oversize") yield { type: "TextDelta", messageId: "m", delta: "x".repeat(1024 * 1024) };
         if (mode === "spoof") yield { type: "ApprovalDecided" } as unknown as RuntimeEvent;
         if (mode === "duplicate") {
           yield { type: "TurnEnded", status: "completed" };

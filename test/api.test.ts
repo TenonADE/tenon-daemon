@@ -54,7 +54,7 @@ it("按 UTF-8 字节限帧，允许 1 MiB 及跨块字符，超长无换行也�
   expect((await client.request({ type: "ListSessions" })).sessions).toEqual([]);
 });
 
-it("Cancel 终止在途打开操作并释放原生会话，连接仍可使用", async () => {
+it.each(["opened", "aborted"])("Cancel 终止在途打开操作，驱动 %s 后连接仍可使用", async mode => {
   const driver = new FakeRuntime();
   const started = Promise.withResolvers<void>();
   const open = driver.startSession.bind(driver);
@@ -62,6 +62,7 @@ it("Cancel 终止在途打开操作并释放原生会话，连接仍可使用", 
   vi.spyOn(driver, "startSession").mockImplementation(async input => {
     started.resolve();
     await once(input.signal, "abort");
+    if (mode === "aborted") input.signal.throwIfAborted();
     return Object.assign(await open(input), { close: closed });
   });
   const { client, runtime } = await launch(driver);
@@ -69,7 +70,7 @@ it("Cancel 终止在途打开操作并释放原生会话，连接仍可使用", 
   await started.promise;
   client.cancel("cancel");
   await expect(result).rejects.toMatchObject({ detail: { type: "CommandError", code: "Cancelled" } });
-  expect(closed).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledTimes(mode === "opened" ? 1 : 0);
   expect((await client.request({ type: "ListSessions" })).sessions).toEqual([]);
 });
 

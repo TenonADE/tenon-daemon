@@ -55,7 +55,11 @@ export class Core {
     }
     const previous = this.store.receipt(request);
     if (previous) return previous;
-    const result = this.execute(request, AbortSignal.any([signal, this.shutdown.signal]));
+    const operation = AbortSignal.any([signal, this.shutdown.signal]);
+    const result = this.execute(request, operation).catch(error => {
+      checkCancelled(operation);
+      throw error;
+    });
     this.pending.set(requestId, { command: key, result });
     try {
       return await result;
@@ -86,6 +90,7 @@ export class Core {
         if (command.type === "SteerTurn") {
           requireCapability(runtime, "steer", native);
           await native.steerTurn!(turnId, command.text, signal);
+          if (live.active !== active) fail("TurnNotActive", "Turn ended before steer acknowledgement");
           this.store.commit(sessionId, [{
             type: "MessageFinal", messageId: request.requestId, turnId, role: "user", text: command.text,
           }], receipt);
@@ -195,25 +200,31 @@ export class Core {
           default: throw new Error("Invalid runtime event");
         }
       }
+      if (live.active !== active) return;
+      this.recordEnd(run, turnId, end);
     } catch (err) {
       if (live.active !== active) return;
       this.logger.warn({ err, turnId }, "Runtime stream failed");
       end = dialogs.callbacks.signal.aborted
         ? { type: "TurnEnded", status: "cancelled" }
         : { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
+      // 包括驱动给出不符合协议的终态，回滚后用内核的合法终态收尾。
+      this.recordEnd(run, turnId, end);
     }
-    if (live.active !== active) return;
-    const events: NewEvent[] = [{ ...end, turnId }];
-    if (end.status === "failed") {
-      events.push({ type: "RunEnded", runId: run.id, status: "failed", reason: end.reason });
-    }
-    this.store.commit(run.sessionId, events);
     live.active = undefined;
     dialogs.close();
     if (end.status === "failed") {
       this.runs.delete(run.sessionId);
       await native.close();
     }
+  }
+
+  private recordEnd(run: Run, turnId: string, end: Extract<RuntimeEvent, { type: "TurnEnded" }>) {
+    const events: NewEvent[] = [{ ...end, turnId }];
+    if (end.status === "failed") {
+      events.push({ type: "RunEnded", runId: run.id, status: "failed", reason: end.reason });
+    }
+    this.store.commit(run.sessionId, events);
   }
 
   async close() {

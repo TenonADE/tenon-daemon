@@ -4,7 +4,7 @@ import {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
-import { checkCancelled, RequestError } from "../core/errors.js";
+import { RequestError } from "../core/errors.js";
 import { device } from "../paths.js";
 import { encode } from "../wire.js";
 import { readFrames } from "./frames.js";
@@ -42,7 +42,6 @@ export function serveConnection(socket: Socket, core: Core, logger: Logger) {
     try {
       const result = await route(request, controller.signal);
       if (socket.destroyed) return;
-      checkCancelled(controller.signal);
       socket.write(encode({ type: "Response", requestId, result }));
     } catch (err) {
       if (socket.destroyed) return;
