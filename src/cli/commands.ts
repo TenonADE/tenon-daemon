@@ -1,0 +1,74 @@
+import { on } from "node:events";
+import { Command, Option } from "commander";
+import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol";
+import { Client } from "../api/client.js";
+import { paths } from "../paths.js";
+import { startDetached, startForeground, status, stop } from "./daemon.js";
+
+function print(value: unknown) {
+  console.log(JSON.stringify(value));
+}
+
+async function withClient(use: (client: Client) => Promise<unknown>) {
+  const client = await Client.connect(paths().socket);
+  try {
+    const result = await use(client);
+    if (result !== undefined) print(result);
+  } finally {
+    client.close();
+  }
+}
+
+async function watch(client: Client, sessionId: string, cursor: number) {
+  for (;;) {
+    const { streamId } = await client.request({ type: "Subscribe", sessionId, cursor });
+    const messages = on(client, "stream", { close: ["close"] });
+    client.credit(streamId, 32);
+    let snapshot = false;
+    for await (const [message] of messages as AsyncIterable<[StreamData | StreamEnd]>) {
+      if (message.streamId !== streamId) continue;
+      if (message.type === "StreamEnd") break;
+      const { event } = message;
+      if (event.type === "SnapshotRequired") {
+        snapshot = true;
+        continue;
+      }
+      print(event);
+      cursor = event.seq;
+      client.credit(streamId, 1);
+    }
+    if (!snapshot) return;
+    const current = await client.request({ type: "GetSnapshot", sessionId });
+    for (const event of current.events) if (event.seq > cursor) print(event);
+    cursor = current.cursor;
+  }
+}
+
+export function program() {
+  const cli = new Command().name("tenon");
+  const daemon = cli.command("daemon");
+  daemon.command("start").option("--detach", "在后台运行").action(async ({ detach }) => {
+    if (detach) print(await startDetached());
+    else await startForeground();
+  });
+  daemon.command("status").action(async () => print(await status()));
+  daemon.command("stop").action(async () => print(await stop()));
+
+  const session = cli.command("session");
+  session.command("list").option("--project <id>").action(({ project }) =>
+    withClient(client => client.request({ type: "ListSessions", projectId: project })));
+  session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
+    .action(({ project, runtime }) => withClient(client =>
+      client.request({ type: "CreateSession", projectId: project, runtimeId: runtime })));
+  cli.command("send <sessionId> <text>").action((sessionId, text) =>
+    withClient(client => client.request({ type: "SendTurn", sessionId, text })));
+  cli.command("watch <sessionId>").addOption(new Option("--cursor <seq>").default("0"))
+    .action((sessionId, { cursor }) => withClient(client => watch(client, sessionId, Number(cursor))));
+  cli.command("approve <approvalId> <decision>").action((approvalId: string, decision: ApprovalDecision) => {
+    if (!["allow", "deny"].includes(decision)) throw new Error("Expected allow or deny");
+    const [sessionId, id] = approvalId.split(":");
+    if (!sessionId || !id) throw new Error("Invalid approval ID");
+    return withClient(client => client.request({ type: "DecideApproval", sessionId, approvalId, decision }));
+  });
+  return cli;
+}

@@ -1,0 +1,155 @@
+// 场景与断言思路参考 t3code adapterContract.ts，使用 Vitest 和 Tenon 协议重新实现。
+// Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { randomUUID } from "node:crypto";
+import { decodeEvent, type Project, type Session, type Turn } from "@tenonade/protocol";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type {
+  OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks,
+} from "../../src/runtime/driver.js";
+import { testCore, testProject } from "../helpers.js";
+
+export type Scenario = "multi" | "interrupt" | "approval" | "question" | "crash" | "resume" | "steer";
+
+export interface ContractFixture {
+  driver: RuntimeDriver;
+  /** 由适配器自己的模拟服务或 SDK 夹具触发场景，不要求驱动识别特定提示词。 */
+  prompts: readonly [string, ...string[]];
+  whenRunning?: () => Promise<void>;
+  crash?: () => void | Promise<void>;
+  verifyReply?: (reply: string) => void | Promise<void>;
+  dispose?: () => void | Promise<void>;
+}
+
+type Setup = (scenario: Scenario, project: Project) => ContractFixture | Promise<ContractFixture>;
+
+function collect(native: RuntimeSession, input: OpenSession, text: string) {
+  const turn: Turn = { type: "Turn", id: randomUUID(), runId: input.session.id, text };
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected interactive request"); };
+  const callbacks: TurnCallbacks = {
+    signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected,
+  };
+  const finished = (async () => {
+    const events: RuntimeEvent[] = [];
+    for await (const event of native.sendTurn(turn, callbacks)) {
+      const decoded = decodeEvent({
+        ...event, sessionId: input.session.id, turnId: turn.id, runId: turn.runId, seq: events.length + 1,
+      });
+      expect(decoded?.type).toBe(event.type);
+      events.push(event);
+    }
+    const terminals = events.filter(event => event.type === "TurnEnded");
+    expect(terminals).toHaveLength(1);
+    expect(events.at(-1)).toBe(terminals[0]);
+    return { events, terminal: terminals[0]! };
+  })();
+  return { turn, finished };
+}
+
+export function runtimeContract(name: string, setup: Setup) {
+  async function prepare(scenario: Scenario) {
+    const project = testProject();
+    const fixture = await setup(scenario, project);
+    if (fixture.dispose) onTestFinished(fixture.dispose);
+    return { project, ...fixture };
+  }
+
+  async function open(scenario: Scenario) {
+    const fixture = await prepare(scenario);
+    const session: Session = {
+      type: "Session", id: randomUUID(), runtimeId: name, projectId: fixture.project.id,
+    };
+    const input: OpenSession = { project: fixture.project, session, signal: new AbortController().signal };
+    const native = await fixture.driver.startSession(input);
+    let closed = false;
+    async function close() {
+      if (!closed) await native.close();
+      closed = true;
+    }
+    onTestFinished(close);
+    expect(native.nativeSessionId.length).toBeGreaterThan(0);
+    return { ...fixture, input, native, close };
+  }
+
+  describe(`${name} RuntimeDriver 契约`, () => {
+    it("在同一原生会话上连续对话，每轮恰好一个末尾终态", async () => {
+      const { native, input, prompts } = await open("multi");
+      for (const text of [prompts[0], prompts[1] ?? prompts[0]]) {
+        const { events, terminal } = await collect(native, input, text).finished;
+        expect(terminal.status).toBe("completed");
+        expect(events.some(e => e.type === "MessageFinal" && e.role === "assistant" && e.text)).toBe(true);
+      }
+    });
+
+    it("中断活动轮次后只产生 cancelled 终态", async () => {
+      const f = await open("interrupt");
+      const { turn, finished } = collect(f.native, f.input, f.prompts[0]);
+      await f.whenRunning?.();
+      await f.native.cancelTurn(turn.id, f.input.signal);
+      expect((await finished).terminal.status).toBe("cancelled");
+    });
+
+    it("进程中途退出时给出明确的失败终态", async () => {
+      const f = await open("crash");
+      if (!f.crash) throw new Error("Missing crash trigger");
+      const { finished } = collect(f.native, f.input, f.prompts[0]);
+      await f.whenRunning?.();
+      await f.crash();
+      const { terminal } = await finished;
+      expect(terminal.status).toBe("failed");
+      expect(terminal.reason).toBeTruthy();
+    });
+
+    it("关闭后用原生 ID 续接，续接后能再跑一轮", async () => {
+      const f = await open("resume");
+      expect(f.driver.capabilities.resume).toBe(true);
+      expect((await collect(f.native, f.input, f.prompts[0]).finished).terminal.status).toBe("completed");
+      await f.close();
+      const next = await f.driver.resumeSession!(f.input, f.native.nativeSessionId);
+      onTestFinished(() => next.close());
+      expect(next.nativeSessionId).toBe(f.native.nativeSessionId);
+      const result = await collect(next, f.input, f.prompts[1] ?? f.prompts[0]).finished;
+      expect(result.terminal.status).toBe("completed");
+    });
+
+    it("声明 steer 时能在同一轮送达后续输入", async () => {
+      const f = await open("steer");
+      if (!f.driver.capabilities.steer || f.native.capabilities?.steer === false) return;
+      const { turn, finished } = collect(f.native, f.input, f.prompts[0]);
+      await f.whenRunning?.();
+      await f.native.steerTurn!(turn.id, f.prompts[1] ?? "continue", f.input.signal);
+      expect((await finished).terminal.status).toBe("completed");
+    });
+
+    for (const reply of ["allow", "deny", "b"] as const) {
+      const approval = reply !== "b";
+      it(`人工回复 ${reply} 只交付一次，拒绝用其他请求重复决定`, async () => {
+        const f = await prepare(approval ? "approval" : "question");
+        const { create, call, store } = testCore(f.driver, f.project);
+        const { id: sessionId } = await create();
+        await call({ type: "SendTurn", sessionId, text: f.prompts[0] });
+        const events = () => store.snapshot(sessionId).events;
+        const pending = await vi.waitFor(() => {
+          const event = events().find(e => e.type === "ApprovalRequested" || e.type === "QuestionAsked");
+          if (!event) throw new Error("Waiting for interactive request");
+          return event;
+        });
+        expect(events().some(e => e.type === "TurnEnded")).toBe(false);
+        const command = pending.type === "ApprovalRequested" && reply !== "b"
+          ? { type: "DecideApproval" as const, sessionId, approvalId: pending.approvalId, decision: reply }
+          : pending.type === "QuestionAsked" && reply === "b"
+            ? { type: "AnswerQuestion" as const, sessionId, questionId: pending.questionId, answer: reply }
+            : undefined;
+        if (!command) throw new Error("Wrong interactive request");
+        const id = randomUUID();
+        expect(await call(command, id)).toEqual({ type: "Ok" });
+        expect(await call(command, id)).toEqual({ type: "Ok" });
+        await expect(call(command)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+        await vi.waitFor(() => expect(events().filter(e => e.type === "TurnEnded")).toHaveLength(1));
+        const decisions = events().filter(e => e.type === "ApprovalDecided" || e.type === "QuestionAnswered");
+        expect(decisions).toHaveLength(1);
+        expect(events().at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" });
+        await f.verifyReply?.(reply);
+      });
+    }
+  });
+}

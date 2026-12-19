@@ -1,5 +1,85 @@
-# daemon
+# tenon-daemon
 
-每台机器一个的常驻服务：会话与事件日志（SQLite）、Runtime 适配（Claude、Codex、Pi、agy、Grok、通用 ACP）、ExecBackend、设备连接、插件宿主。CLI（`tenon`）和 MCP 入口也在这里。
+单机常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。CLI 和桌面端共用同一条 Unix socket。生产入口当前没有注册 Runtime，`ListRuntimes` 返回空列表。测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
 
-TypeScript + Node。设计见根仓库 tenon 的 `docs/architecture.md`。
+## 开发与验证
+
+使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建协议包。
+
+```sh
+cd protocol
+pnpm install && pnpm build
+cd ../daemon
+pnpm install
+pnpm lint
+pnpm test
+pnpm typecheck
+pnpm build
+```
+
+本仓库使用 `"@tenonade/protocol": "link:../protocol/ts"`。已在 MacBook 用 Node 24、pnpm 12 实测模块导入和 TypeScript 类型解析。协议包的 exports 指向构建产物，改过协议后也要在 protocol 根目录重新构建。线上类型和解码都由这个包提供。版本协商、结果配对和兼容规则见同级 protocol 的 `docs/compatibility.md`。
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/storage/` | SQLite 迁移、事件、实体投影、待回复记录和幂等回执 |
+| `src/runtime/driver.ts` | 适配器接口和流式事件类型 |
+| `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
+| `src/core/` | Session、Run、Turn 生命周期和人工回复 |
+| `src/api/` | Unix socket、NDJSON、连接路由、订阅和协议客户端 |
+| `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
+| `test/contract/` | 各驱动共用的 Vitest 契约和 FakeRuntime 的接入示例 |
+| `test/e2e.test.ts` | 临时数据目录、真实 socket、CLI、断线补推和重启测试 |
+
+## 运行与配置
+
+`TENON_HOME` 默认为 `~/.tenon`。在此目录的 `config.json` 里登记项目，修改后重启生效。省略配置时项目列表为空。项目路径必须是绝对路径，简写成字符串时路径本身就是项目 ID。
+
+```json
+{
+  "projects": [
+    { "id": "demo", "name": "Demo", "path": "/Users/me/Developer/demo" },
+    "/Users/me/Developer/another"
+  ]
+}
+```
+
+入口是 `node dist/cli.js`，包的 bin 名为 `tenon`。以下命令从 daemon 仓库执行。
+
+```sh
+node dist/cli.js daemon start
+# 后台运行时改用下面的启动命令，等 socket 就绪才返回
+node dist/cli.js daemon start --detach
+node dist/cli.js daemon status
+node dist/cli.js session list
+node dist/cli.js session create --project demo --runtime "$RUNTIME_ID"
+node dist/cli.js send "$SESSION_ID" "hello"
+node dist/cli.js watch "$SESSION_ID" --cursor 0
+node dist/cli.js approve "$APPROVAL_ID" allow
+node dist/cli.js approve "$APPROVAL_ID" deny
+node dist/cli.js daemon stop
+```
+
+创建会话需要已登记的 projectId 和 `ListRuntimes` 中的 runtimeId。安装适配器前可通过 `pnpm test test/e2e.test.ts` 验证完整流程。CLI 输出 JSON，watch 每行一个事件。审批 ID 由内核生成，格式为 `<sessionId>:<uuid>`，CLI 从中取 sessionId 并发送 `DecideApproval`。v1 没有停止进程的命令，stop 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
+
+- `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
+- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。迁移按 `user_version` 递增。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
+- 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
+
+## 客户端约定
+
+1. UTF-8 NDJSON，一行一条 protocol Message，行内容最多 1 MiB，超过即断开。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。
+2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
+3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
+4. 待推超过 5000 条时，下一份额度用于发送 SnapshotRequired，随后 StreamEnd。用 GetSnapshot 获取实体、事件和同一水位的 cursor。快照省略已有 MessageFinal 的文本增量。应用快照后从该 cursor 重订，不能把提示事件的 seq 直接当成已消费进度。v1 没有快照分页，单条响应超过上限时返回 FrameTooLarge。
+5. ApprovalRequested 和 QuestionAsked 只接受客户端的 DecideApproval 和 AnswerQuestion。相同请求 ID 重试幂等，换 ID 重复回答会被拒绝。取消和退出使待答项失效，不替人作决定。v1 的信任边界是本机用户私有 socket，无法识别同一用户下的客户端是否由真人操作。
+
+## 接入 Runtime
+
+实现 [RuntimeDriver 和 RuntimeSession](src/runtime/driver.ts)，通过 `startDaemon({ drivers: [...] })` 注册。注册表按主机名、harness、accountId 生成稳定 ID。启动和 resume 接收会话、项目与本次操作的 AbortSignal，返回带非空 nativeSessionId 的会话。续接保持该 ID。
+
+- sendTurn 返回异步事件流，驱动发 TextDelta、MessageFinal、ToolStarted、ToolFinished、UsageUpdated，末尾恰好一个 TurnEnded。进程意外退出要给出 failed 和 reason。内核分配 sessionId、turnId、runId 和 seq。
+- 通过回调 requestPermission、askQuestion 等待用户输入。取消或关闭会中止回调。cancelTurn 在中断被接受后返回，流交付 cancelled 终态。steerTurn 在原生用户消息确认后返回，内核记录该输入。
+- 能力以驱动与会话的交集为准。resume、steer、permissionRequest、usageReport 分别控制续接、引导、审批与用量。不支持时拒绝操作。v1 对启动、发言、取消和问答没有独立能力位。
+- 复制 [FakeRuntime 接入示例](test/contract/fake.test.ts) 的调用形式，用 `runtimeContract(name, setup)` 为每个场景提供独立驱动、提示词、就绪通知、进程退出触发器及回复校验。先跑 `pnpm test test/contract`。直接检查驱动的事件顺序和唯一终态，审批与问答通过内核验证去重与实际回传。
+
+参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
