@@ -13,8 +13,6 @@ import { CodexTurn } from "./turn.js";
 
 interface Options {
   launch?: () => ChildProcessWithoutNullStreams;
-  approvalPolicy?: "untrusted" | "on-request";
-  sandbox?: "read-only" | "workspace-write";
 }
 
 function launchCodex(binary = "codex") {
@@ -76,7 +74,7 @@ class CodexRuntime {
   private opening = 0;
   private disconnected = false;
 
-  constructor(private options: Options, release: () => void) {
+  constructor(options: Options, release: () => void) {
     this.server = new AppServer((options.launch ?? launchCodex)(), message => {
       const { params, method } = message;
       let id = String(params.threadId);
@@ -129,7 +127,7 @@ class CodexRuntime {
       await untilAbort(this.server.ready, signal);
       signal.throwIfAborted();
       const params = {
-        cwd: project.path, approvalPolicy: this.options.approvalPolicy, sandbox: this.options.sandbox,
+        cwd: project.path,
         ...threadOptions(config),
       };
       const request = resumeId === undefined

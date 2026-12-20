@@ -43,7 +43,10 @@ export class Timeline {
 
   protect(item: QuestionItem, answer: QuestionAnswer) {
     this.protectedTools.add(item.parentItemId);
-    if (answer.text) this.secrets.add(answer.text);
+    if (answer.text) {
+      this.secrets.add(answer.text);
+      this.secrets.add(JSON.stringify(answer.text).slice(1, -1));
+    }
     for (const option of item.options) if (answer.selected.includes(option.id)) this.secrets.add(option.label);
   }
 

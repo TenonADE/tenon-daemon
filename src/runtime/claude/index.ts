@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import {
   getSessionInfo, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ModelOptionChoice, RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
@@ -39,9 +39,10 @@ function permission(config: SessionConfig) {
 function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
   return models.map(model => {
     const optionDescriptors: RuntimeModel["optionDescriptors"] = [];
-    if (model.supportsEffort !== false && model.supportedEffortLevels?.length) optionDescriptors.push({
+    const [first, ...rest] = model.supportedEffortLevels ?? [];
+    if (model.supportsEffort !== false && first) optionDescriptors.push({
       type: "select", id: "effort", label: "推理强度",
-      options: model.supportedEffortLevels.map(id => ({ id, label: id })) as [ModelOptionChoice, ...ModelOptionChoice[]],
+      options: [{ id: first, label: first }, ...rest.map(id => ({ id, label: id }))],
     });
     if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "快速模式" });
     return { id: model.value, label: model.displayName || model.value, optionDescriptors };
@@ -156,6 +157,7 @@ class ClaudeSession implements RuntimeSession {
   private active?: ActiveTurn;
   private config: SessionConfig = {};
   private models?: ModelInfo[];
+  private originalMode?: Options["permissionMode"];
   private closed = false;
 
   constructor(
@@ -197,6 +199,7 @@ class ClaudeSession implements RuntimeSession {
       }
       this.checkModel(config, init.models);
       this.models = init.models;
+      if (!mode && "current_permission_mode" in init) this.originalMode = init.current_permission_mode as Options["permissionMode"];
     } catch (error) {
       input.end();
       await sdk.return();
@@ -222,9 +225,10 @@ class ClaudeSession implements RuntimeSession {
     const mode = permission(config);
     const previous = permission(this.config);
     // 清空设置时重新装载项目原生默认值。未授予 bypass 的进程不能在原地提升权限。
-    if (!mode && previous || mode === "bypassPermissions" && previous !== mode ||
-        this.config.modelId && !config.modelId || this.config.options && !config.options) {
-      await this.initialize(config, signal);
+    const reset = (!mode && previous) || (this.config.modelId && !config.modelId) ||
+      Object.keys(this.config.options ?? {}).some(key => !Object.hasOwn(config.options ?? {}, key));
+    if (reset || (mode === "bypassPermissions" && previous !== mode)) {
+      await this.initialize(config, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
       return;
     }
     if (mode && mode !== previous) {
@@ -238,12 +242,13 @@ class ClaudeSession implements RuntimeSession {
     if (config.modelId !== this.config.modelId || !isDeepStrictEqual(config.options, this.config.options)) {
       try {
         await this.sdk.applyFlagSettings({
-          model: config.modelId, effortLevel: (config.options?.effort as EffortLevel | undefined) ?? null,
-          fastMode: typeof config.options?.fast === "boolean" ? config.options.fast : null,
+          model: config.modelId, effortLevel: config.options?.effort as EffortLevel | undefined,
+          fastMode: typeof config.options?.fast === "boolean" ? config.options.fast : undefined,
         });
       } catch (error) {
-        if (previous && previous !== mode) await this.sdk.setPermissionMode(previous);
-        throw error;
+        const rollback = previous ?? this.originalMode;
+        if (rollback && previous !== mode) await this.sdk.setPermissionMode(rollback);
+        fail("InvalidSessionConfig", (error as Error).message);
       }
     }
     this.config = config;
@@ -271,6 +276,7 @@ class ClaudeSession implements RuntimeSession {
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
         const { done, value: frame } = await this.sdk.next();
+        if (done && end && output.waiting) break;
         if (done) throw new Error("Claude exited before returning a result");
         if ("parent_tool_use_id" in frame && frame.parent_tool_use_id) {
           yield* output.read(frame);
@@ -305,7 +311,7 @@ class ClaudeSession implements RuntimeSession {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      end = { type: "TurnEnded", status: "failed", reason: reason || "Claude query failed" };
+      end = { type: "TurnEnded", status: "failed", reason: reason.slice(0, 65_536) || "Claude query failed" };
     } finally {
       this.active = undefined;
       active.done.abort(new Error("Claude turn ended"));

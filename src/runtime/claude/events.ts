@@ -52,7 +52,8 @@ class Lane extends Items {
     if (event.type === "message_start") this.messageId = event.message.id;
     if (event.type !== "content_block_delta") return;
     const { delta } = event;
-    const key = (id ?? this.messageId) + ":" + (event.index ?? 0);
+    if (id) this.messageId = id;
+    const key = this.messageId + ":" + (event.index ?? 0);
     if (delta.type === "text_delta") yield* this.text(key, "agentMessage", delta.text);
     if (delta.type === "thinking_delta") yield* this.text(key, "reasoning", delta.thinking);
   }
@@ -171,6 +172,11 @@ export class TurnOutput {
       const messageId = frame.message.id ?? lane.messageId;
       let index = lane.next.get(messageId) ?? 0;
       for (const block of frame.message.content) {
+        // 某些不可展示的块只出现在流中。终稿优先关联相同消息中尚未关闭的块。
+        const kind = block.type === "text" ? "agentMessage" : block.type === "thinking" ? "reasoning" : undefined;
+        const streamed = kind && [...lane.items.values()].find(item => item.type === kind && item.status === "running" &&
+          item.id.startsWith(messageId + ":"));
+        if (streamed) index = Number(streamed.id.slice(messageId.length + 1));
         const id = messageId + ":" + index++;
         if (block.type === "text") {
           if (!block.text) continue;
@@ -182,6 +188,7 @@ export class TurnOutput {
         } else if (block.type === "tool_use") {
           const { name, input, id: toolId } = block;
           this.owners.set(toolId, lane);
+          lane.final = undefined;
           if (name === "Task" || name === "Agent") {
             yield* this.startChild(lane, toolId, object(input).prompt, Boolean(object(input).run_in_background));
           } else if (name === "TodoWrite") {
@@ -212,7 +219,7 @@ export class TurnOutput {
           else if (raw.status === "async_launched" || (child.background && raw.status !== "completed") ||
               /^Agent launched asynchronously/i.test(text ?? "")) child.background = true;
           else {
-            child.result = textContent(raw.content) ?? text;
+            child.result = textContent(raw.content) ?? (text?.includes("[Subagent hand-back]") ? undefined : text);
             child.status ??= "completed";
           }
           continue;
@@ -233,7 +240,7 @@ export class TurnOutput {
   private async recover(id: string, child: Child) {
     const options = { dir: this.cwd };
     if (!child.task || !child.agentId && child.result === undefined) {
-      const history = await getSessionMessages(this.sessionId, options);
+      const history = await getSessionMessages(this.sessionId, options).catch(() => []);
       for (const frame of history) {
         const blocks = object(frame.message).content;
         if (!Array.isArray(blocks)) continue;
@@ -242,7 +249,8 @@ export class TurnOutput {
           if (block.type === "tool_result" && block.tool_use_id === id && !block.is_error) {
             const text = textContent(block.content);
             child.agentId ??= text?.match(/agentId:\s*([\w-]+)/)?.[1];
-            if (!child.background && text && !text.includes("[Subagent hand-back]")) child.result ??= text;
+            if (!child.background && text && !text.includes("[Subagent hand-back]") &&
+                !/^Agent launched asynchronously/i.test(text)) child.result ??= text;
           }
         }
       }
@@ -251,18 +259,21 @@ export class TurnOutput {
       const history = await getSubagentMessages(this.sessionId, child.agentId, options);
       const first = history.find(message => message.type === "user");
       if (first) child.task ||= historyText(first.message);
-      const last = history.findLast(message => message.type === "assistant" && historyText(message.message));
-      if (last && child.status === "completed") child.result ??= historyText(last.message);
+      const last = history.findLast(message => message.type !== "system");
+      if (last?.type === "assistant" && child.status === "completed") child.result ??= historyText(last.message);
     }
   }
 
   async *finish(end: End): AsyncGenerator<RuntimeEvent> {
+    // 只收到带父 ID 的明细也要尝试回读，不能把孤立子帧静默丢弃。
+    for (const id of [...this.pending.keys()]) yield* this.startChild(this.root, id, undefined, false);
     for (const [id, child] of [...this.children].reverse()) {
       const status = child.status ?? end.status;
       child.status = status;
       if ((!child.task || child.result === undefined) && status !== "cancelled") {
         try { await this.recover(id, child); } catch { /* 回读失败仅影响这张卡片。 */ }
       }
+      if (status === "completed" && child.lane.final) child.result ??= child.lane.final;
       if (child.result && child.lane.final !== child.result) {
         yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
       }

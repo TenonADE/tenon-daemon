@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Run, Session, Turn } from "@tenonade/protocol";
+import { applyItemDelta, type ItemDelta, type SessionItem, type Run, type Session, type Turn } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { encodeFrame } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
 import { request, tempHome } from "./helpers.js";
 
@@ -71,4 +72,65 @@ it("拒绝覆盖更新版本的数据库", () => {
   db.exec("PRAGMA user_version = 999");
   db.close();
   expect(() => new Store(path)).toThrow("Unsupported database version");
+});
+
+it("超长任务、结果、命令输出和更正终稿完整回放，终态只占一帧", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  const text = '行🦊\n"\\'.repeat(100_000);
+  const initial = { id: "child", type: "subagent", turnId: turn.id, childSessionId: "s-child",
+    status: "running", task: text } as const;
+  const command = { id: "exec", type: "tool", turnId: turn.id, title: "run", kind: "execute",
+    command: "pwd", locations: [], content: [], rawInput: null, status: "running", output: "" } as const;
+  store.commit(session.id, [
+    { type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
+    { type: "ItemAdded", item: initial },
+    { type: "ItemUpdated", item: { ...initial, result: text, status: "completed" } },
+    { type: "ItemAdded", item: { ...command, content: [], locations: [] } },
+    { type: "ItemDelta", field: "output", itemId: command.id, delta: text },
+    { type: "ItemUpdated", item: { ...command, content: [], locations: [], output: text, exitCode: 0, status: "completed" } },
+    { type: "ItemAdded", item: { id: "m", turnId: turn.id, type: "agentMessage", status: "running", text: "wrong" } },
+    { type: "ItemUpdated", item: { id: "m", turnId: turn.id, type: "agentMessage", status: "completed", text } },
+  ]);
+  const replay = new Map<string, SessionItem>();
+  const terminal: ItemDelta[] = [];
+  for (const event of store.events(session.id, 0, store.highWater(session.id))) {
+    expect(Buffer.byteLength(encodeFrame({ type: "StreamData", streamId: "x".repeat(36), event }))).toBeLessThanOrEqual(1048576);
+    if ("item" in event) replay.set(event.item.id, event.item);
+    if (event.type === "ItemDelta") {
+      expect(event.delta.isWellFormed()).toBe(true);
+      replay.set(event.itemId, applyItemDelta(replay.get(event.itemId)!, event));
+      if (event.endStatus) terminal.push(event);
+    }
+  }
+  expect(terminal).toMatchObject([
+    { field: "result", endStatus: "completed" }, { field: "output", exitCode: 0, endStatus: "completed" },
+    { field: "text", endStatus: "completed" },
+  ]);
+  expect(replay.get("child")).toEqual({ ...initial, result: text, status: "completed" });
+  expect(replay.get("exec")).toEqual({ ...command, status: "completed", output: text, exitCode: 0 });
+  expect(replay.get("m")).toMatchObject({ status: "completed", text });
+  for (const [id, item] of replay) expect(store.item(session.id, id)).toEqual(item);
+}, 15_000);
+
+it("运行中的快照可直接接后续增量，不接受跨条目或跨轮更新", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  const item = { id: "m", type: "agentMessage", turnId: turn.id, status: "running", text: "" } as const;
+  store.commit(session.id, [
+    { type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
+    { type: "ItemAdded", item },
+    { type: "ItemDelta", field: "text", itemId: item.id, delta: "partial" },
+    { type: "UsageUpdated", runId: run.id, inputTokens: 10, outputTokens: 2, contextUsedTokens: 8 },
+    { type: "UsageUpdated", runId: run.id, inputTokens: 12, outputTokens: 4, contextUsedTokens: 3 },
+    { type: "DelegationStateChanged", delegationId: "d", state: "completed", revision: 3 },
+    { type: "DelegationStateChanged", delegationId: "d", state: "running", revision: 2 },
+  ]);
+  const snapshot = store.snapshot(session.id);
+  expect(snapshot.items).toEqual([{ ...item, text: "partial" }]);
+  expect(snapshot.delegations).toMatchObject([{ revision: 3 }]);
+  expect(snapshot.usage).toMatchObject({ contextUsedTokens: 3, inputTokens: 12 });
+  expect(() => store.commit(session.id, [{ type: "ItemUpdated", item: { ...item, turnId: "another" } }])).toThrow();
+  expect(() => store.commit(session.id, [{ type: "ItemDelta", itemId: "m", field: "output", delta: "wrong" }])).toThrow();
+  expect(store.highWater(session.id)).toBe(snapshot.cursor);
 });

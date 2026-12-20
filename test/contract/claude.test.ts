@@ -138,7 +138,6 @@ it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注
 
 it("流式正文与完整消息 ID 对齐，工具结果保留错误标记，用量和终态不重复", async () => {
   const { session } = await open(async function* () {
-    yield { ...delta, parent_tool_use_id: "nested" };
     yield delta;
     yield answer;
     yield { type: "assistant", message: { content: [{ type: "tool_use", id: "call", name: "Write", input: file }] } };

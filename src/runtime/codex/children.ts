@@ -51,7 +51,7 @@ export class Children {
       const state = fields(value);
       if (state.status === "completed") {
         child.status = "completed";
-        if (typeof state.message === "string") child.result = state.message;
+        if (typeof state.message === "string" && state.message) child.result = state.message;
       } else if (state.status === "errored" || state.status === "notFound") child.status = "failed";
       else if (state.status === "interrupted" || state.status === "shutdown") child.status ??= "cancelled";
     }
@@ -102,7 +102,7 @@ export class Children {
     for (const [id, child] of [...this.threads].reverse()) {
       child.task ||= child.lane.task;
       child.result = child.lane.final ?? child.result;
-      if (end === "completed" && (!child.task || child.result === undefined || !child.status)) {
+      if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
         try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
       }
       const status = child.status ?? (end === "cancelled" ? "cancelled" : "failed");
