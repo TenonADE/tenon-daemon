@@ -29,6 +29,8 @@ for await (const frame of frames(process.stdin)) {
       requestId = id;
       frame.id = expected.frame.id;
     }
+    // 录制时只声明了 form，v4 同时声明 url。
+    if (method === "initialize") expected.frame.params.clientCapabilities.elicitation.url = {};
     assert.deepEqual(frame, expected.frame);
 
     while (rows[0]?.type === "emit_inbound") {

@@ -70,6 +70,19 @@ export async function approve(
   return { decision: proposals.get(choice) };
 }
 
+export async function requestPermissions(
+  params: Fields, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string,
+) {
+  const permissions = fields(params.permissions);
+  const prompt = [params.reason, params.cwd && "cwd: " + params.cwd, JSON.stringify(permissions),
+    "本次授权限当前轮次，允许本会话则持续到会话结束。"].filter(Boolean).join("\n");
+  const decision = await callbacks.requestPermission({
+    tool, signal, route, prompt, mcpServerName: typeof params.serverName === "string" ? params.serverName : "codex",
+    options: ["allowOnce", "allowSession", "deny"],
+  });
+  return { permissions: decision === "deny" ? {} : permissions, scope: decision === "allowSession" ? "session" : "turn" };
+}
+
 export async function ask(
   questions: unknown, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string, nonBlocking = false,
 ) {

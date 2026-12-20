@@ -64,7 +64,8 @@ export async function answerInput(questionId: string, args: { select?: string[];
     try {
       const answer = JSON.parse(text);
       if (Array.isArray(answer.selected) && answer.selected.every((id: unknown) => typeof id === "string") &&
-          typeof answer.text === "string") return { selected: answer.selected as string[], text: answer.text as string };
+          typeof answer.text === "string") return { selected: answer.selected as string[], text: answer.text as string,
+            ...(Object.hasOwn(answer, "mcpContent") ? { mcpContent: answer.mcpContent } : {}) };
     } catch {
       // JSON.parse 的错误会摘录输入。
     }

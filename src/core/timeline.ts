@@ -44,11 +44,19 @@ export class Timeline {
 
   protect(item: QuestionItem, answer: QuestionAnswer) {
     this.protectedTools.add(item.parentItemId);
-    if (answer.text) {
-      this.secrets.add(answer.text);
-      this.secrets.add(JSON.stringify(answer.text).slice(1, -1));
+    const protect = (value: string) => {
+      if (!value) return;
+      this.secrets.add(value);
+      this.secrets.add(JSON.stringify(value).slice(1, -1));
+    };
+    protect(answer.text);
+    if (!item.elicitation) {
+      for (const option of item.options) if (answer.selected.includes(option.id)) protect(option.label);
     }
-    for (const option of item.options) if (answer.selected.includes(option.id)) this.secrets.add(option.label);
+    for (const value of Object.values(answer.mcpContent ?? {})) {
+      if (Array.isArray(value)) value.forEach(protect);
+      else protect(String(value));
+    }
   }
 
   // 仅在本轮内过滤原生回显。不能按增量单独替换，密文可能恰好跨帧。
@@ -59,7 +67,7 @@ export class Timeline {
         const raw = JSON.stringify(field) ?? "";
         for (const secret of this.secrets) if (raw.includes(secret)) return null;
       }
-      if (typeof field !== "string" || /^(type|status|kind|id|turnId|parentItemId|childSessionId|decision|runId)$/.test(key)) {
+      if (typeof field !== "string" || /^(type|status|kind|id|turnId|parentItemId|childSessionId|decision|decidedBy|runId|field|endStatus|serverName|mcpServerName)$/.test(key)) {
         return field;
       }
       for (const secret of this.secrets) field = field.replaceAll(secret, "[redacted]");

@@ -12,6 +12,8 @@ import type { Timeline } from "./timeline.js";
 type Pending = {
   sessionId: string;
   item: ApprovalItem | QuestionItem;
+  validate?: Question["validate"];
+  synthetic?: boolean;
   resolve: (value: QuestionAnswer | ApprovalDecision) => void;
   reject: (reason: unknown) => void;
   dispose: () => void;
@@ -39,6 +41,11 @@ export class Dialogs {
         this.controller.signal.throwIfAborted();
         this.store.exitPlanMode(this.timeline.target().sessionId, permissionMode);
       },
+      unsupportedElicitation: route => {
+        const { sessionId, turnId } = this.timeline.target(route);
+        this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "error", status: "failed", id: randomUUID(),
+          turnId, message: "UnsupportedElicitation：无法安全表示该原生请求，已拒绝。", retryable: false } }]);
+      },
       askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
     };
   }
@@ -54,8 +61,8 @@ export class Dialogs {
     const base = { id, turnId, prompt, parentItemId, status: "pending" as const };
     const item: ApprovalItem | QuestionItem = "secret" in input
       ? { ...base, type: "question", options: input.options, secret, multiSelect: input.multiSelect,
-          allowFreeText: input.allowFreeText }
-      : { ...base, type: "approval", options: input.options };
+          allowFreeText: input.allowFreeText, elicitation: input.elicitation }
+      : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName };
     const drafts: NewEvent[] = [];
     const existing = this.store.item(sessionId, parentItemId);
     if (!existing) {
@@ -74,7 +81,8 @@ export class Dialogs {
     const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
-    this.pending.set(id, { ...pending, sessionId, item, dispose: () => signal?.removeEventListener("abort", expire) });
+    this.pending.set(id, { ...pending, sessionId, item, synthetic: input.synthetic,
+      validate: "secret" in input ? input.validate : undefined, dispose: () => signal?.removeEventListener("abort", expire) });
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval" && this.store.session(this.timeline.target().sessionId).unattended) {
       this.approve(sessionId, item);
@@ -100,7 +108,9 @@ export class Dialogs {
     const { sessionId } = command;
     if (!pending || pending.sessionId !== sessionId) fail("NotPending", "Request is not pending");
     const { item } = pending;
-    if (!canRespondToItem(item, command)) fail("InvalidAnswer", "Answer is not offered by this request");
+    if (!canRespondToItem(item, command) || command.type === "AnswerQuestion" && pending.validate && !pending.validate(command.answer)) {
+      fail("InvalidAnswer", "Answer is not offered by this request");
+    }
     const result = { type: "Ok" } as const;
     const drafts: NewEvent[] = [];
     if (command.type === "DecideApproval" && item.type === "approval") {
@@ -111,7 +121,10 @@ export class Dialogs {
         ...(item.secret ? {} : { answer: command.answer }) } });
     }
     const tool = this.store.item(sessionId, item.parentItemId);
-    if (tool?.type === "tool" && tool.status === "pending" &&
+    if (pending.synthetic && tool?.type === "tool") {
+      const accepted = command.type === "AnswerQuestion" ? command.answer.selected[0] === "accept" : command.decision.startsWith("allow");
+      drafts.push({ type: "ItemUpdated", item: { ...tool, status: accepted ? "completed" : "cancelled" } });
+    } else if (tool?.type === "tool" && tool.status === "pending" &&
         (command.type === "AnswerQuestion" || command.decision.startsWith("allow"))) {
       drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
     }

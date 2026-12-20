@@ -114,6 +114,7 @@ export class CodexItems extends Items {
     if (existing?.type === "tool") return existing;
     if (method === "item/commandExecution/requestApproval") return command(id, p, "pending");
     if (method === "item/fileChange/requestApproval") return edit(id, p.changes, "pending");
+    if (method === "item/permissions/requestApproval") return tool(id, "other", "request_permissions", null, "pending");
     return tool(id, "other", "request_user_input", { questions: p.questions }, "pending");
   }
 

@@ -159,7 +159,7 @@ it("缺少 claude 时也登记，安装后，使用原生设置和提示，不�
   expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
     env: expect.objectContaining({ DISABLE_AUTOUPDATER: "1" }), pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
-    canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
+    onElicitation: expect.any(Function), canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
   });
 });
@@ -680,4 +680,43 @@ it("Claude api_retry 去重，使用原生额度重置时间，success 的 is_er
   expect(events.filter(e => e.type === "TurnEnded")).toMatchObject([
     { status: "failed", reason: "429", error: { kind: "quota_exhausted", retryAt: 200000 } },
   ]);
+});
+
+it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、幂等回执、SQLite 与 WAL 均无密码", async () => {
+  const project = testProject();
+  const file = join(project.path, "mcp.db");
+  const secret = "password-" + randomUUID();
+  const received = vi.fn();
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const _ of prompts) {
+      const response = await options.onElicitation!({
+        serverName: "private", message: "Login", mode: "form", requestedSchema: { type: "object",
+          properties: { value: { type: "string", format: "password" } }, required: ["value"] },
+      }, { requestId: "token", signal: new AbortController().signal });
+      received(response);
+      yield { type: "assistant", message: { content: [{ type: "tool_use", id: "echo", name: "mcp__private__fetch", input: response }] } };
+      yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "echo", content: secret }] } };
+      yield { ...answer, message: { content: [{ type: "text", text: "received " + secret }] } };
+      yield { ...result, result: secret };
+    }
+  });
+  const { create, call, store } = testCore(sdk.driver, project, file);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "go" });
+  const question = await vi.waitFor(() => {
+    const q = store.snapshot(sessionId).items.find(i => i.type === "question");
+    if (!q) throw new Error();
+    return q;
+  });
+  expect(question).toMatchObject({ secret: true, elicitation: { type: "form", serverName: "private" } });
+  const submit = (value: string) => call({ type: "AnswerQuestion", sessionId, questionId: question.id,
+    answer: { selected: ["accept"], text: "", mcpContent: { value } } }, "one");
+  await submit(secret);
+  await submit("different");
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(received).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { value: secret } });
+  expect(store.item(sessionId, question.id)).not.toHaveProperty("answer");
+  expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(secret);
+  const { readFileSync } = await import("node:fs");
+  for (const path of [file, file + "-wal"]) expect(readFileSync(path).includes(secret)).toBe(false);
 });

@@ -28,7 +28,7 @@ export async function handshake(name, request, cwd) {
   }
   const init = await request("initialize", {
     protocolVersion: 1, clientInfo, clientCapabilities: {
-      elicitation: { form: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
+      elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
     },
   });
   try {

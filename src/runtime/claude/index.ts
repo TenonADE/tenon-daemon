@@ -12,6 +12,8 @@ import { fail, RequestError } from "../../core/errors.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { localDriver, probeEnv } from "../discovery.js";
+import { elicit } from "../elicitation.js";
+import { tool } from "../items.js";
 import { turnError } from "../failure.js";
 import { claudeQuota, unixMillis } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
@@ -218,6 +220,13 @@ class ClaudeSession implements RuntimeSession {
         { settings: { fastMode: config.options.fast }, settingsDelivery: "initialize" } : {}),
       includePartialMessages: true,
       extraArgs: { "replay-user-messages": null },
+      onElicitation: async (request, options) => {
+        const active = this.active;
+        if (!active || active.interrupt) return { action: "cancel" };
+        const signal = AbortSignal.any([active.callbacks.signal, active.done.signal, options.signal]);
+        const call = tool("elicitation:" + options.requestId, "other", "MCP · " + request.serverName, null, "pending");
+        return elicit(request, call, active.callbacks, signal, { synthetic: true });
+      },
       canUseTool: async (...args) => {
         const active = this.active;
         if (!active || active.interrupt) throw new Error("No active Claude turn");

@@ -108,19 +108,20 @@ it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，
   onTestFinished(() => first.close());
   const server = { name: "tenon", command: "/node", args: mcpServers.tenon.args,
     env: [{ name: "TENON_HOME", value: "/a b" }, { name: "ELECTRON_RUN_AS_NODE", value: "1" }] };
-  expect(f.sent("session/new")[0]?.params).toEqual({ cwd: input.project.path, mcpServers: [server] });
+  // 原生响应走 stdout，夹具观察请求走 IPC，两条管道的到达顺序不固定。
+  await vi.waitFor(() => expect(f.sent("session/new")[0]?.params).toEqual({ cwd: input.project.path, mcpServers: [server] }));
   if (harness === "agy") {
     await first.configure!({ permissionMode: "full-access" }, input.signal);
     expect(first.permissionMode).toBe("full-access");
-    expect(f.sent("session/resume")[0]?.params).toMatchObject({ sessionId: "native", mcpServers: [server] });
+    await vi.waitFor(() => expect(f.sent("session/resume")[0]?.params).toMatchObject({ sessionId: "native", mcpServers: [server] }));
   }
   await first.close();
   const next = { ...mcpServers.tenon, args: ["cli.js", "mcp", "--run", "two"] };
   const second = await f.driver.resumeSession!({ ...input, mcpServers: { tenon: next } }, "native");
   onTestFinished(() => second.close());
-  expect(f.sent("session/resume").at(-1)?.params).toEqual({
+  await vi.waitFor(() => expect(f.sent("session/resume").at(-1)?.params).toEqual({
     cwd: input.project.path, sessionId: "native", mcpServers: [{ ...server, args: next.args }],
-  });
+  }));
 });
 
 it("Pi 只在指定的进程加载会话扩展，续接时注册本次服务并保留原始参数", async () => {

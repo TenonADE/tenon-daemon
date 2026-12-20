@@ -182,7 +182,9 @@ export function runtimeContract(name: string, setup: Setup) {
         const command = pending.type === "approval" && reply !== "b"
           ? { type: "DecideApproval" as const, sessionId, approvalId: pending.id, decision: reply }
           : pending.type === "question" && reply === "b"
-            ? { type: "AnswerQuestion" as const, sessionId, questionId: pending.id, answer: { selected: [pending.options[1]!.id], text: "" } }
+            ? { type: "AnswerQuestion" as const, sessionId, questionId: pending.id, answer: pending.elicitation
+              ? { selected: ["accept"], text: "", mcpContent: { q1: "b" } }
+              : { selected: [pending.options[1]!.id], text: "" } }
             : undefined;
         if (!command) throw new Error("Wrong interactive request");
         const id = randomUUID();

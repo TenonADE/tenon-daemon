@@ -65,7 +65,7 @@ export async function requestTool(
   const prompt = [options.title, options.description, name, JSON.stringify(input),
     updates && `${extended} (${scope}): ${JSON.stringify(updates)}`].filter(Boolean).join("\n");
   const decision = await withSignal(signal, () => callbacks.requestPermission({
-    tool, route, signal, prompt, options: decisions, plan: exitPlan(tool),
+    tool, route, signal, prompt, mcpServerName: /^mcp__([^/]+?)__/.exec(name)?.[1], options: decisions, plan: exitPlan(tool),
   }));
   if (decision === "allowOnce") return { behavior: "allow", toolUseID, updatedInput: input };
   if (updates && decision === extended) {

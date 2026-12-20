@@ -38,6 +38,31 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "mcp-form":
+      ask("mcpServer/elicitation/request", { turnId: null, serverName: "reports", mode: "form", message: "Export",
+        requestedSchema: { type: "object", required: ["count", "share", "title", "parts"], properties: {
+          count: { type: "integer", minimum: 0, maximum: 5 }, share: { type: "boolean" },
+          title: { type: "string", maxLength: 1 }, email: { type: "string", format: "email" },
+          format: { type: "string", enum: ["a", "b"], enumNames: ["A", "B"] },
+          parts: { type: "array", minItems: 1, maxItems: 2, items: { anyOf: [{ const: "x", title: "X" }, { const: "y" }] } },
+          other: { type: "object" },
+        } } });
+      break;
+    case "mcp-url":
+      ask("mcpServer/elicitation/request", { serverName: "auth", mode: "url", url: "https://example.org/confirm", message: "Confirm" });
+      break;
+    case "mcp-invalid":
+      ask("mcpServer/elicitation/request", { serverName: "auth", mode: "form", message: "Bad",
+        requestedSchema: { type: "object", required: ["bad"], properties: { bad: { type: "object" } } } });
+      break;
+    case "mcp-tool":
+      ask("mcpServer/elicitation/request", { serverName: "files", mode: "form", message: "Read?",
+        _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: "read" },
+        requestedSchema: { type: "object", properties: {} } });
+      break;
+    case "mcp-permission":
+      ask("item/permissions/requestApproval", { serverName: "tools", permissions: { network: { enabled: true } } });
+      break;
     case "retries":
       for (const attempt of [1, 1, 2]) notify("error", { error: { message: "overloaded" }, willRetry: true, attempt });
       finish("ok");

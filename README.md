@@ -100,6 +100,12 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
 - 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
 
+## MCP 表单与链接
+
+Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片处理。表单通过 `tenon answer "$QUESTION_ID" --stdin-json` 提交，输入例如 `{"selected":["accept"],"text":"","mcpContent":{"count":0,"share":false}}`。即使是空表单也要传 `{}`。拒绝、取消和确认 URL 只传 `selected` 与空 `text`。多选提交选项 ID 数组，字段名保留原文。非法回答不会消耗回调。
+
+链接只展示 HTTP(S) 目标，不自动打开。携带凭据或敏感票据的链接、无法表示的必填字段会被拒绝并报告 `UnsupportedElicitation`。敏感表单整份按密文处理。只有明确的额外授权请求走审批，审批卡标明来源和范围。
+
 ## 无项目会话
 
 `tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。

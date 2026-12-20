@@ -504,3 +504,77 @@ it("Codex 原生重试只写同轮 notice，结构化失败类别和恢复时间
   expect(store.snapshot(sessionId).items.filter(i => i.type === "error")).toHaveLength(1);
   expect(f.requests("turn/start")).toHaveLength(2);
 });
+
+it("一次 MCP 表单一份回调，非法回答不消耗请求，零、false、空串和多选原样交付", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SetUnattended", sessionId, enabled: true });
+  await call({ type: "SendTurn", sessionId, text: "mcp-form" });
+  const pending = await vi.waitFor(() => {
+    const question = store.snapshot(sessionId).items.find(i => i.type === "question");
+    if (!question) throw new Error("waiting");
+    return question;
+  });
+  expect(pending).toMatchObject({ status: "pending", secret: false, multiSelect: false, allowFreeText: false,
+    elicitation: { type: "form", serverName: "reports", fields: {
+      format: { kind: "select", options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+      count: { kind: "integer", required: true, minimum: 0, maximum: 5 }, parts: { kind: "multiSelect", minItems: 1 },
+    } } });
+  const content = { count: 0, share: false, title: "", parts: ["y", "x"], email: "a@example.org", format: "b" };
+  const submit = (mcpContent?: Record<string, string | number | boolean | string[]>, selected = ["accept"]) =>
+    call({ type: "AnswerQuestion", sessionId, questionId: pending.id, answer: { text: "", selected, mcpContent } });
+  for (const data of [undefined, {}, { ...content, count: 1.2 }, { ...content, count: 6 }, { ...content, parts: ["x", "x"] },
+    { ...content, share: "false" }, { ...content, title: "🦊🦊" }, { ...content, format: "B" },
+    { ...content, email: "oops" }, { ...content, unknown: 0 }]) {
+    await expect(submit(data)).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
+  }
+  await expect(submit(content, ["decline"])).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
+  expect(f.replies()).toEqual([]);
+  await submit(content);
+  await expect(submit(content)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ action: "accept", content }]));
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "question")).toMatchObject([
+    { status: "answered", answer: { mcpContent: content } },
+  ]);
+});
+
+it("MCP URL 等人确认，不携带 content，不能用无人值守放行或在后台打开", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SetUnattended", sessionId, enabled: true });
+  await call({ type: "SendTurn", sessionId, text: "mcp-url" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items.at(-1)).toMatchObject({ type: "question", status: "pending",
+    elicitation: { type: "url", serverName: "auth", url: "https://example.org/confirm" } }));
+  expect(f.replies()).toEqual([]);
+  const questionId = store.snapshot(sessionId).items.at(-1)!.id;
+  await call({ type: "AnswerQuestion", sessionId, questionId, answer: { selected: ["accept"], text: "" } });
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ action: "accept" }]));
+});
+
+it.each(["mcp-permission", "mcp-tool"])("只有额外授权 %s 可由无人值守代批，按原生范围回传", async text => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SetUnattended", sessionId, enabled: true });
+  await call({ type: "SendTurn", sessionId, text });
+  const grant = text === "mcp-permission";
+  await vi.waitFor(() => expect(f.replies()).toEqual([
+    grant ? { permissions: { network: { enabled: true } }, scope: "turn" } : { action: "accept", content: {} },
+  ]));
+  expect(store.snapshot(sessionId).items.find(i => i.type === "approval")).toMatchObject({
+    decidedBy: "unattended", decision: "allowOnce", mcpServerName: grant ? "tools" : "files",
+  });
+});
+
+it("无法表示的必填类型报告 UnsupportedElicitation 并拒绝，不自动提交空表单", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "mcp-invalid" });
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ action: "decline" }]));
+  expect(store.snapshot(sessionId).items.find(i => i.type === "error")).toMatchObject({
+    message: expect.stringContaining("UnsupportedElicitation"),
+  });
+});

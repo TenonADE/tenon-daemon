@@ -5,12 +5,13 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import type { Turn } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
+import { elicit } from "../elicitation.js";
 import { turnError } from "../failure.js";
 import { tool } from "../items.js";
 import { Children } from "./children.js";
 import type { Commands } from "./commands.js";
 import { CodexItems, turnEnded } from "./events.js";
-import { approve, ask } from "./permissions.js";
+import { approve, ask, requestPermissions } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
 function input(text: string) {
@@ -98,17 +99,23 @@ export class CodexTurn {
     const { method, params, id } = message;
     if (id === undefined) return;
     const question = method === "item/tool/requestUserInput";
-    if (!question && method !== "item/fileChange/requestApproval" && method !== "item/commandExecution/requestApproval") {
+    const mcp = method === "mcpServer/elicitation/request";
+    const permissions = method === "item/permissions/requestApproval";
+    if (!mcp && !permissions && !question && method !== "item/fileChange/requestApproval" && method !== "item/commandExecution/requestApproval") {
       this.server.reject(id, "Unsupported Codex request");
       return;
     }
-    const call = lane.callbackTool(method, params);
-    if (!lane.items.has(call.id)) yield lane.put(call);
+    if (this.requests.has(id)) return;
+    const call = mcp ? tool("elicitation:" + id, "other", "MCP · " + String(params.serverName ?? "Codex"), null, "pending") :
+      lane.callbackTool(method, params);
+    if (!mcp && !lane.items.has(call.id)) yield lane.put(call);
     const controller = new AbortController();
     this.requests.set(id, controller);
     const signal = AbortSignal.any([this.callbacks.signal, controller.signal]);
     // 不等待用户回调，保持中断、撤回通知和其他线程可用。
-    const work = question ? ask(params.questions, call, this.callbacks, signal, lane.route) :
+    const work = mcp ? elicit(params, call, this.callbacks, signal, { route: lane.route, synthetic: true }) :
+      permissions ? requestPermissions(params, call, this.callbacks, signal, lane.route) :
+      question ? ask(params.questions, call, this.callbacks, signal, lane.route) :
       approve(method, params, call, this.callbacks, signal, lane.route);
     void work.then(result => {
       if (this.ended || signal.aborted) return;
@@ -189,7 +196,9 @@ export class CodexTurn {
           break;
         }
         if (child && !child.turnId && typeof params.turnId === "string") child.turnId = params.turnId;
-        if (params.turnId !== (child ? child.turnId : turnId)) {
+        // MCP 请求的 turnId 可以为空，仍须命中活跃原生线程。
+        if (!(method === "mcpServer/elicitation/request" && params.turnId == null) &&
+            params.turnId !== (child ? child.turnId : turnId)) {
           if (id !== undefined) this.server.reject(id, "No matching Codex turn");
           continue;
         }

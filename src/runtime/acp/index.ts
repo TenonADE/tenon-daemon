@@ -10,7 +10,8 @@ import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AcpConfig } from "./config.js";
-import { approve, cancelled, elicit } from "./dialogs.js";
+import { elicit } from "../elicitation.js";
+import { approve, cancelled } from "./dialogs.js";
 import { AcpItems, AcpUsage, endOfPrompt, type End } from "./events.js";
 
 interface Options {
@@ -24,7 +25,7 @@ const initialize = {
   protocolVersion: 1,
   clientInfo: { name: "tenon-daemon", version: "0.1.0" },
   clientCapabilities: {
-    elicitation: { form: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
+    elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
   },
 };
 
@@ -267,7 +268,7 @@ class AcpSession implements RuntimeSession {
           const call = items.call(permission ? object(params.toolCall) : {
             toolCallId: params.toolCallId ?? "question:" + id, name: "elicitation",
           });
-          yield items.put(call);
+          if (permission || params.toolCallId) yield items.put(call);
           const controller = new AbortController();
           pending.set(id, controller);
           const request = AbortSignal.any([signal, controller.signal]);
@@ -282,7 +283,8 @@ class AcpSession implements RuntimeSession {
           if (request.aborted) cancel();
           else {
             request.addEventListener("abort", cancel, { once: true });
-            const work = permission ? approve(params, call, callbacks, request) : elicit(params, call, callbacks, request);
+            const work = permission ? approve(params, call, callbacks, request) : elicit(params, call, callbacks, request,
+              { source: this.options.harness, synthetic: !params.toolCallId });
             void work.then(reply, cancel);
           }
         } else if (method === "session/update") {
