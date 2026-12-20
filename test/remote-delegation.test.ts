@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AcceptRemoteDelegation, Delegate, PeerAccess, PermissionMode } from "@tenonade/protocol";
@@ -14,7 +13,7 @@ import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { freeLoopbackPort, tempHome } from "./helpers.js";
 
 const error = (code: string) => ({ detail: { type: "CommandError", code } });
 const denied = error("PermissionDenied");
@@ -36,13 +35,7 @@ async function setup(mode: PermissionMode = "full-access") {
   git(clone, "remote", "set-url", "origin", "https://host.test/owner/repo");
   writePrivateJson(paths(a).config, { projects: [{ id: "a", path: repo }] });
   writePrivateJson(paths(b).config, { projects: [{ id: "b", path: clone }] });
-  const probe = createServer().listen(0);
-  await once(probe, "listening");
-  const address = probe.address();
-  if (!address || typeof address === "string") throw new Error("Missing port");
-  const { port } = address;
-  probe.close();
-  await once(probe, "close");
+  const port = await freeLoopbackPort();
   setLan(paths(b).config, true, port);
   const driver = new FakeRuntime();
   const origin = new FakeRuntime();

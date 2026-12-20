@@ -1,6 +1,5 @@
 import { EventEmitter, on, once } from "node:events";
 import { readFileSync, statSync } from "node:fs";
-import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
@@ -12,21 +11,10 @@ import { startDaemon } from "../src/api/server.js";
 import { addProject, device, paths, setLan, writePrivateJson } from "../src/paths.js";
 import { peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { request, tempHome } from "./helpers.js";
-
-async function freePort() {
-  const probe = createServer().listen(0);
-  await once(probe, "listening");
-  const address = probe.address();
-  if (!address || typeof address === "string") throw new Error("Missing port");
-  const { port } = address;
-  probe.close();
-  await once(probe, "close");
-  return port;
-}
+import { freeLoopbackPort, request, tempHome } from "./helpers.js";
 
 async function launchLan() {
-  const port = await freePort();
+  const port = await freeLoopbackPort();
   const home = tempHome();
   const files = paths(home);
   setLan(files.config, true, port);
@@ -402,7 +390,7 @@ it("端口变化后按固定公钥重新登记，重启恢复出站，忘记目�
   await wait({ state: "online" });
   await b.daemon.close();
   await wait({ state: "offline" });
-  const port = await freePort();
+  const port = await freeLoopbackPort();
   setLan(b.files.config, true, port);
   const restarted = await b.start();
   const { clients } = await restarted.local.request({ type: "ListTrustedClients" });
@@ -428,7 +416,7 @@ it("端口变化后按固定公钥重新登记，重启恢复出站，忘记目�
 it("旧 v4 daemon 没有协商能力，连接池报告 PeerUnsupported 且不试发业务", async () => {
   const { local, daemon } = await launchLan();
   const old = key();
-  const server = new WebSocketServer({ port: 0 });
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   onTestFinished(() => { server.close(); });
   const frames = vi.fn();
   server.on("connection", ws => {
