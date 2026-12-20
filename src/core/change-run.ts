@@ -25,7 +25,9 @@ export async function changeRun(
   const session = { ...origin, runtimeId: toRuntimeId };
   const target = await registry.discover(toRuntimeId);
   requireConfig(target, session.config);
-  if (tools) requireCapability(target, "sessionMcp", handoff ? undefined : current?.native);
+  // 全局开关变化也走此路径，只有用户本次显式开启会话开关才强制要求注入。
+  const requireTools = !handoff && !!request && tools;
+  if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   if (handoff && store.work.hasActiveSteer(id) && !target.capabilities.steer) requireCapability(target, "steer");
   const drafts: NewEvent[] = [];
   let live: LiveRun | undefined;
@@ -54,11 +56,12 @@ export async function changeRun(
         item.replayedTokens = estimate(replay.prompt);
         live = await runs.open(session, signal, { runtime: target, preference, replay });
       }
-    } else if (current && current.tools !== tools) {
-      replay = runs.replay(id);
+    } else if (current ? (current.tools === "on") !== tools : requireTools) {
+      const saved = store.work.replay(id);
+      if (saved?.runId === previous.id && (current || !saved.sent)) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools });
     }
     if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);
@@ -75,7 +78,7 @@ export async function changeRun(
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
     }
-    const result = handoff ? { type: "Ok" as const } : runs.injections(origin, preference);
+    const result = handoff ? { type: "Ok" as const } : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {
       if (!handoff && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });

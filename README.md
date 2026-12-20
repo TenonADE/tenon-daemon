@@ -150,7 +150,7 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-全局 `config.json` 的 `delegation.tools` 和会话偏好均默认开启。创建时可用 `--no-delegation-tools` 单独关闭。只有可写、有委派授权并且两个开关都开启时才注入委派工具。全局关闭保留会话偏好，`delegation status` 通过 daemon 查询。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。目标必须声明 `sessionMcp`。
+全局 `config.json` 的 `delegation.tools` 和会话偏好均默认开启。创建时可用 `--no-delegation-tools` 单独关闭。只有可写、有委派授权、两个开关都开启且支持会话级 MCP 时才注入委派工具。全局关闭保留会话偏好，`delegation status` 通过 daemon 查询。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。
 
 外部 harness 可手动把 stdio 命令设为 `tenon mcp --session <会话 ID>`，与 daemon 共用 `TENON_HOME`。Unix socket 只信任本机用户。托管进程还通过 `--run` 绑定 Run，外部进程在连接时绑定。旧 Run 失效后需重新接入。模型不能更换调用者或打开权限。
 
@@ -168,7 +168,7 @@ tenon mcp --session "$ROOT"
 - agy 1.6.0 和 Grok 1.0.116 通过 ACP `session/new`、`session/resume` 的 `mcpServers` 启动 stdio 服务。只提供 `session/load` 的 ACP 端沿用同一格式。agy 切换完全放开时保留本次 Run 的服务参数。
 - Pi 1.10.0 通过 `--extension` 加载随 daemon 构建的扩展，调用 `registerMcpServer`，工具使用 `deferred` 按需加载。未注入时不加载该扩展。
 
-启用委派工具或交接需要 `read_history` 时，若目标不支持会话级 MCP，返回 `UnsupportedCapability`（`capability: "sessionMcp"`）。ACP 和 Pi 打开原生会话后最多等待 10 秒，核对当前 Run 的 stdio 门面是否请求了工具清单。超时返回同一错误，保留原 Run。
+目标缺少 `sessionMcp`，或 ACP、Pi 打开原生会话后 10 秒内未请求当前 Run 的工具清单时，默认跳过委派工具，同一 Run 后续发送不再等待。`injections` 保留两级偏好，只统计当前生效的注入。显式开启会话委派工具或交接、分叉超预算需要 `read_history` 时，缺少能力会返回 `UnsupportedCapability`（`capability: "sessionMcp"`）并保留原 Run。
 
 `injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。无注入时为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
 

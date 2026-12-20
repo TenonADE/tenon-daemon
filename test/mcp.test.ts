@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
+import { RequestError } from "../src/core/errors.js";
 import { serveMcp } from "../src/mcp/server.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { launch } from "./socket.js";
@@ -131,16 +132,92 @@ it("超大快照走有界订阅，读到当前水位后释放流，输出仅含�
   expect(read.cursor).toBeGreaterThan(5);
 }, 10_000);
 
-it("不支持会话 MCP 时拒绝打开，不报虚假注入量", async () => {
+it("缺少会话 MCP 时默认可发消息，显式开启才报错，保留偏好和真实注入量", async () => {
   const driver = new FakeRuntime();
   driver.capabilities.sessionMcp = false;
-  const { client, runtime, create } = await launch(driver);
-  await expect(create()).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
-  const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, delegationTools: false });
+  const start = vi.spyOn(driver, "startSession");
+  const { client, create } = await launch(driver);
+  const { id: sessionId } = await create();
+  expect(start.mock.calls[0]![0].mcpServers).toBeUndefined();
+  await client.request({ type: "SendTurn", sessionId, text: "first" });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)).toMatchObject({
+    type: "agentMessage", text: "first", status: "completed",
+  });
   await expect(client.request({ type: "SetDelegationTools", sessionId, enabled: true })).rejects.toMatchObject({
     detail: { type: "UnsupportedCapability", capability: "sessionMcp" },
   });
+  expect(await client.request({ type: "GetSessionInjections", sessionId })).toMatchObject({
+    globalDelegationTools: true, sessionDelegationTools: true, delegationToolsEnabled: false, items: [], totalEstimatedTokens: 0,
+  });
+  expect(start).toHaveBeenCalledOnce();
+});
+
+it("初始化明确拒绝默认 MCP 时只重新打开一次，不重发用户输入", async () => {
+  const { driver, client, runtime, create } = await launch();
+  const start = vi.spyOn(driver, "startSession").mockRejectedValueOnce(new RequestError({
+    type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp",
+  }));
+  const { id: sessionId } = await create();
+  expect(start.mock.calls.map(([input]) => !!input.mcpServers)).toEqual([true, false]);
+  await client.request({ type: "SendTurn", sessionId, text: "once" });
+  expect(driver.turns.map(t => t.text)).toEqual(["once"]);
   expect((await client.request({ type: "GetSessionInjections", sessionId })).items).toEqual([]);
+});
+
+it("默认注入未得到工具清单确认时沿用原会话，迟到的清单和调用不能重新启用工具", async () => {
+  const driver = Object.assign(new FakeRuntime(), { waitForMcpTools: true });
+  const { client, create, files } = await launch(driver);
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+  onTestFinished(() => timeout.mockRestore());
+  const { id: sessionId } = await create();
+  expect(timeout).toHaveBeenCalledWith(10_000);
+  const mcp = await stdio(files.socket, sessionId);
+  expect(await mcp.list()).toEqual([]);
+  expect(await mcp.call("list_runtimes", {}, true)).toMatchObject({ code: "PermissionDenied" });
+  for (const text of ["first", "next"]) await client.request({ type: "SendTurn", sessionId, text });
+  expect(driver.started).toHaveLength(1);
+  expect(driver.resumed).toEqual([]);
+  expect(driver.turns.map(t => t.text)).toEqual(["first", "next"]);
+  await expect(client.request({ type: "SetDelegationTools", sessionId, enabled: true })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", capability: "sessionMcp" },
+  });
+  expect(await client.request({ type: "GetSessionInjections", sessionId })).toMatchObject({
+    sessionDelegationTools: true, delegationToolsEnabled: false, totalEstimatedTokens: 0,
+  });
+  await client.request({ type: "SendTurn", sessionId, text: "after" });
+  expect(driver.resumed).toHaveLength(1);
+});
+
+it("会话确认的 MCP 能力比目录窄时默认跳过，超预算回放仍必须确认工具", async () => {
+  const driver = new FakeRuntime();
+  const start = driver.startSession.bind(driver);
+  vi.spyOn(driver, "startSession").mockImplementation(async input =>
+    Object.assign(await start(input), { capabilities: { sessionMcp: false } }));
+  const { client, create } = await launch(driver);
+  const { id: sessionId } = await create();
+  expect((await client.request({ type: "GetSessionInjections", sessionId })).items).toEqual([]);
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "fork me" });
+  await expect(client.request({ type: "ForkSession", sessionId, at: { kind: "turn", id: turn.id }, replayBudgetTokens: 1 }))
+    .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", capability: "sessionMcp" } });
+  const copy = await client.request({ type: "ForkSession", sessionId, at: { kind: "turn", id: turn.id } });
+  expect(await client.request({ type: "GetSessionInjections", sessionId: copy.id })).toMatchObject({
+    delegationToolsEnabled: false, items: [{ kind: "prompt" }],
+  });
+});
+
+it("预算内交接到无 MCP 的 Runtime，默认委派工具随目标实际能力停用", async () => {
+  const target = Object.assign(new FakeRuntime(), { accountId: "other" });
+  target.capabilities.sessionMcp = false;
+  const { client, create } = await launch(new FakeRuntime(), target);
+  const { id: sessionId } = await create();
+  await client.request({ type: "SendTurn", sessionId, text: "original" });
+  const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
+  await client.request({ type: "Handoff", sessionId, toRuntimeId });
+  expect(await client.request({ type: "GetSessionInjections", sessionId })).toMatchObject({
+    sessionDelegationTools: true, delegationToolsEnabled: false, items: [{ kind: "prompt" }],
+  });
+  await client.request({ type: "SendTurn", sessionId, text: "next" });
+  expect(target.turns[0]!.text).toContain("original");
 });
 
 it("要求启动时列出工具的驱动忽略注入时保留旧 Run，只有新 Run 请求清单才生效", async () => {
@@ -224,9 +301,11 @@ it("默认随授权注入，全局关闭立刻拒绝旧连接，只在轮间换 
   await next.request({ type: "SetGlobalDelegationTools", enabled: true });
   for (const [id, enabled] of [[sessionId, false], [other.id, true]] as const) {
     expect(await next.request({ type: "GetSessionInjections", sessionId: id })).toMatchObject({
-      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: enabled,
+      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: false,
     });
   }
+  await next.request({ type: "SendTurn", sessionId: other.id, text: "start" });
+  expect((await next.request({ type: "GetSessionInjections", sessionId: other.id })).delegationToolsEnabled).toBe(true);
 });
 
 it("创建时显式拒绝委派，工具始终为空，不能用开关提权", async () => {

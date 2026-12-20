@@ -319,7 +319,7 @@ export class Core {
       const config = command.config ?? session.config;
       const enabled = this.runs.enabled(session);
       let current = this.runs.live.get(sessionId);
-      if (current && current.tools !== enabled) {
+      if (current && current.tools !== "unavailable" && (current.tools === "on") !== enabled) {
         await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation);
         current = this.runs.live.get(sessionId);
       }

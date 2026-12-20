@@ -26,12 +26,14 @@ export interface LiveRun {
   run: Run;
   runtime: Runtime;
   native: RuntimeSession;
-  tools: boolean;
+  // 同一 Run 已确认不可用时，不随每次发送重新等待清单。
+  tools: "on" | "off" | "unavailable";
   active?: ActiveTurn;
 }
 
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
+  requireTools?: boolean;
 };
 
 export class Runs {
@@ -71,13 +73,14 @@ export class Runs {
     if (context && context.runId === this.live.get(id)?.run.id) return context;
   }
 
-  injections(session: Session, preference = this.preference(session.id)) {
-    return this.catalog(session, preference, this.replay(session.id));
+  injections(session: Session, preference = this.preference(session.id), live = this.live.get(session.id),
+    replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
+    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, replay);
   }
 
-  private catalog(session: Session, preference: boolean, replay?: Omit<Replay, "runId">): SessionInjections {
+  private catalog(session: Session, preference: boolean, loaded: boolean, replay?: Omit<Replay, "runId">): SessionInjections {
     const global = this.global().enabled;
-    const enabled = delegationToolsEnabled(session, global, preference);
+    const enabled = loaded && delegationToolsEnabled(session, global, preference);
     return { ...injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt),
       sessionDelegationTools: preference, globalDelegationTools: global };
   }
@@ -93,18 +96,20 @@ export class Runs {
   open(session: Session, signal: AbortSignal, options: OpenOptions & { fork: NativeFork }): Promise<LiveRun | undefined>;
   async open(session: Session, signal: AbortSignal, options: OpenOptions & { fork?: NativeFork } = {}) {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
-    const tools = this.enabled(session, preference);
+    const requested = this.enabled(session, preference);
     const { driver } = this.registry.get(session.runtimeId);
     const project = options.project ?? this.projects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     if (project.kind === "scratch") checkScratch(this.config, project);
-    const mcp = tools || !!replay?.omittedThrough;
+    const required = options.requireTools || !!replay?.omittedThrough;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
     checkCancelled(signal);
     if (previous) requireCapability(runtime, "resume");
-    if (mcp) requireCapability(runtime, "sessionMcp");
+    if (required) requireCapability(runtime, "sessionMcp");
+    let available = runtime.capabilities.sessionMcp;
+    const mcp = (requested || required) && available;
     const id = randomUUID();
     const prior = previous ?? this.live.get(session.id)?.run;
     const input: OpenSession = { session, project, signal, reportQuota: this.registry.quotaReporter(runtime.id), ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}),
@@ -112,7 +117,7 @@ export class Runs {
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
-      catalog: () => this.catalog(session, preference, replay), ready: listed.resolve,
+      catalog: () => this.catalog(session, preference, requested, replay), ready: listed.resolve,
     });
     let native: RuntimeSession | undefined;
     try {
@@ -123,25 +128,40 @@ export class Runs {
         if (!native) return;
         if (native.nativeSessionId === fork.nativeSessionId) throw new Error("Fork returned the source session");
       } else {
-        native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
+        const open = (args: OpenSession) => previous ? driver.resumeSession!(args, previous.nativeSessionId) : driver.startSession(args);
+        try {
+          native = await open(input);
+        } catch (error) {
+          // 驱动在交付会话前明确拒绝 MCP。只重开尚未发送输入的普通连接，绝不重复原生分叉。
+          if (!mcp || required || !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
+              error.detail.capability === "sessionMcp")) throw error;
+          checkCancelled(signal);
+          this.preparing.delete(id);
+          available = false;
+          native = await open({ ...input, mcpServers: undefined });
+        }
       }
       checkCancelled(signal);
       if (!native.nativeSessionId || (previous && previous.nativeSessionId !== native.nativeSessionId)) {
         fail("InvalidRuntime", "Missing or changed native session ID");
       }
       requireConfig(runtime, session.config, native);
-      if (mcp) requireCapability(runtime, "sessionMcp", native);
-      if (listed && driver.waitForMcpTools) {
+      if (native.capabilities?.sessionMcp === false) available = false;
+      if (available && listed && driver.waitForMcpTools) {
         // ACP 和 Pi 可能接受参数却忽略服务。只认当前 Run 的 stdio 门面实际请求过的清单。
         try {
           await untilAbort(listed.promise, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
         } catch {
           checkCancelled(signal);
-          throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
+          available = false;
         }
+      }
+      if (required && !available) {
+        throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
       }
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         nativeSessionId: native.nativeSessionId, status: "running" };
+      const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
       return { run, runtime, native, tools };
     } catch (error) {
       await native?.close();

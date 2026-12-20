@@ -24,7 +24,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, command: 
     }
     return deny();
   }
-  if (runs.live.get(sessionId)?.run.id !== runId) deny();
+  const live = runs.live.get(sessionId);
+  if (live?.run.id !== runId || live.native.alive === false) deny();
   const parent = store.session(sessionId);
   if (parent.readOnly) deny();
   if (catalog) return runs.injections(parent);
@@ -32,7 +33,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, command: 
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;
   }
-  if (!runs.enabled(parent)) deny();
+  if (live.tools !== "on" || !runs.enabled(parent)) deny();
   const inside = (session: Session) => {
     if (session.projectId !== parent.projectId) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
