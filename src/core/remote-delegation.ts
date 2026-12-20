@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
+  checkDelegationTree, type DelegationTree, type CancelRemoteDelegation, type AckRemoteReceipt, type PeerEvent, type RemoteDelegationKey, type Delegation,
   remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
@@ -8,15 +9,42 @@ import {
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import type { PeerHandler, PeerManager } from "../peers/manager.js";
 import { requireConfig } from "../runtime/registry.js";
-import type { Inbound } from "../storage/remote.js";
+import type { Inbound, Outbound } from "../storage/remote.js";
 import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } from "../workspaces/index.js";
 import { git, repositoryFormat } from "../workspaces/git.js";
-import { checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
+import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { LiveRun, Runs } from "./runs.js";
 
 function status({ request, delegation, changeSeq, reason }: Inbound): RemoteDelegationStatus {
   return { type: "RemoteDelegationStatus", key: request.key, delegation, changeSeq, reason };
+}
+
+type Key = RemoteDelegationKey;
+type Watch = { key: Key; peerId: string; retry: boolean };
+
+function verify(link: Outbound, d: Delegation) {
+  const previous = link.item.delegation;
+  if (d.id !== previous.id || d.parentSessionId !== previous.parentSessionId || d.deviceId !== previous.deviceId ||
+      d.parentDeviceId !== previous.parentDeviceId || d.rootSessionId !== previous.rootSessionId ||
+      d.rootDeviceId !== previous.rootDeviceId || d.projectId !== previous.projectId || d.depth !== previous.depth ||
+      d.canDelegate !== previous.canDelegate || !d.childSessionId ||
+      (previous.childSessionId && d.childSessionId !== previous.childSessionId) ||
+      d.base?.resolvedCommit !== previous.base?.resolvedCommit || d.revision < link.revision) {
+    fail("DelegationConflict", "Remote delegation does not match the registered link");
+  }
+}
+
+function idle(d: Delegation) {
+  return ["completed", "cancelled", "failed", "reported"].includes(d.state);
+}
+
+// cancelId 是不透明的持久键。带上点击时所见的轮次边界，B 在真正中断前也要核对，
+// 避免 Get 返回后、Cancel 到达前用户另开一轮。其它客户端的普通 ID 仍按原键去重。
+const cancelPattern = /^tenon:(\d+):(idle|active):(\d+):/;
+function superseded(cancelId: string, d: Delegation) {
+  const match = cancelPattern.exec(cancelId);
+  return !!match && (d.revision !== Number(match[1]) || (match[2] === "idle" && !idle(d)));
 }
 
 function missingProject(): never {
@@ -26,12 +54,212 @@ function missingProject(): never {
 export class RemoteDelegations {
   readonly accepting = new Set<Promise<RemoteDelegationStatus>>();
 
+  private readonly starting = new Map<string, AbortController>();
+  private readonly watches = new Map<string, Watch>();
+  private readonly connected = new Set<string>();
+
   constructor(
     private readonly runs: Runs,
     readonly peers: PeerManager,
     private readonly shutdown: AbortSignal,
     private readonly start: (child: Session, live: LiveRun, task: string) => void,
-  ) {}
+    private readonly notify: (parentId: string) => void,
+    private readonly links: Delegations,
+    private readonly stop: (id: string, newer: Set<string>) => Promise<unknown>,
+  ) {
+    peers.on("update", peer => {
+      if (shutdown.aborted) return;
+      // 入站授权变化也会发布同一个目标的状态，只在出站连接切换时恢复。
+      const { peerId } = peer;
+      if (peers.status(peerId)?.state === "online") {
+        if (this.connected.has(peerId)) return;
+        this.connected.add(peerId);
+        for (const key of runs.store.remote.outboundKeys(peerId)) void this.watch(peerId, key);
+      } else if (this.connected.delete(peerId)) this.disconnected(peerId);
+    });
+    peers.on("stream", (peerId, frame) => {
+      if (shutdown.aborted) return;
+      const { streamId } = frame;
+      const watch = this.watches.get(streamId);
+      if (!watch || watch.peerId !== peerId) return;
+      try {
+        if (frame.type === "StreamEnd") throw new Error("Subscription ended");
+        this.receive(watch, frame.event);
+        peers.credit(peerId, streamId, 1);
+      } catch {
+        this.watches.delete(streamId);
+        this.unknown(watch.key, "Remote stream interrupted or out of order");
+        // 只有收到不连续的帧才从最后完整水位重新核对一次，不循环查询。
+        if (!watch.retry) void this.watch(peerId, watch.key, true);
+      }
+    });
+  }
+
+  recover() {
+    this.disconnected();
+    for (const id of this.runs.store.remote.pendingParents()) this.notify(id);
+  }
+
+  private disconnected(peerId?: string) {
+    for (const [id, watch] of this.watches) {
+      if (!peerId || watch.peerId === peerId) this.watches.delete(id);
+    }
+    for (const key of this.runs.store.remote.outboundKeys(peerId)) {
+      const { item } = this.runs.store.remote.outbound(key)!;
+      if (item.delegation.cancelPending || ["queued", "accepted", "running", "awaiting_input"].includes(item.delegation.state)) {
+        this.unknown(key, "Remote connection lost");
+      }
+    }
+  }
+
+  private unknown(key: Key, reason: string) {
+    this.runs.store.remote.updateOutbound(key, { state: "unknown", reason });
+  }
+
+  private reconcile(link: Outbound, result: RemoteDelegationStatus) {
+    const { delegation, changeSeq, reason } = result;
+    verify(link, delegation);
+    if (changeSeq < link.changeSeq) fail("InvalidCursor", "Remote history changed");
+    // 快照不推进任一游标。未收齐的终态不能覆盖上轮卡片。
+    const previous = link.item.delegation;
+    if (previous.childSessionId === delegation.childSessionId && previous.state === delegation.state &&
+        previous.runtimeId === delegation.runtimeId && previous.permissionMode === delegation.permissionMode &&
+        previous.effectiveAccess === delegation.effectiveAccess && link.item.reason === reason) return;
+    const patch = delegation.revision === link.revision ? { ...delegation, reason }
+      : { childSessionId: delegation.childSessionId, runtimeId: delegation.runtimeId };
+    this.runs.store.remote.updateOutbound(link.request.key, patch);
+  }
+
+  private async watch(peerId: string, key: Key, retry = false, accepted = false) {
+    const { remote } = this.runs.store;
+    const link = remote.outbound(key)!;
+    if (!link.item.delegation.childSessionId && link.item.delegation.state === "failed") return;
+    const connection = this.peers.status(peerId);
+    const current = () => !this.shutdown.aborted && this.peers.status(peerId) === connection;
+    try {
+      const { revision: afterRevision, changeSeq: afterChangeSeq } = link;
+      let status: RemoteDelegationStatus | undefined;
+      if (!accepted) {
+        status = await this.peers.request(peerId, { type: "GetRemoteDelegation", key, afterRevision });
+        if (!current()) return;
+        this.reconcile(link, status);
+      }
+      const sub = await this.peers.request(peerId, { type: "WatchRemoteDelegation", key, afterRevision, afterChangeSeq });
+      if (!current()) return;
+      if (sub.highWater === undefined || sub.highWater < afterChangeSeq || sub.revision === undefined ||
+          sub.revision < afterRevision || this.watches.has(sub.streamId)) throw new Error("Invalid subscription");
+      this.watches.set(sub.streamId, { peerId, key, retry });
+      this.peers.credit(peerId, sub.streamId, 8);
+      for (const cancelId of remote.outbound(key)!.pendingCancels) {
+        void this.forward(peerId, { type: "CancelRemoteDelegation", key, cancelId }, status);
+      }
+      // B 可能已经提交 ACK、但响应在断线时丢失。
+      for (const ack of remote.unconfirmed(key)) void this.ack(peerId, ack);
+    } catch {
+      if (current()) this.unknown(key, "Cannot verify remote delegation");
+    }
+  }
+
+  private async ack(peerId: string, ack: AckRemoteReceipt) {
+    try {
+      await this.peers.request(peerId, ack);
+      if (!this.shutdown.aborted) this.runs.store.remote.markAcked(ack);
+    } catch {
+      // 保留未确认记录，下一次连接或重复回执时重发。
+    }
+  }
+
+  private receive(watch: Watch, event: PeerEvent) {
+    const { key, peerId } = watch;
+    const { remote } = this.runs.store;
+    const link = remote.outbound(key)!;
+    if (event.key.parentSessionId !== key.parentSessionId || event.key.delegationId !== key.delegationId ||
+        event.changeSeq > link.changeSeq + 1) fail("ReceiptGap", "Invalid stream key or change sequence");
+    if (event.type === "RemoteReceipt") {
+      const ack = remote.receive(peerId, event);
+      if (!ack) return;
+      void this.ack(peerId, ack);
+      if (event.revision > link.revision && link.item.notification !== "none" && !link.item.delegation.cancelPending) {
+        this.notify(key.parentSessionId);
+      }
+    } else if (event.type === "RemoteDelegationChanged") {
+      if (event.revision > link.revision) fail("ReceiptGap", "Missing remote receipt");
+      if (event.changeSeq === link.changeSeq && event.pending &&
+          JSON.stringify(event.pending) !== JSON.stringify(link.item.pending)) {
+        remote.updateOutbound(key, { pending: event.pending });
+      } else remote.updateOutbound(key, event, event.changeSeq);
+    } else {
+      remote.updateOutbound(key, {}, event.changeSeq);
+    }
+    if (event.changeSeq > link.changeSeq) {
+      watch.retry = false;
+      for (const cancelId of link.pendingCancels) {
+        const d = remote.outbound(key)!.item.delegation;
+        if (superseded(cancelId, d) || d.state === "cancelled") remote.confirmCancel({ type: "CancelRemoteDelegation", key, cancelId });
+      }
+    }
+  }
+
+  async merge(tree: DelegationTree) {
+    const edges = tree.delegations.filter(d => d.targetPeerId && (d.childSessionId || d.state !== "failed"));
+    const subtrees = await Promise.all(edges.map(async edge => {
+      const key = { parentSessionId: edge.parentSessionId, delegationId: edge.id };
+      try {
+        const sub = await this.peers.request(edge.targetPeerId!, { type: "GetRemoteDelegationTree", key });
+        verify(this.runs.store.remote.outbound(key)!, sub.anchor);
+        edge.runtimeId = sub.anchor.runtimeId;
+        checkDelegationTree(sub);
+        return sub.delegations;
+      } catch {
+        return undefined;
+      }
+    }));
+    const incomplete = new Set<string>();
+    subtrees.forEach((nodes, i) => {
+      const edge = edges[i]!;
+      if (!nodes || !edge.childSessionId) {
+        incomplete.add(edge.deviceId);
+        return;
+      }
+      tree.delegations.push(...nodes);
+    });
+    if (incomplete.size) tree.incompleteDevices = [...incomplete];
+    checkDelegationTree(tree);
+    return tree;
+  }
+
+  cancel(edge: Delegation, requestId: string) {
+    if (edge.state === "failed" && !edge.childSessionId) return;
+    const key = { parentSessionId: edge.parentSessionId, delegationId: edge.id };
+    const { remote } = this.runs.store;
+    const { changeSeq } = remote.outbound(key)!;
+    const cancelId = `tenon:${edge.revision}:${idle(edge) ? "idle" : "active"}:${changeSeq}:${requestId}`;
+    const command = { type: "CancelRemoteDelegation", key, cancelId } as const;
+    if (!remote.requestCancel(command)) return;
+    void this.forward(edge.targetPeerId!, command);
+  }
+
+  private async forward(peerId: string, command: CancelRemoteDelegation, snapshot?: RemoteDelegationStatus) {
+    const { key, cancelId } = command;
+    const { remote } = this.runs.store;
+    const link = remote.outbound(key)!;
+    try {
+      const current = snapshot ?? await this.peers.request(peerId, { type: "GetRemoteDelegation", key, afterRevision: link.revision });
+      if (this.shutdown.aborted) return;
+      verify(link, current.delegation);
+      if (superseded(cancelId, current.delegation)) {
+        if (remote.outbound(key)!.revision >= current.delegation.revision) remote.confirmCancel(command);
+        return;
+      }
+      await this.peers.request(peerId, command);
+      // Ok 仅表示受理，正在执行的边须等到实际轮末。空闲节点只有下级需要停止。
+      if (!this.shutdown.aborted && idle(current.delegation)) remote.confirmCancel(command);
+    } catch {
+      if (!this.shutdown.aborted && remote.outbound(key)!.pendingCancels.includes(cancelId)) {
+        this.unknown(key, "Remote cancellation unconfirmed");
+      }
+    }
+  }
 
   private target({ targetPeerId, targetDeviceId }: Delegate) {
     if (!targetPeerId && !targetDeviceId) fail("TargetOffline", "Select a remote peer");
@@ -115,17 +343,13 @@ export class RemoteDelegations {
     this.target({ ...command, targetPeerId: peerId, targetDeviceId: deviceId });
     const queued = store.remote.queue(command, request, item);
     if (!queued.created) return queued.item.delegation;
+    let result: RemoteDelegationStatus | undefined;
     try {
-      const result = await this.peers.request(peerId, request);
-      const d = result.delegation;
-      if (d.deviceId !== deviceId || d.parentDeviceId !== parentContext.rootDeviceId ||
-          d.id !== key.delegationId || d.parentSessionId !== parent.id || d.projectId !== projectId) {
-        throw new Error("Unexpected remote delegation");
-      }
-      // 状态快照不能代替已完整接收的回执，也不能推进补推游标。
-      store.remote.updateOutbound(key, { ...d, reason: result.reason });
+      result = await this.peers.request(peerId, request);
+      this.reconcile(store.remote.outbound(key)!, result);
+      void this.watch(peerId, key, false, true);
     } catch (error) {
-      if (error instanceof RequestError && !(error.detail.type === "CommandError" &&
+      if (!result && error instanceof RequestError && !(error.detail.type === "CommandError" &&
           ["TargetOffline", "InternalError"].includes(error.detail.code))) {
         store.remote.updateOutbound(key, { state: "failed", reason: error.message.slice(0, 256) });
         throw error;
@@ -135,7 +359,7 @@ export class RemoteDelegations {
     return store.work.get(parent.id, key.delegationId).delegation;
   }
 
-  readonly handleRequest: PeerHandler = async ({ sourcePeerId }, { command }, signal) => {
+  readonly handleRequest: PeerHandler = async ({ sourcePeerId }, { command }, signal, _sink, streams) => {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command);
       case "AcceptRemoteDelegation": {
@@ -143,6 +367,46 @@ export class RemoteDelegations {
         this.accepting.add(operation);
         try { return await operation; } finally { this.accepting.delete(operation); }
       }
+    }
+    const { remote } = this.runs.store;
+    if (!("key" in command)) fail("PeerUnsupported", "Unsupported remote command");
+    const record = remote.inbound(sourcePeerId, command.key) ?? fail("NotFound", "Unknown remote delegation");
+    const { projectId } = record.request;
+    const authorize = () => this.peers.lan.authorize(sourcePeerId, command, projectId);
+    authorize();
+    switch (command.type) {
+      case "GetRemoteDelegation": return status(record);
+      case "GetRemoteDelegationTree": {
+        const anchor = record.delegation;
+        const delegations = this.links.descendants(anchor.childSessionId);
+        for (const edge of delegations) this.peers.lan.authorize(sourcePeerId, command, edge.projectId);
+        const tree = { type: "RemoteDelegationSubtree", key: command.key, anchor, delegations } as const;
+        checkDelegationTree(tree);
+        return tree;
+      }
+      case "CancelRemoteDelegation": {
+        const d = record.delegation;
+        for (const edge of this.links.descendants(d.childSessionId)) {
+          if (edge.projectId !== projectId) this.peers.lan.authorize(sourcePeerId, command, edge.projectId);
+        }
+        if (remote.cancel(sourcePeerId, command) && !superseded(command.cancelId, d)) {
+          const starting = this.starting.get(d.childSessionId);
+          if (starting) {
+            remote.change(d.childSessionId, { state: "cancelled", reason: "Cancelled before first turn" });
+            starting.abort();
+          } else {
+            const seen = Number(cancelPattern.exec(command.cancelId)?.[3] ?? record.changeSeq);
+            const newer = new Set(Object.keys(record.turnStarts ?? {}).filter(id => record.turnStarts![id]! > seen));
+            await this.stop(d.childSessionId, newer);
+          }
+        }
+        return { type: "Ok" };
+      }
+      case "WatchRemoteDelegation":
+        return streams.watchRemote(sourcePeerId, record.delegation.childSessionId, command, authorize);
+      case "AckRemoteReceipt":
+        remote.acknowledge(sourcePeerId, command);
+        return { type: "Ok" };
       default: fail("PeerUnsupported", "Unsupported remote command");
     }
   };
@@ -211,29 +475,39 @@ export class RemoteDelegations {
     });
     if (!created) return status(record);
 
-    // 从唯一登记开始，连接断开不能中止或重发首轮。只有 daemon 退出会中止启动。
+    // 登记后仅显式取消或 daemon 退出能中止启动。断线不重发首轮。
+    const starting = new AbortController();
+    this.starting.set(id, starting);
+    const operation = AbortSignal.any([starting.signal, this.shutdown]);
     let live: LiveRun | undefined;
     try {
       const root = join(dirname(this.runs.config), "data", "workspaces");
       const workspace = await createWorkspace(store, project, resolvedCommit, root);
+      checkCancelled(operation);
       store.remote.bindWorkspace(id, workspace.id);
       const child: Session = {
         type: "Session", id, projectId, workspaceId: workspace.id, runtimeId: runtime.id, title: delegatedTitle(task),
         kind: "main", readOnly: false, config, canDelegate, unattended,
         delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId },
       };
-      live = await openDelegated(this.runs, child, runtime, request, this.shutdown);
-      checkCancelled(this.shutdown);
+      live = await openDelegated(this.runs, child, runtime, request, operation);
+      checkCancelled(operation);
       const actual = permission(runtime, child.config, live.native);
       const granted = authorizeInbound(lan, record, projectId, runtime, actual, unattended);
-      store.remote.change(id, { state: "running", permissionMode: actual, effectiveAccess: granted });
+      if (granted !== effectiveAccess) store.remote.change(id, { effectiveAccess: granted });
       this.start(child, live, task);
       return status(store.remote.byChild(id)!);
     } catch (error) {
+      if (starting.signal.aborted) {
+        await live?.native.close();
+        return status(store.remote.byChild(id)!);
+      }
       const reason = error instanceof RequestError ? error.message.slice(0, 256) : "Runtime start failed";
       store.remote.change(id, { state: "failed", reason });
       await live?.native.close();
       throw error;
+    } finally {
+      this.starting.delete(id);
     }
   }
 }

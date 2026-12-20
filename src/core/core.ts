@@ -52,11 +52,12 @@ export class Core {
     this.links = new Delegations(store);
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
-        this.startChild(child, live, task));
+        this.startChild(child, live, task), id => this.notify(id), this.links, (id, newer) => this.cancel(undefined, id, undefined, newer));
       peers.handleRequest = this.remote.handleRequest;
     }
     store.recover();
     this.links.recover();
+    this.remote?.recover();
   }
 
   async request(request: Request, signal: AbortSignal): Promise<CommandResult> {
@@ -87,7 +88,8 @@ export class Core {
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
       case "GetDelegationTree": {
         const session = this.store.session(command.sessionId);
-        return this.links.tree(session, this.registry.get(session.runtimeId).runtime);
+        const tree = this.links.tree(session, this.registry.get(session.runtimeId).runtime);
+        return this.remote ? this.remote.merge(tree) : tree;
       }
       case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
@@ -332,6 +334,7 @@ export class Core {
       const reason = stopped ? "Delegation cancelled before start" : error instanceof RequestError ? error.message : "Runtime start failed";
       const failed = { ...transition(item, stopped ? "cancelled" : "failed"), reason: reason.slice(0, 256) };
       this.store.commit(parent.id, [update(failed)]);
+      this.links.treeChanged(parent.id);
       await live?.native.close();
       if (stopped) return failed.delegation;
       throw error;
@@ -344,7 +347,12 @@ export class Core {
       { sessionId: child.id, drafts: [{ type: "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn)] },
       ...(parent ? [parent] : []),
-    ]);
+    ], undefined, () => {
+      if (parent) this.links.treeChanged(parent.sessionId, child.id);
+      if (child.delegatedFrom?.peerId) this.store.remote.change(child.id, {
+        state: "running", permissionMode: permission(live.runtime, child.config, live.native),
+      });
+    });
     this.begin(live, turn);
   }
 
@@ -398,12 +406,15 @@ export class Core {
         } else events.push(...startTurn(turn));
         const groups = [{ sessionId, drafts: events }];
         const link = this.links.incoming(sessionId);
+        const mode = permission(live.runtime, config, live.native);
         if (link) {
-          const running = transition(link, "running", { permissionMode: permission(live.runtime, config, live.native) });
+          const running = transition(link, "running", { permissionMode: mode });
           groups.push({ sessionId: link.delegation.parentSessionId, drafts: [update({ ...running, reason: undefined })] });
         }
         const prompt = replay && !replay.sent ? replay.prompt : "";
         this.store.commitBatch(groups, request && { request, result: turn }, () => {
+          if (link) this.links.treeChanged(link.delegation.parentSessionId, sessionId);
+          if (session.delegatedFrom?.peerId) this.store.remote.change(sessionId, { state: "running", permissionMode: mode });
           if (notice) this.store.work.acknowledge(sessionId, notice, turn.id);
           if (replay && (!replay.sent || live !== current)) this.store.work.saveReplay(sessionId, { ...replay, sent: true });
         });
@@ -505,9 +516,11 @@ export class Core {
           await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, undefined, notice);
         } else {
           requireCapability(live.runtime, "steer", live.native);
+          this.store.remote.steering(id, notice, active.turn.id);
           try {
             await live.native.steerTurn!(active.turn.id, text, this.shutdown.signal);
           } catch (error) {
+            this.store.remote.steering(id, notice, null);
             if (live.active !== active) continue;
             throw error;
           }
@@ -523,17 +536,20 @@ export class Core {
     }
   }
 
-  private async cancel(request: Request, sessionId: string, delegationId?: string) {
+  private async cancel(request: Request | undefined, sessionId: string, delegationId?: string, newer?: Set<string>) {
     const selected = delegationId ? this.store.work.find(sessionId, delegationId) : undefined;
-    if (selected?.delegation.targetPeerId) fail("PeerUnsupported", "Remote cancellation unavailable");
-    const start = delegationId ? selected && selected.delegation.childSessionId : sessionId;
+    const remote: Delegation[] = [];
+    if (selected?.delegation.targetPeerId) remote.push(selected.delegation);
+    const start = delegationId ? !remote.length && selected?.delegation.childSessionId : sessionId;
     const branch = new Set<string>();
     if (start) branch.add(start);
     for (const id of branch) {
       for (const child of this.store.work.children(id)) {
-        if (child.childSessionId && !child.targetPeerId) branch.add(child.childSessionId);
+        if (child.targetPeerId) remote.push(child);
+        else if (child.childSessionId) branch.add(child.childSessionId);
       }
     }
+    if (newer) for (const id of newer) branch.delete(id);
     const launches = [...this.launching.values()].filter(({ command }) => branch.has(command.sessionId) ||
       (command.sessionId === sessionId && command.delegationId === delegationId));
     if (delegationId && !selected && !launches.length) fail("NotFound", "Unknown delegation");
@@ -547,6 +563,7 @@ export class Core {
     }
     for (const launch of launches) launch.controller.abort();
     try {
+      if (request) for (const edge of remote) this.remote!.cancel(edge, request.requestId);
       // 先标记整条分支再自底向上中断，即使中间会话空闲也不截断传播。
       const stopped = await Promise.allSettled(stopping.reverse().map(async id => {
         const live = this.runs.live.get(id);
@@ -564,7 +581,7 @@ export class Core {
       await Promise.allSettled(launches.map(launch => launch.result));
       if (stopped.some(result => result.status === "rejected")) fail("CancelFailed", "Could not stop all active turns");
       const result = { type: "Ok" as const };
-      this.store.commit(sessionId, [], { request, result });
+      if (request) this.store.commit(sessionId, [], { request, result });
       return result;
     } finally {
       for (const id of stopping) this.cancelling.delete(id);

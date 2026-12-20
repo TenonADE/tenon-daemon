@@ -7,7 +7,7 @@ import {
   type SessionConfig, type TurnEnded, type WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
-import { checkRequest } from "./collaboration.js";
+import { checkRequest, type Notification } from "./collaboration.js";
 import { transaction } from "./database.js";
 import type { Store } from "./store.js";
 
@@ -31,6 +31,8 @@ export type Inbound = {
   changeSeq: number;
   pending: AttentionRef[];
   reason?: string;
+  // B 内部记录各后代当前轮次开始时的变化序号，防止离线取消命中新轮。
+  turnStarts?: Record<string, number>;
 };
 export type Outbound = {
   peerId: PeerId;
@@ -55,7 +57,7 @@ function applyUpdate(record: Inbound | DelegationItem, patch: RemoteUpdate) {
   if ("reason" in patch || state) record.reason = reason;
 }
 
-function changed(record: Inbound): RemoteDelegationChanged {
+export function changed(record: Inbound): RemoteDelegationChanged {
   const { state, revision, childSessionId, permissionMode } = record.delegation;
   return { type: "RemoteDelegationChanged", key: record.request.key, changeSeq: record.changeSeq,
     state, revision, childSessionId, permissionMode, pending: record.pending, reason: record.reason };
@@ -63,6 +65,56 @@ function changed(record: Inbound): RemoteDelegationChanged {
 
 export class RemoteStore {
   constructor(private readonly db: DatabaseSync, private readonly store: Store) {}
+
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  subscribe(childId: string, wake: () => void) {
+    const listeners = this.listeners.get(childId) ?? new Set();
+    this.listeners.set(childId, listeners);
+    listeners.add(wake);
+    return () => {
+      listeners.delete(wake);
+      if (!listeners.size) this.listeners.delete(childId);
+    };
+  }
+
+  // 原生插话没有幂等键。在确认窗口崩溃时保留卡片供核对，不能再次自动插话。
+  steering(parent: string, { id, receipt }: Notification, turnId: string | null) {
+    this.db.prepare(`UPDATE reports SET pending = json_set(pending, '$.steeringTo', ?)
+      WHERE session_id = ? AND id = ? AND revision = ? AND pending IS NOT NULL
+      AND EXISTS (SELECT 1 FROM remote_links WHERE session_id = ? AND id = ?)`)
+      .run(turnId, parent, id, receipt.revision, parent, id);
+  }
+
+  recover() {
+    const uncertain = this.db.prepare(`SELECT session_id, id, revision, json_extract(pending,'$.steeringTo') AS target
+      FROM reports WHERE pending IS NOT NULL AND json_extract(pending,'$.steeringTo') IS NOT NULL`).all();
+    for (const row of uncertain) {
+      const item = this.store.work.get(String(row.session_id), String(row.id));
+      item.reason = `Check delivery of revision ${row.revision} to turn ${row.target}`;
+      this.saveCard(item, () => {
+        this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND revision = ?")
+          .run(String(row.session_id), String(row.id), Number(row.revision));
+      });
+    }
+    // 旧版本可能先改 running 再创建会话。只有已提交的 TurnStarted 才证明首轮启动过。
+    const interrupted = this.db.prepare(`SELECT child_id FROM remote_delegations d
+      WHERE json_extract(payload, '$.delegation.state') IN ('queued','accepted','running')
+      AND NOT EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = d.child_id)`).all();
+    for (const row of interrupted) this.change(String(row.child_id),
+      { state: "failed", reason: "Daemon interrupted before first turn" });
+  }
+
+  pendingParents() {
+    return this.db.prepare(`SELECT DISTINCT session_id FROM reports JOIN remote_links USING(session_id,id)
+      WHERE pending IS NOT NULL`).all().map(row => String(row.session_id));
+  }
+
+  unconfirmed(key: Key): AckRemoteReceipt[] {
+    return this.db.prepare(`SELECT revision, turn_id FROM reports JOIN remote_received USING(session_id,id,revision)
+      WHERE session_id = ? AND id = ? AND acked = 0`).all(key.parentSessionId, key.delegationId)
+      .map(row => ({ type: "AckRemoteReceipt", key, revision: Number(row.revision), turnId: String(row.turn_id) }));
+  }
 
   // A 保留 Delegate 用于解析目标前的查重，另存实际发出的请求，重试不重新解析分支和继承值。
   queue(command: Delegate, request: AcceptRemoteDelegation, item: DelegationItem) {
@@ -141,6 +193,8 @@ export class RemoteStore {
       .get(...args)) return false;
     item.delegation.cancelPending = true;
     this.saveCard(item, () => {
+      this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND pending IS NOT NULL")
+        .run(key.parentSessionId, key.delegationId);
       this.db.prepare("INSERT INTO remote_cancel_requests(session_id,id,cancel_id,pending) VALUES (?,?,?,1)").run(...args);
     });
     return true;
@@ -283,26 +337,31 @@ export class RemoteStore {
     const { childSessionId } = record.delegation;
     this.db.prepare("UPDATE remote_delegations SET payload = ? WHERE child_id = ?").run(JSON.stringify(record), childSessionId);
     this.log(childSessionId, event);
+    // 事务内只唤醒调度器，下一次事件循环从已提交的日志读，回滚也不会发出幽灵事件。
+    this.listeners.get(childSessionId)?.forEach(wake => wake());
   }
 
   change(childId: string, patch: RemoteUpdate) {
-    return transaction(this.db, () => {
+    const write = () => {
       const record = this.byChild(childId) ?? fail("NotFound", "Unknown remote child");
       applyUpdate(record, patch);
       record.changeSeq++;
       const event = changed(record);
       this.append(record, event);
       return event;
-    });
+    };
+    return this.db.isTransaction ? write() : transaction(this.db, write);
   }
 
-  treeChanged(childId: string) {
-    return transaction(this.db, () => {
+  treeChanged(childId: string, started?: string) {
+    const write = () => {
       const record = this.byChild(childId) ?? fail("NotFound", "Unknown remote child");
       const event = { type: "RemoteTreeChanged", key: record.request.key, changeSeq: ++record.changeSeq } as const;
+      if (started) (record.turnStarts ??= {})[started] = event.changeSeq;
       this.append(record, event);
       return event;
-    });
+    };
+    return this.db.isTransaction ? write() : transaction(this.db, write);
   }
 
   // 仅由 Store 在写 TurnEnded 的事务中调用，重复结束由 turns.status 和唯一索引拒绝。
@@ -324,17 +383,32 @@ export class RemoteStore {
       changeSeq: ++record.changeSeq, revision, turnId, receipt });
   }
 
-  // 同一快照取状态和两种游标。缺失的 revision 独立补齐，ACK 丢失也允许重放。
-  replay(sourcePeerId: PeerId, { key, afterChangeSeq, afterRevision }: WatchRemoteDelegation) {
+  // 在一个事务中冻结两个水位和待发序号（含丢 ACK 的旧版）。按流量额度逐条取不可变的正文。
+  snapshot(source: PeerId, { key, afterChangeSeq, afterRevision }: WatchRemoteDelegation) {
     return transaction(this.db, () => {
-      const record = this.inbound(sourcePeerId, key) ?? fail("NotFound", "Unknown remote delegation");
-      const events: PeerEvent[] = this.db.prepare(`SELECT payload FROM remote_changes WHERE child_id = ?
+      const record = this.inbound(source, key) ?? fail("NotFound", "Unknown remote delegation");
+      const { childSessionId, revision } = record.delegation;
+      if (afterRevision > revision || (afterChangeSeq ?? 0) > record.changeSeq) {
+        fail("InvalidCursor", "Cursor is ahead of remote delegation");
+      }
+      const sequences = this.db.prepare(`SELECT change_seq FROM remote_changes WHERE child_id = ?
         AND (change_seq > ? OR revision > ? OR (revision IS NOT NULL AND acked = 0)) ORDER BY change_seq`)
-        .all(record.delegation.childSessionId, afterChangeSeq ?? record.changeSeq, afterRevision)
-        .map(row => JSON.parse(String(row.payload)));
-      if (afterChangeSeq === undefined) events.push(changed(record));
-      return { record, events };
+        .all(childSessionId, afterChangeSeq ?? record.changeSeq, afterRevision).map(row => Number(row.change_seq));
+      return { record, sequences };
     });
+  }
+
+  event(childId: string, seq: number): PeerEvent | undefined {
+    const row = this.db.prepare("SELECT payload FROM remote_changes WHERE child_id = ? AND change_seq = ?")
+      .get(childId, seq);
+    return row && JSON.parse(String(row.payload));
+  }
+
+  replay(source: PeerId, command: WatchRemoteDelegation) {
+    const { record, sequences } = this.snapshot(source, command);
+    const events = sequences.map(seq => this.event(record.delegation.childSessionId, seq)!);
+    if (command.afterChangeSeq === undefined) events.push(changed(record));
+    return { record, events };
   }
 
   acknowledge(sourcePeerId: PeerId, { key, turnId, revision }: AckRemoteReceipt) {

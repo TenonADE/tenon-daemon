@@ -80,6 +80,10 @@ export async function changeRun(
     }
     const result = handoff ? { type: "Ok" as const } : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {
+      if (live && origin.delegatedFrom?.peerId) store.remote.change(id, {
+        runtimeId: toRuntimeId, permissionMode: permission(target, session.config, live.native),
+      });
+      if (live && origin.delegatedFrom && !origin.delegatedFrom.peerId) links.treeChanged(origin.delegatedFrom.sessionId);
       if (!handoff && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });
     });

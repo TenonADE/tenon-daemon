@@ -66,7 +66,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const { sourcePeerId } = caller;
       const access = lan.authorize(sourcePeerId, command, "projectId" in command ? command.projectId : undefined);
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
-      return peers.handleRequest({ sourcePeerId, access }, request, signal, sink);
+      return peers.handleRequest({ sourcePeerId, access }, request, signal, sink, streams);
     }
     if (mcp) {
       const result = authorizeMcp(core, mcp, command);

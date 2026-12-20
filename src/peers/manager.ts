@@ -6,6 +6,7 @@ import {
 } from "@tenonade/protocol";
 import { parsePairingLink } from "@tenonade/protocol/connection";
 import type { Client } from "../api/client.js";
+import type { Subscriptions } from "../api/subscriptions.js";
 import type { FrameSink } from "../api/frames.js";
 import { LanAccess } from "../api/lan-access.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
@@ -18,6 +19,7 @@ type Link = { controller: AbortController; status: PeerTarget; client?: Client }
 
 export type PeerHandler = (
   caller: { sourcePeerId: string; access: PeerAccess }, request: Request, signal: AbortSignal, sink: FrameSink,
+  streams: Subscriptions,
 ) => Promise<CommandResult>;
 
 function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarget {

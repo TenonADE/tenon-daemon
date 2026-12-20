@@ -98,12 +98,22 @@ export class Delegations {
 
   tree(session: Session, runtime: Runtime): DelegationTree {
     if (session.delegatedFrom || session.readOnly) fail("PermissionDenied", "Only the root can read the tree");
-    const delegations = this.store.work.children(session.id);
+    return { type: "DelegationTree", rootSessionId: session.id, rootRuntimeId: session.runtimeId,
+      rootDeviceId: runtime.deviceId, delegations: this.descendants(session.id) };
+  }
+
+  descendants(id: string) {
+    const delegations = this.store.work.children(id);
     for (const { childSessionId, targetPeerId } of delegations) {
       if (childSessionId && !targetPeerId) delegations.push(...this.store.work.children(childSessionId));
     }
-    return { type: "DelegationTree", rootSessionId: session.id, rootRuntimeId: session.runtimeId,
-      rootDeviceId: runtime.deviceId, delegations };
+    return delegations;
+  }
+
+  // B 的本机边发生变化时，只向入边发送失效提示，正文和回执留在直接父会话。
+  treeChanged(parentId: string, started?: string) {
+    const root = this.path(this.store.session(parentId))[0]!;
+    if (this.store.remote.byChild(root)) this.store.remote.treeChanged(root, started);
   }
 
   checkPath(parent: Session, deviceId: string) {
@@ -135,7 +145,10 @@ export class Delegations {
     };
     checkCard(item);
     this.store.commitBatch([{ sessionId: parent.id, drafts: [{ type: "ItemAdded", item }] }], undefined,
-      () => this.store.work.register(command, item));
+      () => {
+        this.store.work.register(command, item);
+        this.treeChanged(parent.id);
+      });
     return { item, child };
   }
 
@@ -146,8 +159,13 @@ export class Delegations {
 
   waiting(sessionId: string, waiting: boolean) {
     const item = this.incoming(sessionId);
+    const inbound = !item && this.store.remote.byChild(sessionId);
+    if (inbound && inbound.delegation.state === (waiting ? "running" : "awaiting_input")) {
+      this.store.remote.change(sessionId, { state: waiting ? "awaiting_input" : "running" });
+    }
     if (item && item.delegation.state === (waiting ? "running" : "awaiting_input")) {
       this.store.commit(item.delegation.parentSessionId, [update(transition(item, waiting ? "awaiting_input" : "running"))]);
+      this.treeChanged(item.delegation.parentSessionId);
     }
   }
 
@@ -174,7 +192,10 @@ export class Delegations {
       ? { id, notification: item.notification, receipt } : undefined;
     this.store.commitBatch([{ sessionId, drafts },
       { sessionId: parentSessionId, drafts: [update(reported), update(complete)] }],
-    undefined, () => work.report(complete.delegation, turnId, pending));
+    undefined, () => {
+      work.report(complete.delegation, turnId, pending);
+      this.treeChanged(parentSessionId);
+    });
     return pending && parentSessionId;
   }
 
@@ -186,6 +207,7 @@ export class Delegations {
   }
 
   recover() {
+    this.store.remote.recover();
     for (const item of this.store.work.unfinished()) {
       const { parentSessionId, childSessionId, state } = item.delegation;
       if (state === "queued" || state === "accepted") {

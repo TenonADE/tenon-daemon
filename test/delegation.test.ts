@@ -291,3 +291,14 @@ it("活跃 steer 委派的上级交接前检查目标能力", async () => {
   });
   expect(next.started).toEqual([]);
 });
+
+it("CancelTurn 只中断当前轮，随后 CancelSession 仍能穿过空闲的根", async () => {
+  const { call, delegate, sessionId, driver, card } = await setup();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await delegate({ notification: "none" });
+  await call({ type: "CancelTurn", sessionId, turnId: driver.turns[0]!.id });
+  expect(card().delegation).toMatchObject({ state: "running", revision: 0 });
+  await call({ type: "CancelSession", sessionId });
+  await vi.waitFor(() => expect(card().delegation).toMatchObject({ state: "cancelled", revision: 1 }));
+  expect(driver.turns).toHaveLength(2);
+});

@@ -92,8 +92,15 @@ async function setup(mode: PermissionMode = "full-access") {
     await enable();
     await online();
   }
-  return { driver, origin, open, target, runtimeId, piId: runtimes[1]!.id, peerId, source, deviceB, daemon, client,
-    command, send, grant, enable, connect, online, head, commit, repo, clone, b, startB };
+  const key = { parentSessionId: sessionId, delegationId: command.delegationId };
+  const db = new Store(paths(a).database);
+  onTestFinished(() => db.close());
+  const card = () => db.work.get(sessionId, key.delegationId);
+  const cancel = () => client.request({ type: "CancelDelegation", sessionId, delegationId: key.delegationId });
+  const tree = () => client.request({ type: "GetDelegationTree", sessionId });
+  const offline = () => client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  return { db, card, cancel, key, sessionId, tree, offline, driver, origin, open, target, runtimeId, piId: runtimes[1]!.id, peerId, source, deviceB, daemon, client,
+    command, send, grant, enable, connect, online, head, commit, repo, clone, a, b, startA, startB };
 }
 
 it("双端默认关闭，拒绝离线、设备不符和缺提交，不落本机或排队", async () => {
@@ -141,16 +148,18 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
   expect((await client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
   expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
   commit();
-  expect(await send(fields)).toEqual(first);
+  await vi.waitFor(async () => expect(await send(fields)).toEqual({ ...first, state: "completed", revision: 1 }));
   await expect(send({ ...fields, task: "different" })).rejects.toMatchObject(error("DelegationConflict"));
-  expect(calls).toHaveBeenCalledTimes(2);
+  expect(calls.mock.calls.map(([, command]) => command.type)).toEqual([
+    "ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "AckRemoteReceipt",
+  ]);
   await expect(daemon.peers.request(peerId, { ...accept, fetch: true })).rejects.toMatchObject(error("DelegationConflict"));
   await target.daemon.close();
   const db = new Store(paths(b).database);
   try {
     const record = db.remote.byChild(child.session.id)!;
     expect(record.workspaceId).toBe(child.session.workspaceId);
-    expect(record.delegation).toMatchObject({ state: "reported", revision: 1 });
+    expect(record.delegation).toMatchObject({ state: "completed", revision: 1 });
     expect(db.getWorkspace(record.workspaceId!)?.path).toBe(child.project.path);
   } finally { db.close(); }
   await startB();
@@ -252,7 +261,7 @@ it("B 核对认证来源，拒绝伪造路径，同键并发只接受一次，�
 });
 
 it("显式 fetch 逐跳传递，B 开工后丢响应保留 unknown，重试不再次派发", async () => {
-  const { connect, clone, repo, commit, daemon, target, send, driver } = await setup();
+  const { connect, clone, repo, commit, daemon, target, send, driver, card } = await setup();
   await connect();
   git(clone, "remote", "set-url", "origin", repo);
   commit();
@@ -272,7 +281,15 @@ it("显式 fetch 逐跳传递，B 开工后丢响应保留 unknown，重试不�
   ]);
   expect(driver.turns).toHaveLength(1);
   expect(git(clone, "rev-parse", "HEAD")).not.toBe(head);
-});
+  target.daemon.peers.handleRequest = handle;
+  await vi.waitFor(() => expect(card().delegation).toMatchObject({
+    state: "completed", revision: 1, childSessionId: expect.any(String),
+  }), { timeout: 4000 });
+  expect(calls.mock.calls.map(([, c]) => c.type)).toEqual([
+    "ResolveDelegationTarget", "AcceptRemoteDelegation", "GetRemoteDelegation", "WatchRemoteDelegation", "AckRemoteReceipt",
+  ]);
+  expect(driver.turns).toHaveLength(1);
+}, 8000);
 
 it("目录过滤已换路径的项目，按仓库匹配也不泄露其名称或位置", async () => {
   const { connect, daemon, target, source, peerId, clone, b } = await setup();
@@ -288,4 +305,291 @@ it("目录过滤已换路径的项目，按仓库匹配也不泄露其名称或�
     expect(result.targets.map(item => item.projectId)).toEqual(["b", "b"]);
     expect(JSON.stringify(result)).not.toContain("private-name");
   }
+});
+
+it("首轮后保持订阅，父会话忙时两轮都先确认，空闲才逐版送达", async () => {
+  const { connect, send, target, client, db, card, key, sessionId, origin } = await setup();
+  await connect();
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  const child = await send({ notification: "after_turn", task: "one" });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 1)?.acked).toBe(true));
+  await target.client.request({ type: "SendTurn", sessionId: child.childSessionId!, text: "two" });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 2)).toMatchObject({ acked: true, deliveredToTurnId: undefined }));
+  expect(origin.turns).toHaveLength(1);
+  expect(db.listSessions()).toHaveLength(1);
+  await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "go" });
+  await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
+  expect(origin.turns.slice(1).map(t => JSON.parse(t.text.split("\n")[1]!))).toMatchObject([
+    { revision: 1, text: "one" }, { revision: 2, text: "two" },
+  ]);
+  expect(db.remote.delivery(key, 1)?.deliveredToTurnId).toBe(origin.turns[1]!.id);
+  expect(db.remote.delivery(key, 2)?.deliveredToTurnId).toBe(origin.turns[2]!.id);
+});
+
+it("steer 使用父轮原生凭据，none 只传元数据，回执不跨过直接父会话", async () => {
+  const { connect, send, client, sessionId, origin, card, runtimeId, db, daemon } = await setup();
+  await connect();
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await send({ notification: "steer", task: "steer" });
+  await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBe(turn.id));
+  const middle = await client.request({ type: "Delegate", sessionId, delegationId: "local", canDelegate: true,
+    notification: "none", targetRuntimeId: runtimeId, task: "local" });
+  const parent = middle.childSessionId!;
+  const events: unknown[] = [];
+  daemon.peers.on("stream", (_, frame) => events.push(frame));
+  await send({ sessionId: parent, task: "private" });
+  await vi.waitFor(() => expect(db.work.get(parent, "d").delegation.state).toBe("completed"));
+  expect(JSON.stringify(events)).not.toContain("private");
+  expect(db.work.get(parent, "d").receipt).toBeUndefined();
+  expect(origin.turns).toHaveLength(2);
+  await send({ sessionId: parent, delegationId: "second", notification: "after_turn", task: "direct" });
+  await vi.waitFor(() => expect(db.work.get(parent, "second").receipt?.deliveredToTurnId).toBeDefined());
+  expect(JSON.stringify(db.snapshot(sessionId))).not.toContain("direct");
+  expect(origin.turns).toHaveLength(3);
+});
+
+it("大回执分片，不完整时不推进水位，错误片号重订后按本机卡片 ID 写日志", async () => {
+  const { connect, send, card, daemon, key, db, sessionId, origin } = await setup();
+  await connect();
+  let damaged = false;
+  let heads = 0;
+  daemon.peers.prependListener("stream", (_, frame) => {
+    if (frame.type !== "PeerStreamData" || frame.event.type !== "RemoteReceipt") return;
+    if (frame.event.receipt?.partial) heads++;
+    if (!damaged && frame.event.delta) {
+      damaged = true;
+      frame.event.delta.seq++;
+    }
+  });
+  await send({ task: "huge", notification: "after_turn" });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 1)?.deliveredToTurnId).toBeDefined(), { timeout: 10000 });
+  expect(heads).toBe(2);
+  expect(card().receipt?.text).toBe('🦊中文\n"\\'.repeat(150_000));
+  expect(db.events(sessionId, 0, db.highWater(sessionId))).toContainEqual(
+    expect.objectContaining({ type: "ItemDelta", itemId: card().id, field: "result", endStatus: "completed" }));
+  expect(origin.turns).toHaveLength(1);
+}, 15000);
+
+it("丢 ACK 后双方重启，重放已保存的回执不重复通知，继续接收下一轮", async () => {
+  const { connect, send, target, db, key, daemon, startA, startB, origin, driver } = await setup();
+  await connect();
+  const handle = target.daemon.peers.handleRequest!;
+  target.daemon.peers.handleRequest = async (...args) => {
+    if (args[1].command.type === "AckRemoteReceipt") {
+      args[3].output.destroy();
+      return { type: "Ok" };
+    }
+    return handle(...args);
+  };
+  const child = await send({ task: "first", notification: "after_turn" });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 1)).toMatchObject({
+    acked: false, deliveredToTurnId: expect.any(String),
+  }));
+  await daemon.close();
+  await target.daemon.close();
+  const b = await startB();
+  await startA();
+  await vi.waitFor(() => expect(db.remote.delivery(key, 1)?.acked).toBe(true), { timeout: 4000 });
+  await b.client.request({ type: "SendTurn", sessionId: child.childSessionId!, text: "second" });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 2)?.deliveredToTurnId).toBeDefined());
+  expect(origin.turns).toHaveLength(2);
+  expect(driver.turns.map(t => t.text)).toEqual(["first", "second"]);
+}, 10000);
+
+it("B 受理后首轮前崩溃，重启标明失败且相同请求不重跑", async () => {
+  const { connect, command, head, source, target, b, startB, daemon, peerId, online, driver } = await setup();
+  await connect();
+  await target.daemon.close();
+  const db = new Store(paths(b).database);
+  const request: AcceptRemoteDelegation = {
+    type: "AcceptRemoteDelegation", key: { parentSessionId: "root", delegationId: "d" }, projectId: "b",
+    base: { type: "Commit", value: head }, targetRuntimeId: command.targetRuntimeId, task: "never",
+    canDelegate: false, notification: "none", parentContext: { rootDeviceId: "source", rootSessionId: "root",
+      path: [{ deviceId: "source", sessionId: "root" }], unattended: false, canSteer: true, permissionMode: "auto" },
+  };
+  try {
+    db.remote.accept(source.peerId, request, { childSessionId: "child", deviceId: device.id,
+      config: {}, permissionMode: "auto", effectiveAccess: "full" });
+  } finally { db.close(); }
+  await startB();
+  await online();
+  expect(await daemon.peers.request(peerId, request)).toMatchObject({
+    delegation: { state: "failed", revision: 0 }, reason: "Daemon interrupted before first turn",
+  });
+  expect(driver.turns).toEqual([]);
+}, 8000);
+
+it("树只含元数据，断线标缺失，取消穿过两端空闲节点，重放不伤新轮次", async () => {
+  const { connect, send, client, command, sessionId, tree, target, runtimeId, deviceB,
+    daemon, peerId, db, offline, enable, online, driver } = await setup();
+  await connect();
+  const local = { ...command, targetPeerId: undefined, task: "local" };
+  const parent = (await client.request({ ...local, targetRuntimeId: runtimeId })).childSessionId!;
+  const child = (await send({ sessionId: parent })).childSessionId!;
+  await vi.waitFor(() => expect(db.work.get(parent, "d").delegation.state).toBe("completed"));
+  const changed = vi.fn();
+  daemon.peers.on("stream", (_, frame) => {
+    if (frame.type === "PeerStreamData" && frame.event.type === "RemoteTreeChanged") changed();
+  });
+  const leaf = await target.client.request({ ...local, sessionId: child, task: "wait" });
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  const full = await tree();
+  expect(full.delegations.map(d => d.depth)).toEqual([1, 2, 3]);
+  expect(JSON.stringify(full)).not.toMatch(/"task"|"receipt"|"text"/);
+  await offline();
+  expect((await tree()).incompleteDevices).toEqual([deviceB]);
+  await client.request({ type: "CancelSession", sessionId });
+  const key = { parentSessionId: parent, delegationId: "d" };
+  await vi.waitFor(() => expect(db.remote.outbound(key)?.item.delegation).toMatchObject({ cancelPending: true, state: "unknown" }));
+  const cancelId = db.remote.outbound(key)!.pendingCancels[0]!;
+  await enable();
+  await online();
+  await vi.waitFor(async () => expect((await tree()).delegations[2]).toMatchObject({ state: "cancelled" }));
+  await target.client.request({ type: "SendTurn", sessionId: leaf.childSessionId!, text: "wait" });
+  await daemon.peers.request(peerId, { type: "CancelRemoteDelegation", key, cancelId });
+  expect((await tree()).delegations[2]).toMatchObject({ state: "running", revision: 1 });
+  expect(driver.turns).toHaveLength(3);
+}, 8000);
+
+it("离线取消重连补发同一 ID，完成后不唤醒上级", async () => {
+  const { connect, send, offline, enable, online, daemon, key, db, cancel, origin, card } = await setup();
+  await connect();
+  await send({ task: "wait", notification: "after_turn" });
+  await offline();
+  await cancel();
+  const cancelId = db.remote.outbound(key)!.pendingCancels[0]!;
+  const requests = vi.spyOn(daemon.peers, "request");
+  await enable();
+  await online();
+  await vi.waitFor(() => expect(card().delegation).toMatchObject({ cancelPending: false, state: "cancelled", revision: 1 }));
+  expect(requests.mock.calls.map(([, c]) => c)).toContainEqual({ type: "CancelRemoteDelegation", key, cancelId });
+  expect(origin.turns).toHaveLength(0);
+});
+
+it("离线后旧轮结束并续聊，核对跳过失效取消，当前轮继续运行", async () => {
+  const { connect, send, offline, enable, online, daemon, target, cancel, driver, card } = await setup();
+  await connect();
+  const child = await send({ task: "wait" });
+  await offline();
+  await cancel();
+  const sessionId = child.childSessionId!;
+  await target.client.request({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "done" });
+  await target.client.request({ type: "SendTurn", sessionId, text: "wait" });
+  const requests = vi.spyOn(daemon.peers, "request");
+  await enable();
+  await online();
+  await vi.waitFor(() => expect(card().delegation).toMatchObject({ state: "running", revision: 1, cancelPending: false }));
+  expect(requests.mock.calls.some(([, c]) => c.type === "CancelRemoteDelegation")).toBe(false);
+  expect(driver.turns).toHaveLength(2);
+});
+
+it("受理响应丢失且原键查无记录，保留 unknown，不再尝试启动", async () => {
+  const { connect, daemon, target, send, card, driver } = await setup();
+  await connect();
+  const calls = vi.spyOn(daemon.peers, "request");
+  const handle = target.daemon.peers.handleRequest!;
+  target.daemon.peers.handleRequest = async (...args) => {
+    if (args[1].command.type === "AcceptRemoteDelegation") {
+      args[3].output.destroy();
+      return { type: "Ok" };
+    }
+    return handle(...args);
+  };
+  expect(await send()).toMatchObject({ state: "unknown" });
+  await vi.waitFor(() => expect(card().reason).toBe("Cannot verify remote delegation"), { timeout: 4000 });
+  expect(await send()).toMatchObject({ state: "unknown" });
+  expect(calls.mock.calls.map(([, c]) => c.type)).toEqual([
+    "ResolveDelegationTarget", "AcceptRemoteDelegation", "GetRemoteDelegation",
+  ]);
+  expect(driver.turns).toEqual([]);
+}, 8000);
+
+it("B 打开原生会话时取消，不提交首轮，revision 保持 0", async () => {
+  const { connect, open, send, cancel, driver, card } = await setup();
+  await connect();
+  const opening = Promise.withResolvers<void>();
+  open.mockImplementationOnce(async ({ signal }) => {
+    opening.resolve();
+    await once(signal, "abort");
+    throw signal.reason;
+  });
+  const launch = send();
+  await opening.promise;
+  await cancel();
+  expect(await launch).toMatchObject({ state: "cancelled", revision: 0 });
+  await vi.waitFor(() => expect(card().delegation).toMatchObject({ state: "cancelled", cancelPending: false }));
+  expect(driver.turns).toHaveLength(0);
+});
+
+it("远端根空闲时离线取消，只停止当时仍在运行的后代，跳过后来续聊的轮次", async () => {
+  const { connect, send, card, target, driver, db, key, command, offline, cancel, enable, online, tree } = await setup();
+  await connect();
+  const child = await send();
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const local = { ...command, sessionId: child.childSessionId!, targetPeerId: undefined, task: "wait" };
+  const first = await target.client.request(local);
+  await target.client.request({ ...local, delegationId: "sibling" });
+  await vi.waitFor(() => expect(db.remote.outbound(key)!.changeSeq).toBeGreaterThanOrEqual(8));
+  await offline();
+  await cancel();
+  const sessionId = first.childSessionId!;
+  await target.client.request({ type: "SteerTurn", sessionId, turnId: driver.turns[1]!.id, text: "finish" });
+  await target.client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await enable();
+  await online();
+  await vi.waitFor(async () => expect((await tree()).delegations.slice(1)).toMatchObject([
+    { state: "running", revision: 1 }, { state: "cancelled", revision: 1 },
+  ]));
+});
+
+it("项目改为只读，仍能查自己的状态和树，禁止确认和取消", async () => {
+  const { connect, send, grant, daemon, peerId, key, driver, card } = await setup();
+  await connect();
+  await send();
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  await grant("full", "read-only");
+  const status = await daemon.peers.request(peerId, { type: "GetRemoteDelegation", key, afterRevision: 0 });
+  expect(status.delegation.revision).toBe(1);
+  expect((await daemon.peers.request(peerId, { type: "GetRemoteDelegationTree", key })).anchor).toEqual(status.delegation);
+  await expect(daemon.peers.request(peerId, { type: "CancelRemoteDelegation", key, cancelId: "c" })).rejects.toMatchObject(denied);
+  await expect(daemon.peers.request(peerId, {
+    type: "AckRemoteReceipt", key, revision: 1, turnId: driver.turns[0]!.id,
+  })).rejects.toMatchObject(denied);
+});
+
+it("订阅在变化水位追平时补齐缺失 revision，等额度期间发生的下一轮也按序推送", async () => {
+  const { connect, send, card, daemon, peerId, target } = await setup();
+  await connect();
+  const calls = vi.spyOn(daemon.peers, "request");
+  await send();
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const accept = calls.mock.calls[1]![1] as AcceptRemoteDelegation;
+  const key = { ...accept.key, delegationId: "raw" };
+  const { delegation } = await daemon.peers.request(peerId, { ...accept, key, notification: "after_turn", task: "first" });
+  const { childSessionId: id } = delegation;
+  await vi.waitFor(async () => {
+    const status = await daemon.peers.request(peerId, { type: "GetRemoteDelegation", key, afterRevision: 0 });
+    expect(status.delegation.revision).toBe(1);
+  });
+  const ack = { type: "AckRemoteReceipt", key, revision: 1,
+    turnId: (await target.client.request({ type: "GetSnapshot", sessionId: id! })).entities.find(e => e.type === "Turn")!.id } as const;
+  await daemon.peers.request(peerId, ack);
+  const status = await daemon.peers.request(peerId, { type: "GetRemoteDelegation", key, afterRevision: 0 });
+  const watch = { type: "WatchRemoteDelegation", key, afterRevision: 0, afterChangeSeq: status.changeSeq } as const;
+  const sub = await daemon.peers.request(peerId, watch);
+  expect(sub).toMatchObject({ revision: 1, highWater: status.changeSeq });
+  const frames: unknown[] = [];
+  daemon.peers.on("stream", (_, frame) => {
+    if (frame.streamId === sub.streamId && frame.type === "PeerStreamData") frames.push(frame.event);
+  });
+  await target.client.request({ type: "SendTurn", sessionId: id!, text: "second" });
+  expect(frames).toHaveLength(0);
+  daemon.peers.credit(peerId, sub.streamId, 1);
+  await vi.waitFor(() => expect(frames).toMatchObject([{ type: "RemoteReceipt", revision: 1, receipt: { text: "first" } }]));
+  daemon.peers.credit(peerId, sub.streamId, 3);
+  await vi.waitFor(() => expect(frames.slice(1)).toMatchObject([
+    { type: "RemoteDelegationChanged", state: "completed", pending: [] },
+    { type: "RemoteDelegationChanged", state: "running", revision: 1 },
+    { type: "RemoteReceipt", revision: 2, receipt: { text: "second" } },
+  ]));
 });

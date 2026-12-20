@@ -1,11 +1,12 @@
 // 回放水位语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
-import type { Credit, Runtime, Subscribe, Subscribed } from "@tenonade/protocol";
+import type { Credit, PeerEvent, Runtime, Subscribe, Subscribed, WatchRemoteDelegation } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { RuntimeRegistry } from "../runtime/registry.js";
+import { changed } from "../storage/remote.js";
 import type { Store } from "../storage/store.js";
-import { encodeFrame } from "../wire.js";
+import { encodeFrame, maxFrameBytes } from "../wire.js";
 import type { FrameSink } from "./frames.js";
 
 interface Stream {
@@ -18,10 +19,40 @@ interface Stream {
   dispose: () => void;
 }
 
+interface PeerStream {
+  childId: string;
+  credit: number;
+  cursor: number;
+  dirty: boolean;
+  frames: Generator<PeerEvent>;
+  authorize: () => void;
+  dispose: () => void;
+}
+
+function* peerFrames(streamId: string, event: PeerEvent): Generator<PeerEvent> {
+  if (event.type !== "RemoteReceipt" || !event.receipt ||
+      Buffer.byteLength(JSON.stringify({ type: "PeerStreamData", streamId, event })) <= maxFrameBytes) {
+    yield event;
+    return;
+  }
+  const { receipt, ...base } = event;
+  const { text, status } = receipt;
+  yield { ...base, receipt: { ...receipt, text: "", partial: true } };
+  // 每个 UTF-16 码元 JSON 转义后至多 6 字节，不拆开代理对。
+  for (let start = 0, seq = 1; start < text.length; seq++) {
+    let end = Math.min(start + 128 * 1024, text.length);
+    if (text.codePointAt(end - 1)! > 0xffff) end--;
+    yield { ...base, delta: { type: "ItemDelta", seq, field: "result", sessionId: base.key.parentSessionId,
+      itemId: base.key.delegationId, delta: text.slice(start, end), endStatus: end === text.length ? status : undefined } };
+    start = end;
+  }
+}
+
 const maxBacklog = 5000;
 
 export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
+  private readonly peerStreams = new Map<string, PeerStream>();
   private readonly runtimeUpdates = new Map<string, Runtime>();
   private stopRuntimes?: () => void;
   private scheduled = false;
@@ -32,6 +63,8 @@ export class Subscriptions {
       this.stopRuntimes?.();
       for (const stream of this.streams.values()) stream.dispose();
       this.streams.clear();
+      for (const stream of this.peerStreams.values()) stream.dispose();
+      this.peerStreams.clear();
     });
   }
 
@@ -70,18 +103,53 @@ export class Subscriptions {
     return { type: "Subscribed", streamId, highWater };
   }
 
+  watchRemote(source: string, childId: string, command: WatchRemoteDelegation, authorize: () => void): Subscribed {
+    const { remote } = this.store;
+    const streamId = randomUUID();
+    const dispose = remote.subscribe(childId, () => {
+      stream.dirty = true;
+      if (stream.credit) this.schedule();
+    });
+    let snapshot;
+    try {
+      snapshot = remote.snapshot(source, command);
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+    const { record, sequences } = snapshot;
+    const { changeSeq: highWater, delegation: { revision } } = record;
+    function* replay() {
+      let hasSnapshot = false;
+      for (const seq of sequences) {
+        const event = remote.event(childId, seq)!;
+        yield* peerFrames(streamId, event);
+        hasSnapshot = seq === highWater && event.type === "RemoteDelegationChanged";
+      }
+      if (!hasSnapshot) yield changed(record);
+    }
+    const stream: PeerStream = { childId, cursor: highWater, dirty: true, credit: 0, frames: replay(), authorize, dispose };
+    // 同一连接按原键重订时释放旧的回放游标和监听。
+    for (const [id, old] of this.peerStreams) {
+      if (old.childId === childId) this.end(id);
+    }
+    this.peerStreams.set(streamId, stream);
+    return { type: "Subscribed", streamId, highWater, revision };
+  }
+
   credit({ streamId, credit }: Credit) {
-    const stream = this.streams.get(streamId);
+    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId);
     if (!stream) return;
     stream.credit = Math.min(Number.MAX_SAFE_INTEGER, stream.credit + credit);
     this.schedule();
   }
 
   end(streamId: string) {
-    const stream = this.streams.get(streamId);
+    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId);
     if (!stream) fail("StreamNotFound", "Unknown stream");
     stream.dispose();
     this.streams.delete(streamId);
+    this.peerStreams.delete(streamId);
     this.sink.send({ type: "StreamEnd", streamId });
   }
 
@@ -100,6 +168,26 @@ export class Subscriptions {
   }
 
   private flush() {
+    for (const [streamId, stream] of this.peerStreams) {
+      if (this.sink.output.writableNeedDrain) return;
+      if (!stream.credit || !stream.dirty) continue;
+      stream.authorize();
+      while (stream.credit) {
+        const frame = stream.frames.next();
+        if (frame.done) {
+          const next = this.store.remote.event(stream.childId, stream.cursor + 1);
+          if (!next) {
+            stream.dirty = false;
+            break;
+          }
+          stream.cursor = next.changeSeq;
+          stream.frames = peerFrames(streamId, next);
+          continue;
+        }
+        stream.credit--;
+        if (!this.sink.send({ type: "PeerStreamData", streamId, event: frame.value })) return;
+      }
+    }
     for (const [id, runtime] of this.runtimeUpdates) {
       if (this.sink.output.writableNeedDrain) return;
       this.runtimeUpdates.delete(id);
