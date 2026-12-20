@@ -1,31 +1,31 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
-  CommandResult, CreateSession, Project, Request, Run, Runtime, SendTurn, Session, Turn,
+  CommandResult, CreateSession, Delegate, Delegation, Handoff, Project, Request, Run, SendTurn, Session, SetDelegationTools, Turn,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import type { RuntimeEvent, RuntimeSession } from "../runtime/driver.js";
+import type { RuntimeEvent } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { Dialogs } from "./dialogs.js";
-import { checkCancelled, fail } from "./errors.js";
+import { checkCancelled, fail, RequestError } from "./errors.js";
+import { Delegations, notificationText, permission, transition, update } from "./delegation.js";
+import { readHistory } from "./history.js";
+import { changeRun } from "./change-run.js";
+import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
+import type { Notification } from "../storage/collaboration.js";
 
-interface ActiveTurn {
-  turn: Turn;
-  dialogs: Dialogs;
-  timeline: Timeline;
-}
-
-interface LiveRun {
-  run: Run;
-  runtime: Runtime;
-  native: RuntimeSession;
-  active?: ActiveTurn;
-}
+type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
+type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
 
 export class Core {
-  private readonly runs = new Map<string, LiveRun>();
-  private readonly opening = new Set<string>();
+  readonly runs: Runs;
+  readonly links: Delegations;
+  private readonly opening = new Map<string, AbortController>();
+  private readonly launching = new Map<string, Launch>();
+  private readonly notifying = new Map<string, Promise<void>>();
+  private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
 
@@ -34,11 +34,30 @@ export class Core {
     private readonly getProjects: () => Project[],
     private readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
+    config?: string,
   ) {
+    this.runs = new Runs(store, getProjects, registry, config);
+    this.links = new Delegations(store);
     store.recover();
+    this.links.recover();
   }
 
   async request(request: Request, signal: AbortSignal): Promise<CommandResult> {
+    try {
+      return await this.dispatch(request, signal);
+    } catch (error) {
+      // v3 将协作命令的资源缺失统一为 NotFound。既有命令的错误码保持不变。
+      if (error instanceof RequestError && error.detail.type === "CommandError" &&
+          ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
+          ["Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
+            "SetDelegationTools", "GetSessionInjections"].includes(request.command.type)) {
+        fail("NotFound", error.message);
+      }
+      throw error;
+    }
+  }
+
+  private async dispatch(request: Request, signal: AbortSignal): Promise<CommandResult> {
     const { command, requestId } = request;
     checkCancelled(signal);
     switch (command.type) {
@@ -46,6 +65,15 @@ export class Core {
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: await this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
+      case "GetDelegationTree": {
+        const session = this.store.session(command.sessionId);
+        return this.links.tree(session, this.registry.get(session.runtimeId).runtime);
+      }
+      case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
+      case "ReadHistory":
+        this.store.session(command.sessionId);
+        return readHistory(this.store.work, command.sessionId, this.runs.replay(command.sessionId), command.cursor);
+      case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));
     }
 
     // 异步打开原生会话时，跨连接重试也只能调用驱动一次。
@@ -79,12 +107,18 @@ export class Core {
     }
     switch (command.type) {
       case "CreateSession": return this.create(request, command, signal);
-      case "SendTurn": return this.send(request, command, signal);
+      case "SendTurn": return this.send(command, signal, request);
+      case "CancelDelegation":
+      case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
+      case "Handoff":
+      case "SetDelegationTools":
+        return this.exclusive(command.sessionId, signal, async operation =>
+          this.change(command, operation, request), "SessionBusy");
       case "DecideApproval":
       case "AnswerQuestion": {
         let session = this.store.session(command.sessionId);
         while (session.parentSessionId) session = this.store.session(session.parentSessionId);
-        const live = this.runs.get(session.id);
+        const live = this.runs.live.get(session.id);
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
         return live.active.dialogs.answer(request, command);
@@ -92,7 +126,7 @@ export class Core {
       case "SteerTurn":
       case "CancelTurn": {
         const { sessionId, turnId } = command;
-        const live = this.runs.get(sessionId);
+        const live = this.runs.live.get(sessionId);
         if (!live?.active || live.active.turn.id !== turnId) fail("TurnNotActive", "Turn is not active");
         const { native, runtime, active } = live;
         const receipt = { request, result: { type: "Ok" } as const };
@@ -114,49 +148,19 @@ export class Core {
     }
   }
 
-  private async open(session: Session, signal: AbortSignal, previous?: Run): Promise<LiveRun> {
-    const { runtime, driver } = this.registry.get(session.runtimeId);
-    const project = this.getProjects().find(item => item.id === session.projectId);
-    if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
-    if (Object.keys(session.config).length) await this.registry.discover(runtime.id);
-    requireConfig(runtime, session.config);
-    checkCancelled(signal);
-    const input = { session, project, signal };
-    if (previous) requireCapability(runtime, "resume");
-    const native = previous
-      ? await driver.resumeSession!(input, previous.nativeSessionId)
-      : await driver.startSession(input);
-    if (signal.aborted || !native.nativeSessionId || (previous && previous.nativeSessionId !== native.nativeSessionId)) {
-      await native.close();
-      checkCancelled(signal);
-      fail("InvalidRuntime", "Missing or changed native session ID");
-    }
-    try {
-      requireConfig(runtime, session.config, native);
-    } catch (error) {
-      await native.close();
-      throw error;
-    }
-    const run: Run = {
-      type: "Run", id: randomUUID(), sessionId: session.id, runtimeId: runtime.id,
-      nativeSessionId: native.nativeSessionId, status: "running",
-    };
-    return { run, runtime, native };
-  }
-
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
     const { projectId, runtimeId, title } = command;
     const session: Session = {
       type: "Session", id: randomUUID(), projectId, runtimeId, title,
       kind: "main", readOnly: false, config: command.config ?? {},
     };
-    const live = await this.open(session, signal);
+    const live = await this.runs.open(session, signal);
     try {
       checkCancelled(signal);
       this.store.commit(session.id, [
         { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ], { request, result: session });
-      this.runs.set(session.id, live);
+      this.runs.live.set(session.id, live);
       return session;
     } catch (error) {
       await live.native.close();
@@ -164,49 +168,182 @@ export class Core {
     }
   }
 
-  private async send(request: Request, command: SendTurn, signal: AbortSignal) {
-    const { sessionId, text } = command;
-    const current = this.runs.get(sessionId);
-    if (current?.active || this.opening.has(sessionId)) fail("TurnBusy", "A turn is already running");
-    this.opening.add(sessionId);
-    let live = current;
+  private async exclusive<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>, code = "TurnBusy") {
+    if (this.runs.live.get(id)?.active || this.opening.has(id) || this.cancelling.has(id)) {
+      fail(code, "Session is busy");
+    }
+    const controller = new AbortController();
+    this.opening.set(id, controller);
     try {
-      const events: NewEvent[] = [];
-      const session = this.store.session(sessionId);
-      const config = command.config ?? session.config;
-      if (!live) {
-        live = await this.open({ ...session, config }, signal, this.store.lastRun(sessionId));
-        events.push({ type: "RunStarted", run: live.run });
-      } else {
-        if (Object.keys(config).length) await this.registry.discover(live.runtime.id);
-        requireConfig(live.runtime, config, live.native);
-        checkCancelled(signal);
-        await live.native.configure?.(config, signal);
+      return await work(AbortSignal.any([signal, controller.signal]));
+    } finally {
+      this.opening.delete(id);
+      this.notify(id);
+    }
+  }
+
+  private async change(command: Handoff | SetDelegationTools, signal: AbortSignal, request?: Request) {
+    const session = this.store.session(command.sessionId);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request);
+    if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
+    return result;
+  }
+
+  private async delegate(command: Delegate, signal: AbortSignal) {
+    const { sessionId, delegationId } = command;
+    const parent = this.store.session(sessionId);
+    if (parent.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
+    const existing = this.store.work.find(sessionId, delegationId, command);
+    if (existing) return existing.delegation;
+    const key = JSON.stringify([sessionId, delegationId]);
+    const pending = this.launching.get(key);
+    if (pending) {
+      if (!isDeepStrictEqual(pending.command, command)) {
+        fail("DelegationConflict", "Delegation ID already used with different parameters");
+      }
+      return pending.result;
+    }
+    if (this.cancelling.has(sessionId) || this.runs.live.get(sessionId)?.active?.cancel) {
+      fail("SessionBusy", "Session is cancelling");
+    }
+    const controller = new AbortController();
+    const result = this.launch(parent, command, AbortSignal.any([signal, controller.signal]));
+    this.launching.set(key, { controller, command, result });
+    try {
+      return await result;
+    } finally {
+      this.launching.delete(key);
+    }
+  }
+
+  private async launch(parent: Session, command: Delegate, signal: AbortSignal) {
+    const { targetRuntimeId, targetDeviceId, task } = command;
+    const { maxDepth } = this.runs.settings();
+    const path = this.links.checkPath(parent, targetRuntimeId, maxDepth);
+    const origin = this.runs.live.get(parent.id);
+    const turnId = origin?.active?.turn.id;
+    if (command.notification === "steer") {
+      const runtime = this.registry.get(parent.runtimeId).runtime;
+      if (!runtime.capabilities.steer || origin) requireCapability(runtime, "steer", origin?.native);
+    }
+    if (!this.getProjects().some(p => p.id === (command.projectId ?? parent.projectId))) {
+      fail("NotFound", "Unknown target project");
+    }
+    const target = await this.registry.discover(targetRuntimeId);
+    if (targetDeviceId && targetDeviceId !== target.deviceId) fail("TargetOffline", "Target device is not available");
+    checkCancelled(signal);
+    const { item, child } = this.links.queue(command, parent, target, path, maxDepth, turnId);
+    let live: LiveRun | undefined;
+    try {
+      try {
+        live = await this.runs.open(child, signal);
+      } catch (error) {
+        // 模型或项目级能力可能比 Runtime 目录更窄，仅缺省档位可以重开无输入的原生会话。
+        if (command.config?.permissionMode || child.config.permissionMode !== "auto" ||
+            !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
+              error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) throw error;
+        delete child.config.permissionMode;
+        live = await this.runs.open(child, signal);
       }
       checkCancelled(signal);
-      const turn: Turn = { type: "Turn", id: randomUUID(), runId: live.run.id, text, config, status: "running" };
-      this.store.commit(sessionId, [...events, ...startTurn(turn)], { request, result: turn });
-      this.runs.set(sessionId, live);
-      const timeline = new Timeline(this.store, live.run, turn);
-      const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native);
-      live.active = { turn, dialogs, timeline };
-      void this.consume(live, live.active).catch(() => this.logger.error({ sessionId }, "Turn failed"));
-      return turn;
+      const accepted = transition(item, "accepted", {
+        childSessionId: child.id, permissionMode: permission(target, child.config, live.native),
+      });
+      const running = transition(accepted, "running");
+      const turn = this.turn(live.run, task, child.config);
+      this.store.commitBatch([
+        { sessionId: child.id, drafts: [{ type: "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+          ...startTurn(turn)] },
+        { sessionId: parent.id, drafts: [update(accepted), update(running)] },
+      ]);
+      this.begin(live, turn);
+      return running.delegation;
     } catch (error) {
-      if (live && !current) await live.native.close();
+      const stopped = signal.aborted;
+      const reason = stopped ? "Delegation cancelled before start" : error instanceof RequestError ? error.message : "Runtime start failed";
+      const failed = { ...transition(item, stopped ? "cancelled" : "failed"), reason: reason.slice(0, 256) };
+      this.store.commit(parent.id, [update(failed)]);
+      await live?.native.close();
+      if (stopped) return failed.delegation;
       throw error;
-    } finally {
-      this.opening.delete(sessionId);
     }
+  }
+
+  private turn(run: Run, text: string, config: Session["config"]): Turn {
+    return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
+  }
+
+  private send(command: SendTurn, signal: AbortSignal, request?: Request, notice?: Notification) {
+    const { sessionId, text } = command;
+    return this.exclusive(sessionId, signal, async operation => {
+      const session = this.store.session(sessionId);
+      const config = command.config ?? session.config;
+      const enabled = this.runs.enabled(sessionId);
+      let current = this.runs.live.get(sessionId);
+      if (current && current.tools !== enabled) {
+        await this.change({ type: "SetDelegationTools", sessionId, enabled }, operation);
+        current = this.runs.live.get(sessionId);
+      }
+      let live = current;
+      let replay = this.runs.replay(sessionId);
+      try {
+        const events: NewEvent[] = [];
+        if (!live) {
+          const previous = this.store.lastRun(sessionId);
+          const saved = this.store.work.replay(sessionId);
+          // 交接成功但首次输入前重启，空的原生会话可能没有历史文件。只在显式输入时重建这次待回放上下文。
+          const untouched = saved?.runId === previous.id && !saved.sent;
+          live = await this.runs.open({ ...session, config }, operation, {
+            previous: untouched ? undefined : previous, replay: untouched ? saved : undefined,
+          });
+          if (untouched) replay = { ...saved, runId: live.run.id };
+          events.push({ type: "RunStarted", run: live.run });
+        } else {
+          if (Object.keys(config).length) await this.registry.discover(live.runtime.id);
+          requireConfig(live.runtime, config, live.native);
+          checkCancelled(operation);
+          await live.native.configure?.(config, operation);
+        }
+        checkCancelled(operation);
+        const turn = this.turn(live.run, text, config);
+        if (notice) {
+          events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
+        } else events.push(...startTurn(turn));
+        const groups = [{ sessionId, drafts: events }];
+        const link = this.links.incoming(sessionId);
+        if (link) {
+          const running = transition(link, "running", { permissionMode: permission(live.runtime, config, live.native) });
+          groups.push({ sessionId: link.delegation.parentSessionId, drafts: [update({ ...running, reason: undefined })] });
+        }
+        const prompt = replay && !replay.sent ? replay.prompt : "";
+        this.store.commitBatch(groups, request && { request, result: turn }, () => {
+          if (notice) this.store.work.acknowledge(sessionId, notice, turn.id);
+          if (replay && !replay.sent) this.store.work.saveReplay(sessionId, { ...replay, sent: true });
+        });
+        this.begin(live, prompt ? { ...turn, text: prompt + text } : turn);
+        return turn;
+      } catch (error) {
+        if (live && !current) await live.native.close();
+        throw error;
+      }
+    });
+  }
+
+  private begin(live: LiveRun, turn: Turn) {
+    const { sessionId } = live.run;
+    this.runs.live.set(sessionId, live);
+    const timeline = new Timeline(this.store, live.run, turn);
+    const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, waiting => this.links.waiting(sessionId, waiting));
+    live.active = { turn, dialogs, timeline };
+    void this.consume(live, live.active).catch(() => this.logger.error({ sessionId }, "Turn failed"));
   }
 
   private async consume(live: LiveRun, active: ActiveTurn) {
     const { run, native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     const turnId = turn.id;
-    let end: Extract<RuntimeEvent, { type: "TurnEnded" }> = {
-      type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event",
-    };
+    let end: End = { type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event" };
+    let parent: string | undefined;
     try {
       for await (const event of native.sendTurn(turn, dialogs.callbacks)) {
         if (live.active !== active) return;
@@ -221,7 +358,7 @@ export class Core {
       if (live.active !== active) return;
       end = timeline.redact(end);
       timeline.close(end.status);
-      this.recordEnd(run, turnId, end);
+      parent = this.recordEnd(run, active, end);
     } catch {
       if (live.active !== active) return;
       if (dialogs.callbacks.signal.aborted) {
@@ -231,42 +368,130 @@ export class Core {
         end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
       }
       timeline.close(end.status);
-      this.recordEnd(run, turnId, end);
+      parent = this.recordEnd(run, active, end);
     }
     live.active = undefined;
     dialogs.close();
+    if (parent) this.notify(parent);
     if (end.status === "failed") {
-      this.runs.delete(run.sessionId);
+      this.runs.live.delete(run.sessionId);
       await native.close();
+    }
+    this.notify(run.sessionId);
+  }
+
+  private recordEnd(run: Run, active: ActiveTurn, end: End, closing = false) {
+    const { status, reason, finalText } = end;
+    const turnId = active.turn.id;
+    const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason }];
+    if (closing || status === "failed") {
+      events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : "failed", reason });
+    }
+    return this.links.finish(run.sessionId, turnId, status, reason, events,
+      !!active.mute || this.shutdown.signal.aborted, finalText);
+  }
+
+  // 只在新回执、轮次结束或打开操作释放时唤醒，不轮询。按上级串行确认，避免同一份通知入轮两次。
+  private notify(id: string) {
+    if (this.shutdown.signal.aborted || this.notifying.has(id) || this.cancelling.has(id) || this.opening.has(id)) return;
+    this.notifying.set(id, this.deliver(id));
+  }
+
+  private async deliver(id: string) {
+    // 先登记任务。最后一次查空与释放占用之间不能有异步间隙。
+    await Promise.resolve();
+    try {
+      while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
+        const live = this.runs.live.get(id);
+        const active = live?.active;
+        const notice = this.store.work.next(id, !!active);
+        if (!notice) return;
+        const text = notificationText(notice);
+        if (!live || !active) {
+          await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, undefined, notice);
+        } else {
+          requireCapability(live.runtime, "steer", live.native);
+          try {
+            await live.native.steerTurn!(active.turn.id, text, this.shutdown.signal);
+          } catch (error) {
+            if (live.active !== active) continue;
+            throw error;
+          }
+          const drafts = this.links.delivered(id, notice, active.turn.id);
+          this.store.commitBatch([{ sessionId: id, drafts }], undefined,
+            () => this.store.work.acknowledge(id, notice, active.turn.id));
+        }
+      }
+    } catch {
+      if (!this.shutdown.signal.aborted) this.logger.warn({ sessionId: id }, "Receipt delivery pending");
+    } finally {
+      this.notifying.delete(id);
     }
   }
 
-  private recordEnd(run: Run, turnId: string, end: Extract<RuntimeEvent, { type: "TurnEnded" }>) {
-    const events: NewEvent[] = [{ ...end, turnId }];
-    if (end.status === "failed") {
-      events.push({ type: "RunEnded", runId: run.id, status: "failed", reason: end.reason });
+  private async cancel(request: Request, sessionId: string, delegationId?: string) {
+    const selected = delegationId ? this.store.work.find(sessionId, delegationId) : undefined;
+    const start = delegationId ? selected && selected.delegation.childSessionId : sessionId;
+    const branch = new Set<string>();
+    if (start) branch.add(start);
+    for (const id of branch) {
+      for (const child of this.store.work.children(id)) if (child.childSessionId) branch.add(child.childSessionId);
     }
-    this.store.commit(run.sessionId, events);
+    const launches = [...this.launching.values()].filter(({ command }) => branch.has(command.sessionId) ||
+      (command.sessionId === sessionId && command.delegationId === delegationId));
+    if (delegationId && !selected && !launches.length) fail("NotFound", "Unknown delegation");
+    const stopping = [...branch].filter(id => !this.cancelling.has(id));
+    for (const id of branch) {
+      this.cancelling.add(id);
+      this.opening.get(id)?.abort();
+      this.store.work.mute(id);
+      const active = this.runs.live.get(id)?.active;
+      if (active && id !== start) active.mute = true;
+    }
+    for (const launch of launches) launch.controller.abort();
+    try {
+      // 先标记整条分支再自底向上中断，即使中间会话空闲也不截断传播。
+      const stopped = await Promise.allSettled(stopping.reverse().map(async id => {
+        const live = this.runs.live.get(id);
+        if (!live?.active) return;
+        const active = live.active;
+        active.cancel ??= live.native.cancelTurn(active.turn.id, this.shutdown.signal);
+        try {
+          await active.cancel;
+          active.dialogs.close();
+        } catch (error) {
+          active.cancel = undefined;
+          if (live.active === active) throw error;
+        }
+      }));
+      await Promise.allSettled(launches.map(launch => launch.result));
+      if (stopped.some(result => result.status === "rejected")) fail("CancelFailed", "Could not stop all active turns");
+      const result = { type: "Ok" as const };
+      this.store.commit(sessionId, [], { request, result });
+      return result;
+    } finally {
+      for (const id of stopping) this.cancelling.delete(id);
+    }
   }
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled(Array.from(this.pending.values(), item => item.result));
+    await Promise.allSettled([...Array.from(this.pending.values(), item => item.result),
+      ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);
     const closing: Promise<void>[] = [];
-    for (const live of this.runs.values()) {
+    for (const live of this.runs.live.values()) {
       const { run, native, active } = live;
-      const events: NewEvent[] = [];
       if (active) {
         live.active = undefined;
         active.dialogs.close();
         active.timeline.close("cancelled");
-        events.push({ type: "TurnEnded", turnId: active.turn.id, status: "cancelled" });
+        this.recordEnd(run, active, { type: "TurnEnded", status: "cancelled" }, true);
+      } else {
+        this.store.commit(run.sessionId, [{ type: "RunEnded", runId: run.id, status: "completed" }]);
       }
-      events.push({ type: "RunEnded", runId: run.id, status: "completed" });
-      this.store.commit(run.sessionId, events);
       closing.push(native.close());
     }
-    this.runs.clear();
+    this.runs.live.clear();
     await Promise.all(closing);
   }
 }

@@ -115,6 +115,17 @@ export class ThreadConfig {
     return this.defaults = defaults;
   }
 
+  get permissionMode() {
+    if (this.current.permissionMode) return this.current.permissionMode;
+    const actual = this.defaults ?? this.original;
+    const sandbox = actual.sandbox ?? actual.sandboxPolicy;
+    return permissionModes.find(mode => {
+      const expected = policy(mode);
+      return actual.approvalPolicy === expected.approvalPolicy && actual.approvalsReviewer === expected.approvalsReviewer &&
+        sandbox && fields(sandbox).type === expected.sandboxPolicy.type;
+    });
+  }
+
   async apply(config: SessionConfig, signal: AbortSignal) {
     signal.throwIfAborted();
     const previous = this.current;

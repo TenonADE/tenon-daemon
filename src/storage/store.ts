@@ -9,6 +9,7 @@ import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
+import { CollaborationStore } from "./collaboration.js";
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
@@ -25,10 +26,12 @@ function storedEvent(row: { payload?: unknown }) {
 
 export class Store {
   private readonly db;
+  readonly work: CollaborationStore;
   private readonly listeners = new Map<string, Set<Listener>>();
 
   constructor(path: string) {
     this.db = openDatabase(path);
+    this.work = new CollaborationStore(this.db);
   }
 
   close() {
@@ -98,8 +101,6 @@ export class Store {
     for (const row of items.iterate(sessionId)) snapshot.items.push(include(row));
     const usage = this.db.prepare("SELECT payload FROM usage WHERE session_id = ?").get(sessionId);
     if (usage) snapshot.usage = include(usage);
-    const delegations = this.db.prepare("SELECT payload FROM delegations WHERE session_id = ? ORDER BY rowid");
-    for (const row of delegations.iterate(sessionId)) (snapshot.delegations ??= []).push(include(row));
     if (Buffer.byteLength(JSON.stringify(snapshot)) > maxFrameBytes) fail("FrameTooLarge", "Snapshot exceeds 1 MiB");
     return snapshot;
   }
@@ -140,7 +141,7 @@ export class Store {
   }
 
   // 父卡片和子会话的正反向链接必须一起可见。
-  commitBatch(groups: { sessionId: string; drafts: NewEvent[] }[], receipt?: Receipt) {
+  commitBatch(groups: { sessionId: string; drafts: NewEvent[] }[], receipt?: Receipt, persist?: () => void) {
     const committed = new Map<string, number>();
     const result = transaction(this.db, () => {
       if (receipt) {
@@ -165,6 +166,7 @@ export class Store {
           append(draft);
         }
       }
+      persist?.();
       if (receipt) {
         const { request: { requestId, command }, result } = receipt;
         this.db.prepare("INSERT INTO commands(request_id, command, response) VALUES (?, ?, ?)")
@@ -184,6 +186,7 @@ export class Store {
     `).all(sessionId, turnId);
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
+      if (item.type === "delegation" || item.type === "handoff") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired" } });
       } else if (item.type === "subagent") {
@@ -240,6 +243,8 @@ export class Store {
           .run(sessionId, event.session.projectId, JSON.stringify(event.session));
         break;
       case "RunStarted":
+        db.prepare("UPDATE sessions SET payload = json_set(payload, '$.runtimeId', ?) WHERE id = ?")
+          .run(event.run.runtimeId, sessionId);
         db.prepare("INSERT INTO runs(id, session_id, payload) VALUES (?, ?, ?)")
           .run(event.run.id, sessionId, JSON.stringify(event.run));
         break;
@@ -298,12 +303,6 @@ export class Store {
       case "UsageUpdated":
         db.prepare("INSERT OR REPLACE INTO usage(session_id, payload) VALUES (?, ?)").run(sessionId, JSON.stringify(event));
         break;
-      case "DelegationStateChanged":
-        db.prepare(`
-          INSERT INTO delegations(session_id, id, revision, payload) VALUES (?, ?, ?, ?)
-          ON CONFLICT(session_id, id) DO UPDATE SET revision = excluded.revision, payload = excluded.payload
-          WHERE excluded.revision > delegations.revision
-        `).run(sessionId, event.delegationId, event.revision, JSON.stringify(event));
     }
   }
 }

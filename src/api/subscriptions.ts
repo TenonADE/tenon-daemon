@@ -49,7 +49,7 @@ export class Subscriptions {
     stream.highWater = highWater;
     stream.latest = Math.max(stream.latest, highWater);
     this.streams.set(streamId, Object.assign(stream, { dispose }));
-    return { type: "Subscribed", streamId };
+    return { type: "Subscribed", streamId, highWater };
   }
 
   credit({ streamId, credit }: Credit) {

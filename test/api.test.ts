@@ -49,7 +49,7 @@ it("按 UTF-8 字节限帧，允许 1 MiB 及跨块字符，超长无换行也�
   socket.write(Buffer.concat([line.subarray(split), Buffer.alloc(maxFrameBytes - line.length, 32)]));
   socket.write("\n");
   const [data] = await once(socket, "data");
-  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 2 });
+  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 3 });
   const ended = once(socket, "close");
   socket.write("汉".repeat(Math.floor(maxFrameBytes / 3) + 1));
   await ended;

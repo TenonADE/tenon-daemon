@@ -37,6 +37,8 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   let runtime: CodexRuntime | undefined;
   async function open(input: OpenSession, threadId?: string) {
     input.signal.throwIfAborted();
+    // 正在使用的线程再次 resume 只会重新加入，无法替换 MCP 配置。切换期间保留旧进程以便失败回退。
+    if (threadId && runtime?.has(threadId)) return new CodexRuntime(options, () => {}).open(input, threadId);
     runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
     return runtime.open(input, threadId);
   }
@@ -45,7 +47,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     harness: "codex", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
+      sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
       permissionModes,
     },
@@ -121,13 +123,18 @@ class CodexRuntime {
     }
   }
 
-  async open({ signal, project, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
+  has(threadId: string) {
+    return this.sessions.has(threadId);
+  }
+
+  async open({ signal, project, mcpServers, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
       signal.throwIfAborted();
       const params = {
         cwd: project.path,
+        ...(mcpServers ? { config: { mcp_servers: mcpServers } } : {}),
         ...threadOptions(config),
       };
       const request = resumeId === undefined
@@ -186,6 +193,10 @@ class CodexSession implements RuntimeSession {
 
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);
+  }
+
+  get permissionMode() {
+    return this.settings.permissionMode;
   }
 
   receive(message: Incoming | Error) {

@@ -351,3 +351,30 @@ it("包含转义和 Unicode 的超长文本按整帧分段，断点续传直达�
   expect(terminal).toBe(1);
   expect(current).toEqual({ ...start.item, text: '🦊中文\n"\\'.repeat(150_000), status: "completed" });
 }, 15_000);
+it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，配置覆盖优先于全局", async () => {
+  const driver = new FakeRuntime();
+  driver.capabilities.sessionMcp = true;
+  const { home, create, runtime } = await launch(driver);
+  const { id } = await create();
+  const cli = useCli(home);
+  expect(await cli("delegation", "status")).toEqual({ tools: false, maxDepth: 2 });
+  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+  const args = ["delegate", "--from", id, "--runtime", runtime.id, "--project", "work", "--id", "id",
+    "--notify", "none", "--model", "demo", "--option", "effort=high", "--permission-mode", "approval-required"];
+  const payload = "逐字保留\n  task 🦊 \n";
+  const input = vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([payload]) as NodeJS.ReadStream & { fd: 0 });
+  const result = await cli(...args, "--stdin");
+  input.mockRestore();
+  expect(result).toMatchObject({ type: "Delegation", id: "id", permissionMode: "approval-required" });
+  expect(driver.turns[0]).toMatchObject({ text: payload, config: { modelId: "demo", options: { effort: "high" } } });
+  expect((await cli(...args, "--task", payload)).childSessionId).toBe(result.childSessionId);
+  expect(driver.turns).toHaveLength(1);
+  expect((await cli("delegation", "tree", id)).delegations).toMatchObject([{ id: "id", revision: 1 }]);
+  await cli("send", result.childSessionId, "wait");
+  expect(await cli("delegation", "cancel", id, "id")).toEqual({ type: "Ok" });
+  expect(await cli("session", "cancel", id)).toEqual({ type: "Ok" });
+  expect(await cli("delegation", "depth", "3")).toEqual({ tools: false, maxDepth: 3 });
+  expect(await cli("delegation", "tools", "on")).toEqual({ tools: true, maxDepth: 3 });
+  expect(await cli("delegation", "tools", "off", "--session", id)).toMatchObject({ delegationToolsEnabled: false });
+  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+});

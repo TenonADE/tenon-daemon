@@ -8,11 +8,11 @@ import { paths } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 
-export async function launch(driver = new FakeRuntime()) {
+export async function launch(driver = new FakeRuntime(), ...others: FakeRuntime[]) {
   const home = tempHome();
   const files = paths(home);
   writeFileSync(files.config, JSON.stringify({ projects: [{ id: "work", path: home }] }));
-  const daemon = await startDaemon({ home, drivers: [driver] });
+  const daemon = await startDaemon({ home, drivers: [driver, ...others] });
   onTestFinished(() => daemon.close());
   async function connect() {
     const client = await Client.connect(files.socket);

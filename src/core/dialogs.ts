@@ -27,6 +27,7 @@ export class Dialogs {
     private readonly timeline: Timeline,
     runtime: Runtime,
     native: RuntimeSession,
+    private readonly waiting?: (value: boolean) => void,
   ) {
     this.callbacks = {
       signal: this.controller.signal,
@@ -64,6 +65,7 @@ export class Dialogs {
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
     this.pending.set(id, { ...pending, sessionId, item, dispose: () => signal?.removeEventListener("abort", expire) });
+    if (this.pending.size === 1) this.waiting?.(true);
     return pending.promise;
   }
 
@@ -93,6 +95,7 @@ export class Dialogs {
     }
     pending.dispose();
     this.pending.delete(id);
+    if (!this.pending.size) this.waiting?.(false);
     pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
     return receipt.result;
   }
@@ -103,6 +106,7 @@ export class Dialogs {
     const { sessionId, item } = pending;
     this.pending.delete(id);
     pending.dispose();
+    if (!this.pending.size) this.waiting?.(false);
     if (this.store.item(sessionId, id)?.status === "pending") {
       this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired" } })]);
     }

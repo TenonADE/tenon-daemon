@@ -33,9 +33,27 @@ const schema = `
   CREATE TABLE usage (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL
   ) STRICT;
-  CREATE TABLE delegations (
-    session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL,
-    revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (session_id, id)
+`;
+
+// 委派正文只在 items 里保留一份。额外的表保存幂等依据、尚未交付的各版通知和会话设置。
+const collaboration = `
+  CREATE TABLE IF NOT EXISTS delegation_keys (
+    session_id TEXT NOT NULL, id TEXT NOT NULL, item_id TEXT NOT NULL, command TEXT NOT NULL,
+    PRIMARY KEY (session_id, id), FOREIGN KEY (session_id, item_id) REFERENCES items(session_id, id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS reports (
+    session_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
+    turn_id TEXT NOT NULL, pending TEXT, delivered_to TEXT,
+    PRIMARY KEY (session_id, id, revision), UNIQUE (session_id, id, turn_id),
+    FOREIGN KEY (session_id, id) REFERENCES delegation_keys(session_id, id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS pending_reports ON reports(session_id) WHERE pending IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS session_tools (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), enabled INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS replay (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), run_id TEXT NOT NULL REFERENCES runs(id),
+    omitted_through INTEGER NOT NULL, prompt TEXT NOT NULL, sent INTEGER NOT NULL
   ) STRICT;
 `;
 
@@ -62,10 +80,11 @@ export function openDatabase(path: string): DatabaseSync {
     db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
     transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
-      if (version === 2) return;
-      if (version !== 0) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME for v2.`);
-      db.exec(schema);
-      db.exec("PRAGMA user_version = 2");
+      if (version === 0) {
+        db.exec(schema);
+        db.exec("PRAGMA user_version = 2");
+      } else if (version !== 2) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
+      db.exec(collaboration);
     });
     return db;
   } catch (error) {

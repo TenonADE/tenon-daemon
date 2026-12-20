@@ -84,7 +84,7 @@ it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () 
     harness: "codex", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      nativeRemoteExec: false, subSessions: true, sessionMcp: false, disableBuiltinTools: false,
+      nativeRemoteExec: false, subSessions: true, sessionMcp: true, disableBuiltinTools: false,
     },
   }]);
 });
@@ -298,4 +298,20 @@ it("serverRequest/resolved 使待审批原子失效，不代答", async () => {
   await vi.waitFor(() => expect(store.snapshot(sessionId).items.find(item => item.type === "approval"))
     .toMatchObject({ status: "expired", options: ["allowOnce", "cancel"] }));
   expect(f.replies()).toEqual([]);
+});
+it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普通线程保持零注入", async () => {
+  const f = fixture();
+  const tenon = { command: "/node", args: ["tenon", "mcp"], env: { TENON_HOME: f.input.project.path } };
+  const input = { ...f.input, mcpServers: { tenon } };
+  const one = await f.driver.startSession(input);
+  const two = await f.driver.startSession(f.input);
+  await one.close();
+  const three = await f.driver.resumeSession!(input, one.nativeSessionId);
+  await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
+  const overrides = { config: { mcp_servers: { tenon } } };
+  expect(f.requests("thread/start")[0]?.params).toMatchObject(overrides);
+  expect(f.requests("thread/start")[1]?.params).not.toHaveProperty("config");
+  expect(f.requests("thread/resume")[0]?.params).toMatchObject(overrides);
+  await three.close();
+  await two.close();
 });

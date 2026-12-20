@@ -123,12 +123,10 @@ it("运行中的快照可直接接后续增量，不接受跨条目或跨轮更�
     { type: "ItemDelta", field: "text", itemId: item.id, delta: "partial" },
     { type: "UsageUpdated", runId: run.id, inputTokens: 10, outputTokens: 2, contextUsedTokens: 8 },
     { type: "UsageUpdated", runId: run.id, inputTokens: 12, outputTokens: 4, contextUsedTokens: 3 },
-    { type: "DelegationStateChanged", delegationId: "d", state: "completed", revision: 3 },
-    { type: "DelegationStateChanged", delegationId: "d", state: "running", revision: 2 },
   ]);
   const snapshot = store.snapshot(session.id);
   expect(snapshot.items).toEqual([{ ...item, text: "partial" }]);
-  expect(snapshot.delegations).toMatchObject([{ revision: 3 }]);
+  expect(snapshot).not.toHaveProperty("delegations");
   expect(snapshot.usage).toMatchObject({ contextUsedTokens: 3, inputTokens: 12 });
   expect(() => store.commit(session.id, [{ type: "ItemUpdated", item: { ...item, turnId: "another" } }])).toThrow();
   expect(() => store.commit(session.id, [{ type: "ItemDelta", itemId: "m", field: "output", delta: "wrong" }])).toThrow();

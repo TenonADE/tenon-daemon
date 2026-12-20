@@ -65,6 +65,14 @@ export function* segments(
   }
   let base: SessionItem;
   switch (item.type) {
+    case "delegation": {
+      if (!item.receipt) fail("FrameTooLarge", "Delegation exceeds 1 MiB");
+      const { text, status } = item.receipt;
+      const header = { ...item, receipt: { ...item.receipt, text: "", partial: true as const } };
+      if (!fits(sessionId, { type, item: header })) fail("FrameTooLarge", "Receipt metadata exceeds 1 MiB");
+      yield { type, item: header };
+      return yield* split(sessionId, { type: "ItemDelta", itemId, field: "result", delta: text, endStatus: status });
+    }
     case "agentMessage":
     case "plan":
     case "reasoning":

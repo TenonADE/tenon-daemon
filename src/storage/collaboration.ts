@@ -1,0 +1,157 @@
+import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import {
+  decodeItem, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt, type HistoryMessage,
+  type Turn,
+} from "@tenonade/protocol";
+import { fail } from "../core/errors.js";
+
+export interface Notification {
+  id: string;
+  notification: "steer" | "after_turn";
+  receipt: DelegationReceipt;
+}
+
+export interface Replay {
+  runId: string;
+  omittedThrough: number;
+  prompt: string;
+  sent: boolean;
+}
+
+const cards = `SELECT i.payload, k.command FROM delegation_keys k
+  JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id`;
+
+function card(row: { payload?: unknown }) {
+  const item = decodeItem(JSON.parse(String(row.payload)));
+  if (item?.type !== "delegation") fail("InvalidItem", "Missing delegation card");
+  return item;
+}
+
+// 这里的写入由 Store.commitBatch 和对应事件在同一事务内完成。
+export class CollaborationStore {
+  constructor(private readonly db: DatabaseSync) {}
+
+  register(command: Delegate, item: DelegationItem) {
+    this.db.prepare("INSERT INTO delegation_keys(session_id, id, item_id, command) VALUES (?, ?, ?, ?)")
+      .run(command.sessionId, command.delegationId, item.id, JSON.stringify(command));
+  }
+
+  find(sessionId: string, id: string, command?: Delegate) {
+    const row = this.db.prepare(cards + " WHERE k.session_id = ? AND k.id = ?").get(sessionId, id);
+    if (!row) return;
+    if (command && !isDeepStrictEqual(JSON.parse(String(row.command)), JSON.parse(JSON.stringify(command)))) {
+      fail("DelegationConflict", "Delegation ID already used with different parameters");
+    }
+    return card(row);
+  }
+
+  get(sessionId: string, id: string) {
+    return this.find(sessionId, id) ?? fail("NotFound", "Unknown delegation");
+  }
+
+  children(sessionId: string): Delegation[] {
+    return this.db.prepare(`SELECT json_extract(i.payload, '$.delegation') AS node
+      FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
+      WHERE k.session_id = ? ORDER BY k.rowid`).all(sessionId).map(row => JSON.parse(String(row.node)));
+  }
+
+  unfinished() {
+    return this.db.prepare(cards + ` WHERE json_extract(i.payload, '$.delegation.state')
+      NOT IN ('completed', 'failed', 'cancelled')`).all().map(card);
+  }
+
+  hasActiveSteer(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND status IN ('running', 'pending')
+      AND json_extract(payload, '$.type') = 'delegation' AND json_extract(payload, '$.notification') = 'steer' LIMIT 1`)
+      .get(sessionId);
+  }
+
+  unreported({ parentSessionId, id, childSessionId }: Delegation): Turn[] {
+    if (!childSessionId) return [];
+    return this.db.prepare(`SELECT t.payload FROM turns t JOIN runs r ON r.id = t.run_id
+      WHERE r.session_id = ? AND t.status IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM reports WHERE session_id = ? AND id = ? AND turn_id = t.id
+      ) ORDER BY t.rowid`).all(childSessionId, parentSessionId, id).map(row => JSON.parse(String(row.payload)));
+  }
+
+  hasHistory(sessionId: string, nativeSessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
+      WHERE r.session_id = ? AND json_extract(r.payload,'$.nativeSessionId') = ? LIMIT 1`).get(sessionId, nativeSessionId);
+  }
+
+  finalReply(turnId: string) {
+    const row = this.db.prepare(`SELECT json_extract(payload, '$.text') AS text FROM items
+      WHERE turn_id = ? AND json_extract(payload, '$.type') = 'agentMessage'
+      AND json_extract(payload, '$.parentItemId') IS NULL AND status = 'completed'
+      ORDER BY rowid DESC LIMIT 1`).get(turnId);
+    return String(row?.text ?? "");
+  }
+
+  reported({ parentSessionId, id }: Delegation, turnId: string) {
+    return !!this.db.prepare("SELECT 1 FROM reports WHERE session_id = ? AND id = ? AND turn_id = ?")
+      .get(parentSessionId, id, turnId);
+  }
+
+  report({ parentSessionId, id, revision }: Delegation, turnId: string, pending?: Notification) {
+    this.db.prepare("INSERT INTO reports(session_id,id,revision,turn_id,pending) VALUES (?,?,?,?,?)")
+      .run(parentSessionId, id, revision, turnId, pending ? JSON.stringify(pending) : null);
+  }
+
+  next(sessionId: string, steerOnly: boolean): Notification | undefined {
+    // 同一条委派的通知方式固定，插入请求不被其它委派的轮后通知挡住。
+    const row = this.db.prepare(`SELECT pending FROM reports WHERE session_id = ? AND pending IS NOT NULL
+      AND (? = 0 OR json_extract(pending, '$.notification') = 'steer') ORDER BY rowid LIMIT 1`)
+      .get(sessionId, Number(steerOnly));
+    return row && JSON.parse(String(row.pending));
+  }
+
+  acknowledge(sessionId: string, { id, receipt }: Notification, turnId: string) {
+    if (!this.db.prepare(`UPDATE reports SET pending = NULL, delivered_to = ?
+      WHERE session_id = ? AND id = ? AND revision = ? AND pending IS NOT NULL`)
+      .run(turnId, sessionId, id, receipt.revision).changes) fail("Cancelled", "Notification is no longer pending");
+  }
+
+  mute(sessionId: string) {
+    this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND pending IS NOT NULL").run(sessionId);
+  }
+
+  override(sessionId: string) {
+    const row = this.db.prepare("SELECT enabled FROM session_tools WHERE session_id = ?").get(sessionId);
+    return row && Boolean(row.enabled);
+  }
+
+  setTools(sessionId: string, enabled: boolean) {
+    this.db.prepare("INSERT OR REPLACE INTO session_tools(session_id,enabled) VALUES (?,?)")
+      .run(sessionId, Number(enabled));
+  }
+
+  *messages(sessionId: string, reverse = false, after = 0, through = Number.MAX_SAFE_INTEGER) {
+    const rows = this.db.prepare(`SELECT rowid, id, json_extract(payload, '$.type') AS type,
+      json_extract(payload, '$.text') AS text FROM items
+      WHERE session_id = ? AND rowid > ? AND rowid <= ? AND json_extract(payload, '$.parentItemId') IS NULL
+      AND json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
+      ORDER BY rowid ${reverse ? "DESC" : "ASC"}`).iterate(sessionId, after, through);
+    for (const row of rows) {
+      const message: HistoryMessage = {
+        role: row.type === "userMessage" ? "user" : "assistant", itemId: String(row.id), text: String(row.text),
+      };
+      yield { index: Number(row.rowid), message };
+    }
+  }
+
+  replay(sessionId: string): Replay | undefined {
+    const row = this.db.prepare("SELECT * FROM replay WHERE session_id = ?").get(sessionId);
+    return row && { runId: String(row.run_id), omittedThrough: Number(row.omitted_through),
+      prompt: String(row.prompt), sent: Boolean(row.sent) };
+  }
+
+  saveReplay(sessionId: string, replay?: Replay) {
+    if (!replay) {
+      this.db.prepare("DELETE FROM replay WHERE session_id = ?").run(sessionId);
+      return;
+    }
+    this.db.prepare("INSERT OR REPLACE INTO replay(session_id,run_id,omitted_through,prompt,sent) VALUES (?,?,?,?,?)")
+      .run(sessionId, replay.runId, replay.omittedThrough, replay.prompt, Number(replay.sent));
+  }
+}

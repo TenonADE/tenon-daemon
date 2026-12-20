@@ -76,7 +76,7 @@ async function launchLan() {
     }
     async function hello() {
       send({ type: "Hello", versions: PROTOCOL_VERSIONS });
-      expect(await next()).toMatchObject({ type: "Welcome", device, version: 2 });
+      expect(await next()).toMatchObject({ type: "Welcome", device, version: 3 });
     }
     async function call(command: Command) {
       send(request(command));

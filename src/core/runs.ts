@@ -1,0 +1,103 @@
+import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
+import { injections } from "../mcp/tools.js";
+import { paths, readDelegation } from "../paths.js";
+import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
+import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
+import type { Replay } from "../storage/collaboration.js";
+import type { Store } from "../storage/store.js";
+import type { Dialogs } from "./dialogs.js";
+import { checkCancelled, fail } from "./errors.js";
+import type { Timeline } from "./timeline.js";
+
+export interface ActiveTurn {
+  turn: Turn;
+  dialogs: Dialogs;
+  timeline: Timeline;
+  cancel?: Promise<void>;
+  mute?: boolean;
+}
+
+export interface LiveRun {
+  run: Run;
+  runtime: Runtime;
+  native: RuntimeSession;
+  tools: boolean;
+  active?: ActiveTurn;
+}
+
+export class Runs {
+  readonly live = new Map<string, LiveRun>();
+  // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
+  readonly preparing = new Map<string, SessionInjections>();
+
+  constructor(
+    readonly store: Store,
+    readonly projects: () => Project[],
+    readonly registry: RuntimeRegistry,
+    private readonly config?: string,
+  ) {}
+
+  settings() {
+    return this.config ? readDelegation(this.config) : { tools: false, maxDepth: 2 };
+  }
+
+  enabled(id: string) {
+    return this.store.work.override(id) ?? this.settings().tools;
+  }
+
+  replay(id: string) {
+    const context = this.store.work.replay(id);
+    if (context && context.runId === this.live.get(id)?.run.id) return context;
+  }
+
+  injections(session: Session, enabled = this.enabled(session.id)) {
+    const replay = this.replay(session.id);
+    return injections(session.id, !session.readOnly && enabled, !!replay?.omittedThrough, replay?.prompt);
+  }
+
+  private servers(sessionId: string, runId: string): OpenSession["mcpServers"] {
+    const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
+    const env: Record<string, string> = { TENON_HOME: dirname(this.config ?? paths().config) };
+    if (process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = "1";
+    return { tenon: { command: process.execPath, args: [entry, "mcp", "--session", sessionId, "--run", runId], env } };
+  }
+
+  async open(session: Session, signal: AbortSignal, options: {
+    previous?: Run; tools?: boolean; replay?: Omit<Replay, "runId">;
+  } = {}): Promise<LiveRun> {
+    const { previous, tools = this.enabled(session.id), replay } = options;
+    const { runtime, driver } = this.registry.get(session.runtimeId);
+    const project = this.projects().find(item => item.id === session.projectId);
+    if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
+    const mcp = tools || !!replay?.omittedThrough;
+    if (mcp || Object.keys(session.config).length) await this.registry.discover(runtime.id);
+    requireConfig(runtime, session.config);
+    checkCancelled(signal);
+    if (previous) requireCapability(runtime, "resume");
+    if (mcp) requireCapability(runtime, "sessionMcp");
+    const id = randomUUID();
+    const input: OpenSession = { session, project, signal, ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}) };
+    if (mcp) this.preparing.set(id, injections(session.id, tools, !!replay?.omittedThrough, replay?.prompt));
+    let native: RuntimeSession | undefined;
+    try {
+      native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
+      checkCancelled(signal);
+      if (!native.nativeSessionId || (previous && previous.nativeSessionId !== native.nativeSessionId)) {
+        fail("InvalidRuntime", "Missing or changed native session ID");
+      }
+      requireConfig(runtime, session.config, native);
+      if (mcp) requireCapability(runtime, "sessionMcp", native);
+      const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
+        nativeSessionId: native.nativeSessionId, status: "running" };
+      return { run, runtime, native, tools };
+    } catch (error) {
+      await native?.close();
+      throw error;
+    } finally {
+      this.preparing.delete(id);
+    }
+  }
+}

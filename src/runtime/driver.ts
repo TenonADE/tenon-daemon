@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, Project, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, PermissionMode, Project, QuestionAnswer, QuestionItem,
   Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, UsageUpdated,
 } from "@tenonade/protocol";
@@ -9,6 +9,8 @@ import type {
 export interface OpenSession {
   readonly session: Readonly<Session>;
   readonly project: Readonly<Project>;
+  /** 仅本次原生会话的 stdio 服务。ACP 用 session/new 的 mcpServers。 */
+  readonly mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
   /** 仅限本次打开操作。取消时驱动须释放未交付的原生会话。 */
   readonly signal: AbortSignal;
 }
@@ -25,7 +27,7 @@ export type RuntimeItem = Payload<Exclude<SessionItem, { type: "userMessage" | "
 export type RuntimeTool = Payload<ToolItem>;
 type Route = { route?: string };
 export type RuntimeEvent =
-  | Payload<TurnEnded>
+  | (Payload<TurnEnded> & { finalText?: string })
   | (Route & (
     | { type: "ItemAdded" | "ItemUpdated"; item: RuntimeItem }
     | Payload<ItemDelta | UsageUpdated>
@@ -46,6 +48,8 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
+  /** 原生端确认的当前实际权限，尤其用于未指定配置的受托会话。 */
+  readonly permissionMode?: PermissionMode;
   readonly capabilities?: Partial<RuntimeCapabilities>;
   readonly models?: RuntimeModel[];
   /** 配置由原生端接受后内核才提交新一轮，失败不消耗输入。 */

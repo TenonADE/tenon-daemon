@@ -66,7 +66,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     access = new LanAccess(files);
     privateDirectory(files.data);
     store = new Store(files.database);
-    core = new Core(store, () => readProjects(files.config), registry, logger);
+    core = new Core(store, () => readProjects(files.config), registry, logger, files.config);
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");

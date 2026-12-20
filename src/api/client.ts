@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { connect, type Socket } from "node:net";
 import {
   decodeMessage, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type CommandResult, type Message, type StreamData, type StreamEnd,
+  type Command, type CommandResult, type McpContext, type Message, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { RequestError } from "../core/errors.js";
 import { encode } from "../wire.js";
@@ -16,7 +16,9 @@ const results = {
   ListRuntimes: "ListRuntimesResult", CreateSession: "Session", SendTurn: "Turn",
   SteerTurn: "Ok", CancelTurn: "Ok", DecideApproval: "Ok", AnswerQuestion: "Ok",
   Subscribe: "Subscribed", Unsubscribe: "Ok", GetSnapshot: "Snapshot",
-  Handoff: "Ok", Delegate: "Receipt",
+  Handoff: "Ok", ReadHistory: "HistoryPage", Delegate: "Delegation", GetDelegationTree: "DelegationTree",
+  CancelSession: "Ok", CancelDelegation: "Ok", SetDelegationTools: "SessionInjections",
+  GetSessionInjections: "SessionInjections",
 } as const satisfies Record<Command["type"], CommandResult["type"]>;
 
 type Result<C extends Command> = Extract<CommandResult, { type: (typeof results)[C["type"]] }>;
@@ -27,13 +29,13 @@ export class Client extends EventEmitter<{ stream: [StreamData | StreamEnd]; clo
   private ready = false;
   private error = new Error("Daemon disconnected");
 
-  static async connect(path: string) {
-    const client = new Client(connect(path));
+  static async connect(path: string, mcp?: McpContext) {
+    const client = new Client(connect(path), mcp);
     await client.welcome.promise;
     return client;
   }
 
-  private constructor(private readonly socket: Socket) {
+  private constructor(private readonly socket: Socket, mcp?: McpContext) {
     super();
     socket.setTimeout(5000, () => socket.destroy(new Error("Handshake timed out")));
     socket.on("error", err => { this.error = err; });
@@ -44,7 +46,7 @@ export class Client extends EventEmitter<{ stream: [StreamData | StreamEnd]; clo
       this.emit("close");
     });
     readFrames(socket, message => this.receive(message), () => socket.destroy(new Error("Invalid message")));
-    socket.write(encode({ type: "Hello", versions: PROTOCOL_VERSIONS }));
+    socket.write(encode({ type: "Hello", versions: PROTOCOL_VERSIONS, mcp }));
   }
 
   private receive(message: Message | undefined) {

@@ -1,0 +1,111 @@
+import { on } from "node:events";
+import { Server } from "@modelcontextprotocol/server";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import {
+  applyItemDelta, decodeCommand, type SessionItem, type StreamData, type StreamEnd,
+} from "@tenonade/protocol";
+import { Client } from "../api/client.js";
+import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import { definitions } from "./tools.js";
+
+function mainline(item: SessionItem) {
+  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
+}
+
+async function readSession(client: Client, sessionId: string) {
+  try {
+    const snapshot = await client.request({ type: "GetSnapshot", sessionId });
+    return { sessionId, cursor: snapshot.cursor, items: snapshot.items.filter(mainline) };
+  } catch (error) {
+    if (!isFrameTooLarge(error)) throw error;
+  }
+  const { streamId, highWater } = await client.request({ type: "Subscribe", sessionId, cursor: 0 });
+  let ended = false;
+  try {
+    if (!highWater) throw new Error("Missing replay high water");
+    const items = new Map<string, SessionItem>();
+    const messages = on(client, "stream", { close: ["close"] });
+    client.credit(streamId, Math.min(highWater, 32));
+    for await (const [frame] of messages as AsyncIterable<[StreamData | StreamEnd]>) {
+      if (frame.streamId !== streamId) continue;
+      if (frame.type === "StreamEnd") { ended = true; break; }
+      const { event } = frame;
+      if (event.type === "SnapshotRequired") {
+        ended = true;
+        return readSession(client, sessionId);
+      }
+      if ("item" in event && mainline(event.item)) items.set(event.item.id, event.item);
+      if (event.type === "ItemDelta") {
+        const before = items.get(event.itemId);
+        if (before) items.set(event.itemId, applyItemDelta(before, event));
+      }
+      if (event.seq === highWater) return { sessionId, cursor: highWater, items: [...items.values()] };
+      if (event.seq + 32 <= highWater) client.credit(streamId, 1);
+    }
+    throw new Error("Incomplete session replay");
+  } finally {
+    if (!ended) await client.request({ type: "Unsubscribe", streamId });
+  }
+}
+
+async function list(client: Client, sessionId: string) {
+  const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
+  return definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"));
+}
+
+async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
+  const definition = (await list(client, sessionId)).find(tool => tool.name === name);
+  if (!definition) fail("PermissionDenied", "Tool disabled for this session");
+  const { properties, required } = definition.inputSchema;
+  if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
+    fail("InvalidArguments", "Unexpected or missing tool parameter");
+  }
+  const send = (value: unknown) => {
+    const command = decodeCommand(value);
+    if (!command) fail("InvalidArguments", "Invalid tool parameters");
+    return client.request(command);
+  };
+  switch (name) {
+    case "delegate": return send({ type: "Delegate", sessionId, ...args });
+    case "list_runtimes": return send({ type: "ListRuntimes" });
+    case "list_sessions": return send({ type: "ListSessions", ...args });
+    case "read_session":
+      if (typeof args.sessionId !== "string" || !args.sessionId) fail("InvalidArguments", "Expected sessionId");
+      return readSession(client, args.sessionId);
+    case "send_message": return send({ type: args.turnId === undefined ? "SendTurn" : "SteerTurn", ...args });
+    case "cancel":
+      if ((args.delegationId === undefined) === (args.sessionId === undefined)) {
+        fail("InvalidArguments", "Specify either delegationId or sessionId");
+      }
+      return args.delegationId !== undefined ? send({ type: "CancelDelegation", sessionId, ...args })
+        : send({ type: "CancelSession", ...args });
+    case "get_delegation_tree": return send({ type: "GetDelegationTree", sessionId });
+    case "read_history": return send({ type: "ReadHistory", sessionId, ...args });
+    default: fail("InvalidArguments", "Unknown tool");
+  }
+}
+
+export async function serveMcp(socket: string, sessionId: string, runId?: string, transport = new StdioServerTransport()) {
+  const client = await Client.connect(socket, { sessionId, runId });
+  // 使用同一份 JSON Schema 向 harness 披露工具和估算注入量，避免二次转换改变定义。
+  const server = new Server({ name: "tenon", version: "0.1.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler("tools/list", async () => ({ tools: await list(client, sessionId) }));
+  server.setRequestHandler("tools/call", async ({ params }) => {
+    try {
+      const result = await call(client, sessionId, params.name, params.arguments ?? {});
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    } catch (error) {
+      const detail = error instanceof RequestError ? error.detail : { code: "ToolError", message: (error as Error).message };
+      return { isError: true, content: [{ type: "text", text: JSON.stringify(detail) }] };
+    }
+  });
+  server.onclose = () => client.close();
+  client.once("close", () => void server.close());
+  try {
+    await server.connect(transport);
+    return server;
+  } catch (error) {
+    client.close();
+    throw error;
+  }
+}

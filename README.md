@@ -1,14 +1,14 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。本机 CLI 和桌面端共用 Unix socket。局域网加密连接默认关闭。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入提示、工具或 MCP。只有用户选择原生持久授权，才把明确的规则交回 harness。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接和委派工具默认关闭。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在用户开启委派工具或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建 protocol 的 `main`（至少 `2c5f20c`）。协议事件 v2 直接替换旧版。
+使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上并排检出 daemon 和 protocol 的 `feat/delegation`，先构建 protocol（`fbf4309` 或更新版本）。业务协议仅协商 v3，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
-pnpm install && pnpm build
+pnpm install && pnpm gen:check && pnpm test && pnpm build
 cd ../daemon
 pnpm install
 pnpm lint
@@ -30,6 +30,9 @@ pnpm build
 | `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity 和 Grok 的原生会话配置 |
 | `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
+| `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
+| `src/core/change-run.ts`、`src/core/history.ts` | 切换运行、预算回放与历史分页 |
+| `src/mcp/`、`src/api/mcp-access.ts` | stdio 工具、注入量估算和按会话授权 |
 | `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
 | `test/contract/` | 各驱动共用的 Vitest 契约和 FakeRuntime 的接入示例 |
@@ -43,6 +46,7 @@ pnpm build
 
 ```json
 {
+  "delegation": { "tools": false, "maxDepth": 2 },
   "projects": [
     { "id": "demo", "name": "Demo", "path": "/Users/me/Developer/demo" },
     "/Users/me/Developer/another"
@@ -82,13 +86,71 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 ```
 
 - 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
-- `watch` 每行输出一个 v2 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
+- `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - 非服务模式下，`daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
-- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2。启动时拒绝旧库，不转换、不删除。请为 v2 指定新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
+- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2，在现有条目库上按需建委派、通知、回放和工具开关表。启动时拒绝 v1 库，不转换、不删除。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
+
+## 本机委派与回执
+
+人的 CLI 入口始终可用。以下命令均输出 JSON，`--from` 指定发起会话，省略 `--project` 沿用其项目。`--task` 和标准输入二选一，管道保留原文。配置选项与 `session create` 相同。
+
+```sh
+tenon delegation status
+tenon delegation depth 2
+tenon delegate --from "$ROOT" --id verify --runtime "$CODEX" --project "$PROJECT" \
+  --task "核对 README 里的命令" --notify after_turn
+printf '%s' "检查构建" | tenon delegate --from "$ROOT" --runtime "$CLAUDE" --stdin --notify none
+tenon delegation tree "$ROOT"
+tenon send "$CHILD" "继续核对测试"
+tenon delegation cancel "$ROOT" verify
+tenon session cancel "$ROOT"
+```
+
+- `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，首轮输入为任务原文。根深度 0，默认最多 2 层，`maxDepth` 可设 1 至 3。只允许本机目标。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
+- 缺省优先 `auto`。目标不支持时使用原生默认权限，委派记录和回执的 `permissionMode` 记录实际档位。原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
+- 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
+
+## MCP 与注入量
+
+```sh
+tenon delegation tools on --session "$ROOT"
+tenon injections "$ROOT"
+tenon delegation tools off --session "$ROOT"
+tenon delegation tools on
+tenon delegation tools off
+tenon mcp --session "$ROOT"
+```
+
+会话开关优先于 `config.json` 的 `delegation.tools`。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。目标必须声明 `sessionMcp`。
+
+外部 harness 可手动把 stdio 命令设为 `tenon mcp --session <会话 ID>`，与 daemon 共用 `TENON_HOME`。Unix socket 只信任本机用户。托管进程还通过 `--run` 绑定 Run，外部进程在连接时绑定。旧 Run 失效后需重新接入。模型不能更换调用者或打开权限。
+
+| 工具 | 范围 |
+| --- | --- |
+| `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId` 和 `task` 在当前项目发起委派 |
+| `list_sessions`、`read_session` | 当前项目的本人会话及后代。读取单个会话的主线和子任务卡片，不展开其他会话、工具或思考 |
+| `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
+| `get_delegation_tree` | 仅根会话查树 |
+| `read_history` | 仅交接且有省略历史时提供，独立于委派开关 |
+
+Claude Agent SDK 通过 `mcpServers` 随 `initialize` 传入，设置 `alwaysLoad: false`。Codex app-server 使用 `thread/start`、`thread/resume` 的 `config.mcp_servers`。均不写全局或项目配置。`injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。默认无注入为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
+
+## 手动交接
+
+```sh
+tenon handoff "$SESSION_ID" --runtime "$TARGET" --budget 16000
+tenon injections "$SESSION_ID"
+tenon send "$SESSION_ID" "继续检查"
+```
+
+会话空闲时切到另一 Runtime，保留会话 ID、项目和委派关系。目标先检查现有配置。同 harness 同账号、有原生记录且支持续接时沿用原生 ID。否则新开原生会话，将最近的完整主线消息作为带角色标识的历史随下一次输入发送一次。`handoff` 条目记录来源、目标、方式和回放估算量。默认预算 16,000 token，不截断新输入。
+
+超预算时仅为本次交接提供 `read_history`，按原顺序回读省略的消息。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
 
 ## 当前用户常驻服务
 
@@ -199,6 +261,8 @@ TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs
 TENON_SMOKE=1 node test/smoke/stdio.mjs agy
 TENON_SMOKE=1 node test/smoke/stdio.mjs grok
 TENON_SMOKE=1 node test/smoke/stdio.mjs pi
+# 在已隔离并配置登录态的 CLAUDE_CONFIG_DIR、CODEX_HOME 中执行
+TENON_SMOKE_DELEGATION=1 node test/smoke/delegation.mjs
 node test/record/native.mjs codex plan-mode
 ```
 
@@ -210,7 +274,7 @@ node test/record/native.mjs codex plan-mode
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
 4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。
-5. 快照 `items` 按首次出现排序，`entities` 包含会话、运行和轮次状态。`usage` 为最新用量，`delegations` 按 ID 保留最高 revision。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出和子任务原文按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。
+5. 快照 `items` 按首次出现排序，含委派的最新卡片和交接条目。`entities` 包含会话、运行和轮次状态，`usage` 为最新用量。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出、子任务原文和委派回执按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。单次回读大快照时用 `Subscribed.highWater` 判断何时退订。
 6. 请求撤回、中断、重启使待答条目 `expired`。不同请求 ID 不能重复回答。密文重试只核对会话和题目 ID，不保存可供比较的答案或摘要。只信任本机私有 socket 和已配对客户端，无法识别是否由真人操作。
 
 ## 接入 Runtime

@@ -56,7 +56,7 @@ function rejectMode(runtimeId: string, config: SessionConfig): never {
 }
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal, session: requested }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested, mcpServers }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -67,7 +67,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume));
+      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers);
       await session.initialize(requested.config, deadline);
       return session;
     } catch (error) {
@@ -84,7 +84,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     harness: "claude", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
+      sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
       permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
     },
@@ -163,14 +163,24 @@ class ClaudeSession implements RuntimeSession {
 
   constructor(
     readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
-    private readonly binary: string, private hasHistory: boolean,
+    private readonly binary: string, private hasHistory: boolean, private readonly servers?: OpenSession["mcpServers"],
   ) {}
+
+  get permissionMode() {
+    if (this.config.permissionMode) return this.config.permissionMode;
+    return (Object.keys(modes) as (keyof typeof modes)[]).find(mode => modes[mode] === this.originalMode);
+  }
 
   async initialize(config: SessionConfig, signal: AbortSignal) {
     const mode = permission(config);
     const input = new PassThrough({ objectMode: true });
     const options: Options = {
       pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
+      ...(this.servers ? {
+        mcpServers: Object.fromEntries(Object.entries(this.servers).map(([name, server]) =>
+          [name, { ...server, alwaysLoad: false }])),
+        mcpServersDelivery: "initialize",
+      } : {}),
       ...(this.hasHistory ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       settingSources: ["user", "project", "local"],
       systemPrompt: { type: "preset", preset: "claude_code" },
@@ -194,6 +204,9 @@ class ClaudeSession implements RuntimeSession {
     const sdk: ClaudeQuery = query({ prompt: input, options });
     try {
       const init = await withSignal(signal, () => sdk.initializationResult());
+      if (this.servers && init.mcp_servers_applied !== true) {
+        throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "sessionMcp" });
+      }
       // 2.1.353 的 initialize 实际回传此字段，SDK 的公开类型尚未列出。
       if (mode && "current_permission_mode" in init && init.current_permission_mode !== mode) {
         rejectMode(this.runtimeId, config);
@@ -299,6 +312,7 @@ class ClaudeSession implements RuntimeSession {
           continue;
         }
         end = endOfTurn(frame);
+        if (frame.subtype === "success" && !frame.is_error) end.finalText = frame.result;
         // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
         const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
         if (!queued) this.active = undefined;

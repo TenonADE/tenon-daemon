@@ -8,12 +8,14 @@ import { device } from "../paths.js";
 import type { FrameSink } from "./frames.js";
 import type { LanAccess } from "./lan-access.js";
 import { Subscriptions } from "./subscriptions.js";
+import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
 export function serveConnection(sink: FrameSink, core: Core, logger: Logger, local?: LanAccess) {
   const { output, send } = sink;
   const streams = new Subscriptions(sink, core.store);
   const requests = new Map<string, AbortController>();
   let ready = false;
+  let mcp: ReturnType<typeof bindMcp> | undefined;
 
   function reject(reason: string) {
     send({ type: "Reject", versions: PROTOCOL_VERSIONS, reason });
@@ -22,6 +24,10 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, loc
 
   async function route(request: Request, signal: AbortSignal): Promise<CommandResult> {
     const { command } = request;
+    if (mcp) {
+      const result = authorizeMcp(core, mcp, command);
+      if (result) return result;
+    }
     switch (command.type) {
       case "GetLanStatus":
       case "CreatePairingOffer":
@@ -69,6 +75,14 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, loc
       if (message?.type !== "Hello") return reject("expected-hello");
       const version = negotiateVersion(PROTOCOL_VERSIONS, message.versions);
       if (version === null) return reject("no-common-version");
+      if (message.mcp) {
+        if (!local) return reject("mcp-requires-local-socket");
+        try {
+          mcp = bindMcp(core, message.mcp);
+        } catch {
+          return reject("invalid-mcp-session");
+        }
+      }
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device });
       ready = true;
       return;

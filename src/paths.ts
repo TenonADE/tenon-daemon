@@ -63,6 +63,26 @@ export function readProjects(file: string) {
   return projectsFrom(readConfig(file).projects);
 }
 
+function delegationConfig(value: { tools?: boolean; maxDepth?: number } = {}) {
+  const { tools = false, maxDepth = 2 } = value;
+  if (typeof value !== "object" || Array.isArray(value) || typeof tools !== "boolean") {
+    throw new Error("Invalid delegation configuration");
+  }
+  if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 3) throw new Error("Expected maxDepth from 1 to 3");
+  return { tools, maxDepth };
+}
+
+export function readDelegation(file: string) {
+  return delegationConfig(readConfig(file).delegation);
+}
+
+export function setDelegation(file: string, change: { tools?: boolean; maxDepth?: number }) {
+  const config = readConfig(file);
+  config.delegation = delegationConfig({ ...config.delegation, ...change });
+  writePrivateJson(file, config);
+  return config.delegation;
+}
+
 function lanConfig(value: { enabled?: boolean; port?: number } = {}) {
   const { enabled = false, port = 43127 } = value;
   if (typeof value !== "object" || Array.isArray(value) || typeof enabled !== "boolean") {

@@ -202,6 +202,6 @@ export class CodexTurn {
     }
     yield* this.children.finish(end.status);
     yield* this.root.finish(end.status);
-    yield end;
+    yield { ...end, finalText: this.root.final ?? "" };
   }
 }

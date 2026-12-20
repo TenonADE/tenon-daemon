@@ -231,7 +231,9 @@ it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果
   consume.resolve();
   await steer;
   expect(confirmed).toHaveBeenCalledTimes(1);
-  expect((await finished).filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
+  expect((await finished).filter(event => event.type === "TurnEnded")).toEqual([
+    { type: "TurnEnded", status: "completed", finalText: "ok" },
+  ]);
 });
 
 it("已确认的引导还在排队时，收完第二段回复再结束这一轮", async () => {
@@ -252,7 +254,9 @@ it("已确认的引导还在排队时，收完第二段回复再结束这一轮"
   await session.steerTurn!("turn", "two", input.signal);
   const events = await finished;
   expect(events.flatMap(event => "item" in event && event.item.type === "agentMessage" ? [event.item.text] : [])).toEqual(["first", "second"]);
-  expect(events.filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
+  expect(events.filter(event => event.type === "TurnEnded")).toEqual([
+    { type: "TurnEnded", status: "completed", finalText: "second" },
+  ]);
 });
 
 it("取消也撤回尚未消费的引导，原生端丢弃队列后不再等待下一段结果", async () => {
@@ -427,4 +431,21 @@ it("原文不可取只标记子任务失败，主轮次继续成功", async () =
   expect(getSessionMessages).toHaveBeenCalledOnce();
   expect(store.snapshot(sessionId).items.find(item => item.type === "subagent"))
     .toMatchObject({ task: "", status: "failed", reason: expect.stringContaining("原文") });
+});
+it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延迟加载", async () => {
+  const { driver, init } = mockSdk(async function* (prompts) {
+    for await (const _ of prompts) yield result;
+  });
+  const project = testProject();
+  const server = { command: "/node", args: ["tenon", "mcp"], env: { TENON_HOME: project.path } };
+  init.mockResolvedValueOnce({ mcp_servers_applied: true });
+  const input: OpenSession = { project, signal: new AbortController().signal, mcpServers: { tenon: server },
+    session: { type: "Session", id: "s", kind: "main", readOnly: false, runtimeId: "r", projectId: project.id, config: {} } };
+  const session = await driver.startSession(input);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({
+    mcpServersDelivery: "initialize", mcpServers: { tenon: { ...server, alwaysLoad: false } },
+  });
+  await session.close();
+  init.mockResolvedValueOnce({ mcp_servers_applied: false });
+  await expect(driver.startSession(input)).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
 });
