@@ -133,7 +133,7 @@ tenon delegation cancel "$ROOT" verify
 tenon session cancel "$ROOT"
 ```
 
-- `session create --can-delegate true|false` 默认允许委派，`delegate` 必须显式给出 `--can-delegate true|false` 决定子会话能否继续派活。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
+- `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，标题取任务首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。只允许本机目标。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
 - 缺省优先 `auto`。目标不支持时使用该 Runtime 的原生默认权限，委派记录和每轮回执的 `permissionMode` 写入实际档位。**Pi 只支持 `full-access`，委派给 Pi 会完全放开权限。** 原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。

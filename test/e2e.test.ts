@@ -353,6 +353,21 @@ it("包含转义和 Unicode 的超长文本按整帧分段，断点续传直达�
   expect(terminal).toBe(1);
   expect(current).toEqual({ ...start.item, text: '🦊中文\n"\\'.repeat(150_000), status: "completed" });
 }, 15_000);
+it("CLI 委派省略授权时发送 false，只有明确开启才允许子会话继续委派", async () => {
+  const { home, create, runtime, client } = await launch();
+  const { id } = await create();
+  const cli = useCli(home);
+  const args = ["delegate", "--from", id, "--runtime", runtime.id, "--task", "check", "--id", "a"];
+  const delegated = await cli(...args);
+  expect(delegated).toMatchObject({ canDelegate: false, permissionMode: "auto" });
+  expect((await client.request({ type: "GetSnapshot", sessionId: delegated.childSessionId })).entities[0])
+    .toMatchObject({ canDelegate: false });
+  expect((await cli(...args, "--can-delegate", "false")).childSessionId).toBe(delegated.childSessionId);
+  await expect(cli(...args, "--can-delegate", "true")).rejects.toMatchObject({ detail: { code: "DelegationConflict" } });
+  expect(await cli("delegate", "--from", id, "--runtime", runtime.id, "--task", "check", "--can-delegate", "true"))
+    .toMatchObject({ canDelegate: true });
+});
+
 it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，两级开关分别生效", async () => {
   const driver = new FakeRuntime();
   driver.capabilities.sessionMcp = true;

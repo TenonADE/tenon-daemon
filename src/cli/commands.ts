@@ -132,7 +132,7 @@ export function program() {
   configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
     withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
-    .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]).makeOptionMandatory())
+    .addOption(new Option("--can-delegate <boolean>", "允许子会话继续委派").choices(["true", "false"]).default("false"))
     .option("--id <delegationId>", "重试时传相同 ID").option("--project <id>").option("--task <text>")
     .option("--stdin", "从标准输入读任务原文")
     .addOption(new Option("--notify <mode>").choices(["after_turn", "steer", "none"])))
