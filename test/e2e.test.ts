@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
+import { applyItemDelta } from "@tenonade/protocol";
+import { encodeFrame } from "../src/wire.js";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -246,3 +250,104 @@ it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () =
   expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { type: "tool", status: "failed" } });
   expect(driver.replies).toEqual(["deny"]);
 });
+
+it("CLI 按整份配置创建、沿用、替换和清空，拒绝未声明的权限与模型", async () => {
+  const { home, client, runtime } = await launch();
+  const cli = useCli(home);
+  expect((await cli("runtime", "list")).runtimes).toContainEqual(runtime);
+  const session = await cli("session", "create", "--project", "work", "--runtime", runtime.id,
+    "--model", "demo", "--option", "effort=high", "--option", "fast=false", "--permission-mode", "auto", "--plan");
+  expect(session.config).toEqual({
+    modelId: "demo", options: { effort: "high", fast: false }, permissionMode: "auto", planMode: true,
+  });
+  const first = await cli("send", session.id, "one");
+  expect(first.config).toEqual(session.config);
+  const stream = await subscribe(client, session.id, 2);
+  stream.credit(1);
+  expect(await stream.event()).toMatchObject({ type: "TurnStarted", turn: first });
+  await expect(cli("send", session.id, "fail", "--permission-mode", "full-access")).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", capability: "permissionModes", permissionMode: "full-access", runtimeId: runtime.id },
+  });
+  for (const args of [["--model", "missing"], ["--model", "demo", "--option", "fast=typo"]]) {
+    await expect(cli("send", session.id, "fail", ...args)).rejects.toMatchObject({ detail: { code: "InvalidSessionConfig" } });
+  }
+  expect((await cli("session", "list")).sessions[0].config).toEqual(session.config);
+  expect((await cli("send", session.id, "two", "--permission-mode", "approval-required", "--no-plan")).config)
+    .toEqual({ permissionMode: "approval-required", planMode: false });
+  expect((await cli("send", session.id, "three", "--reset-config")).config).toEqual({});
+  const snapshot = await client.request({ type: "GetSnapshot", sessionId: session.id });
+  expect(snapshot.entities[0]).toMatchObject({ config: {} });
+  expect(snapshot.entities.filter(entity => entity.type === "Turn").map(turn => turn.config))
+    .toEqual([session.config, { permissionMode: "approval-required", planMode: false }, {}]);
+});
+
+it("CLI 支持多选加自由输入，校验选项和题目归属", async () => {
+  const { home, create, client, driver } = await launch();
+  const cli = useCli(home);
+  const { id: sessionId } = await create();
+  await cli("send", sessionId, "multi");
+  const item = (await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)!;
+  expect(item).toMatchObject({ type: "question", status: "pending", multiSelect: true, allowFreeText: true });
+  await expect(cli("answer", item.id, "--select", "no")).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
+  expect(await cli("answer", item.id, "--select", "1", "--select", "2", "--text", "more")).toEqual({ type: "Ok" });
+  expect(driver.replies).toEqual(["a, b, more"]);
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items.find(i => i.id === item.id))
+    .toMatchObject({ status: "answered", answer: { selected: ["1", "2"], text: "more" } });
+});
+
+it("密文只从 stdin 进入回调，CLI、工具回显、事件、SQLite 与 WAL 都不含答案", async () => {
+  const { home, create, client, driver, files } = await launch();
+  const cli = useCli(home);
+  const { id: sessionId } = await create();
+  await cli("send", sessionId, "secret");
+  const item = (await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)!;
+  expect(item).toMatchObject({ type: "question", secret: true });
+  const value = "private-凭据-" + randomUUID();
+  await expect(cli("answer", item.id, "--text", value)).rejects.toThrow("标准输入");
+  const input = Readable.from([value + "\n"]);
+  const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(input as typeof process.stdin);
+  try {
+    expect(await cli("answer", item.id, "--stdin")).toEqual({ type: "Ok" });
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(value);
+  } finally {
+    stdin.mockRestore();
+  }
+  expect(driver.replies).toEqual([value]);
+  const state = await client.request({ type: "GetSnapshot", sessionId });
+  const answered = state.items.find(i => i.id === item.id);
+  expect(answered).toMatchObject({ status: "answered" });
+  expect(answered).not.toHaveProperty("answer");
+  expect(JSON.stringify(state)).not.toContain(value);
+  const stream = await subscribe(client, sessionId, 0);
+  stream.credit(state.cursor);
+  for (let i = 0; i < state.cursor; i++) expect(JSON.stringify(await stream.event())).not.toContain(value);
+  for (const path of [files.database, files.database + "-wal"]) expect(readFileSync(path).includes(value)).toBe(false);
+});
+
+it("包含转义和 Unicode 的超长文本按整帧分段，断点续传直达终态", async () => {
+  const { client, create, connect } = await launch();
+  const { id: sessionId } = await create();
+  await client.request({ type: "SendTurn", sessionId, text: "huge" });
+  const first = await subscribe(client, sessionId, 4);
+  first.credit(2);
+  const start = await first.event();
+  const delta = await first.event();
+  if (start.type !== "ItemAdded" || delta.type !== "ItemDelta") throw new Error("Expected text");
+  let current = applyItemDelta(start.item, delta);
+  client.close();
+  const next = await connect();
+  const rest = await subscribe(next, sessionId, delta.seq);
+  let terminal = 0;
+  rest.credit(20);
+  for (;;) {
+    const event = await rest.event();
+    if (event.type === "TurnEnded") break;
+    if (event.type !== "ItemDelta") continue;
+    expect(event.delta.isWellFormed()).toBe(true);
+    expect(Buffer.byteLength(encodeFrame({ type: "StreamData", streamId: rest.streamId, event }))).toBeLessThanOrEqual(1048576);
+    if (event.endStatus) terminal++;
+    current = applyItemDelta(current, event);
+  }
+  expect(terminal).toBe(1);
+  expect(current).toEqual({ ...start.item, text: '🦊中文\n"\\'.repeat(150_000), status: "completed" });
+}, 15_000);

@@ -194,7 +194,9 @@ export class Store {
         append({ type: "ItemUpdated", item: { ...item, status: completedText ? "completed" : "cancelled" } });
       }
     }
-    if (status === "failed") append({ type: "ItemAdded", item: {
+    if (status === "failed" && !this.db.prepare(
+      "SELECT 1 FROM items WHERE turn_id = ? AND json_extract(payload, '$.type') = 'error'",
+    ).get(turnId)) append({ type: "ItemAdded", item: {
       type: "error", id: randomUUID(), status, turnId, message: reason || "运行失败", retryable: true,
     } });
   }

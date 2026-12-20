@@ -15,7 +15,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 afterEach(() => vi.resetAllMocks());
 
 const fixtures = new URL("../fixtures/", import.meta.url);
-const files = readdirSync(fixtures, { recursive: true }).filter(name => name.endsWith(".ndjson")).sort();
+const files = readdirSync(fixtures, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".ndjson")).sort();
 
 function project(events: SessionEvent[]) {
   const items = new Map<string, SessionItem>();
@@ -139,7 +139,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
       expect(items.find(item => item.type === "tool" && item.kind === "execute")).toMatchObject({
         status: "completed", output: expect.stringContaining("tenon-output"),
       });
-      if (provider === "claude") expect(items.some(item => item.type === "reasoning")).toBe(true);
+      if (provider === "claude") expect(items.some(item => item.type === "reasoning")).toBe(false);
       break;
     case "edit": {
       const diffs = items.flatMap(item => item.type === "tool" ? item.content.filter(block => block.type === "diff") : []);
@@ -165,6 +165,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
     case "plan":
       // 这两次录制的 CLI 没有提供旧版待办工具，普通消息或 shell 输出不能冒充结构化计划。
       expect(items.some(item => item.type === "plan")).toBe(false);
+      if (provider === "claude") expect(items.some(item => item.type === "reasoning" && item.text)).toBe(true);
       break;
     case "subagent": {
       const card = items.find(item => item.type === "subagent")!;
