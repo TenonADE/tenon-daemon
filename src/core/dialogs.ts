@@ -26,7 +26,7 @@ export class Dialogs {
   private readonly controller = new AbortController();
   private readonly pending = new Map<string, Pending>();
   readonly callbacks: TurnCallbacks;
-  readonly attention?: Attention;
+  private readonly attention?: Attention;
 
   constructor(
     private readonly store: Store,

@@ -41,6 +41,7 @@ export class Attention {
   ask(item: Dialog["item"]) {
     this.blocked.delete(item.parentItemId);
     this.dialogTools.add(item.parentItemId);
+    this.store.remote.filterReceipt(this.timeline.target().turnId, text => this.redact(text));
     this.protect(item.prompt);
     if (item.type === "question" && item.elicitation?.type === "url") this.protect(item.elicitation.url);
   }
@@ -79,7 +80,7 @@ export class Attention {
     }
   }
 
-  redact(text: string) {
+  private redact(text: string) {
     for (const value of this.privateText) text = text.replaceAll(value, "[redacted]");
     return text;
   }

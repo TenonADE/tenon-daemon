@@ -713,7 +713,7 @@ it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水
 it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期的提问", async () => {
   const { connect, send, target, daemon, startA, startB, card, cancel, b, key, source } = await setup();
   await connect();
-  const { childSessionId } = await send({ task: "ask" });
+  const { childSessionId } = await send({ task: "ask", notification: "after_turn" });
   const sessionId = childSessionId!;
   await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question" }]));
   const questionId = card().pending![0]!.itemId;
@@ -725,10 +725,13 @@ it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期�
   const crashed = new Store(snapshot);
   try {
     const afterChangeSeq = crashed.remote.byChild(sessionId)!.changeSeq;
+    crashed.commit(sessionId, [{ type: "ItemAdded", item: { type: "agentMessage", id: "echo", status: "completed",
+      turnId: card().pending![0]!.turnId, text: "Which file?" } }]);
     crashed.recover();
     expect(crashed.item(sessionId, questionId)?.status).toBe("expired");
     expect(crashed.remote.byChild(sessionId)?.pending).toEqual([]);
     const replay = crashed.remote.replay(source.peerId, { type: "WatchRemoteDelegation", key, afterRevision: 0, afterChangeSeq });
+    expect(replay.events[0]).toMatchObject({ type: "RemoteReceipt", receipt: { status: "failed", text: "" } });
     expect(replay.events).toContainEqual(expect.objectContaining({ type: "RemoteDelegationChanged", pending: [] }));
   } finally { crashed.close(); }
 

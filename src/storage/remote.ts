@@ -67,6 +67,11 @@ export class RemoteStore {
   constructor(private readonly db: DatabaseSync, private readonly store: Store) {}
 
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly filters = new Map<string, (text: string) => string>();
+
+  filterReceipt(turnId: string, filter: (text: string) => string) {
+    this.filters.set(turnId, filter);
+  }
 
   subscribe(childId: string, wake: () => void) {
     const listeners = this.listeners.get(childId) ?? new Set();
@@ -374,11 +379,15 @@ export class RemoteStore {
     const permissionMode = result?.permissionMode ?? d.permissionMode;
     d.permissionMode = permissionMode;
     d.state = "reported";
+    const filter = this.filters.get(turnId);
+    if (reason && filter) reason = filter(reason);
     record.reason = reason;
-    const receipt = record.request.notification === "none" ? undefined : {
-      revision, turnId, status, reason, permissionMode,
-      text: result?.text ?? this.store.work.finalReply(turnId),
-    };
+    let receipt: RemoteReceipt["receipt"];
+    if (record.request.notification !== "none") {
+      // 进程中断后已失去回调和密文匹配值，不能把未过滤的本机消息当作终稿。
+      const text = result?.text ?? (status === "failed" && !result ? "" : this.store.work.finalReply(turnId));
+      receipt = { revision, turnId, status, reason, permissionMode, text: filter ? filter(text) : text };
+    }
     this.append(record, { type: "RemoteReceipt", key: record.request.key,
       changeSeq: ++record.changeSeq, revision, turnId, receipt });
     // 恢复中断轮次时没有活跃的 Dialogs。与回执一起提交清空事件，不能等待 ACK。
@@ -387,6 +396,7 @@ export class RemoteStore {
       record.changeSeq++;
       this.append(record, changed(record));
     }
+    this.filters.delete(turnId);
   }
 
   // 在一个事务中冻结两个水位和待发序号（含丢 ACK 的旧版）。按流量额度逐条取不可变的正文。

@@ -493,18 +493,15 @@ export class Core {
   }
 
   private recordEnd({ run, native }: LiveRun, active: ActiveTurn, end: End, closing = false) {
-    const { status, finalText } = end;
-    const { attention } = active.dialogs;
-    const reason = end.reason && attention ? attention.redact(end.reason) : end.reason;
+    const { status, reason, finalText } = end;
     const turnId = active.turn.id;
     const error = status === "failed" ? end.error ?? turnError(reason ?? "") : undefined;
     const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason, error }];
     if (closing || status === "failed" || native.alive === false) {
       events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : status, reason });
     }
-    const text = attention ? attention.redact(finalText ?? this.store.work.finalReply(turnId)) : finalText;
     return this.links.finish(run.sessionId, turnId, status, reason, events,
-      !!active.mute || this.shutdown.signal.aborted, text, native.permissionMode);
+      !!active.mute || this.shutdown.signal.aborted, finalText, native.permissionMode);
   }
 
   // 只在新回执、轮次结束或打开操作释放时唤醒，不轮询。按上级串行确认，避免同一份通知入轮两次。
