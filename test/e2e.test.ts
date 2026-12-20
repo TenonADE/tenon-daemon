@@ -254,9 +254,11 @@ it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () =
 it("CLI 按整份配置创建、沿用、替换和清空，拒绝未声明的权限与模型", async () => {
   const { home, client, runtime } = await launch();
   const cli = useCli(home);
-  expect((await cli("runtime", "list")).runtimes).toContainEqual(runtime);
   const session = await cli("session", "create", "--project", "work", "--runtime", runtime.id,
     "--model", "demo", "--option", "effort=high", "--option", "fast=false", "--permission-mode", "auto", "--plan");
+  expect((await cli("runtime", "list")).runtimes).toMatchObject([
+    { id: runtime.id, discoveryStatus: "ready", models: [{ id: "demo" }] },
+  ]);
   expect(session.config).toEqual({
     modelId: "demo", options: { effort: "high", fast: false }, permissionMode: "auto", planMode: true,
   });

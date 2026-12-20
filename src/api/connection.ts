@@ -36,6 +36,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, loc
         // 只有 Unix socket 入口持有管理权限。邀请不进入业务回执或事件日志。
         if (!local) fail("Forbidden", "Requires the local Unix socket");
         return local.request(command);
+      case "ListRuntimes":
+        if (command.subscribe !== undefined) streams.watchRuntimes(core.registry, command.subscribe);
+        return core.request(request, signal);
       case "Subscribe": return streams.start(command);
       case "Unsubscribe":
         streams.end(command.streamId);

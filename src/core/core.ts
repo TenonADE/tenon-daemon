@@ -32,7 +32,7 @@ export class Core {
   constructor(
     readonly store: Store,
     private readonly getProjects: () => Project[],
-    private readonly registry: RuntimeRegistry,
+    readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
     config?: string,
   ) {
@@ -62,7 +62,7 @@ export class Core {
     checkCancelled(signal);
     switch (command.type) {
       case "ListProjects": return { type: "ListProjectsResult", projects: this.getProjects() };
-      case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: await this.registry.list() };
+      case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
       case "GetDelegationTree": {
@@ -236,14 +236,14 @@ export class Core {
     let live: LiveRun | undefined;
     try {
       try {
-        live = await this.runs.open(child, signal);
+        live = await this.runs.open(child, signal, { runtime: target });
       } catch (error) {
         // 模型或项目级能力可能比 Runtime 目录更窄，仅缺省档位可以重开无输入的原生会话。
         if (command.config?.permissionMode || child.config.permissionMode !== "auto" ||
             !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
               error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) throw error;
         delete child.config.permissionMode;
-        live = await this.runs.open(child, signal);
+        live = await this.runs.open(child, signal, { runtime: target });
       }
       checkCancelled(signal);
       const accepted = transition(item, "accepted", {
@@ -299,7 +299,7 @@ export class Core {
           if (untouched) replay = { ...saved, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
         } else {
-          if (Object.keys(config).length) await this.registry.discover(live.runtime.id);
+          if (command.config || Object.keys(config).length) await this.registry.discover(live.runtime.id);
           requireConfig(live.runtime, config, live.native);
           checkCancelled(operation);
           await live.native.configure?.(config, operation);

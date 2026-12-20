@@ -192,7 +192,10 @@ it.each(["agy", "pi"])("%s 原生帧经内核还原 v2 条目和增量，拒绝�
     expect(tools).toMatchObject([{ kind: "execute", command: "pwd", output: "abc", exitCode: 0 },
       { kind: "edit", content: [{ type: "diff", additions: 1, deletions: 1 }] }]);
     expect(usage).toMatchObject({ inputTokens: 7, outputTokens: 3, contextLimitTokens: 8000, contextUsedTokens: 20 });
-    expect(f.launches).toEqual([{ cwd: f.input.project.path, args: ["--mode", "rpc"] }]);
+    expect(f.launches).toEqual([
+      { cwd: expect.stringContaining("tenon-pi-"), args: ["--mode", "rpc", "--no-session"] },
+      { cwd: f.input.project.path, args: ["--mode", "rpc"] },
+    ]);
   } else {
     expect(items.filter(item => item.type === "agentMessage")).toMatchObject([{ text: "先做" }, { text: "后\u2028说" }]);
     expect(items.filter(item => item.type === "reasoning")).toMatchObject([{ text: "想法" }]);
@@ -205,7 +208,10 @@ it.each(["agy", "pi"])("%s 原生帧经内核还原 v2 条目和增量，拒绝�
     expect(usage).toMatchObject({ inputTokens: 4, outputTokens: 2, contextUsedTokens: 8, contextLimitTokens: 100 });
     expect(items.filter(item => item.type === "notice")).toMatchObject([{ text: expect.stringContaining("future_update") }]);
     expect(JSON.stringify(events)).not.toContain("do-not-log");
-    expect(f.sent("session/new")[0]?.params).toEqual({ cwd: f.input.project.path, mcpServers: [] });
+    expect(f.sent("session/new").map(frame => frame.params)).toEqual([
+      { cwd: expect.stringContaining("tenon-acp-"), mcpServers: [] },
+      { cwd: f.input.project.path, mcpServers: [] },
+    ]);
     expect(f.sent("session/prompt")[0]?.params).toEqual({ sessionId: "native", prompt: [{ type: "text", text: "mapping" }] });
   }
 });

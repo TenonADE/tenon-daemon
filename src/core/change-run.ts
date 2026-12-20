@@ -36,7 +36,7 @@ export async function changeRun(
       const sameAccount = source?.harness === target.harness && source.accountId === target.accountId;
       if (sameAccount && target.capabilities.resume) {
         try {
-          live = await runs.open(session, signal, { previous, tools });
+          live = await runs.open(session, signal, { runtime: target, previous, tools });
         } catch (error) {
           checkCancelled(signal);
           if (error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
@@ -51,13 +51,13 @@ export async function changeRun(
         replay = selectReplay(store.work, id, budget);
         item.replayBudgetTokens = budget;
         item.replayedTokens = estimate(replay.prompt);
-        live = await runs.open(session, signal, { tools, replay });
+        live = await runs.open(session, signal, { runtime: target, tools, replay });
       }
     } else if (current && current.tools !== tools) {
       replay = runs.replay(id);
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { previous: resume ? previous : undefined, tools, replay });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, tools, replay });
     }
     if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);

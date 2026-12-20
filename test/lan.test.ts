@@ -148,6 +148,18 @@ it("受信远端同样需要 Hello，四种管理请求均拒绝，业务连接�
   expect(await remote.call({ type: "ListProjects" })).toMatchObject({ type: "Response" });
 });
 
+it("远端先收到 Runtime 列表，再收到探测结果，无需会话和 Credit", async () => {
+  const { pair, dial } = await launchLan();
+  const remote = await dial((await pair()).link);
+  await remote.hello();
+  expect(await remote.call({ type: "ListRuntimes", subscribe: true })).toMatchObject({
+    type: "Response", result: { runtimes: [{ discoveryStatus: "discovering", models: [] }] },
+  });
+  expect(await remote.next()).toMatchObject({
+    type: "RuntimeUpdated", runtime: { discoveryStatus: "ready", models: [{ id: "demo" }] },
+  });
+});
+
 it("加密订阅按 Credit 送达，断线后从 cursor 补推跨分片事件", async () => {
   const { pair, local, dial, home } = await launchLan();
   const { link } = await pair();

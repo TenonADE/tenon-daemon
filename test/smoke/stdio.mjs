@@ -8,6 +8,7 @@ import { paths } from "../../dist/paths.js";
 import { createAgyDriver, createGrokDriver } from "../../dist/runtime/acp/index.js";
 import { createPiDriver } from "../../dist/runtime/pi/index.js";
 import { recorder } from "../record/stdio.mjs";
+import { waitForRuntime } from "./runtime.mjs";
 
 const harness = process.argv[2];
 if (!["agy", "grok", "pi"].includes(harness) || process.env.TENON_SMOKE !== "1") {
@@ -76,7 +77,7 @@ try {
   mkdirSync(project);
   writeFileSync(paths(home).config, JSON.stringify({ projects: [project] }));
   await start();
-  const { runtimes: [runtime] } = await client.request({ type: "ListRuntimes" });
+  const runtime = await waitForRuntime(client, harness);
   console.log(harness, "models", runtime.models.length, "modes", runtime.capabilities.permissionModes);
   const permissionMode = pi ? "full-access" : "approval-required";
   const session = await client.request({ type: "CreateSession", projectId: project, runtimeId: runtime.id,

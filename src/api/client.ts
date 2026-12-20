@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { connect, type Socket } from "node:net";
 import {
   decodeMessage, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type CommandResult, type McpContext, type Message, type StreamData, type StreamEnd,
+  type Command, type CommandResult, type McpContext, type Message, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { RequestError } from "../core/errors.js";
 import { encode } from "../wire.js";
@@ -23,7 +23,7 @@ const results = {
 
 type Result<C extends Command> = Extract<CommandResult, { type: (typeof results)[C["type"]] }>;
 
-export class Client extends EventEmitter<{ stream: [StreamData | StreamEnd]; close: [] }> {
+export class Client extends EventEmitter<{ runtime: [Runtime]; stream: [StreamData | StreamEnd]; close: [] }> {
   private readonly pending = new Map<string, PromiseWithResolvers<CommandResult>>();
   private readonly welcome = Promise.withResolvers<void>();
   private ready = false;
@@ -66,6 +66,8 @@ export class Client extends EventEmitter<{ stream: [StreamData | StreamEnd]; clo
       const pending = this.pending.get(message.requestId);
       if (message.type === "Error") pending?.reject(new RequestError(message.error));
       else pending?.resolve(message.result);
+    } else if (message.type === "RuntimeUpdated") {
+      this.emit("runtime", message.runtime);
     } else if (message.type === "StreamData" || message.type === "StreamEnd") {
       this.emit("stream", message);
     } else {

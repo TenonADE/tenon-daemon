@@ -67,14 +67,15 @@ export class Runs {
   }
 
   async open(session: Session, signal: AbortSignal, options: {
-    previous?: Run; tools?: boolean; replay?: Omit<Replay, "runId">;
+    runtime?: Runtime; previous?: Run; tools?: boolean; replay?: Omit<Replay, "runId">;
   } = {}): Promise<LiveRun> {
     const { previous, tools = this.enabled(session.id), replay } = options;
-    const { runtime, driver } = this.registry.get(session.runtimeId);
+    const { driver } = this.registry.get(session.runtimeId);
     const project = this.projects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     const mcp = tools || !!replay?.omittedThrough;
-    if (mcp || Object.keys(session.config).length) await this.registry.discover(runtime.id);
+    // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
+    const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
     checkCancelled(signal);
     if (previous) requireCapability(runtime, "resume");

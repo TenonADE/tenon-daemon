@@ -74,7 +74,9 @@ node dist/cli.js answer "$SECRET_QUESTION_ID" --stdin
 node dist/cli.js daemon stop
 ```
 
-`runtime list` 输出模型、可用选项、权限档位和计划模式支持情况。创建会话时使用已登记的项目 ID 和 Runtime ID。下面示例中的模型和选项需以本机返回的列表为准。
+`runtime list` 立即输出目录快照。`discoveryStatus` 为 `discovering` 时后台正在探测，`ready` 时可查看模型、选项和能力，`failed` 时 `discoveryError` 说明原因。重复列出目录不会重试。新建会话、委派、交接及带配置的轮次只等待所选 Runtime，失败后下次使用会重试，仍可按驱动的静态能力使用默认设置。
+
+需要持续更新的客户端发送 `{ "type": "ListRuntimes", "subscribe": true }`，收到列表后按 `RuntimeUpdated.runtime.id` 替换对应项。传 `false` 取消，重连时重新订阅。创建会话时使用已登记的项目 ID 和 Runtime ID。下面示例中的模型和选项需以本机返回的列表为准。
 
 ```sh
 tenon session create --project "$PROJECT_ID" --runtime "$RUNTIME_ID" \

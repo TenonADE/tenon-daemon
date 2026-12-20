@@ -80,7 +80,9 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   setDelegation(files.config, { tools: true });
   await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
   const mcp = await stdio(files.socket, sessionId);
-  expect((await mcp.call("list_runtimes")).runtimes).toEqual([runtime]);
+  expect((await mcp.call("list_runtimes")).runtimes).toMatchObject([
+    { id: runtime.id, discoveryStatus: "ready", models: [{ id: "demo" }] },
+  ]);
   const send = { targetRuntimeId: runtime.id, delegationId: "d", task: "wait", notification: "none" };
   expect(await mcp.call("delegate", { ...send, sessionId: unrelated.id }, true)).toMatchObject({ code: "InvalidArguments" });
   expect(await mcp.call("delegate", { ...send, projectId: "private" }, true)).toMatchObject({ code: "PermissionDenied" });

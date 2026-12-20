@@ -222,13 +222,13 @@ it("取消一次打开后清理迟到的原生 thread，保留其他会话", asy
 
 it("原生模型分页、选项和模式更新在发送前完成，清空时恢复本机默认值", async () => {
   const f = fixture();
-  const { registry, create, call, store } = testCore(f.driver, f.input.project);
-  const [runtime] = await registry.list();
-  expect(runtime!.models).toMatchObject([
+  const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);
+  await registry.discover(runtime.id);
+  expect(runtime.models).toMatchObject([
     { id: "first", optionDescriptors: [{ id: "effort", defaultValue: "high" }] },
     { id: "second", optionDescriptors: [] },
   ]);
-  expect(runtime!.capabilities.planMode).toBe(true);
+  expect(runtime.capabilities.planMode).toBe(true);
   const { id: sessionId } = await create();
   const config = { modelId: "first", options: { effort: "high" }, planMode: true, permissionMode: "auto" } as const;
   const first = await call({ type: "SendTurn", sessionId, text: "one", config });

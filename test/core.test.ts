@@ -4,7 +4,7 @@ import { testCore } from "./helpers.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import type { RuntimeEvent } from "../src/runtime/driver.js";
 
-it("用主机、harness、账号区分 Runtime，拒绝重复注册", async () => {
+it("用主机、harness、账号区分 Runtime，拒绝重复注册", () => {
   const registry = new RuntimeRegistry("host");
   const driver = new FakeRuntime();
   const runtime = registry.register(driver);
@@ -12,9 +12,9 @@ it("用主机、harness、账号区分 Runtime，拒绝重复注册", async () =
   expect(() => registry.register(driver)).toThrow("Duplicate runtime");
   expect(new RuntimeRegistry("other").register(driver).id).not.toBe(runtime.id);
   const second = new FakeRuntime();
-  Object.assign(second, { accountId: "other" });
+  Object.assign(second, { accountId: "other", discover: undefined });
   registry.register(second);
-  expect(await registry.list()).toHaveLength(2);
+  expect(registry.list()).toMatchObject([{ discoveryStatus: "discovering" }, { discoveryStatus: "ready" }]);
 });
 
 it("同 ID 并发创建只开一次原生会话，同 ID 不同载荷报错", async () => {

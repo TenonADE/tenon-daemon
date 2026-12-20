@@ -1,8 +1,9 @@
 // 回放水位语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
-import type { Credit, Subscribe, Subscribed } from "@tenonade/protocol";
+import type { Credit, Runtime, Subscribe, Subscribed } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
+import type { RuntimeRegistry } from "../runtime/registry.js";
 import type { Store } from "../storage/store.js";
 import { encodeFrame } from "../wire.js";
 import type { FrameSink } from "./frames.js";
@@ -21,13 +22,30 @@ const maxBacklog = 5000;
 
 export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
+  private readonly runtimeUpdates = new Map<string, Runtime>();
+  private stopRuntimes?: () => void;
   private scheduled = false;
 
   constructor(private readonly sink: FrameSink, private readonly store: Store) {
     sink.output.on("drain", () => this.schedule());
     sink.output.once("close", () => {
+      this.stopRuntimes?.();
       for (const stream of this.streams.values()) stream.dispose();
       this.streams.clear();
+    });
+  }
+
+  watchRuntimes(registry: RuntimeRegistry, enabled: boolean) {
+    if (!enabled) {
+      this.stopRuntimes?.();
+      this.stopRuntimes = undefined;
+      this.runtimeUpdates.clear();
+      return;
+    }
+    // 在取快照前监听。沿用 drain 调度，响应先发，背压期间每个 Runtime 只留最新值。
+    this.stopRuntimes ??= registry.subscribe(runtime => {
+      this.runtimeUpdates.set(runtime.id, runtime);
+      this.schedule();
     });
   }
 
@@ -82,6 +100,11 @@ export class Subscriptions {
   }
 
   private flush() {
+    for (const [id, runtime] of this.runtimeUpdates) {
+      if (this.sink.output.writableNeedDrain) return;
+      this.runtimeUpdates.delete(id);
+      if (!this.sink.send({ type: "RuntimeUpdated", runtime })) return;
+    }
     for (const [streamId, stream] of this.streams) {
       if (this.sink.output.writableNeedDrain) return;
       const { sessionId, latest, cursor, highWater, credit } = stream;

@@ -9,6 +9,7 @@ import { startDaemon } from "../../dist/api/server.js";
 import { paths } from "../../dist/paths.js";
 import { createCodexDriver } from "../../dist/runtime/codex/index.js";
 import { frames } from "../fixtures/ndjson.mjs";
+import { waitForRuntime } from "./runtime.mjs";
 
 if (process.env.TENON_SMOKE_CODEX !== "1") {
   console.log("SKIP: set TENON_SMOKE_CODEX=1");
@@ -92,9 +93,9 @@ try {
   writeFileSync(paths(home).config, JSON.stringify({ projects: [project] }));
   daemon = await start();
   client = await Client.connect(paths(home).socket);
-  const { runtimes } = await client.request({ type: "ListRuntimes" });
-  console.log("Codex models", runtimes[0].models.length, "permission modes", runtimes[0].capabilities.permissionModes.join(", "));
-  const { id } = await cli("session", "create", "--project", project, "--runtime", runtimes[0].id,
+  const runtime = await waitForRuntime(client, "codex");
+  console.log("Codex models", runtime.models.length, "permission modes", runtime.capabilities.permissionModes.join(", "));
+  const { id } = await cli("session", "create", "--project", project, "--runtime", runtime.id,
     "--permission-mode", "approval-required");
   const first = await checkTurn(id, 0, "只回复 ok，不要调用工具。", false);
   client.close();

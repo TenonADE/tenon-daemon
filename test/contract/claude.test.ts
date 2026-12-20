@@ -335,8 +335,8 @@ it("读取模型的真实选项并使用原生控制请求调整权限和计划�
   sdk.init.mockResolvedValue({ models: [
     { value: "demo", displayName: "Demo", supportedEffortLevels: ["high"], supportsAutoMode: true },
   ] });
-  const { create, registry } = testCore(sdk.driver);
-  expect((await registry.list())[0]!.models).toEqual([{ id: "demo", label: "Demo",
+  const { create, registry, runtime } = testCore(sdk.driver);
+  expect((await registry.discover(runtime.id)).models).toEqual([{ id: "demo", label: "Demo",
     optionDescriptors: [{ type: "select", id: "effort", label: "推理强度", options: [{ id: "high", label: "high" }] }],
   }]);
   const session = await sdk.driver.startSession(opening());

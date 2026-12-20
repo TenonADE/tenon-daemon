@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { frames } from "../fixtures/ndjson.mjs";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { waitForRuntime } from "./runtime.mjs";
 
 test("Claude CLI 流式对话、原生续接与一次性审批", {
   skip: process.env.TENON_SMOKE_CLAUDE !== "1",
@@ -36,9 +37,7 @@ test("Claude CLI 流式对话、原生续接与一次性审批", {
   await tenon("daemon", "start", "--detach");
   running = true;
   const client = await Client.connect(join(home, "run", "daemon.sock"));
-  const { runtimes } = await client.request({ type: "ListRuntimes" }).finally(() => client.close());
-  const runtime = runtimes.find(item => item.harness === "claude" && item.accountId === "default");
-  assert.ok(runtime, "Missing Claude runtime");
+  const runtime = await waitForRuntime(client, "claude").finally(() => client.close());
   t.diagnostic(`Claude models ${runtime.models.length}, permission modes ${runtime.capabilities.permissionModes.join(", ")}`);
   const session = await tenon("session", "create", "--project", "work", "--runtime", runtime.id, "--permission-mode", "approval-required");
   assert.equal(session.config.permissionMode, "approval-required");
