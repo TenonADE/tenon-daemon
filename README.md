@@ -4,7 +4,7 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建协议包。协议事件 v2 直接替换旧版。开发时并排检出 daemon 和 protocol 的 `feat/events-v2`，协议提交至少为 `2c5f20c`。
+使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建 protocol 的 `main`（至少 `2c5f20c`）。协议事件 v2 直接替换旧版。
 
 ```sh
 cd protocol
@@ -26,6 +26,9 @@ pnpm build
 | `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
 | `src/runtime/codex/` | 共享的 Codex app-server、stdio RPC 和 thread 事件映射 |
+| `src/runtime/stdio.ts` | Codex、ACP 和 Pi 共用的 LF 分帧、请求关联与进程关闭 |
+| `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity 和 Grok 的原生会话配置 |
+| `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
 | `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
@@ -124,7 +127,7 @@ tenon clients revoke <clientId>
 
 ## 原生会话与权限
 
-启动 daemon 时按 PATH 注册可执行的 `claude`、`codex`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
+启动 daemon 时按 PATH 注册可执行的 `claude`、`codex`、`agy`、`grok` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
 
 | 选择 | Claude Code | Codex 的 approvalPolicy / sandbox / approvalsReviewer |
 | --- | --- | --- |
@@ -147,6 +150,31 @@ tenon clients revoke <clientId>
 - `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
 
+### ACP、Antigravity 和 Grok
+
+`createAcpDriver({ harness, command, args })` 为每个会话在项目目录启动独立进程。`initialize` 协商 ACP v1，stdio 传输用 LF 分隔的 JSON-RPC 2.0。优先用 `session/options` 获取配置，缺少该能力时在临时目录打开一个无输入会话。读取 `configOptions` 的模型、推理和速度选项，保留旧版 `models`、`modes` 的设置接口。续接按协商选择 `session/resume` 或 `session/load`，不重复写入历史。取消发送 `session/cancel`。客户端不提供文件、终端执行或 MCP 服务。
+
+| Tenon 选择 | agy acp | grok agent stdio |
+| --- | --- | --- |
+| 省略 | 不设置权限 | 不发送权限通知 |
+| `approval-required` | `default` | `default`，两个权限位均关闭 |
+| `auto-accept-edits` | `accept-edits` 或 `acceptEdits` | 1.0.116 未提供 |
+| `auto` | 只使用原生选项 `auto` | `auto_mode=true`、`yolo_mode=false` |
+| `full-access` | 启动时传 `--dangerously-skip-permissions`，切换时用原 ID 重开 | `auto_mode=false`、`yolo_mode=true` |
+| `--plan` | 原生 `plan`，优先于完全放开 | `session/set_mode` 选 `plan`，两个权限位均关闭 |
+
+agy 只使用会话实际提供的模式，优先 `session/set_config_option`，旧版用 `session/set_mode`。1.6.1 的 `agy acp` 不接受 `--mode auto`，未登录时 `session/new` 会返回 `Authentication required`。Grok 1.0.116 用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知设置两个权限位，`session/set_mode` 只切换 `plan` 和 `default`。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
+
+`session/update` 的回复和思考分开追加。按 `toolCallId` 合并工具更新，整文件 diff 计算变更行和分段，原生终端输出填入执行条目。只有终端引用时不在本机重跑命令。`plan` 替换步骤，`usage_update` 只描述当前窗口，原生 `session/prompt` 回执给出的用量按运行累计。未知更新只记类型名，轮次内写 `notice`，轮次外写日志。
+
+`session/request_permission` 只回传用户选择对应的原生 `optionId`。`allow_once` 对应 `allowOnce`，`allow_always` 对应 `allowAlways`，原生明确限本会话时对应 `allowSession`。两种拒绝同时出现时 `deny` 选 `reject_once`，只提供 `reject_always` 时在题面注明记住拒绝。歧义授权不合并。`elicitation/create` 表单经 `question` 回传。
+
+### Pi
+
+使用 `pi --mode rpc`，每个会话一个进程。模型 ID 是 `provider/id`，`thinking` 可选值来自该模型的推理能力。通过 `set_model` 和 `set_thinking_level` 切换并用 `get_state` 复核。续接用 `--session <id>`，不使用会自动新建缺失记录的 `--session-id`。
+
+Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束本轮，避免重试时提前收尾。
+
 ### 只读子会话
 
 Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
@@ -162,8 +190,13 @@ Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagen
 ```sh
 TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs
 TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs
+TENON_SMOKE=1 node test/smoke/stdio.mjs agy
+TENON_SMOKE=1 node test/smoke/stdio.mjs grok
+TENON_SMOKE=1 node test/smoke/stdio.mjs pi
 node test/record/native.mjs codex plan-mode
 ```
+
+`stdio.mjs` 通过真实 daemon 和 socket 核对首轮回复、重启续接与一次审批，Pi 改查命令输出。显式加 `TENON_RECORD=1` 才录制，写入前先脱敏并拒绝覆盖。未登录时只保留原生认证失败响应，不录制登录过程。
 
 ## 客户端约定
 
