@@ -11,17 +11,18 @@ import { startDaemon } from "../src/api/server.js";
 import { addProject, device, paths, setLan, writePrivateJson } from "../src/paths.js";
 import { peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { freeLoopbackPort, request, tempHome } from "./helpers.js";
+import { request, tempHome } from "./helpers.js";
 
 async function launchLan() {
-  const port = await freeLoopbackPort();
   const home = tempHome();
   const files = paths(home);
-  setLan(files.config, true, port);
+  setLan(files.config, true);
   addProject(files.config, home);
   const driver = new FakeRuntime();
-  async function start() {
-    const daemon = await startDaemon({ home, drivers: [driver] });
+  let port = 0;
+  async function start(bindPort = port) {
+    const daemon = await startDaemon({ home, drivers: [driver], lanBind: { host: "127.0.0.1", port: bindPort } });
+    port = daemon.peers.lan.config.port;
     onTestFinished(() => daemon.close());
     const local = await Client.connect(files.socket);
     onTestFinished(() => local.close());
@@ -390,9 +391,9 @@ it("端口变化后按固定公钥重新登记，重启恢复出站，忘记目�
   await wait({ state: "online" });
   await b.daemon.close();
   await wait({ state: "offline" });
-  const port = await freeLoopbackPort();
-  setLan(b.files.config, true, port);
-  const restarted = await b.start();
+  const restarted = await b.start(0);
+  const { port } = restarted.daemon.peers.lan.config;
+  expect(port).not.toBe(b.port);
   const { clients } = await restarted.local.request({ type: "ListTrustedClients" });
   const register = { type: "RegisterPeerTarget" as const, deviceId: device.id, name: device.name,
     addresses: ["127.0.0.1:" + port] as [string], pairedClientId: clients[0]!.clientId };

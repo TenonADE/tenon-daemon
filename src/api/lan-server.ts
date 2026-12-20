@@ -85,17 +85,24 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
   channel.start();
 }
 
-export async function listenLan(peers: PeerManager, core: Core, logger: Logger) {
+export type LanBind = { host: string; port: number };
+
+export async function listenLan(peers: PeerManager, core: Core, logger: Logger, bind?: LanBind) {
   const access = peers.lan;
   if (!access.config.enabled) return;
   const pk = access.identity.peerId;
-  const { port } = access.config;
   const server = new WebSocketServer({
-    port, maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
+    host: bind?.host, port: bind?.port ?? access.config.port,
+    maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
   server.on("connection", ws => accept(ws, peers, core, logger));
   await once(server, "listening");
   server.on("error", err => logger.error({ err }, "LAN listener failed"));
+  // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing LAN address");
+  const { port } = address;
+  access.config.port = port;
   const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
   bonjour.publish({
     name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true,

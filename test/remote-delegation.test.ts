@@ -13,7 +13,7 @@ import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { freeLoopbackPort, tempHome } from "./helpers.js";
+import { tempHome } from "./helpers.js";
 
 const error = (code: string) => ({ detail: { type: "CommandError", code } });
 const denied = error("PermissionDenied");
@@ -35,8 +35,7 @@ async function setup(mode: PermissionMode = "full-access") {
   git(clone, "remote", "set-url", "origin", "https://host.test/owner/repo");
   writePrivateJson(paths(a).config, { projects: [{ id: "a", path: repo }] });
   writePrivateJson(paths(b).config, { projects: [{ id: "b", path: clone }] });
-  const port = await freeLoopbackPort();
-  setLan(paths(b).config, true, port);
+  setLan(paths(b).config, true);
   const driver = new FakeRuntime();
   const origin = new FakeRuntime();
   for (const fake of [driver, origin]) fake.capabilities.permissionModes.push("full-access");
@@ -44,8 +43,10 @@ async function setup(mode: PermissionMode = "full-access") {
   pi.capabilities.permissionModes = ["full-access"];
   pi.capabilities.defaultPermissionMode = "full-access";
   const open = vi.spyOn(driver, "startSession");
+  let port = 0;
   async function startB() {
-    const daemon = await startDaemon({ home: b, drivers: [driver, pi] });
+    const daemon = await startDaemon({ home: b, drivers: [driver, pi], lanBind: { host: "127.0.0.1", port } });
+    port = daemon.peers.lan.config.port;
     onTestFinished(() => daemon.close());
     const client = await Client.connect(paths(b).socket);
     onTestFinished(() => client.close());

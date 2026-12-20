@@ -15,7 +15,7 @@ import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
-import { listenLan } from "./lan-server.js";
+import { listenLan, type LanBind } from "./lan-server.js";
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -35,7 +35,7 @@ async function removeStaleSocket(path: string) {
   unlinkSync(path);
 }
 
-export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[] } = {}) {
+export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind } = {}) {
   const files = paths(options.home);
   const registry = new RuntimeRegistry(device.id);
   for (const driver of options.drivers ?? []) registry.register(driver);
@@ -72,7 +72,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
       unlinkSync(files.pid);
     }
-    closeLan = await listenLan(peers, core, logger);
+    closeLan = await listenLan(peers, core, logger, options.lanBind);
     writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
     peers.start();
     ready = true;
