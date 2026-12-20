@@ -211,6 +211,10 @@ tenon clients revoke <clientId>
 - 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
 
+## 失败和原生重试
+
+失败的 `TurnEnded` 和快照中的 `Turn` 保留 `reason` 与 `error.kind`。分类包括 `quota_exhausted`、`rate_limited`、`authentication_failed`、`model_not_found`、`overloaded`、`transport` 和 `other`。已知恢复时间才附 `error.retryAt`（Unix 毫秒）。Claude、Codex 和 Pi 的原生重试进度写入同一轮的 `notice`。daemon 不自动重发、不切换 Runtime。
+
 ## 手动检查和更新 CLI
 
 `tenon runtime check-update "$RUNTIME_ID"` 只查版本。Claude、Codex、Pi 读取官方 npm 包的 latest，agy 读取官方发布目录，Grok 用 `update --check --json`。只有返回 `canUpdate: true` 时才建议直接更新。`manual` 表示按说明使用原安装方式。

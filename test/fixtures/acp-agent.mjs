@@ -99,7 +99,9 @@ for await (const frame of frames(process.stdin)) {
       }
       continue;
     }
-    if (input === "mapping") mapping();
+    if (input === "quota-error") {
+      send({ id, error: { code: -32001, message: "429", data: { code: "insufficient_quota", resets_at: 123 } } });
+    } else if (input === "mapping") mapping();
     else if (input === "reply" || input === "tool-only") {
       update("agent_message_chunk", { messageId: "last", content: text("工具前的说明") });
       update("tool_call", { toolCallId: "one", title: "tool", status: "completed", rawOutput: "输出" });

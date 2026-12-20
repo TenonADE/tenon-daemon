@@ -263,7 +263,7 @@ export class Store {
               status: "failed", task: "", turnId, reason: "进程中断，未取得原生子任务原文" } });
           }
         }
-        events.push({ type: "TurnEnded", turnId, status: "failed", reason });
+        events.push({ type: "TurnEnded", turnId, status: "failed", reason, error: { kind: "transport" } });
       }
       events.push({ type: "RunEnded", runId: String(row.run_id), status: "failed", reason });
       this.commit(String(row.session_id), events);
@@ -308,7 +308,7 @@ export class Store {
         if (!db.prepare(`
           UPDATE ${table} SET status = ?, payload = json_patch(payload, ?)
           WHERE id = ? AND ${owner} AND status IS NULL
-        `).run(event.status, JSON.stringify({ status: event.status, reason: event.reason }),
+        `).run(event.status, JSON.stringify({ status: event.status, reason: event.reason, error: run ? undefined : event.error }),
           run ? event.runId : event.turnId, sessionId).changes) {
           fail(run ? "RunClosed" : "TurnClosed", "Execution is not active");
         }

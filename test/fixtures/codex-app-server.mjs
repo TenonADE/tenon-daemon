@@ -38,6 +38,14 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "retries":
+      for (const attempt of [1, 1, 2]) notify("error", { error: { message: "overloaded" }, willRetry: true, attempt });
+      finish("ok");
+      break;
+    case "quota-error":
+      notify("error", { error: { message: "429", codexErrorInfo: { usageLimitExceeded: { resetsAt: 500 } } }, willRetry: false });
+      end("failed");
+      break;
     case "quota":
       send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 0 } } } });
       finish("ok");

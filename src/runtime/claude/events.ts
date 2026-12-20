@@ -4,16 +4,20 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
+import { turnError } from "../failure.js";
 import { Items } from "../items.js";
 import { claudeTool, exitPlan, finishTool, object, textContent, todoSteps } from "./tools.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 
-export function endOfTurn(result: SDKResultMessage): End {
+export function endOfTurn(result: SDKResultMessage, code?: string, reset?: number): End {
   if (result.subtype !== "success" || result.is_error) {
     const reason = result.subtype === "success" ? result.result : result.errors.join("\n");
     const fallback = result.subtype === "success" ? "Claude returned an error" : result.subtype;
-    return { type: "TurnEnded", status: "failed", reason: (reason || result.terminal_reason || fallback).slice(0, 65_536) };
+    const message = (reason || result.terminal_reason || fallback).slice(0, 65_536);
+    const error = turnError(message, { code, api_error_status: "api_error_status" in result ? result.api_error_status : undefined });
+    if (reset !== undefined && (error.kind === "rate_limited" || error.kind === "quota_exhausted")) error.retryAt = reset;
+    return { type: "TurnEnded", status: "failed", reason: message, error };
   }
   return { type: "TurnEnded", status: "completed" };
 }
@@ -123,7 +127,9 @@ export class TurnOutput {
   }
 
   private *system(frame: Extract<SDKMessage, { type: "system" }>, lane: Lane): Generator<RuntimeEvent> {
-    if (frame.subtype === "task_started" && frame.tool_use_id &&
+    if (frame.subtype === "api_retry") {
+      yield* lane.retry(frame.error ?? "", frame.attempt, frame.retry_delay_ms);
+    } else if (frame.subtype === "task_started" && frame.tool_use_id &&
         (frame.task_type === "local_agent" || frame.subagent_type || this.children.has(frame.tool_use_id))) {
       const id = frame.tool_use_id;
       const parentRoute = frame.parent_task_id && this.agents.get(frame.parent_task_id);

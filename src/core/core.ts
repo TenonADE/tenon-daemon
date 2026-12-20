@@ -5,6 +5,7 @@ import type {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { createScratch } from "../paths.js";
+import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
@@ -383,7 +384,7 @@ export class Core {
     const { run, native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     const turnId = turn.id;
-    let end: End = { type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event" };
+    let end: End = { type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event", error: { kind: "transport" } };
     let parent: string | undefined;
     try {
       for await (const event of native.sendTurn(turn, dialogs.callbacks)) {
@@ -406,7 +407,7 @@ export class Core {
         end = { type: "TurnEnded", status: "cancelled" };
       } else {
         this.logger.warn({ turnId }, "Runtime stream failed");
-        end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
+        end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed", error: { kind: "transport" } };
       }
       timeline.close(end.status);
       parent = this.recordEnd(live, active, end);
@@ -424,7 +425,8 @@ export class Core {
   private recordEnd({ run, native }: LiveRun, active: ActiveTurn, end: End, closing = false) {
     const { status, reason, finalText } = end;
     const turnId = active.turn.id;
-    const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason }];
+    const error = status === "failed" ? end.error ?? turnError(reason ?? "") : undefined;
+    const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason, error }];
     if (closing || status === "failed" || native.alive === false) {
       events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : status, reason });
     }

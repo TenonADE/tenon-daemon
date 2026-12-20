@@ -12,7 +12,8 @@ import { fail, RequestError } from "../../core/errors.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { localDriver, probeEnv } from "../discovery.js";
-import { claudeQuota } from "../quota.js";
+import { turnError } from "../failure.js";
+import { claudeQuota, unixMillis } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
 
@@ -341,6 +342,8 @@ class ClaudeSession implements RuntimeSession {
     this.active = active;
     this.hasHistory = true;
     let end: Extract<RuntimeEvent, { type: "TurnEnded" }> | undefined;
+    let code: string | undefined;
+    let reset: number | undefined;
     try {
       this.send(turn.text, active.promptId);
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
@@ -356,8 +359,14 @@ class ClaudeSession implements RuntimeSession {
           throw new Error("Claude changed the native session ID");
         }
         if (frame.type === "rate_limit_event") {
+          if (frame.rate_limit_info.status === "rejected") reset = unixMillis(frame.rate_limit_info.resetsAt);
           this.reportQuota?.(claudeQuota(frame.rate_limit_info));
           continue;
+        }
+        if (frame.type === "assistant") code = frame.error;
+        if (frame.type === "system" && frame.subtype === "api_retry" && frame.usage_limit) {
+          code = "quota_exhausted";
+          reset = unixMillis(frame.usage_limit.resets_at);
         }
         const dropped = acknowledge(active, frame);
         if (dropped) {
@@ -370,7 +379,7 @@ class ClaudeSession implements RuntimeSession {
           if (end && !active.steers.size && !output.waiting) break;
           continue;
         }
-        end = endOfTurn(frame);
+        end = endOfTurn(frame, code, reset);
         if (frame.subtype === "success" && !frame.is_error) end.finalText = frame.result;
         // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
         const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
@@ -390,6 +399,7 @@ class ClaudeSession implements RuntimeSession {
       active.done.abort(new Error("Claude turn ended"));
     }
     if (active.interrupt) end = { type: "TurnEnded", status: "cancelled" };
+    if (end.status === "failed") end.error ??= turnError(end.reason ?? "");
     yield* output.finish(end);
     yield end;
   }

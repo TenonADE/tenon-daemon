@@ -52,7 +52,12 @@ for await (const frame of frames(process.stdin)) {
   } else if (type === "prompt") {
     reply({ disposition: "started" });
     user(message);
-    if (message === "mapping") mapping();
+    if (message === "quota-error") {
+      for (const attempt of [1, 1]) send({ type: "auto_retry_start", attempt, delayMs: 200 });
+      send({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "429",
+        error: { code: "insufficient_quota", resetsAt: 123 } } });
+      send({ type: "agent_settled" });
+    } else if (message === "mapping") mapping();
     else if (message === "reply" || message === "tool-only") {
       start();
       send({ type: "message_end", message: { role: "assistant", stopReason: "toolUse",

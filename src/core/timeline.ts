@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   EndStatus, QuestionAnswer, QuestionItem, Run, Session, SubagentItem, Turn,
 } from "@tenonade/protocol";
+import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
 import { fits } from "../storage/segments.js";
 import type { NewEvent, Store } from "../storage/store.js";
@@ -152,7 +153,7 @@ export class Timeline {
       delete item.result;
     }
     this.store.commitBatch([
-      { sessionId, drafts: [{ type: "TurnEnded", turnId, status, reason },
+      { sessionId, drafts: [{ type: "TurnEnded", turnId, status, reason, error: status === "failed" ? turnError(reason ?? "") : undefined },
         { type: "RunEnded", runId: run.id, status, reason }] },
       { sessionId: parent.sessionId, drafts: [{ type: card.task ? "ItemUpdated" : "ItemAdded", item }] },
     ]);

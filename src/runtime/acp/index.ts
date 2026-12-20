@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import { turnError } from "../failure.js";
 import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
@@ -294,7 +295,8 @@ class AcpSession implements RuntimeSession {
         } else if (!grokStatus.has(String(method))) yield* items.unrecognized(String(method));
       }
     } catch (error) {
-      end = { type: "TurnEnded", status: "failed", reason: (error as Error).message.slice(0, 65536) || "ACP failed" };
+      const reason = (error as Error).message.slice(0, 65536) || "ACP failed";
+      end = { type: "TurnEnded", status: "failed", reason, error: turnError(reason, (error as Error).cause) };
     } finally {
       active.stop();
       this.active = undefined;

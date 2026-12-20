@@ -1,5 +1,6 @@
-import type { EndStatus } from "@tenonade/protocol";
+import type { EndStatus, TurnError } from "@tenonade/protocol";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
+import { turnError } from "../failure.js";
 import { unifiedDiff } from "../diff.js";
 import { blocks, Items, tool, toolKind } from "../items.js";
 import { object, string, type Fields } from "../stdio.js";
@@ -25,6 +26,7 @@ export class PiItems extends Items {
   private compression?: string;
   finalText = "";
   failure?: string;
+  error?: TurnError;
   aborted = false;
 
   constructor(private cwd: string, private usage: PiUsage, private limit?: number) {
@@ -51,6 +53,7 @@ export class PiItems extends Items {
         if (message.role !== "assistant") break;
         this.failure = message.stopReason === "error" || message.stopReason === "length"
           ? string(message.errorMessage) ?? `Pi stopReason ${message.stopReason}` : undefined;
+        this.error = this.failure ? turnError(this.failure, message.error ?? message) : undefined;
         this.aborted = message.stopReason === "aborted";
         const status: EndStatus = this.aborted ? "cancelled" : this.failure ? "failed" : "completed";
         this.finalText = "";
@@ -92,6 +95,8 @@ export class PiItems extends Items {
         break;
       }
       case "auto_retry_start":
+        yield* this.retry(string(event.errorMessage) ?? "", event.attempt, event.delayMs);
+        break;
       case "extension_error":
         yield this.put({ type: "notice", id: "notice:" + this.serial++, status: "completed",
           text: string(event.errorMessage ?? event.error) ?? event.type });

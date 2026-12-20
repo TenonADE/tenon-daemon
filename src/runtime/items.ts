@@ -12,6 +12,19 @@ export class Items {
     return { type, item, route: this.route };
   }
 
+  private readonly retries = new Set<string>();
+
+  *retry(reason: string, attempt?: unknown, delayMs?: unknown): Generator<RuntimeEvent> {
+    const numbered = Number.isSafeInteger(attempt) && Number(attempt) > 0;
+    const key = numbered ? "attempt:" + attempt : reason;
+    if (this.retries.has(key)) return;
+    this.retries.add(key);
+    const wait = typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0 ? delayMs + " 毫秒后" : "";
+    const count = numbered ? "第 " + attempt + " 次" : "";
+    const text = "原生端将" + wait + count + "重试。" + reason.slice(0, 1000);
+    yield this.put({ type: "notice", id: "retry:" + this.retries.size, status: "completed", text });
+  }
+
   *text(id: string, type: "agentMessage" | "reasoning" | "plan", delta: string): Generator<RuntimeEvent> {
     if (!delta) return;
     const current = this.items.get(id);

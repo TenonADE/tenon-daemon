@@ -486,3 +486,21 @@ it("Codex 账号级稀疏通知不需要 threadId，原生查询独立返回窗�
     { source: "query", id: "codex:secondary", usedRatio: 0.5 },
   ]);
 });
+
+it("Codex 原生重试只写同轮 notice，结构化失败类别和恢复时间保留到快照", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "retries" });
+  const events = () => store.events(sessionId, 0, store.highWater(sessionId));
+  await vi.waitFor(() => expect(events().at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" }));
+  const notices = events().filter(e => e.type === "ItemAdded" && e.item.type === "notice");
+  expect(notices).toHaveLength(2);
+  expect(f.requests("turn/start")).toHaveLength(1);
+  await call({ type: "SendTurn", sessionId, text: "quota-error" });
+  const error = { kind: "quota_exhausted", retryAt: 500000 };
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "failed", error }));
+  expect(events().filter(e => e.type === "TurnEnded")).toMatchObject([{ status: "completed" }, { status: "failed", error }]);
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "error")).toHaveLength(1);
+  expect(f.requests("turn/start")).toHaveLength(2);
+});

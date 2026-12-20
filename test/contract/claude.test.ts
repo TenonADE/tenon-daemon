@@ -201,7 +201,7 @@ it("续接必须找到原生记录并且只传 resume，ID 变化时停止", asy
   const { options } = vi.mocked(query).mock.calls[1]![0];
   expect(options?.resume).toBe(session.nativeSessionId);
   expect(options).not.toHaveProperty("sessionId");
-  expect(await run(next)).toEqual([{ type: "TurnEnded", status: "failed", reason: expect.stringMatching(/session ID/) }]);
+  expect(await run(next)).toEqual([{ type: "TurnEnded", status: "failed", reason: expect.stringMatching(/session ID/), error: { kind: "transport" } }]);
 });
 
 it("取消打开时终止尚未完成初始化的进程", async () => {
@@ -408,7 +408,7 @@ it("Claude 在 success 中标记错误时仍然报告 failed", async () => {
   const { session } = await open(async function* () {
     yield { ...result, result: "", is_error: true, terminal_reason: "api_error" };
   });
-  expect((await run(session)).at(-1)).toEqual({ type: "TurnEnded", status: "failed", reason: "api_error" });
+  expect((await run(session)).at(-1)).toEqual({ type: "TurnEnded", status: "failed", reason: "api_error", error: { kind: "other" } });
 });
 
 it.each(["allowOnce", "deny"] as const)("Claude ExitPlanMode %s 保留计划正文和原权限，下一轮沿用结果", async decision => {
@@ -662,4 +662,22 @@ it("Claude 在轮内接收 rate_limit_event，不把额度当作 token 用量或
   expect(reportQuota).toHaveBeenCalledWith([expect.objectContaining({ id: "five_hour", usedRatio: 0.25, resetsAt: 10000 })]);
   expect(events.filter(e => e.type === "UsageUpdated")).toHaveLength(1);
   expect(JSON.stringify(events)).not.toContain("five_hour");
+});
+
+it("Claude api_retry 去重，使用原生额度重置时间，success 的 is_error 也按失败处理", async () => {
+  const { session } = await open(async function* () {
+    for (const attempt of [1, 1, 2]) yield {
+      type: "system", subtype: "api_retry", attempt, retry_delay_ms: 1500, error: "rate_limit", usage_limit: { resets_at: 200 },
+    };
+    yield { ...answer, error: "billing_error" };
+    yield { ...result, result: "429", api_error_status: 429, is_error: true };
+  });
+  const events = await run(session);
+  expect(events.filter(e => e.type === "ItemAdded" && e.item.type === "notice")).toMatchObject([
+    { item: { text: expect.stringContaining("1500 毫秒后第 1 次") } },
+    { item: { text: expect.stringContaining("第 2 次") } },
+  ]);
+  expect(events.filter(e => e.type === "TurnEnded")).toMatchObject([
+    { status: "failed", reason: "429", error: { kind: "quota_exhausted", retryAt: 200000 } },
+  ]);
 });

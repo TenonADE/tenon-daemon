@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import { turnError } from "../failure.js";
 import { choices, tool } from "../items.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
@@ -204,7 +205,7 @@ class PiSession implements RuntimeSession {
     const status = active.cancelled ? "cancelled" : failure ? "failed" : "completed";
     yield* items.finish(status);
     yield { type: "TurnEnded", status, finalText: items.finalText,
-      ...(status === "failed" ? { reason: failure!.slice(0, 65536) } : {}) };
+      ...(status === "failed" ? { reason: failure!.slice(0, 65536), error: items.failure === failure ? items.error : turnError(failure!) } : {}) };
   }
 
   private current(turnId: string) {

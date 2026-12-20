@@ -5,6 +5,7 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import type { Turn } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
+import { turnError } from "../failure.js";
 import { tool } from "../items.js";
 import { Children } from "./children.js";
 import type { Commands } from "./commands.js";
@@ -213,14 +214,21 @@ export class CodexTurn {
             continue;
           }
         }
-        if (method === "error" && params.willRetry !== true) {
+        if (method === "error") {
+          const error = fields(params.error);
+          if (params.willRetry === true) {
+            yield* lane.retry(String(error.message ?? ""), params.attempt ?? error.attempt, params.retryDelayMs);
+            continue;
+          }
           if (child) { child.status = "failed"; continue; }
-          throw new Error(String(fields(params.error).message));
+          end = turnEnded({ status: "failed", error });
+          break;
         }
         yield* lane.read(message);
       }
     } catch (error) {
-      end = { type: "TurnEnded", status: "failed", reason: (error as Error).message.slice(0, 65_536) };
+      const reason = (error as Error).message.slice(0, 65_536);
+      end = { type: "TurnEnded", status: "failed", reason, error: turnError(reason, (error as Error).cause) };
     } finally {
       this.deadline.stop();
       this.ended = true;

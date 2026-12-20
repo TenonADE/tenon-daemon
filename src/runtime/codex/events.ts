@@ -1,4 +1,5 @@
 import type { DiffContent, ItemStatus, PlanStep } from "@tenonade/protocol";
+import { turnError } from "../failure.js";
 import { turnDiff, unifiedDiff } from "../diff.js";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
 import { blocks, Items, resource, tool, toolKind } from "../items.js";
@@ -9,8 +10,8 @@ type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 export function turnEnded(turn: Fields): End {
   if (turn.status === "completed") return { type: "TurnEnded", status: "completed" };
   if (turn.status === "interrupted") return { type: "TurnEnded", status: "cancelled" };
-  const reason = turn.error && fields(turn.error).message;
-  return { type: "TurnEnded", status: "failed", reason: String(reason || "Codex turn failed").slice(0, 65_536) };
+  const reason = String(turn.error && fields(turn.error).message || "Codex turn failed").slice(0, 65_536);
+  return { type: "TurnEnded", status: "failed", reason, error: turnError(reason, turn.error) };
 }
 
 function status(item: Fields, done: boolean): ItemStatus {

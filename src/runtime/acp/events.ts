@@ -1,5 +1,6 @@
 import type { PlanStep } from "@tenonade/protocol";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
+import { turnError } from "../failure.js";
 import { Items } from "../items.js";
 import { object, string, type Fields } from "../stdio.js";
 import { acpTool, status } from "./tools.js";
@@ -9,7 +10,8 @@ export type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 export function endOfPrompt(result: Fields): End {
   if (result.stopReason === "end_turn") return { type: "TurnEnded", status: "completed" };
   if (result.stopReason === "cancelled") return { type: "TurnEnded", status: "cancelled" };
-  return { type: "TurnEnded", status: "failed", reason: `ACP stopReason ${string(result.stopReason) ?? "unknown"}` };
+  const reason = string(object(result.error).message) ?? "ACP stopReason " + (string(result.stopReason) ?? "unknown");
+  return { type: "TurnEnded", status: "failed", reason, error: turnError(reason, result.error) };
 }
 
 function count(value: unknown): value is number {

@@ -464,3 +464,12 @@ it("Pi 调整模型和强度后可恢复原值，不支持审批和计划，未�
   expect((await pending.finished).at(-1)).toMatchObject({ status: "cancelled" });
   expect(f.frames.slice(-2).map(m => m.type)).toEqual(["clear_queue", "abort"]);
 });
+
+it.each(["agy", "grok", "pi"])("%s 结构化额度错误优先于 429，原生重试不重复收尾", async harness => {
+  const f = fixture(harness);
+  const results = await run(await f.open(), "quota-error").finished;
+  expect(results.filter(e => e.type === "TurnEnded")).toMatchObject([
+    { status: "failed", error: { kind: "quota_exhausted", retryAt: 123000 } },
+  ]);
+  if (harness === "pi") expect(results.filter(e => e.type === "ItemAdded" && e.item.type === "notice")).toHaveLength(1);
+});

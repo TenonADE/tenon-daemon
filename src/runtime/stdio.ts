@@ -146,7 +146,7 @@ export class Stdio {
     const pending = this.pending.get(id);
     if (!pending) return;
     if (pi && frame.success !== true) pending.reject(new Error(string(frame.error) ?? "Pi request failed"));
-    else if (frame.error) pending.reject(new Error(string(object(frame.error).message) ?? "RPC error"));
+    else if (frame.error) pending.reject(new Error(string(object(frame.error).message) ?? "RPC error", { cause: frame.error }));
     else if (!pi && frame.result === undefined) pending.reject(new Error("Missing RPC result"));
     else pending.resolve(fields((pi ? frame.data : frame.result) ?? {}));
   }
