@@ -283,7 +283,7 @@ class AcpSession implements RuntimeSession {
             yield* this.usage.prompt(result);
             if (!terminal || terminal.status === "completed") terminal = endOfPrompt(result);
           }
-          if (!await prompts.settled()) continue;
+          if (!await prompts.settled(frame.rejected)) continue;
           if (terminal) end = terminal;
           break;
         }

@@ -27,7 +27,8 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
   const pi = harness === "pi";
   const launch: Launch = (cwd, args, env) => {
     const file = pi ? "pi-rpc.mjs" : "acp-agent.mjs";
-    const child = fork(new URL("../fixtures/" + file, import.meta.url), [flavor], {
+    const mode = flavor === "pi-project" ? (cwd === project.path ? "pi-children" : "pi") : flavor;
+    const child = fork(new URL("../fixtures/" + file, import.meta.url), [mode], {
       silent: true, cwd, detached: true,
     }) as ChildProcessWithoutNullStreams;
     children.push(child);
@@ -556,6 +557,34 @@ it("agy 同轮合并三次 prompt，先收到的 end_turn 不能提前结束，�
   await expect(steer("late")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
 });
 
+it.each(["quota-error", "log-only-error"])("agy 已送达的插话执行失败时保留错误并只结算一次 %s", async text => {
+  const f = fixture("agy");
+  const root = f.input.project.path;
+  vi.stubEnv("ANTIGRAVITY_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error();
+  await f.whenRunning();
+  if (text === "log-only-error") {
+    const dir = join(root, "brain/native/.system_generated/logs");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "transcript.jsonl"), ["wait", text].map((s, step_index) => JSON.stringify({
+      type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", step_index, content: "<USER_REQUEST>\n" + s + "\n</USER_REQUEST>",
+    }) + "\n").join(""));
+  }
+  expect(await call({ type: "SteerTurn", sessionId, turnId: turn.id, text })).toEqual({ type: "Ok" });
+  const error = { kind: "quota_exhausted", retryAt: 123000 };
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.find(e => e.type === "Turn")).toMatchObject({
+    status: "failed", error,
+  }));
+  const events = store.events(sessionId, 0, store.highWater(sessionId));
+  expect(events.filter(e => e.type === "TurnEnded" || e.type === "ItemAdded" && e.item.type === "userMessage")).toMatchObject([
+    { item: { text: "wait" } }, { item: { text, turnId: turn.id } }, { type: "TurnEnded", turnId: turn.id, status: "failed", error },
+  ]);
+});
+
 it("agy 缺回显时 RPC 成功不写用户消息，原生拒绝不结束首条 prompt，取消能释放等待", async () => {
   const f = fixture("agy");
   const c = testCore(f.driver, f.input.project);
@@ -630,13 +659,15 @@ it("agy 只有已验证版本声明插话，原生记录要匹配本轮、完整
   expect(point).toHaveBeenCalledWith((await agyLog("native"))!.stamp);
 });
 
-it.each(["child", "no-report"])("Pi 只为已加载的扩展声明子任务，重复进度和管理工具不复制子会话 %s", async text => {
+it.each([["pi-children", "child"], ["pi-project", "child"], ["pi-children", "no-report"]])(
+  "Pi 按会话实际加载的扩展记录子任务，重复进度和管理工具不复制子会话 %s %s", async (flavor, text) => {
   const vanilla = fixture("pi");
   expect((await vanilla.driver.discover!(vanilla.input.signal)).capabilities).toMatchObject({ subagents: false, subSessions: false });
-  const f = fixture("pi", undefined, "pi-children");
+  const f = fixture("pi", undefined, flavor);
   const { create, call, store, runtime } = testCore(f.driver, f.input.project);
   const { id: sessionId } = await create();
-  expect(runtime.capabilities).toMatchObject({ subagents: true, subSessions: true });
+  const global = flavor === "pi-children";
+  expect(runtime.capabilities).toMatchObject({ subagents: global, subSessions: global });
   await call({ type: "SendTurn", sessionId, text });
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   const cards = store.snapshot(sessionId).items.filter(i => i.type === "subagent");

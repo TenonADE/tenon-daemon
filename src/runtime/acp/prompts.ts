@@ -10,9 +10,14 @@ interface Receipt {
   log?: boolean;
 }
 
+class RejectedPrompt {
+  constructor(readonly receipt: Receipt, readonly error: Error) {}
+}
+
 // agy 接收并发 prompt 时，上一条的 end_turn 会先返回。按轮合并原生请求，独立确认每次插话。
 export class AcpPrompts {
   private outstanding = 0;
+  private failure?: Error;
   private readonly receipts = new Set<Receipt>();
   private get waiting() {
     for (const r of this.receipts) if (!r.echo && !r.log) return true;
@@ -34,9 +39,8 @@ export class AcpPrompts {
     void this.rpc.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] }, 0)
       .then(result => this.active.push({ result }), error => {
         if (!receipt || !this.rpc.alive) return this.active.push(error);
-        this.receipts.delete(receipt);
-        receipt.ack.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: error.message }));
-        this.active.push({ rejected: true });
+        // 同一批数据里的用户回显还可能在队列中，按接收顺序核对送达情况。
+        this.active.push({ rejected: new RejectedPrompt(receipt, error) });
       });
   }
 
@@ -87,13 +91,21 @@ export class AcpPrompts {
     });
   }
 
-  async settled() {
-    if (--this.outstanding > 0) return false;
-    if (this.waiting) {
-      await this.checkDelivery();
-      // 让已送达的请求先把 userMessage 提交到同一轮。
-      await setImmediate();
+  async settled(rejected: unknown) {
+    if (rejected instanceof RejectedPrompt) {
+      const { receipt, error } = rejected;
+      if (!receipt.echo && !receipt.log) await this.checkDelivery();
+      if (receipt.echo || receipt.log) this.failure ??= error;
+      else {
+        this.receipts.delete(receipt);
+        receipt.ack.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: error.message }));
+      }
     }
+    if (--this.outstanding > 0) return false;
+    if (this.waiting) await this.checkDelivery();
+    // 先提交已送达的 userMessage，再按原生错误结算整轮，避免旧 prompt 的 end_turn 覆盖失败。
+    if (this.receipts.size) await setImmediate();
+    if (this.failure) throw this.failure;
     return true;
   }
 

@@ -400,7 +400,10 @@ export class Core {
           break;
         }
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
-        if (event.type === "ChildStarted") requireCapability(runtime, "subagents", native);
+        // Pi 的扩展可能只安装在当前项目，临时目录探测不到。优先采用会话明确确认的子任务能力。
+        if (event.type === "ChildStarted" && native.capabilities?.subagents !== true) {
+          requireCapability(runtime, "subagents", native);
+        }
         timeline.accept(event, id => dialogs.closeTool(id));
       }
       if (live.active !== active) return;

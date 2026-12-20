@@ -97,7 +97,7 @@ for await (const frame of frames(process.stdin)) {
         continue;
       }
       end();
-      if (input !== "no-ack" && input !== "log-only" && input !== "waiting-no-ack") update("user_message_chunk", { content: text(input) });
+      if (!["no-ack", "log-only", "log-only-error", "waiting-no-ack"].includes(input)) update("user_message_chunk", { content: text(input) });
       if (input === "waiting-no-ack") {
         prompt = id;
         continue;
@@ -116,7 +116,7 @@ for await (const frame of frames(process.stdin)) {
       }
       continue;
     }
-    if (input === "quota-error") {
+    if (input === "quota-error" || input === "log-only-error") {
       send({ id, error: { code: -32001, message: "429", data: { code: "insufficient_quota", resets_at: 123 } } });
     } else if (input === "mapping") mapping();
     else if (input === "reply" || input === "tool-only") {

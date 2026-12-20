@@ -291,7 +291,7 @@ agy 1.6.0 实测 `initialize` 只声明 `_meta.antigravity.autoReview` 等能力
 
 1.6.0 和 1.6.1 均拒绝 `agy acp --mode auto`。1.6.0 把参数放到子命令前面仍以 `default` 打开会话。1.6.1 的认证失败样本只覆盖 `session/new` 返回 `Authentication required`，不能据此判断登录后的可选档位。
 
-agy 从实测的 1.6.1 起支持同轮插话。并发 `session/prompt` 可能让旧请求先返回 `end_turn`，驱动等所有已接收请求结算后才结束该轮。插话必须匹配 ACP 用户回显，或当前会话原生记录中本轮新增的 `USER_INPUT / USER_EXPLICIT / DONE` 原文。等待审批或问答时返回 `SessionBusy`。
+agy 从实测的 1.6.1 起支持同轮插话。并发 `session/prompt` 可能让旧请求先返回 `end_turn`，驱动等所有已接收请求结算后才结束该轮。插话必须匹配 ACP 用户回显，或当前会话原生记录中本轮新增的 `USER_INPUT / USER_EXPLICIT / DONE` 原文。等待审批或问答、插话送达前被拒时返回 `SessionBusy`。已送达的插话执行失败时，整轮按失败结算并保留原生错误分类。
 
 Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` 指定权限，用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知切换两个权限位。`session/set_mode` 只切换 `plan` 和 `default`。通知没有独立回执，未指定权限且原生端未给出权限位时不猜测默认档位。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
 
@@ -309,7 +309,7 @@ Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve`
 
 agy 1.6.1 结合 ACP 的 `invoke_subagent`、当前轮次内的原生创建记录及子任务记录里的父 ID 关联任务。只读本地 `ANTIGRAVITY_HOME`（默认 `~/.gemini/antigravity-cli`）下对应会话的记录，不按工具输出的 URI 读文件。创建回执和管理消息不能当作子任务终稿。
 
-Pi 1.10.0 在 `get_commands` 确认当前进程已加载 `npm:pi-subagents` 时声明子任务和只读子会话，实测扩展 0.90.0。仅装 Pi 时不声明。前台按 `runId` 和子任务序号关联，启动参数保留任务原文，结果取 `finalOutput` 或对应原生输出文件。管理命令和进度摘要不产生新卡片。
+Pi 1.10.0 在 `get_commands` 确认当前进程已加载 `npm:pi-subagents` 时声明子任务和只读子会话，实测扩展 0.90.0。扩展仅装在项目中时，以项目会话的确认结果为准，其他项目和全局目录不受影响。前台按 `runId` 和子任务序号关联，启动参数保留任务原文，结果取 `finalOutput` 或对应原生输出文件。管理命令和进度摘要不产生新卡片。
 
 Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件、工具调用 ID 和运行 ID 核对 `status.json`，终态后读取原文文件。父会话可先继续对话。原生记录缺失、来源不符或 daemon 关停中断观察时，卡片和子轮次标为失败，不重发任务或宣称已停止原生进程。
 
