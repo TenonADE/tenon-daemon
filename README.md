@@ -272,7 +272,8 @@ Tenon 只在后台探测、版本和登录检查、额度查询及更新检查�
 
 - 每次 `turn/start` 都显式发送 `approvalPolicy`、`approvalsReviewer` 和 `sandboxPolicy`。更新配置失败时废弃当前连接，下次提交前重新打开并核对权限。取消时按原生轮次跟踪命令，调用 `thread/backgroundTerminals/terminate` 定向结束仍可能运行的进程，限时等待，不清理整个线程。
 - 只对 `model/list` 声明了 `serviceTiers` 的模型提供 `serviceTier` 选项。省略选项沿用本机速度。显式选择时每轮用 `serviceTierForTurn` 传递，`default` 表示标准速度。Fast、Flex 的可用性和 ID 以模型目录为准，例如支持 Fast 的模型可用 `--model "$MODEL_ID" --option serviceTier=priority`。快速档可能增加用量。
-- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。原生会话共享 `codex app-server --stdio`，按线程分流。启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
+- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。原生会话共享 `codex app-server --stdio`，按线程分流。账号路由和权限、模式查询并行，整次探测限时 12 秒。探测环境与会话环境相同时，就绪进程最多空闲保留 30 秒供首个线程复用。刷新始终重新探测，不打断现有线程。
+- 启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
 - `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
 

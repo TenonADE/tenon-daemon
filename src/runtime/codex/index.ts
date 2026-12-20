@@ -26,12 +26,12 @@ export function localCodexDrivers(path?: string): RuntimeDriver[] {
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
   let runtime: CodexRuntime | undefined;
+  const shared = () => runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
   async function open(input: OpenSession, threadId?: string) {
     input.signal.throwIfAborted();
     // 正在使用的线程再次 resume 只会重新加入，无法替换 MCP 配置。切换期间保留旧进程以便失败回退。
     if (threadId && runtime?.has(threadId)) return new CodexRuntime(options, () => {}).open(input, threadId);
-    runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
-    return runtime.open(input, threadId);
+    return shared().open(input, threadId);
   }
 
   return {
@@ -43,9 +43,13 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: false,
       permissionModes,
     },
-    discover(signal) {
-      // 独立进程反映刚更新的 CLI 和当前登录状态，不打断旧线程。
-      return new CodexRuntime(options, () => {}, probeEnv("codex")).discover(signal);
+    async discover(signal) {
+      // 刷新总是启动新进程。只有环境与真实会话一致时，才可把初次探测的进程留给首个线程。
+      if (runtime) await runtime.closeIfIdle();
+      signal.throwIfAborted();
+      const env = probeEnv("codex");
+      if (!runtime && env === process.env) return shared().discover(signal, true);
+      return new CodexRuntime(options, () => {}, env).discover(signal);
     },
     async refreshQuota(signal) {
       const server = new AppServer((options.launch ?? launchCodex)(probeEnv("codex")), () => {}, () => {});
@@ -113,7 +117,7 @@ class CodexRuntime {
     });
   }
 
-  private async closeIfIdle() {
+  async closeIfIdle() {
     if (this.sessions.size === 0 && this.opening === 0) await this.server.close();
   }
 
@@ -121,14 +125,23 @@ class CodexRuntime {
     if (!this.disconnected) await this.server.request("thread/unsubscribe", { threadId }, 3000);
   }
 
-  async discover(signal: AbortSignal) {
+  async discover(signal: AbortSignal, reuse = false) {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     this.opening++;
+    let keep = false;
     try {
-      await untilAbort(this.server.ready, signal);
-      return await untilAbort(discover(this.server), signal);
+      await untilAbort(this.server.ready, deadline);
+      const result = await untilAbort(discover(this.server), deadline);
+      if (reuse && !result.status && !signal.aborted) {
+        // 仅浏览目录时及时释放。已有会话由最后一个线程关闭，探测超时不能中断它。
+        const idle = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+        idle.addEventListener("abort", () => void this.closeIfIdle(), { once: true });
+        keep = true;
+      }
+      return result;
     } finally {
       this.opening--;
-      await this.closeIfIdle();
+      if (!keep) await this.closeIfIdle();
     }
   }
 

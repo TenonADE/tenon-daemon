@@ -92,16 +92,18 @@ async function listModels(server: AppServer) {
 
 export async function discover(server: AppServer): Promise<Discovery> {
   const { cliVersion } = server;
-  const auth = await server.request("account/read", { refreshToken: false }, 8000);
+  // 0.177.4 在 workspaceRoutingReady 之前会挂起 account/read，其他能力查询可以先完成。
+  // 启动和账号路由共用外层探测期限，未登录时不查询模型，也不请求刷新凭据。
+  const [auth, limits, plans] = await Promise.all([
+    server.request("account/read", { refreshToken: false }),
+    server.request("configRequirements/read", {}),
+    server.request("collaborationMode/list", {}),
+  ]);
   if (typeof auth.requiresOpenaiAuth !== "boolean" || auth.account === undefined) throw new Error("Invalid Codex account/read");
   if (!auth.account && auth.requiresOpenaiAuth) return { status: "not-logged-in", models: [], cliVersion };
   const account = auth.account ? fields(auth.account) : undefined;
   const accountKey = JSON.stringify([auth.userId, account?.type, account?.email, account?.workspaceName]);
-  const [models, limits, plans] = await Promise.all([
-    listModels(server),
-    server.request("configRequirements/read", {}, 5000),
-    server.request("collaborationMode/list", {}, 5000),
-  ]);
+  const models = await listModels(server);
   const requirements = limits.requirements ? fields(limits.requirements) : {};
   if (!Array.isArray(plans.data)) throw new Error("Invalid Codex collaborationMode/list data");
   const allowed = (list: unknown, value: string) => !Array.isArray(list) || list.includes(value);

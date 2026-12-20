@@ -478,6 +478,49 @@ it("Codex 用 account/read 核实未登录，不刷新凭据，不从空模型�
   expect(spy.mock.calls.find(args => args[0] === "account/read")?.[1]).toEqual({ refreshToken: false });
 });
 
+it("Codex 冷启动的账号路由等待纳入整次探测，独立能力查询不被阻塞，首个会话沿用已就绪进程", async () => {
+  const f = fixture();
+  const { registry, runtime, create } = testCore(f.driver, f.input.project);
+  const write = AppServer.prototype.write;
+  const account = Promise.withResolvers<() => void>();
+  const spy = vi.spyOn(AppServer.prototype, "write").mockImplementation(function (this: AppServer, frame) {
+    if (frame.method === "account/read") account.resolve(() => write.call(this, frame));
+    else write.call(this, frame);
+  });
+  onTestFinished(() => { spy.mockRestore(); vi.useRealTimers(); });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const discovery = registry.discover(runtime.id);
+  const release = await account.promise;
+  // codex-cli 0.177.4 的 workspaceRoutingReady 可以晚于初始化响应 9 秒。
+  await vi.advanceTimersByTimeAsync(9_000);
+  const methods = spy.mock.calls.map(([frame]) => frame.method);
+  release();
+  spy.mockRestore();
+  vi.useRealTimers();
+  expect(await discovery).toMatchObject({ discoveryStatus: "ready" });
+  expect(methods).toEqual(expect.arrayContaining(["configRequirements/read", "collaborationMode/list"]));
+  await create();
+  expect(f.children).toHaveLength(1);
+  expect(f.requests("account/read")).toHaveLength(1);
+  await vi.waitFor(() => expect(f.requests("thread/start")).toHaveLength(1));
+  expect(await registry.discover(runtime.id, true)).toMatchObject({ discoveryStatus: "ready" });
+  expect(f.children).toHaveLength(2);
+  expect(f.children[0]!.exitCode).toBeNull();
+  expect(f.children[1]!.exitCode).toBe(0);
+});
+
+it("Codex 刷新和 daemon 关闭都会释放尚未接手会话的探测进程", async () => {
+  const f = fixture();
+  const { registry, runtime, core } = testCore(f.driver);
+  await registry.discover(runtime.id);
+  expect(f.children[0]!.exitCode).toBeNull();
+  await registry.discover(runtime.id, true);
+  expect(f.children[0]!.exitCode).toBe(0);
+  expect(f.children[1]!.exitCode).toBeNull();
+  await core.close();
+  await vi.waitFor(() => expect(f.children[1]!.exitCode).toBe(0));
+});
+
 it("Codex 后台探测和额度查询的环境不会进入共享会话进程", async () => {
   // Codex 当前没有禁用自动更新的变量，用标记验证进程边界。
   const env = vi.spyOn(discovery, "probeEnv").mockReturnValue({ TENON_TEST_PROBE: "1" });
