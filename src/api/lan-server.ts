@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { Writable } from "node:stream";
 import {
-  ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, publicKeyOf, SecureChannel,
+  ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
 import Bonjour from "bonjour-service";
 import type { Logger } from "pino";
@@ -11,9 +11,10 @@ import { device } from "../paths.js";
 import { encodeFrame } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { decodeFrame } from "./frames.js";
-import type { LanAccess } from "./lan-access.js";
+import type { PeerManager } from "../peers/manager.js";
 
-function accept(ws: WebSocket, access: LanAccess, secretKey: Uint8Array, core: Core, logger: Logger) {
+function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
+  const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
     write(bytes: Buffer, _, done) { ws.send(bytes, done); },
@@ -31,11 +32,13 @@ function accept(ws: WebSocket, access: LanAccess, secretKey: Uint8Array, core: C
       return () => ws.off("message", message);
     },
   }, {
-    role: "host", deviceId: device.id, name: device.name, staticSecretKey: secretKey,
+    role: "host", deviceId: device.id, name: device.name, staticSecretKey: access.secretKey,
     pairing: access.pairing,
-    isTrusted: peer => access.isTrusted(peer),
+    isTrusted: peer => !!access.authenticate(peer),
     onReady(peer) {
-      const untrack = access.track(peer.clientId, () => {
+      const caller = access.authenticate(peer);
+      if (!caller) return ws.terminate();
+      const untrack = access.track(caller, () => {
         channel.close();
         output.destroy();
         ws.terminate();
@@ -47,7 +50,7 @@ function accept(ws: WebSocket, access: LanAccess, secretKey: Uint8Array, core: C
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logger);
+      }, core, logger, peers, caller);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。
@@ -82,18 +85,18 @@ function accept(ws: WebSocket, access: LanAccess, secretKey: Uint8Array, core: C
   channel.start();
 }
 
-export async function listenLan(access: LanAccess, core: Core, logger: Logger) {
-  const secretKey = access.secretKey;
-  if (!secretKey) return;
+export async function listenLan(peers: PeerManager, core: Core, logger: Logger) {
+  const access = peers.lan;
+  if (!access.config.enabled) return;
+  const pk = access.identity.peerId;
   const { port } = access.config;
   const server = new WebSocketServer({
     port, maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
-  server.on("connection", ws => accept(ws, access, secretKey, core, logger));
+  server.on("connection", ws => accept(ws, peers, core, logger));
   await once(server, "listening");
   server.on("error", err => logger.error({ err }, "LAN listener failed"));
   const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
-  const pk = Buffer.from(publicKeyOf(secretKey)).toString("base64url");
   bonjour.publish({
     name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true,
     txt: { v: "1", id: device.id, name: device.name, pk },

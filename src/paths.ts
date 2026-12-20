@@ -17,6 +17,7 @@ export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")
   return {
     run, data, socket, pid: join(run, "daemon.pid"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
+    peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),
     database: join(data, "tenon.db"), config: join(root, "config.json"),
   };
 }

@@ -2,18 +2,19 @@ import { EventEmitter, on, once } from "node:events";
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
-import { PROTOCOL_VERSIONS, type Command, type Message } from "@tenonade/protocol";
-import { generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
+import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
+import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "../src/api/client.js";
 import { decodeFrame } from "../src/api/frames.js";
 import { startDaemon } from "../src/api/server.js";
-import { addProject, device, paths, setLan } from "../src/paths.js";
+import { addProject, device, paths, setLan, writePrivateJson } from "../src/paths.js";
+import { peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, tempHome } from "./helpers.js";
 
-async function launchLan() {
+async function freePort() {
   const probe = createServer().listen(0);
   await once(probe, "listening");
   const address = probe.address();
@@ -21,6 +22,11 @@ async function launchLan() {
   const { port } = address;
   probe.close();
   await once(probe, "close");
+  return port;
+}
+
+async function launchLan() {
+  const port = await freePort();
   const home = tempHome();
   const files = paths(home);
   setLan(files.config, true, port);
@@ -74,8 +80,8 @@ async function launchLan() {
       if (item.done) throw new Error("Unexpected disconnect");
       return item.value[0];
     }
-    async function hello() {
-      send({ type: "Hello", versions: PROTOCOL_VERSIONS });
+    async function hello(features?: PeerFeatures) {
+      send({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
       expect(await next()).toMatchObject({ type: "Welcome", device, version: 4 });
     }
     async function call(command: Command) {
@@ -204,3 +210,253 @@ it("不接受明文 WebSocket 消息，未完成握手的连接 10 秒后关闭"
   await once(idle, "close");
   expect(Date.now() - start).toBeGreaterThanOrEqual(9500);
 }, 15_000);
+
+function key() {
+  const pair = generateKeyPair();
+  return { ...pair, id: Buffer.from(pair.publicKey).toString("base64url") };
+}
+
+it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承授权", async () => {
+  const { dial, pair, local, daemon } = await launchLan();
+  const { link } = await pair();
+  const user = await dial(link);
+  await user.hello(peerFeatures);
+  const { clients } = await local.request({ type: "ListTrustedClients" });
+  const bind = (daemonPublicKey: string) => ({
+    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: device.id, name: device.name,
+  });
+  const first = key();
+  await expect(local.request(bind(first.id))).rejects.toMatchObject({ detail: { code: "Forbidden" } });
+  expect(await user.call(bind(clients[0]!.publicKey))).toMatchObject({ error: { code: "PeerIdentityMismatch" } });
+  expect(await user.call(bind(first.id))).toMatchObject({
+    result: { type: "PeerBinding", pairedClientId: "desktop", peerId: first.id },
+  });
+  expect(await user.call({ type: "SetPeerGrant", peerId: first.id, enabled: true }))
+    .toMatchObject({ error: { code: "Forbidden" } });
+  expect(await user.call({ type: "ResolveDelegationTarget" })).toMatchObject({ error: { code: "PermissionDenied" } });
+  await local.request({ type: "SetPeerGrant", peerId: first.id, enabled: true });
+  const { publicKey } = parsePairingLink(link);
+  const old = await dial(publicKey, first.secretKey);
+  old.send({ type: "Hello", versions: PROTOCOL_VERSIONS });
+  expect(await old.next()).toMatchObject({ type: "Reject", reason: "PeerUnsupported" });
+  // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
+  const remote = await dial(publicKey, first.secretKey);
+  await remote.hello(peerFeatures);
+  expect(await remote.call({ type: "ListSessions" })).toMatchObject({ error: { code: "PermissionDenied" } });
+  const resolve = request({ type: "ResolveDelegationTarget" });
+  const identity = vi.fn();
+  daemon.peers.handleRequest = async caller => {
+    identity(caller);
+    return { type: "ResolvedTarget", targets: [] };
+  };
+  const forged = { ...resolve, command: { ...resolve.command, sourcePeerId: key().id } };
+  remote.send(forged);
+  expect(await remote.next()).toMatchObject({ type: "Response" });
+  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full" });
+  const second = key();
+  expect(await user.call(bind(second.id))).toMatchObject({ result: { peerId: second.id } });
+  await remote.closed;
+  await expect(dial(publicKey, first.secretKey)).rejects.toMatchObject({ reason: "unknown_client" });
+  expect(await local.request({ type: "GetPeerGrant", peerId: second.id })).toMatchObject({ enabled: false });
+});
+
+async function paired() {
+  const b = await launchLan();
+  const home = tempHome();
+  const files = paths(home);
+  async function start() {
+    const daemon = await startDaemon({ home });
+    onTestFinished(() => daemon.close());
+    const client = await Client.connect(files.socket);
+    onTestFinished(() => client.close());
+    return { client, daemon };
+  }
+  const { client, daemon } = await start();
+  const { peerId: source } = await client.request({ type: "GetPeerIdentity" });
+  const { link } = await b.pair();
+  const invitation = parsePairingLink(link);
+  const localLink = encodePairingLink({ ...invitation, addresses: ["127.0.0.1:" + b.port] });
+  const target = await client.request({ type: "PairPeer", link: localLink });
+  const { peerId } = target;
+  const enable = () => client.request({ type: "SetPeerEnabled", peerId, enabled: true });
+  const grant = () => b.local.request({ type: "SetPeerGrant", peerId: source, enabled: true });
+  const wait = (expected: Partial<PeerTarget>) =>
+    vi.waitFor(() => expect(daemon.peers.status(peerId)).toMatchObject(expected), { timeout: 4000 });
+  return { b, client, daemon, files, source, target, peerId, localLink, start, enable, grant, wait };
+}
+
+it("一份邀请关联两把密钥，两端默认关闭，只开出站不能派发，授权后退避重连", async () => {
+  const { b, client, daemon, files, source, target, peerId, localLink, enable, grant, wait } = await paired();
+  expect(target).toMatchObject({ state: "disabled", outboundEnabled: false });
+  expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false });
+  expect(await b.local.request({ type: "GetPeerIdentity" })).toMatchObject({ peerId });
+  expect((await b.local.request({ type: "ListPeers" })).peers).toMatchObject([{ peerId: source, outboundEnabled: false }]);
+  expect(await b.local.request({ type: "GetPeerGrant", peerId: source }))
+    .toMatchObject({ enabled: false, policyRevision: 0 });
+  await expect(client.request({ type: "PairPeer", link: localLink })).rejects.toMatchObject({ detail: { code: "PairingUsed" } });
+  expect(readFileSync(files.peerTargets, "utf8")).not.toContain("secret");
+  for (const file of [files.hostKey, files.peerClientKey, files.peerTargets]) expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(readFileSync(files.peerClientKey)).not.toEqual(readFileSync(files.hostKey));
+  const updates: PeerTarget[] = [];
+  client.on("peer", peer => updates.push(peer));
+  await client.request({ type: "ListPeers", subscribe: true });
+  await enable();
+  await wait({ state: "error", error: "RemoteDelegationDisabled" });
+  await expect(daemon.peers.request(peerId, { type: "ResolveDelegationTarget" }))
+    .rejects.toMatchObject({ detail: { code: "RemoteDelegationDisabled" } });
+  expect(await grant()).toMatchObject({ enabled: true, access: "full", policyRevision: 1 });
+  await wait({ state: "online", features: peerFeatures });
+  await vi.waitFor(() => expect(updates.at(-1)).toMatchObject({ peerId, state: "online" }));
+  const { clients } = await b.local.request({ type: "ListTrustedClients" });
+  await b.local.request({ type: "RevokeTrustedClient", clientId: clients[0]!.clientId });
+  await wait({ state: "offline" });
+  await expect(b.local.request({ type: "GetPeerGrant", peerId: source })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  await wait({ error: "PeerIdentityMismatch" });
+  await client.request({ type: "ForgetPeer", peerId });
+  expect((await client.request({ type: "ListPeers" })).peers).toEqual([]);
+});
+
+it("并发请求和推送共用一条认证连接，按请求复核机器和项目权限，禁用即断开", async () => {
+  const { b, daemon, source, peerId, enable, grant, wait } = await paired();
+  await grant();
+  const track = vi.spyOn(b.daemon.peers.lan, "track");
+  const seen = vi.fn();
+  b.daemon.peers.handleRequest = async (caller, { command }, _, sink) => {
+    seen(caller);
+    if (command.type === "WatchRemoteDelegation") {
+      sink.send({ type: "PeerStreamData", streamId: "stream", event: {
+        type: "RemoteTreeChanged", key: command.key, changeSeq: 1,
+      } });
+      return { type: "Subscribed", streamId: "stream" };
+    }
+    return { type: "ResolvedTarget", targets: [] };
+  };
+  await enable();
+  await wait({ state: "online" });
+  const call = (command: Command) => daemon.peers.request(peerId, command);
+  const resolve = { type: "ResolveDelegationTarget", projectId: b.home } as const;
+  const fetching = { ...resolve, base: { type: "Branch", value: "main" }, fetch: true } as const;
+  const frame = once(daemon.peers, "stream");
+  await Promise.all([call(resolve), call(fetching), call({
+    type: "WatchRemoteDelegation", key: { parentSessionId: "parent", delegationId: "one" }, afterRevision: 0,
+  })]);
+  expect(await frame).toMatchObject([peerId, { type: "PeerStreamData", streamId: "stream" }]);
+  expect(track).toHaveBeenCalledTimes(1);
+  expect(seen).toHaveBeenCalledTimes(3);
+  for (const command of [
+    { type: "ListTrustedClients" }, { type: "SetPeerGrant", peerId: source, enabled: true },
+    { type: "GetPeerIdentity" }, { type: "CreatePairingOffer" }, { type: "UpdateRuntime", runtimeId: "x" },
+    { type: "ListSessions" }, { type: "ListPeers" }, { type: "ForgetPeer", peerId: source },
+  ] as const) await expect(call(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  expect(seen).toHaveBeenCalledTimes(3);
+  const set = { type: "SetPeerGrant", peerId: source } as const;
+  expect(await b.local.request({ ...set, access: "collaborate",
+    projectOverrides: [{ projectId: b.home, access: "read-only" }] })).toMatchObject({ policyRevision: 2, enabled: true });
+  await call(resolve);
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only" });
+  await expect(call(fetching)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  writePrivateJson(b.files.config, { projects: [{ id: b.home, path: tempHome() }] });
+  await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  await expect(b.local.request({ ...set, projectOverrides: [{ projectId: "unknown", access: "full" }] }))
+    .rejects.toMatchObject({ detail: { code: "NotFound" } });
+  expect(await b.local.request({ ...set, projectOverrides: [] }))
+    .toMatchObject({ policyRevision: 3, access: "collaborate", projectOverrides: [] });
+  await call(fetching);
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate" });
+  await b.local.request({ ...set, enabled: false });
+  await wait({ state: "offline" });
+  await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "TargetOffline" } });
+});
+
+it("关闭出站或删除入站绑定会断开通道，保留用户配对", async () => {
+  const { b, client, daemon, source, peerId, enable, grant, wait } = await paired();
+  await grant();
+  await enable();
+  await wait({ state: "online" });
+  const stopped = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  b.daemon.peers.handleRequest = async (_caller, _request, signal) => {
+    started.resolve();
+    await once(signal, "abort");
+    stopped.resolve();
+    return { type: "ResolvedTarget", targets: [] };
+  };
+  const pending = expect(daemon.peers.request(peerId, { type: "ResolveDelegationTarget" })).rejects
+    .toMatchObject({ detail: { code: "TargetOffline" } });
+  await started.promise;
+  await client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  await Promise.all([pending, stopped.promise]);
+  await wait({ state: "disabled", outboundEnabled: false });
+  await enable();
+  await wait({ state: "online" });
+  await b.local.request({ type: "ForgetPeer", peerId: source });
+  await wait({ state: "offline" });
+  expect((await b.local.request({ type: "ListPeers" })).peers).toEqual([]);
+  expect((await b.local.request({ type: "ListTrustedClients" })).clients).toHaveLength(1);
+});
+
+it("端口变化后按固定公钥重新登记，重启恢复出站，忘记目标断开连接", async () => {
+  const { b, client, daemon, source, peerId, enable, grant, wait, start } = await paired();
+  await grant();
+  await enable();
+  await wait({ state: "online" });
+  await b.daemon.close();
+  await wait({ state: "offline" });
+  const port = await freePort();
+  setLan(b.files.config, true, port);
+  const restarted = await b.start();
+  const { clients } = await restarted.local.request({ type: "ListTrustedClients" });
+  const register = { type: "RegisterPeerTarget" as const, deviceId: device.id, name: device.name,
+    addresses: ["127.0.0.1:" + port] as [string], pairedClientId: clients[0]!.clientId };
+  const wrong = key().id;
+  await client.request({ ...register, peerId: wrong });
+  await client.request({ type: "SetPeerEnabled", peerId: wrong, enabled: true });
+  await vi.waitFor(() => expect(daemon.peers.status(wrong)?.error).toBe("PeerIdentityMismatch"));
+  await client.request({ type: "ForgetPeer", peerId: wrong });
+  await client.request({ ...register, peerId });
+  await wait({ state: "online" });
+  await daemon.close();
+  const a = await start();
+  await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.state).toBe("online"));
+  expect((await a.client.request({ type: "GetPeerIdentity" })).peerId).toBe(source);
+  await a.client.request({ type: "ForgetPeer", peerId });
+  expect(a.daemon.peers.status(peerId)).toBeUndefined();
+  await expect(a.daemon.peers.request(peerId, { type: "ResolveDelegationTarget" }))
+    .rejects.toMatchObject({ detail: { code: "RemoteDelegationDisabled" } });
+});
+
+it("旧 v4 daemon 没有协商能力，连接池报告 PeerUnsupported 且不试发业务", async () => {
+  const { local, daemon } = await launchLan();
+  const old = key();
+  const server = new WebSocketServer({ port: 0 });
+  onTestFinished(() => { server.close(); });
+  const frames = vi.fn();
+  server.on("connection", ws => {
+    const channel = new SecureChannel({
+      send: bytes => ws.send(bytes),
+      onMessage(receive) {
+        ws.on("message", receive);
+        return () => ws.off("message", receive);
+      },
+    }, {
+      role: "host", staticSecretKey: old.secretKey, name: "old", deviceId: "old",
+      isTrusted: () => true, onReady() {}, onError: () => ws.terminate(),
+      onFrame(bytes) {
+        frames(decodeFrame(bytes));
+        channel.sendFrame(Buffer.from(JSON.stringify({ type: "Welcome", version: 4, versions: PROTOCOL_VERSIONS })));
+      },
+    });
+    channel.start();
+  });
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing port");
+  await local.request({ type: "RegisterPeerTarget", peerId: old.id, deviceId: "old", name: "old",
+    pairedClientId: "old", addresses: ["127.0.0.1:" + address.port] });
+  await local.request({ type: "SetPeerEnabled", peerId: old.id, enabled: true });
+  await vi.waitFor(() => expect(daemon.peers.status(old.id)?.error).toBe("PeerUnsupported"));
+  await expect(daemon.peers.request(old.id, { type: "ResolveDelegationTarget" }))
+    .rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
+  expect(frames).toHaveBeenCalledTimes(1);
+  expect(frames).toHaveBeenCalledWith(expect.objectContaining({ type: "Hello", features: peerFeatures }));
+});

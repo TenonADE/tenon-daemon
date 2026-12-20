@@ -1,65 +1,73 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { connect, type Socket } from "node:net";
+import { connect } from "node:net";
 import {
-  decodeMessage, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type CommandResult, type McpContext, type Message, type Runtime, type StreamData, type StreamEnd,
+  commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
+  type Command, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
+  type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { RequestError } from "../core/errors.js";
+import { peerFeatures, requireFeatures } from "../peers/features.js";
 import { encode } from "../wire.js";
 import { readFrames } from "./frames.js";
 
-const results = {
-  GetLanStatus: "LanStatus", CreatePairingOffer: "PairingOfferResult",
-  ListTrustedClients: "ListTrustedClientsResult", RevokeTrustedClient: "Ok",
-  ListProjects: "ListProjectsResult", ListSessions: "ListSessionsResult",
-  ListRuntimes: "ListRuntimesResult", CreateSession: "Session", SendTurn: "Turn",
-  SteerTurn: "Ok", CancelTurn: "Ok", DecideApproval: "Ok", AnswerQuestion: "Ok",
-  Subscribe: "Subscribed", Unsubscribe: "Ok", GetSnapshot: "Snapshot",
-  Handoff: "Ok", ReadHistory: "HistoryPage", Delegate: "Delegation", GetDelegationTree: "DelegationTree",
-  CancelSession: "Ok", CancelDelegation: "Ok", SetDelegationTools: "SessionInjections",
-  GetSessionInjections: "SessionInjections", GetGlobalDelegationTools: "GlobalDelegationTools",
-  SetGlobalDelegationTools: "GlobalDelegationTools", SetUnattended: "Session", ForkSession: "Session",
-  RefreshRuntime: "Runtime", RefreshQuota: "Runtime", CheckRuntimeUpdate: "RuntimeUpdateInfo", UpdateRuntime: "Runtime",
-} as const satisfies Record<Command["type"], CommandResult["type"]>;
+export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
 
-type Result<C extends Command> = Extract<CommandResult, { type: (typeof results)[C["type"]] }>;
-
-export class Client extends EventEmitter<{ runtime: [Runtime]; stream: [StreamData | StreamEnd]; close: [] }> {
+export class Client extends EventEmitter<{
+  runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
+  stream: [StreamData | StreamEnd]; close: [];
+}> {
   private readonly pending = new Map<string, PromiseWithResolvers<CommandResult>>();
   private readonly welcome = Promise.withResolvers<void>();
+  private deviceId?: string;
   private ready = false;
-  private error = new Error("Daemon disconnected");
+  private error?: Error;
+  features = negotiatePeerFeatures();
 
   static async connect(path: string, mcp?: McpContext) {
-    const client = new Client(connect(path), mcp);
-    await client.welcome.promise;
+    const socket = connect(path);
+    const client = new Client(message => socket.write(encode(message)), () => socket.destroy());
+    socket.setTimeout(5000, () => socket.destroy(new Error("Handshake timed out")));
+    socket.on("error", err => client.disconnected(err));
+    socket.once("close", () => client.disconnected());
+    readFrames(socket, message => client.receive(message), () => socket.destroy(new Error("Invalid message")));
+    await client.hello(mcp);
+    socket.setTimeout(0);
     return client;
   }
 
-  private constructor(private readonly socket: Socket, mcp?: McpContext) {
+  constructor(private readonly send: (message: Message) => void, private readonly destroy: () => void) {
     super();
-    socket.setTimeout(5000, () => socket.destroy(new Error("Handshake timed out")));
-    socket.on("error", err => { this.error = err; });
-    socket.once("close", () => {
-      this.welcome.reject(this.error);
-      for (const pending of this.pending.values()) pending.reject(this.error);
-      this.pending.clear();
-      this.emit("close");
-    });
-    readFrames(socket, message => this.receive(message), () => socket.destroy(new Error("Invalid message")));
-    socket.write(encode({ type: "Hello", versions: PROTOCOL_VERSIONS, mcp }));
   }
 
-  private receive(message: Message | undefined) {
+  hello(mcp?: McpContext) {
+    this.send({ type: "Hello", versions: PROTOCOL_VERSIONS, features: peerFeatures, mcp });
+    return this.welcome.promise;
+  }
+
+  disconnected(error = new Error("Daemon disconnected")) {
+    if (this.error) return;
+    this.error = error;
+    if (!this.ready) this.welcome.reject(error);
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    this.emit("close");
+  }
+
+  receive(message: Message | undefined) {
     if (!this.ready) {
       if (message?.type !== "Welcome" ||
           negotiateVersion(PROTOCOL_VERSIONS, message.versions) !== message.version) {
-        this.socket.destroy(new Error(message?.type === "Reject" ? message.reason : "Invalid Welcome"));
+        const code = message?.type === "Reject" && message.reason === "RemoteDelegationDisabled"
+          ? message.reason : "PeerUnsupported";
+        this.disconnected(new RequestError({ type: "CommandError", code,
+          message: message?.type === "Reject" ? message.reason : "Invalid Welcome" }));
+        this.destroy();
         return;
       }
+      this.features = negotiatePeerFeatures(peerFeatures, message.features);
+      this.deviceId = message.device?.id;
       this.ready = true;
-      this.socket.setTimeout(0);
       this.welcome.resolve();
       return;
     }
@@ -70,24 +78,31 @@ export class Client extends EventEmitter<{ runtime: [Runtime]; stream: [StreamDa
       else pending?.resolve(message.result);
     } else if (message.type === "RuntimeUpdated") {
       this.emit("runtime", message.runtime);
+    } else if (message.type === "PeerUpdated") {
+      this.emit("peer", message.peer);
+    } else if (message.type === "PeerStreamData") {
+      this.emit("peerStream", message);
     } else if (message.type === "StreamData" || message.type === "StreamEnd") {
       this.emit("stream", message);
+      if (message.type === "StreamEnd") this.emit("peerStream", message);
     } else {
-      this.socket.destroy(new Error("Unexpected message"));
+      this.close();
     }
   }
 
   async request<C extends Command>(command: C, requestId: string = randomUUID()): Promise<Result<C>> {
-    if (this.socket.destroyed) throw this.error;
+    if (this.error) throw this.error;
+    if (!this.ready) throw new Error("Handshake incomplete");
+    requireFeatures(command, this.features, this.deviceId);
     if (this.pending.has(requestId)) throw new Error("Duplicate request ID");
     const message = decodeMessage({ type: "Request", command, requestId });
     if (!message) throw new Error("Invalid command");
     const pending = Promise.withResolvers<CommandResult>();
     this.pending.set(requestId, pending);
     try {
-      this.socket.write(encode(message));
+      this.send(message);
       const result = await pending.promise;
-      if (result.type !== results[command.type]) throw new Error("Unexpected result type");
+      if (result.type !== commandResultTypes[command.type]) throw new Error("Unexpected result type");
       return result as Result<C>;
     } finally {
       this.pending.delete(requestId);
@@ -95,14 +110,14 @@ export class Client extends EventEmitter<{ runtime: [Runtime]; stream: [StreamDa
   }
 
   credit(streamId: string, credit: number) {
-    this.socket.write(encode({ type: "Credit", streamId, credit }));
+    this.send({ type: "Credit", streamId, credit });
   }
 
   cancel(requestId: string) {
-    this.socket.write(encode({ type: "Cancel", requestId }));
+    this.send({ type: "Cancel", requestId });
   }
 
   close() {
-    this.socket.destroy();
+    this.destroy();
   }
 }

@@ -14,7 +14,7 @@ import { Store } from "../storage/store.js";
 import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
-import { LanAccess } from "./lan-access.js";
+import { PeerManager } from "../peers/manager.js";
 import { listenLan } from "./lan-server.js";
 
 async function removeStaleSocket(path: string) {
@@ -45,7 +45,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   const clients = new Set<Socket>();
   let ready = false;
   let core: Core;
-  let access: LanAccess;
+  let peers: PeerManager;
   let closeLan: (() => Promise<void>) | undefined;
   const server = createServer(socket => {
     if (!ready) return socket.destroy();
@@ -54,7 +54,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logger, access);
+    }, core, logger, peers);
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -63,7 +63,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   let store: Store | undefined;
   try {
     chmodSync(files.socket, 0o600);
-    access = new LanAccess(files);
+    peers = new PeerManager(files);
     privateDirectory(files.data);
     store = new Store(files.database);
     core = new Core(store, () => readProjects(files.config), registry, logger, files.config);
@@ -72,8 +72,9 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
       unlinkSync(files.pid);
     }
-    closeLan = await listenLan(access, core, logger);
+    closeLan = await listenLan(peers, core, logger);
     writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
+    peers.start();
     ready = true;
   } catch (err) {
     server.close();
@@ -86,6 +87,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
 
   async function close() {
     ready = false;
+    peers.close();
     for (const socket of clients) socket.destroy();
     try {
       await closeLan?.();
@@ -98,5 +100,5 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     }
   }
   let closed: Promise<void> | undefined;
-  return { close: () => closed ??= close() };
+  return { peers, close: () => closed ??= close() };
 }
