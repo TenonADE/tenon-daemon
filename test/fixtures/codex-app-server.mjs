@@ -48,6 +48,10 @@ function turn(threadId, text, id) {
           other: { type: "object" },
         } } });
       break;
+    case "mcp-empty":
+      ask("mcpServer/elicitation/request", { serverName: "reports", mode: "form", message: "Continue?",
+        displayName: "Reports", title: "Confirm", requestedSchema: { type: "object", properties: {} } });
+      break;
     case "mcp-url":
       ask("mcpServer/elicitation/request", { serverName: "auth", mode: "url", url: "https://example.org/confirm", message: "Confirm" });
       break;

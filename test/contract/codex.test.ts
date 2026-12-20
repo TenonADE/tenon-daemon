@@ -539,6 +539,21 @@ it("一次 MCP 表单一份回调，非法回答不消耗请求，零、false、
   ]);
 });
 
+it("无人值守下带展示名和标题的普通空表单仍等用户提交", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SetUnattended", sessionId, enabled: true });
+  await call({ type: "SendTurn", sessionId, text: "mcp-empty" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items.at(-1)).toMatchObject({
+    type: "question", status: "pending", elicitation: { type: "form", fields: {} },
+  }));
+  expect(f.replies()).toEqual([]);
+  const questionId = store.snapshot(sessionId).items.at(-1)!.id;
+  await call({ type: "AnswerQuestion", sessionId, questionId, answer: { selected: ["accept"], text: "", mcpContent: {} } });
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ action: "accept", content: {} }]));
+});
+
 it("MCP URL 等人确认，不携带 content，不能用无人值守放行或在后台打开", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver);

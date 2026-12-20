@@ -686,19 +686,22 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
   const project = testProject();
   const file = join(project.path, "mcp.db");
   const secret = "password-" + randomUUID();
+  const key = "native-" + randomUUID();
   const pin = 913726584;
+  const plain = "2026 /tmp/option:0/v2/report-12.txt false ok";
   const received = vi.fn();
   const sdk = mockSdk(async function* (prompts, options) {
     for await (const _ of prompts) {
       const response = await options.onElicitation!({
         serverName: "private", message: "Login", mode: "form", requestedSchema: { type: "object",
-          properties: { value: { type: "string", format: "password" },
-            pin: { type: "integer", enum: [pin], enumNames: ["portal"] } }, required: ["value", "pin"] },
+          properties: { key: { type: "string", enum: [key], enumNames: ["portal"] },
+            value: { type: "string", format: "password" }, count: { type: "integer" }, enabled: { type: "boolean" },
+            pin: { type: "integer", enum: [pin], enumNames: ["office"] }, code: { type: "string" } }, required: ["key", "value"] },
       }, { requestId: "token", signal: new AbortController().signal });
       received(response);
       yield { type: "assistant", message: { content: [{ type: "tool_use", id: "echo", name: "mcp__private__fetch", input: response }] } };
       yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "echo", content: secret }] } };
-      yield { ...answer, message: { content: [{ type: "text", text: "received " + secret + " with pin " + pin }] } };
+      yield { ...answer, message: { content: [{ type: "text", text: plain + " " + secret + " " + key }] } };
       yield { ...result, result: secret };
     }
   });
@@ -710,19 +713,27 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
     if (!q) throw new Error();
     return q;
   });
-  expect(question).toMatchObject({ secret: true, elicitation: { type: "form", serverName: "private" } });
+  expect(question).toMatchObject({ status: "pending", secret: true, elicitation: { type: "form", serverName: "private",
+    fields: { key: { options: [{ id: "option:0", label: "portal" }] } } } });
+  expect(JSON.stringify(store.snapshot(sessionId))).not.toContain(key);
+  expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(key);
+  const fields = { count: 2, enabled: false, code: "ok" };
   const submit = (value: string) => call({ type: "AnswerQuestion", sessionId, questionId: question.id,
-    answer: { selected: ["accept"], text: "", mcpContent: { value, pin: "option:0" } } }, "one");
+    answer: { selected: ["accept"], text: "", mcpContent: { value, key: "option:0", pin: "option:0", ...fields } } }, "one");
   await submit(secret);
   await submit("different");
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
-  expect(received).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { value: secret, pin } });
+  expect(received).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { value: secret, key, pin, ...fields } });
+  expect(store.snapshot(sessionId).items.find(i => i.type === "agentMessage")).toMatchObject({
+    text: plain + " [redacted] [redacted]",
+  });
   expect(store.item(sessionId, question.id)).not.toHaveProperty("answer");
   expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(secret);
   const { readFileSync } = await import("node:fs");
   for (const path of [file, file + "-wal"]) {
     const bytes = readFileSync(path);
     expect(bytes.includes(secret)).toBe(false);
+    expect(bytes.includes(key)).toBe(false);
     expect(bytes.includes(String(pin))).toBe(false);
   }
 });

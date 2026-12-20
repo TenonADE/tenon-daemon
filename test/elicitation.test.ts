@@ -43,6 +43,28 @@ it("用原生值映射选择项 ID，重复标签不会改变答案或吞掉零"
   expect(result).toEqual({ action: "accept", content: { option: 0 } });
 });
 
+it.each([undefined, "  ", "private-value", "选项 private-value"])("敏感枚举缺少安全标签时拒绝整个表单，包括可选字段 %j", async title => {
+  const f = fixture();
+  const requestedSchema = { type: "object", properties: {
+    item: { type: "string", oneOf: [{ const: "private-value", title }] },
+  } };
+  expect(await f.issue({ secret: true, requestedSchema })).toEqual({ action: "decline" });
+  expect(f.unsupportedElicitation).toHaveBeenCalledOnce();
+  expect(f.askQuestion).not.toHaveBeenCalled();
+});
+
+it("请求标记的敏感多选只展示独立标签，按 ID 还原原生值", async () => {
+  const f = fixture();
+  f.askQuestion.mockResolvedValueOnce({ selected: ["accept"], text: "", mcpContent: { items: ["option:1", "option:0"] } });
+  const result = await f.issue({ secret: true, requestedSchema: { type: "object", properties: {
+    items: { type: "array", items: { anyOf: [{ const: "hidden-a", title: "A" }, { const: "hidden-b", title: "B" }] } },
+  } } });
+  expect(f.askQuestion.mock.calls[0]![0]).toMatchObject({ secret: true, elicitation: { fields: {
+    items: { options: [{ id: "option:0", label: "A" }, { id: "option:1", label: "B" }] },
+  } } });
+  expect(result.content).toEqual({ items: ["hidden-b", "hidden-a"] });
+});
+
 it("枚举原生值仍须通过取值范围、Unicode 长度和格式校验", async () => {
   const f = fixture();
   f.askQuestion.mockResolvedValueOnce({ selected: ["accept"], text: "", mcpContent: { n: "option:1", word: "🦊", mail: "a@b.c" } });

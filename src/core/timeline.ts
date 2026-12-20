@@ -46,8 +46,9 @@ export class Timeline {
 
   protect(item: QuestionItem, answer: QuestionAnswer, native?: QuestionAnswer["mcpContent"]) {
     this.protectedTools.add(item.parentItemId);
-    const protect = (value: string) => {
-      if (!value) return;
+    const protect = (value: unknown) => {
+      // 原工具始终屏蔽回显。全轮子串替换只匹配至少 8 个码点的字符串，避免误伤正文里的数字和路径。
+      if (typeof value !== "string" || [...value].length < 8) return;
       this.secrets.add(value);
       this.secrets.add(JSON.stringify(value).slice(1, -1));
     };
@@ -55,9 +56,9 @@ export class Timeline {
     if (!item.elicitation) {
       for (const option of item.options) if (answer.selected.includes(option.id)) protect(option.label);
     }
-    for (const value of [...Object.values(answer.mcpContent ?? {}), ...Object.values(native ?? {})]) {
+    for (const value of Object.values(native ?? answer.mcpContent ?? {})) {
       if (Array.isArray(value)) value.forEach(protect);
-      else protect(String(value));
+      else protect(value);
     }
   }
 

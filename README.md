@@ -104,7 +104,9 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 
 Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片处理。表单通过 `tenon answer "$QUESTION_ID" --stdin-json` 提交，输入例如 `{"selected":["accept"],"text":"","mcpContent":{"count":0,"share":false}}`。即使是空表单也要传 `{}`。拒绝、取消和确认 URL 只传 `selected` 与空 `text`。多选提交选项 ID 数组，字段名保留原文。非法回答不会消耗回调。
 
-链接只展示 HTTP(S) 目标，不自动打开。携带凭据或敏感票据的链接、无法表示的必填字段会被拒绝并报告 `UnsupportedElicitation`。敏感表单整份按密文处理。只有明确的额外授权请求走审批，审批卡标明来源和范围。
+链接只展示 HTTP(S) 目标，不自动打开。携带凭据或敏感票据的链接、无法表示的必填字段会被拒绝并报告 `UnsupportedElicitation`。只有明确的额外授权请求走审批，普通空表单即使带展示名和标题也要等用户提交。
+
+敏感表单整份按密文处理。枚举用 `option:N` 作为 ID，只展示独立标签，缺少安全标签时拒绝表单。提交后屏蔽原工具的回显，整轮正文只替换至少 8 个 Unicode 码点的敏感字符串，数字、布尔值和短字符串不做子串替换。
 
 ## 无项目会话
 

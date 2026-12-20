@@ -32,7 +32,7 @@ function bounds(data: Fields, lower: string, upper: string, count = true) {
   return { ...(a == null ? {} : { [lower]: a }), ...(b == null ? {} : { [upper]: b }) };
 }
 
-function fieldBinding(key: string, schema: Fields, required: boolean): Binding | undefined {
+function fieldBinding(key: string, schema: Fields, required: boolean, secret: boolean): Binding | undefined | null {
   const label = string(schema.title) ?? key;
   const base = { label, description: string(schema.description), required };
   const multi = schema.type === "array";
@@ -61,11 +61,14 @@ function fieldBinding(key: string, schema: Fields, required: boolean): Binding |
         if (typeof item.minLength === "number" && length < item.minLength ||
             typeof item.maxLength === "number" && length > item.maxLength || !validFormat(format, value)) continue;
       }
-      const id = string(value) ?? "option:" + index;
+      const id = secret ? "option:" + index : string(value) ?? "option:" + index;
       if (values.has(id) || seen.has(value)) return;
       seen.add(value);
       const enumName = Array.isArray(item.enumNames) ? string(item.enumNames[index]) : undefined;
-      options.push({ id, label: string(object(choice).title) ?? enumName ?? (value === "" ? id : String(value)) });
+      const name = string(object(choice).title) ?? enumName;
+      // 敏感枚举不能回退到原生值。即使字段可选，也要拒绝无法安全展示的表单。
+      if (secret && (!name?.trim() || value !== "" && name.includes(String(value)))) return null;
+      options.push({ id, label: name ?? (value === "" ? id : String(value)) });
       values.set(id, value);
     }
     const limits = multi ? bounds(schema, "minItems", "maxItems") : {};
@@ -97,23 +100,30 @@ function validFormat(format: string | undefined, value: McpFormValue): boolean {
   return true;
 }
 
-function form(serverName: string, schema: Fields) {
+function sensitive(field: Fields) {
+  return field.writeOnly === true || field.secret === true || field.isSecret === true || field.format === "password";
+}
+
+function form(serverName: string, schema: Fields, marked: boolean) {
   if (schema.type !== "object" || !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return;
   if (["$ref", "oneOf", "anyOf", "allOf", "if", "not", "dependencies", "dependentRequired", "dependentSchemas",
     "minProperties", "maxProperties", "patternProperties"].some(key => schema[key] != null)) return;
   const required = schema.required ?? [];
   if (!Array.isArray(required) || !required.every(key => typeof key === "string" && Object.hasOwn(schema.properties!, key))) return;
   const bindings = new Map<string, Binding>();
-  let secret = schema.writeOnly === true || schema.secret === true;
-  for (const [key, value] of Object.entries(schema.properties)) {
+  const properties = Object.entries(schema.properties);
+  // 整份表单共用一个密文标记，排在密码字段之前的枚举也不能暴露原生值。
+  const secret = marked || sensitive(schema) || properties.some(([key, value]) => {
     const field = object(value);
-    const binding = fieldBinding(key, field, required.includes(key));
+    return sensitive(field) || sensitive(object(field.items)) ||
+      /password|passphrase|secret|token|api[_-]?key|密[码钥]/i.test(key + " " + (string(field.title) ?? ""));
+  });
+  for (const [key, value] of properties) {
+    const binding = fieldBinding(key, object(value), required.includes(key), secret);
     if (!binding || !key) {
-      if (required.includes(key)) return;
+      if (binding === null || required.includes(key)) return;
       continue;
     }
-    if (field.writeOnly === true || field.secret === true || field.isSecret === true || field.format === "password" ||
-        /password|passphrase|secret|token|api[_-]?key|密[码钥]/i.test(key + " " + binding.field.label)) secret = true;
     bindings.set(key, binding);
   }
   const fields = Object.fromEntries([...bindings].map(([key, binding]) => [key, binding.field]));
@@ -157,12 +167,12 @@ export async function elicit(
   } else {
     if (params.mode != null && !["form", "openai/form", "openaiForm"].includes(String(params.mode))) return unsupported();
     const schema = object(params.requestedSchema);
-    parsed = form(serverName, schema);
+    parsed = form(serverName, schema, params.secret === true);
     if (!parsed) return unsupported();
     const meta = object(params._meta);
     // 空表单本身仍是问题，只有原生明确标识的工具授权才允许走审批。
     if (!Object.keys(object(schema.properties)).length && (meta.codex_approval_kind === "mcp_tool_call" ||
-        meta["anthropic/permissionDisplay"] || params.displayName && params.title)) {
+        meta["anthropic/permissionDisplay"])) {
       const options: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
       const persist = Array.isArray(meta.persist) ? meta.persist : [];
       if (persist.includes("session")) options.push("allowSession");
@@ -176,7 +186,7 @@ export async function elicit(
       return { action: "accept", content: {}, ...(duration ? { _meta: { persist: duration } } : {}) };
     }
     question = { ...base, options: actions, multiSelect: false, allowFreeText: false,
-      elicitation: parsed.elicitation, secret: parsed.secret || params.secret === true, validate: parsed.validate, decodeContent: parsed.decode };
+      elicitation: parsed.elicitation, secret: parsed.secret, validate: parsed.validate, decodeContent: parsed.decode };
   }
   const answer = await callbacks.askQuestion(question);
   signal.throwIfAborted();
