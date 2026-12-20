@@ -10,6 +10,7 @@ import { requireCapability, requireConfig, type RuntimeRegistry } from "../runti
 import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
 import type { Store } from "../storage/store.js";
+import type { WorkspaceResolver } from "../workspaces/index.js";
 import type { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { Timeline } from "./timeline.js";
@@ -46,7 +47,15 @@ export class Runs {
     private readonly configuredProjects: () => Project[],
     readonly registry: RuntimeRegistry,
     readonly config: string,
+    public resolveWorkspace?: WorkspaceResolver,
   ) {}
+
+  private workspacePath(session: Session) {
+    if (session.workspaceId === undefined) return;
+    const path = this.resolveWorkspace?.(session.workspaceId, session.projectId);
+    if (!path) fail("WorkspaceUnavailable", "Session workspace is unavailable");
+    return path;
+  }
 
   projects() {
     const projects = this.configuredProjects();
@@ -65,6 +74,8 @@ export class Runs {
   }
 
   enabled(session: Session, preference = this.preference(session.id)) {
+    // 续聊复用存活的 Run 时不会经过 open，在轮次开始前同样检查工作区。
+    if (this.live.has(session.id)) this.workspacePath(session);
     return delegationToolsEnabled(session, this.global().enabled, preference);
   }
 
@@ -98,9 +109,11 @@ export class Runs {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
     const requested = this.enabled(session, preference);
     const { driver } = this.registry.get(session.runtimeId);
-    const project = options.project ?? this.projects().find(item => item.id === session.projectId);
-    if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
-    if (project.kind === "scratch") checkScratch(this.config, project);
+    const path = this.workspacePath(session);
+    const original = options.project ?? this.projects().find(item => item.id === session.projectId);
+    if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
+    const project = path ? { ...original, path } : original;
+    if (!path && project.kind === "scratch") checkScratch(this.config, project);
     const required = options.requireTools || !!replay?.omittedThrough;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
