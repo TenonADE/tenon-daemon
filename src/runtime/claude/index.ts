@@ -3,14 +3,15 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
-  getSessionInfo, query, type Options, type Query, type SDKMessage, type SDKUserMessage,
+  getSessionInfo, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { Turn } from "@tenonade/protocol";
-import { fail } from "../../core/errors.js";
+import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
-import { endOfTurn, TurnOutput } from "./events.js";
+import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
 
 export function localClaudeDrivers(): RuntimeDriver[] {
@@ -27,8 +28,34 @@ export function localClaudeDrivers(): RuntimeDriver[] {
   return [];
 }
 
+const modes = {
+  "approval-required": "default", "auto-accept-edits": "acceptEdits", auto: "auto", "full-access": "bypassPermissions",
+} as const;
+
+function permission(config: SessionConfig) {
+  return config.planMode ? "plan" : config.permissionMode && modes[config.permissionMode];
+}
+
+function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
+  return models.map(model => {
+    const optionDescriptors: RuntimeModel["optionDescriptors"] = [];
+    if (model.supportsEffort !== false && model.supportedEffortLevels?.length) optionDescriptors.push({
+      type: "select", id: "effort", label: "推理强度",
+      options: model.supportedEffortLevels.map(id => ({ id, label: id })),
+    });
+    if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "快速模式" });
+    return { id: model.value, label: model.displayName || model.value, optionDescriptors };
+  });
+}
+
+function rejectMode(runtimeId: string, config: SessionConfig): never {
+  throw new RequestError(config.planMode
+    ? { type: "UnsupportedCapability", runtimeId, capability: "planMode" }
+    : { type: "UnsupportedCapability", runtimeId, capability: "permissionModes", permissionMode: config.permissionMode });
+}
+
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -39,20 +66,13 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(id, {
-        pathToClaudeCodeExecutable, cwd,
-        ...(resume === undefined ? { sessionId: id } : { resume }),
-        settingSources: ["user", "project", "local"],
-        systemPrompt: { type: "preset", preset: "claude_code" },
-        permissionMode: "default",
-        includePartialMessages: true,
-        extraArgs: { "replay-user-messages": null },
-      });
-      await session.initialize(deadline);
+      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume));
+      await session.initialize(requested.config, deadline);
       return session;
     } catch (error) {
       await session?.close();
       signal.throwIfAborted();
+      if (error instanceof RequestError) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       if (resume !== undefined) fail("ClaudeResumeFailed", `Cannot resume Claude session ${id}: ${reason}`);
       fail("ClaudeStartFailed", `Cannot start Claude: ${reason}`);
@@ -63,7 +83,26 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     harness: "claude", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
+      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
+      permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+    },
+    async discover() {
+      const prompt = new PassThrough({ objectMode: true });
+      const sdk = query({ prompt, options: {
+        pathToClaudeCodeExecutable, persistSession: false, settingSources: ["user"],
+        systemPrompt: { type: "preset", preset: "claude_code" },
+      } });
+      try {
+        const result = await withSignal(AbortSignal.timeout(10_000), () => sdk.initializationResult());
+        const models = result.models ?? [];
+        const auto = models.some(model => model.supportsAutoMode);
+        return { models: catalog(models, !result.fast_mode_disabled_reason),
+          capabilities: { permissionModes: this.capabilities.permissionModes.filter(mode => mode !== "auto" || auto) } };
+      } finally {
+        prompt.end();
+        await sdk.return();
+      }
     },
     startSession: input => open(input),
     resumeSession: open,
@@ -75,6 +114,7 @@ interface ActiveTurn {
   promptId: ReturnType<typeof randomUUID>;
   callbacks: TurnCallbacks;
   done: AbortController;
+  output: TurnOutput;
   steers: Map<string, PromiseWithResolvers<void>>;
   interrupt?: Promise<void>;
 }
@@ -110,29 +150,103 @@ interface ClaudeQuery extends Query {
 }
 
 class ClaudeSession implements RuntimeSession {
-  private readonly input = new PassThrough({ objectMode: true });
-  private readonly sdk: ClaudeQuery;
+  private input!: PassThrough;
+  private sdk!: ClaudeQuery;
+  private readonly usage = new ClaudeUsage();
   private active?: ActiveTurn;
+  private config: SessionConfig = {};
+  private models?: ModelInfo[];
   private closed = false;
 
-  constructor(readonly nativeSessionId: string, options: Options) {
-    this.sdk = query({
-      prompt: this.input,
-      options: {
-        ...options,
-        canUseTool: async (...args) => {
-          const active = this.active;
-          if (!active || active.interrupt) throw new Error("No active Claude turn");
-          const { callbacks, done } = active;
-          const signal = AbortSignal.any([callbacks.signal, done.signal, args[2].signal]);
-          return requestTool(callbacks, signal, args);
-        },
+  constructor(
+    readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
+    private readonly binary: string, private hasHistory: boolean,
+  ) {}
+
+  async initialize(config: SessionConfig, signal: AbortSignal) {
+    const mode = permission(config);
+    const input = new PassThrough({ objectMode: true });
+    const options: Options = {
+      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
+      ...(this.hasHistory ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
+      settingSources: ["user", "project", "local"],
+      systemPrompt: { type: "preset", preset: "claude_code" },
+      ...(mode ? { permissionMode: mode } : {}),
+      ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
+      ...(config.modelId ? { model: config.modelId } : {}),
+      ...(config.options?.effort ? { effort: config.options.effort as EffortLevel } : {}),
+      ...(typeof config.options?.fast === "boolean" ?
+        { settings: { fastMode: config.options.fast }, settingsDelivery: "initialize" } : {}),
+      includePartialMessages: true,
+      extraArgs: { "replay-user-messages": null },
+      canUseTool: async (...args) => {
+        const active = this.active;
+        if (!active || active.interrupt) throw new Error("No active Claude turn");
+        const { callbacks, done, output } = active;
+        const signal = AbortSignal.any([callbacks.signal, done.signal, args[2].signal]);
+        const route = output.routeFor(args[2].toolUseID, args[2].agentID);
+        return requestTool(callbacks, signal, args, this.cwd, route);
       },
-    });
+    };
+    const sdk: ClaudeQuery = query({ prompt: input, options });
+    try {
+      const init = await withSignal(signal, () => sdk.initializationResult());
+      // 2.1.353 的 initialize 实际回传此字段，SDK 的公开类型尚未列出。
+      if (mode && "current_permission_mode" in init && init.current_permission_mode !== mode) {
+        rejectMode(this.runtimeId, config);
+      }
+      this.checkModel(config, init.models);
+      this.models = init.models;
+    } catch (error) {
+      input.end();
+      await sdk.return();
+      throw error;
+    }
+    const previous = this.sdk;
+    this.input?.end();
+    this.input = input;
+    this.sdk = sdk;
+    this.config = config;
+    await previous?.return();
   }
 
-  initialize(signal: AbortSignal) {
-    return withSignal(signal, () => this.sdk.initializationResult());
+  private checkModel(config: SessionConfig, models?: ModelInfo[]) {
+    const model = models?.find(model => model.value === (config.modelId ?? "default"));
+    if (config.modelId && models?.length && !model) fail("InvalidSessionConfig", "Unknown Claude model");
+    if (config.permissionMode === "auto" && model?.supportsAutoMode === false) rejectMode(this.runtimeId, config);
+  }
+
+  async configure(config: SessionConfig, signal: AbortSignal) {
+    if (isDeepStrictEqual(config, this.config)) return;
+    this.checkModel(config, this.models);
+    const mode = permission(config);
+    const previous = permission(this.config);
+    // 清空设置时重新装载项目原生默认值。未授予 bypass 的进程不能在原地提升权限。
+    if (!mode && previous || mode === "bypassPermissions" && previous !== mode ||
+        this.config.modelId && !config.modelId || this.config.options && !config.options) {
+      await this.initialize(config, signal);
+      return;
+    }
+    if (mode && mode !== previous) {
+      try {
+        const result = await this.sdk.setPermissionMode(mode);
+        if (result?.mode && result.mode !== mode) rejectMode(this.runtimeId, config);
+      } catch {
+        rejectMode(this.runtimeId, config);
+      }
+    }
+    if (config.modelId !== this.config.modelId || !isDeepStrictEqual(config.options, this.config.options)) {
+      try {
+        await this.sdk.applyFlagSettings({
+          model: config.modelId, effortLevel: (config.options?.effort as EffortLevel | undefined) ?? null,
+          fastMode: typeof config.options?.fast === "boolean" ? config.options.fast : null,
+        });
+      } catch (error) {
+        if (previous && previous !== mode) await this.sdk.setPermissionMode(previous);
+        throw error;
+      }
+    }
+    this.config = config;
   }
 
   private send(text: string, uuid: ReturnType<typeof randomUUID>, steer = false) {
@@ -145,11 +259,12 @@ class ClaudeSession implements RuntimeSession {
 
   async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (this.closed || this.active) throw new Error("Claude session unavailable");
+    const output = new TurnOutput(this.nativeSessionId, this.cwd);
     const active: ActiveTurn = {
-      id: turn.id, promptId: randomUUID(), callbacks, done: new AbortController(), steers: new Map(),
+      id: turn.id, promptId: randomUUID(), callbacks, output, done: new AbortController(), steers: new Map(),
     };
     this.active = active;
-    const output = new TurnOutput();
+    this.hasHistory = true;
     let end: Extract<RuntimeEvent, { type: "TurnEnded" }> | undefined;
     try {
       this.send(turn.text, active.promptId);
@@ -157,7 +272,10 @@ class ClaudeSession implements RuntimeSession {
       for (;;) {
         const { done, value: frame } = await this.sdk.next();
         if (done) throw new Error("Claude exited before returning a result");
-        if ("parent_tool_use_id" in frame && frame.parent_tool_use_id) continue;
+        if ("parent_tool_use_id" in frame && frame.parent_tool_use_id) {
+          yield* output.read(frame);
+          continue;
+        }
         if ("session_id" in frame && frame.session_id && frame.session_id !== this.nativeSessionId) {
           throw new Error("Claude changed the native session ID");
         }
@@ -168,15 +286,17 @@ class ClaudeSession implements RuntimeSession {
         }
         if (frame.type !== "result") {
           // 上一段已经结束，排队的引导全被撤销，原生端不会再发结果。
-          if (end && !active.steers.size) break;
           yield* output.read(frame);
+          if (end && !active.steers.size && !output.waiting) break;
           continue;
         }
         end = endOfTurn(frame);
         // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
-        const queued = end.status === "completed" && active.steers.size && frame.queued_turn_count;
+        const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
         if (!queued) this.active = undefined;
         yield* output.read(frame);
+        const usage = await this.usage.read(frame, this.sdk);
+        if (usage) yield usage;
         if (!queued) break;
       }
       if (active.interrupt) {
@@ -190,6 +310,7 @@ class ClaudeSession implements RuntimeSession {
       this.active = undefined;
       active.done.abort(new Error("Claude turn ended"));
     }
+    yield* output.finish(end);
     yield end;
   }
 
@@ -229,7 +350,7 @@ class ClaudeSession implements RuntimeSession {
     if (this.closed) return;
     this.closed = true;
     this.active?.done.abort(new Error("Claude session closed"));
-    this.input.end();
-    await this.sdk.return();
+    this.input?.end();
+    await this.sdk?.return();
   }
 }

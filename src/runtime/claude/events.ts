@@ -1,69 +1,275 @@
 import { randomUUID } from "node:crypto";
-import type { SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  getSessionMessages, getSubagentMessages, type Query, type SDKMessage, type SDKResultMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
+import { Items } from "../items.js";
+import { claudeTool, finishTool, object, textContent, todoSteps } from "./tools.js";
 
-// v1 的工具详情和输出是可选文本，保留空间给 JSON 转义和 1 MiB 的事件帧。
-function preview(text: string) {
-  const limit = 128 * 1024;
-  return text.length > limit ? text.slice(0, limit) + "…" : text;
-}
+type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 
-export class TurnOutput {
-  // 同一个 Claude message.id 可以分多条 assistant 帧交付。每段正文独立收尾。
-  private messageId = randomUUID();
-  private text = "";
-  private hasText = false;
-
-  private final(text: string): RuntimeEvent {
-    const { messageId } = this;
-    this.messageId = randomUUID();
-    this.hasText = true;
-    this.text = "";
-    return { type: "MessageFinal", role: "assistant", messageId, text };
-  }
-
-  *read(frame: SDKMessage): Generator<RuntimeEvent> {
-    if (frame.type === "stream_event") {
-      const { event } = frame;
-      if (event.type === "content_block_delta" && event.delta.type === "text_delta" && event.delta.text) {
-        const delta = event.delta.text;
-        this.text += delta;
-        yield { type: "TextDelta", messageId: this.messageId, delta };
-      }
-    } else if (frame.type === "assistant") {
-      for (const block of frame.message.content) {
-        if (block.type === "text" && block.text) yield this.final(block.text);
-        if (block.type === "tool_use") {
-          yield {
-            type: "ToolStarted", toolCallId: block.id, name: block.name, input: preview(JSON.stringify(block.input)),
-          };
-        }
-      }
-    } else if (frame.type === "user" && Array.isArray(frame.message.content)) {
-      for (const block of frame.message.content) {
-        if (block.type !== "tool_result") continue;
-        const output = typeof block.content === "string" ? block.content
-          : block.content?.filter(item => item.type === "text").map(item => item.text).join("\n");
-        yield {
-          type: "ToolFinished", toolCallId: block.tool_use_id, success: !block.is_error,
-          output: output && preview(output),
-        };
-      }
-    } else if (frame.type === "result") {
-      // 只有 result 的回复也要交付正文。有完整 assistant 帧时不要再复制一遍。
-      const text = this.text || (!this.hasText && frame.subtype === "success" && frame.result);
-      if (text) yield this.final(text);
-      this.hasText = false;
-      yield { type: "UsageUpdated", inputTokens: frame.usage.input_tokens, outputTokens: frame.usage.output_tokens };
-    }
-  }
-}
-
-export function endOfTurn(result: SDKResultMessage): Extract<RuntimeEvent, { type: "TurnEnded" }> {
+export function endOfTurn(result: SDKResultMessage): End {
   if (result.subtype !== "success" || result.is_error) {
     const reason = result.subtype === "success" ? result.result : result.errors.join("\n");
     const fallback = result.subtype === "success" ? "Claude returned an error" : result.subtype;
-    return { type: "TurnEnded", status: "failed", reason: preview(reason || result.terminal_reason || fallback) };
+    return { type: "TurnEnded", status: "failed", reason: (reason || result.terminal_reason || fallback).slice(0, 65_536) };
   }
   return { type: "TurnEnded", status: "completed" };
+}
+
+export class ClaudeUsage {
+  private inputTokens = 0;
+  private outputTokens = 0;
+  private readonly seen = new Set<string>();
+
+  async read(result: SDKResultMessage, sdk: Query): Promise<RuntimeEvent | undefined> {
+    if (result.uuid && this.seen.has(result.uuid)) return;
+    if (result.uuid) this.seen.add(result.uuid);
+    // 每个 result 是一段原生回复的计数。上下文占用从当前窗口单独取。
+    this.inputTokens += result.usage.input_tokens;
+    this.outputTokens += result.usage.output_tokens;
+    const models = Object.values(result.modelUsage ?? {});
+    const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);
+    const limit = context?.rawMaxTokens || context?.maxTokens || (models.length === 1 ? models[0]?.contextWindow : undefined);
+    return { type: "UsageUpdated", inputTokens: this.inputTokens, outputTokens: this.outputTokens,
+      ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}),
+      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}) };
+  }
+}
+
+class Lane extends Items {
+  messageId: string = randomUUID();
+  readonly next = new Map<string, number>();
+  readonly todos = new Set<string>();
+  compacting?: string;
+  hasReply = false;
+  final?: string;
+
+  *stream(frame: Extract<SDKMessage, { type: "stream_event" }>): Generator<RuntimeEvent> {
+    const { event } = frame;
+    const id = "api_message_id" in frame && typeof frame.api_message_id === "string" ? frame.api_message_id : undefined;
+    if (event.type === "message_start") this.messageId = event.message.id;
+    if (event.type !== "content_block_delta") return;
+    const { delta } = event;
+    const key = (id ?? this.messageId) + ":" + (event.index ?? 0);
+    if (delta.type === "text_delta") yield* this.text(key, "agentMessage", delta.text);
+    if (delta.type === "thinking_delta") yield* this.text(key, "reasoning", delta.thinking);
+  }
+
+  *reply(result: SDKResultMessage): Generator<RuntimeEvent> {
+    const open = [...this.items.values()].filter(item => item.type === "agentMessage" && item.status === "running");
+    if (result.subtype === "success" && !result.is_error && !this.hasReply && result.result) {
+      const id = open.at(-1)?.id ?? randomUUID();
+      yield this.put({ type: "agentMessage", id, status: "completed", text: result.result });
+    }
+    this.hasReply = false;
+    this.messageId = randomUUID();
+  }
+}
+
+interface Child {
+  lane: Lane;
+  parent: Lane;
+  task?: string;
+  agentId?: string;
+  background?: boolean;
+  status?: EndStatus;
+  result?: string;
+}
+
+function historyText(message: unknown): string | undefined {
+  return textContent(object(message).content);
+}
+
+// 先区分父工具，再按 message.id + 块索引处理。CLI 可将同一消息的块拆成多条 assistant。
+export class TurnOutput {
+  private readonly root = new Lane();
+  private readonly children = new Map<string, Child>();
+  private readonly agents = new Map<string, string>();
+  private readonly pending = new Map<string, SDKMessage[]>();
+  private readonly owners = new Map<string, Lane>();
+  private readonly seen = new Set<string>();
+
+  constructor(private readonly sessionId: string, private readonly cwd: string) {}
+
+  routeFor(toolId: string, agentId?: string) {
+    const owner = this.owners.get(toolId);
+    if (owner) return owner.route;
+    if (!agentId) return;
+    const id = this.agents.get(agentId);
+    if (!id) throw new Error("Unknown Claude agent");
+    return id;
+  }
+
+  get waiting() {
+    return [...this.children.values()].some(child => child.background && !child.status);
+  }
+
+  private *startChild(parent: Lane, id: string, prompt: unknown, background: boolean): Generator<RuntimeEvent> {
+    const task = typeof prompt === "string" && prompt ? prompt : undefined;
+    const existing = this.children.get(id);
+    if (existing) {
+      existing.task ??= task;
+      return;
+    }
+    this.children.set(id, { lane: new Lane(id), parent, task, background });
+    yield { type: "ChildStarted", id, task, route: parent.route };
+    const pending = this.pending.get(id);
+    this.pending.delete(id);
+    for (const frame of pending ?? []) yield* this.read(frame);
+  }
+
+  private *system(frame: Extract<SDKMessage, { type: "system" }>, lane: Lane): Generator<RuntimeEvent> {
+    if (frame.subtype === "task_started" && frame.tool_use_id &&
+        (frame.task_type === "local_agent" || frame.subagent_type || this.children.has(frame.tool_use_id))) {
+      const id = frame.tool_use_id;
+      const parentRoute = frame.parent_task_id && this.agents.get(frame.parent_task_id);
+      const owner = parentRoute ? this.children.get(parentRoute)?.lane : lane;
+      if (!owner) return;
+      this.agents.set(frame.task_id, id);
+      yield* this.startChild(owner, id, frame.prompt, Boolean(frame.is_backgrounded));
+      const child = this.children.get(id)!;
+      child.agentId = frame.task_id;
+      child.background = frame.is_backgrounded ?? child.background;
+    } else if (frame.subtype === "task_notification") {
+      const id = frame.tool_use_id ?? this.agents.get(frame.task_id);
+      const child = id && this.children.get(id);
+      if (child) {
+        child.status = frame.status === "stopped" ? "cancelled" : frame.status;
+        // summary 和启动回执都不是任务报告。
+        if ("result" in frame && typeof frame.result === "string") child.result = frame.result;
+      }
+    } else if (frame.subtype === "status" && frame.status === "compacting" && !lane.compacting) {
+      lane.compacting = frame.uuid ?? randomUUID();
+      yield lane.put({ type: "compaction", id: lane.compacting, status: "running" });
+    } else if (frame.subtype === "compact_boundary") {
+      const meta = frame.compact_metadata;
+      yield lane.put({ type: "compaction", id: lane.compacting ?? frame.uuid ?? randomUUID(),
+        status: "completed", beforeTokens: meta.pre_tokens, afterTokens: meta.post_tokens,
+        ...("summary" in meta && typeof meta.summary === "string" ? { summary: meta.summary } : {}) });
+      lane.compacting = undefined;
+    }
+  }
+
+  *read(frame: SDKMessage): Generator<RuntimeEvent> {
+    const route = "parent_tool_use_id" in frame && frame.parent_tool_use_id;
+    const lane = route ? this.children.get(route)?.lane : this.root;
+    if (!lane) {
+      if (route) {
+        const list = this.pending.get(route) ?? [];
+        list.push(frame);
+        this.pending.set(route, list);
+      }
+      return;
+    }
+    if (frame.uuid && this.seen.has(frame.uuid)) return;
+    if (frame.uuid) this.seen.add(frame.uuid);
+    if (frame.type === "system") yield* this.system(frame, lane);
+    if (frame.type === "stream_event") yield* lane.stream(frame);
+    if (frame.type === "assistant") {
+      const messageId = frame.message.id ?? lane.messageId;
+      let index = lane.next.get(messageId) ?? 0;
+      for (const block of frame.message.content) {
+        const id = messageId + ":" + index++;
+        if (block.type === "text") {
+          if (!block.text) continue;
+          lane.hasReply = true;
+          lane.final = block.text;
+          yield lane.put({ type: "agentMessage", id, status: "completed", text: block.text });
+        } else if (block.type === "thinking" && block.thinking) {
+          yield lane.put({ type: "reasoning", id, status: "completed", text: block.thinking });
+        } else if (block.type === "tool_use") {
+          const { name, input, id: toolId } = block;
+          this.owners.set(toolId, lane);
+          if (name === "Task" || name === "Agent") {
+            yield* this.startChild(lane, toolId, object(input).prompt, Boolean(object(input).run_in_background));
+          } else if (name === "TodoWrite") {
+            lane.todos.add(toolId);
+            const steps = todoSteps(input);
+            const status = steps.length && steps.every(step => step.status === "completed") ? "completed" : "running";
+            yield lane.put({ type: "plan", id: "todos", steps, status });
+          } else {
+            yield lane.put(claudeTool(toolId, name, input, this.cwd));
+          }
+        }
+      }
+      lane.next.set(messageId, index);
+    } else if (frame.type === "user" && Array.isArray(frame.message.content)) {
+      for (const block of frame.message.content) {
+        if (block.type !== "tool_result") continue;
+        const { tool_use_id: id, content, is_error } = block;
+        const child = this.children.get(id);
+        if (child) {
+          const raw = object(frame.tool_use_result);
+          if (typeof raw.agentId === "string") {
+            child.agentId = raw.agentId;
+            this.agents.set(raw.agentId, id);
+          }
+          if (typeof raw.prompt === "string") child.task ??= raw.prompt;
+          const text = textContent(content);
+          if (is_error) child.status = "failed";
+          else if (raw.status === "async_launched" || (child.background && raw.status !== "completed") ||
+              /^Agent launched asynchronously/i.test(text ?? "")) child.background = true;
+          else {
+            child.result = textContent(raw.content) ?? text;
+            child.status ??= "completed";
+          }
+          continue;
+        }
+        const call = lane.items.get(id);
+        if (call?.type === "tool") {
+          yield lane.put(finishTool(call, content, frame.tool_use_result, Boolean(is_error)));
+        } else if (lane.todos.has(id) && is_error) {
+          const plan = lane.items.get("todos");
+          if (plan?.type === "plan") yield lane.put({ ...plan, status: "failed" });
+        }
+      }
+    } else if (frame.type === "result") {
+      yield* lane.reply(frame);
+    }
+  }
+
+  private async recover(id: string, child: Child) {
+    const options = { dir: this.cwd };
+    if (!child.task || !child.agentId && child.result === undefined) {
+      const history = await getSessionMessages(this.sessionId, options);
+      for (const frame of history) {
+        const blocks = object(frame.message).content;
+        if (!Array.isArray(blocks)) continue;
+        for (const block of blocks) {
+          if (block.type === "tool_use" && block.id === id) child.task ||= block.input?.prompt;
+          if (block.type === "tool_result" && block.tool_use_id === id && !block.is_error) {
+            const text = textContent(block.content);
+            child.agentId ??= text?.match(/agentId:\s*([\w-]+)/)?.[1];
+            if (!child.background && text && !text.includes("[Subagent hand-back]")) child.result ??= text;
+          }
+        }
+      }
+    }
+    if (child.agentId && (!child.task || child.result === undefined)) {
+      const history = await getSubagentMessages(this.sessionId, child.agentId, options);
+      const first = history.find(message => message.type === "user");
+      if (first) child.task ||= historyText(first.message);
+      const last = history.findLast(message => message.type === "assistant" && historyText(message.message));
+      if (last && child.status === "completed") child.result ??= historyText(last.message);
+    }
+  }
+
+  async *finish(end: End): AsyncGenerator<RuntimeEvent> {
+    for (const [id, child] of [...this.children].reverse()) {
+      const status = child.status ?? end.status;
+      child.status = status;
+      if ((!child.task || child.result === undefined) && status !== "cancelled") {
+        try { await this.recover(id, child); } catch { /* 回读失败仅影响这张卡片。 */ }
+      }
+      if (child.result && child.lane.final !== child.result) {
+        yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
+      }
+      yield* child.lane.finish(status);
+      yield { type: "ChildEnded", id, task: child.task, result: child.result, status, route: child.parent.route,
+        ...(status === "failed" ? { reason: "Claude 子任务执行失败" } : {}) };
+    }
+    yield* this.root.finish(end.status);
+  }
 }
