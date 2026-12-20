@@ -90,7 +90,21 @@ for await (const frame of frames(process.stdin)) {
     const input = params.prompt[0].text;
     if (input === "wait") continue;
     if (input === "mapping") mapping();
-    else if (input === "bytes") {
+    else if (input === "reply" || input === "tool-only") {
+      update("agent_message_chunk", { messageId: "last", content: text("工具前的说明") });
+      update("tool_call", { toolCallId: "one", title: "tool", status: "completed", rawOutput: "输出" });
+      if (input === "reply") {
+        update("agent_message_chunk", { messageId: "draft", content: text("草稿") });
+        update("agent_message_chunk", { messageId: "last", content: text("  终稿\n") });
+        update("agent_thought_chunk", { content: text("思考") });
+        update("agent_message_chunk", { messageId: "last", content: text("第二行  ") });
+      }
+      end();
+    } else if (input === "mode-changed") {
+      update("current_mode_update", { currentModeId: "accept-edits" });
+      update("agent_message_chunk", { content: text("已切换") });
+      end();
+    } else if (input === "bytes") {
       update("tool_call", { toolCallId: "bash", title: "run_terminal_command", rawInput: { command: "printf '输出'" },
         _meta: { "x.ai/tool": { kind: "execute" } } });
       update("tool_call_update", { toolCallId: "bash", status: "completed", rawOutput: {

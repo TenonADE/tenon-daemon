@@ -23,6 +23,7 @@ export class PiItems extends Items {
   private index = 0;
   private serial = 0;
   private compression?: string;
+  finalText = "";
   failure?: string;
   aborted = false;
 
@@ -34,7 +35,10 @@ export class PiItems extends Items {
     const message = object(event.message);
     switch (event.type) {
       case "message_start":
-        if (message.role === "assistant") this.index++;
+        if (message.role === "assistant") {
+          this.index++;
+          this.finalText = "";
+        }
         break;
       case "message_update": {
         const block = object(event.assistantMessageEvent);
@@ -49,10 +53,12 @@ export class PiItems extends Items {
           ? string(message.errorMessage) ?? `Pi stopReason ${message.stopReason}` : undefined;
         this.aborted = message.stopReason === "aborted";
         const status: EndStatus = this.aborted ? "cancelled" : this.failure ? "failed" : "completed";
+        this.finalText = "";
         if (Array.isArray(message.content)) {
           for (const [i, block] of message.content.entries()) {
             const id = `message:${this.index}:${i}`;
             if (block.type === "text" && typeof block.text === "string") {
+              if (status === "completed" && message.stopReason !== "toolUse") this.finalText += block.text;
               yield this.put({ id, type: "agentMessage", status, text: block.text });
             } else if (block.type === "thinking" && !block.redacted && typeof block.thinking === "string") {
               yield this.put({ id, type: "reasoning", status, text: block.thinking });

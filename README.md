@@ -110,8 +110,8 @@ tenon delegation cancel "$ROOT" verify
 tenon session cancel "$ROOT"
 ```
 
-- `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，首轮输入为任务原文。根深度 0，默认最多 2 层，`maxDepth` 可设 1 至 3。只允许本机目标。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
-- 缺省优先 `auto`。目标不支持时使用原生默认权限，委派记录和回执的 `permissionMode` 记录实际档位。原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，标题取任务首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，默认最多 2 层，`maxDepth` 可设 1 至 3。只允许本机目标。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
+- 缺省优先 `auto`。目标不支持时使用该 Runtime 的原生默认权限，委派记录和每轮回执的 `permissionMode` 写入实际档位。**Pi 只支持 `full-access`，委派给 Pi 会完全放开权限。** 原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
 
@@ -138,7 +138,15 @@ tenon mcp --session "$ROOT"
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 仅交接且有省略历史时提供，独立于委派开关 |
 
-Claude Agent SDK 通过 `mcpServers` 随 `initialize` 传入，设置 `alwaysLoad: false`。Codex app-server 使用 `thread/start`、`thread/resume` 的 `config.mcp_servers`。均不写全局或项目配置。`injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。默认无注入为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
+所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
+
+- Claude Agent SDK 通过 `mcpServers` 随 `initialize` 传入，设置 `alwaysLoad: false`。Codex app-server 使用 `thread/start`、`thread/resume` 的 `config.mcp_servers`。
+- agy 1.6.0 和 Grok 1.0.116 通过 ACP `session/new`、`session/resume` 的 `mcpServers` 启动 stdio 服务。只提供 `session/load` 的 ACP 端沿用同一格式。agy 切换完全放开时保留本次 Run 的服务参数。
+- Pi 1.10.0 通过 `--extension` 加载随 daemon 构建的扩展，调用 `registerMcpServer`，工具使用 `deferred` 按需加载。未注入时不加载该扩展。
+
+启用委派工具或交接需要 `read_history` 时，若目标不支持会话级 MCP，返回 `UnsupportedCapability`（`capability: "sessionMcp"`）。ACP 和 Pi 打开原生会话后最多等待 10 秒，核对当前 Run 的 stdio 门面是否请求了工具清单。超时返回同一错误，保留原 Run。
+
+`injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。默认无注入为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
 
 ## 手动交接
 
@@ -214,7 +222,7 @@ tenon clients revoke <clientId>
 
 ### ACP、Antigravity 和 Grok
 
-`createAcpDriver({ harness, command, args })` 为每个会话在项目目录启动独立进程。`initialize` 协商 ACP v1，stdio 传输用 LF 分隔的 JSON-RPC 2.0。优先用 `session/options` 获取配置，缺少该能力时在临时目录打开一个无输入会话。读取 `configOptions` 的模型、推理和速度选项，保留旧版 `models`、`modes` 的设置接口。续接按协商选择 `session/resume` 或 `session/load`，不重复写入历史。取消发送 `session/cancel`。客户端不提供文件、终端执行或 MCP 服务。
+`createAcpDriver({ harness, command, args })` 为每个会话在项目目录启动独立进程。`initialize` 协商 ACP v1，stdio 传输用 LF 分隔的 JSON-RPC 2.0。优先用 `session/options` 获取配置，缺少该能力时在临时目录打开一个无输入会话。读取 `configOptions` 的模型、推理和速度选项，保留旧版 `models`、`modes` 的设置接口。续接按协商选择 `session/resume` 或 `session/load`，不重复写入历史。取消发送 `session/cancel`。客户端不提供文件和终端执行能力，按需传入会话级 MCP。
 
 | Tenon 选择 | agy acp | grok agent stdio |
 | --- | --- | --- |
@@ -229,7 +237,7 @@ agy 1.6.0 实测 `initialize` 只声明 `_meta.antigravity.autoReview` 等能力
 
 1.6.0 和 1.6.1 均拒绝 `agy acp --mode auto`。1.6.0 把参数放到子命令前面仍以 `default` 打开会话。1.6.1 的认证失败样本只覆盖 `session/new` 返回 `Authentication required`，不能据此判断登录后的可选档位。
 
-Grok 1.0.116 用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知设置两个权限位，`session/set_mode` 只切换 `plan` 和 `default`。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
+Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` 指定权限，用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知切换两个权限位。`session/set_mode` 只切换 `plan` 和 `default`。通知没有独立回执，未指定权限且原生端未给出权限位时不猜测默认档位。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
 
 `session/update` 的回复和思考分开追加。按 `toolCallId` 合并工具更新，整文件 diff 计算变更行和分段，原生终端输出填入执行条目。只有终端引用时不在本机重跑命令。`plan` 替换步骤，`usage_update` 只描述当前窗口，原生 `session/prompt` 回执给出的用量按运行累计。未知更新只记类型名，轮次内写 `notice`，轮次外写日志。
 

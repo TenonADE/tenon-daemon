@@ -51,6 +51,19 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   expect(store.snapshot(sessionId).items.map(i => i.type)).toEqual(["delegation", "agentMessage", "agentMessage"]);
 });
 
+it("子会话标题取首个非空行，按 Unicode 码点截断，任务原文不变", async () => {
+  const { delegate, store, driver, card } = await setup();
+  const line = "核对测试命令";
+  const task = `  \r\n  ${line}  \r\n保留下一行。\n`;
+  const child = await delegate({ task, notification: "none" });
+  expect(store.session(child).title).toBe(line);
+  expect(card().task).toBe(task);
+  expect(driver.turns[0]?.text).toBe(task);
+  const title = "测".repeat(79) + "🦊";
+  const long = await delegate({ task: title + "更多", delegationId: "long", notification: "none" });
+  expect(store.session(long).title).toBe(title);
+});
+
 it("上级忙时两轮回执都排队，父轮结束后按序送达，旧版不覆盖新版", async () => {
   const { call, delegate, card, driver, sessionId, store } = await setup();
   await call({ type: "SendTurn", sessionId, text: "wait" });

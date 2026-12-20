@@ -53,7 +53,18 @@ for await (const frame of frames(process.stdin)) {
     reply({ disposition: "started" });
     user(message);
     if (message === "mapping") mapping();
-    else if (message === "question") {
+    else if (message === "reply" || message === "tool-only") {
+      start();
+      send({ type: "message_end", message: { role: "assistant", stopReason: "toolUse",
+        content: [...content("工具前的说明"), { type: "toolCall", name: "test" }] } });
+      if (message === "reply") {
+        start();
+        delta("text_delta", 0, "草稿");
+        send({ type: "message_end", message: { role: "assistant", stopReason: "stop",
+          content: [...content("  终稿\n"), { type: "thinking", thinking: "思考" }, ...content("第二行  ")] } });
+      }
+      send({ type: "agent_settled" });
+    } else if (message === "question") {
       send({ type: "extension_ui_request", method: "select", id: "ui", title: "Pick", options: ["a", "b"] });
     } else {
       start();

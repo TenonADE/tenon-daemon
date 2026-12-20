@@ -358,7 +358,7 @@ export class Core {
       if (live.active !== active) return;
       end = timeline.redact(end);
       timeline.close(end.status);
-      parent = this.recordEnd(run, active, end);
+      parent = this.recordEnd(live, active, end);
     } catch {
       if (live.active !== active) return;
       if (dialogs.callbacks.signal.aborted) {
@@ -368,7 +368,7 @@ export class Core {
         end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
       }
       timeline.close(end.status);
-      parent = this.recordEnd(run, active, end);
+      parent = this.recordEnd(live, active, end);
     }
     live.active = undefined;
     dialogs.close();
@@ -380,7 +380,7 @@ export class Core {
     this.notify(run.sessionId);
   }
 
-  private recordEnd(run: Run, active: ActiveTurn, end: End, closing = false) {
+  private recordEnd({ run, native }: LiveRun, active: ActiveTurn, end: End, closing = false) {
     const { status, reason, finalText } = end;
     const turnId = active.turn.id;
     const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason }];
@@ -388,7 +388,7 @@ export class Core {
       events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : "failed", reason });
     }
     return this.links.finish(run.sessionId, turnId, status, reason, events,
-      !!active.mute || this.shutdown.signal.aborted, finalText);
+      !!active.mute || this.shutdown.signal.aborted, finalText, native.permissionMode);
   }
 
   // 只在新回执、轮次结束或打开操作释放时唤醒，不轮询。按上级串行确认，避免同一份通知入轮两次。
@@ -485,7 +485,7 @@ export class Core {
         live.active = undefined;
         active.dialogs.close();
         active.timeline.close("cancelled");
-        this.recordEnd(run, active, { type: "TurnEnded", status: "cancelled" }, true);
+        this.recordEnd(live, active, { type: "TurnEnded", status: "cancelled" }, true);
       } else {
         this.store.commit(run.sessionId, [{ type: "RunEnded", runId: run.id, status: "completed" }]);
       }

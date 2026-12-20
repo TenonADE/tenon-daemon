@@ -7,7 +7,7 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 
 export type Fields = Record<string, unknown>;
 type RequestId = number | string;
-export type Launch = (cwd: string, args: string[]) => ChildProcessWithoutNullStreams;
+export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 
 export function executable(name: string, path = process.env.PATH ?? "") {
   for (const directory of path.split(delimiter)) {

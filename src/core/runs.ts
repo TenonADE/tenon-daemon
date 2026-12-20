@@ -6,10 +6,11 @@ import { injections } from "../mcp/tools.js";
 import { paths, readDelegation } from "../paths.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
+import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
 import type { Store } from "../storage/store.js";
 import type { Dialogs } from "./dialogs.js";
-import { checkCancelled, fail } from "./errors.js";
+import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { Timeline } from "./timeline.js";
 
 export interface ActiveTurn {
@@ -31,7 +32,7 @@ export interface LiveRun {
 export class Runs {
   readonly live = new Map<string, LiveRun>();
   // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
-  readonly preparing = new Map<string, SessionInjections>();
+  readonly preparing = new Map<string, { catalog: SessionInjections; ready: () => void }>();
 
   constructor(
     readonly store: Store,
@@ -80,7 +81,10 @@ export class Runs {
     if (mcp) requireCapability(runtime, "sessionMcp");
     const id = randomUUID();
     const input: OpenSession = { session, project, signal, ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}) };
-    if (mcp) this.preparing.set(id, injections(session.id, tools, !!replay?.omittedThrough, replay?.prompt));
+    const listed = mcp && Promise.withResolvers<void>();
+    if (listed) this.preparing.set(id, {
+      catalog: injections(session.id, tools, !!replay?.omittedThrough, replay?.prompt), ready: listed.resolve,
+    });
     let native: RuntimeSession | undefined;
     try {
       native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
@@ -90,6 +94,15 @@ export class Runs {
       }
       requireConfig(runtime, session.config, native);
       if (mcp) requireCapability(runtime, "sessionMcp", native);
+      if (listed && driver.waitForMcpTools) {
+        // ACP 和 Pi 可能接受参数却忽略服务。只认当前 Run 的 stdio 门面实际请求过的清单。
+        try {
+          await untilAbort(listed.promise, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        } catch {
+          checkCancelled(signal);
+          throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
+        }
+      }
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         nativeSessionId: native.nativeSessionId, status: "running" };
       return { run, runtime, native, tools };

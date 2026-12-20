@@ -74,7 +74,8 @@ export class Delegations {
     if (problem) throw new RequestError(problem);
     const { projectId, config, notification, task, delegationId } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
-    const child: Session = { type: "Session", id, runtimeId: target.id, projectId, config, kind: "main",
+    const title = task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "委派任务";
+    const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
       readOnly: false, delegatedFrom: { sessionId: parent.id, delegationId } };
     const item: DelegationItem = {
       type: "delegation", id: randomUUID(), turnId, task, notification, status: "pending",
@@ -107,7 +108,7 @@ export class Delegations {
 
   // 子轮次终态、上级卡片与每个 revision 的独立通知一起提交。
   finish(sessionId: string, turnId: string, status: EndStatus, reason: string | undefined,
-    drafts: NewEvent[], muted: boolean, finalText?: string) {
+    drafts: NewEvent[], muted: boolean, finalText?: string, nativeMode?: RuntimeSession["permissionMode"]) {
     const item = this.incoming(sessionId);
     if (!item) {
       this.store.commit(sessionId, drafts);
@@ -115,12 +116,14 @@ export class Delegations {
     }
     const { work } = this.store;
     if (work.reported(item.delegation, turnId)) return;
-    const { id, parentSessionId, permissionMode } = item.delegation;
+    const { id, parentSessionId } = item.delegation;
+    // ACP 会在轮次中报告模式变化。回执和卡片一起采用本轮最后确认的档位。
+    const permissionMode = nativeMode ?? item.delegation.permissionMode;
     const revision = item.delegation.revision + 1;
     const receipt: DelegationReceipt | undefined = item.notification === "none" ? undefined : {
       revision, turnId, status, permissionMode, text: finalText ?? (status === "completed" ? work.finalReply(turnId) : ""), reason,
     };
-    const reported = { ...transition(item, "reported", { revision }), receipt, reason };
+    const reported = { ...transition(item, "reported", { revision, permissionMode }), receipt, reason };
     const complete = transition(reported, status);
     const pending = receipt && !muted && item.notification !== "none"
       ? { id, notification: item.notification, receipt } : undefined;

@@ -61,8 +61,8 @@ function idle(frame: Fields, rpc: Stdio) {
   console.warn("ACP notification outside turn", method.slice(0, 128), update.slice(0, 128));
 }
 
-async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig,
-  signal: AbortSignal, resume?: string, discover = false) {
+async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
+  { resume, discover, mcpServers }: { resume?: string; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
@@ -79,16 +79,24 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
     const method = catalog ? "session/options" : resume ? load! : "session/new";
-    const params = catalog ? { cwd } : { cwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}) };
+    const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
+    const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
+    const servers = Object.entries(mcpServers ?? {}).map(([name, { command, args, env }]) => ({
+      name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })),
+    }));
+    // Grok 的权限通知没有独立应答。首轮权限随新建或续接请求一起交给原生端。
+    const access = grok && config.permissionMode && !config.planMode ? config.permissionMode : undefined;
+    const params = catalog ? { cwd } : {
+      cwd, mcpServers: servers, ...(resume ? { sessionId: resume } : {}),
+      ...(access ? { _meta: { autoMode: access === "auto", yoloMode: access === "full-access" } } : {}),
+    };
     const result = await untilAbort(rpc.request(method, params, 60_000), signal);
     const id = string(result.sessionId) ?? resume;
     if (!catalog && (!id || resume && resume !== id)) throw new Error("Missing or changed ACP session ID");
-    const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
-    const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, full, resume: Boolean(load), close: Boolean(sessions.close) };
+    return { rpc, id: id ?? "", settings, full, mcpServers, resume: Boolean(load), close: Boolean(sessions.close) };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
@@ -109,20 +117,20 @@ export function createAcpDriver(options: Options): RuntimeDriver {
   const { harness } = options;
   const capabilities: RuntimeCapabilities = {
     resume: harness === "agy" || harness === "grok", steer: false, permissionRequest: true, usageReport: true,
-    reasoning: true, plan: harness !== "agy" && harness !== "grok", planMode: false, sessionMcp: false, disableBuiltinTools: false,
+    reasoning: true, plan: harness !== "agy" && harness !== "grok", planMode: false, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, signal }: OpenSession, resume?: string) {
-    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, resume);
+  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
   return {
-    harness, accountId: "default", capabilities,
+    harness, accountId: "default", capabilities, waitForMcpTools: true,
     async discover() {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
       try {
-        const connection = await connect(options, cwd, harness, {}, AbortSignal.timeout(60_000), undefined, true);
+        const connection = await connect(options, cwd, harness, {}, AbortSignal.timeout(60_000), { discover: true });
         try {
           return { models: connection.settings.models, capabilities: {
             resume: connection.resume, ...connection.settings.capabilities,
@@ -162,6 +170,9 @@ class AcpSession implements RuntimeSession {
   }
 
   get nativeSessionId() { return this.connection.id; }
+  get permissionMode(): RuntimeSession["permissionMode"] {
+    return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
+  }
   get models() { return this.connection.settings.models; }
   get capabilities() { return { resume: this.connection.resume, ...this.connection.settings.capabilities }; }
 
@@ -188,7 +199,9 @@ class AcpSession implements RuntimeSession {
     if (fullAccess(this.options, config) === this.connection.full) return this.connection.settings.apply(config, signal);
     // agy 只在启动时读取完全访问标志。先核对续接结果，失败时保留原进程。
     const previous = this.connection;
-    this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, previous.id);
+    this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
+      resume: previous.id, mcpServers: previous.mcpServers,
+    });
     this.listen();
     await disconnect(previous);
   }
@@ -266,7 +279,7 @@ class AcpSession implements RuntimeSession {
     }
     if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
     yield* items.finish(end.status);
-    yield end;
+    yield { ...end, finalText: end.status === "completed" ? items.finalText : "" };
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {

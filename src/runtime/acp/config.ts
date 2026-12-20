@@ -49,6 +49,7 @@ export class AcpConfig {
   private readonly originalModel?: string;
   private readonly originalMode?: string;
   private current: SessionConfig = {};
+  private grokPermission?: PermissionMode;
 
   constructor(
     private rpc: Stdio, private runtimeId: string, private sessionId: string, private harness: string,
@@ -113,6 +114,14 @@ export class AcpConfig {
     return { permissionModes: [...this.permissions.keys()], planMode: this.grokAccess || this.modes.includes("plan") };
   }
 
+  get permissionMode(): PermissionMode | undefined {
+    if (this.grokAccess) return this.grokPermission;
+    if (this.harness === "agy" && this.modeId === "plan") return "approval-required";
+    for (const [mode, id] of this.permissions) {
+      if (id === this.modeId && !(this.agyFlag && mode === "full-access")) return mode;
+    }
+  }
+
   update(update: Fields) {
     if (Array.isArray(update.configOptions)) this.options = options(update.configOptions);
     const id = string(update.currentModeId);
@@ -158,9 +167,13 @@ export class AcpConfig {
         this.update({ currentModeId: modeId });
       }
       // Grok 1.0.116 只有 plan/default 是 ACP mode，另外两位由同一会话的原生通知控制。
-      if (this.grokAccess) this.rpc.write({ method: "_x.ai/yolo_mode_changed", params: {
-        sessionId, yolo_mode: !planMode && permissionMode === "full-access", auto_mode: !planMode && permissionMode === "auto",
-      } });
+      if (this.grokAccess) {
+        const access = planMode || !permissionMode ? "approval-required" : permissionMode;
+        this.rpc.write({ method: "_x.ai/yolo_mode_changed", params: {
+          sessionId, yolo_mode: access === "full-access", auto_mode: access === "auto",
+        } });
+        this.grokPermission = access;
+      }
     } catch {
       this.unsupported(planMode ? undefined : permissionMode ?? this.current.permissionMode);
     }

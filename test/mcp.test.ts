@@ -134,6 +134,24 @@ it("不支持会话 MCP 时拒绝打开，不报虚假注入量", async () => {
   });
   expect((await client.request({ type: "GetSessionInjections", sessionId })).items).toEqual([]);
 });
+
+it("要求启动时列出工具的驱动忽略注入时保留旧 Run，只有新 Run 请求清单才生效", async () => {
+  const { driver, client, start, files, sessionId } = await fixture();
+  Object.assign(driver, { waitForMcpTools: true });
+  const enable = () => client.request({ type: "SetDelegationTools", sessionId, enabled: true });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+  onTestFinished(() => timeout.mockRestore());
+  await expect(enable()).rejects.toMatchObject({ detail: { type: "UnsupportedCapability", capability: "sessionMcp" } });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).entities.filter(e => e.type === "Run")).toHaveLength(1);
+  expect((await client.request({ type: "GetSessionInjections", sessionId })).items).toEqual([]);
+  const enabled = enable();
+  await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+  const runId = start.mock.calls.at(-1)![0].mcpServers!.tenon!.args.at(-1);
+  const mcp = await stdio(files.socket, sessionId, runId);
+  expect((await mcp.list()).map(t => t.name)).toContain("delegate");
+  expect((await enabled).delegationToolsEnabled).toBe(true);
+});
+
 it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入，重启和换 Run 使旧身份失效", async () => {
   const driver = new FakeRuntime();
   const target = new FakeRuntime();

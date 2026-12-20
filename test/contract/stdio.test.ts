@@ -8,7 +8,9 @@ import { createAcpDriver, createAgyDriver, createGrokDriver, localAcpDrivers } f
 import { offered } from "../../src/runtime/acp/dialogs.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession } from "../../src/runtime/driver.js";
 import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
+import registerMcp from "../../src/runtime/pi/mcp.js";
 import type { Fields, Launch } from "../../src/runtime/stdio.js";
+import { FakeRuntime } from "../fake-runtime.js";
 import { testCore, testProject } from "../helpers.js";
 import { runtimeContract, type Scenario } from "./adapter-contract.js";
 
@@ -20,13 +22,13 @@ const prompts = {
 function fixture(harness: string, project = testProject(), flavor = harness) {
   const children: ChildProcessWithoutNullStreams[] = [];
   const frames: Fields[] = [];
-  const launches: { cwd: string; args: string[] }[] = [];
+  const launches: { cwd: string; args: string[]; servers?: string }[] = [];
   const pi = harness === "pi";
-  const launch: Launch = (cwd, args) => {
+  const launch: Launch = (cwd, args, env) => {
     const file = pi ? "pi-rpc.mjs" : "acp-agent.mjs";
     const child = fork(new URL("../fixtures/" + file, import.meta.url), [flavor], { silent: true, cwd }) as ChildProcessWithoutNullStreams;
     children.push(child);
-    launches.push({ cwd, args });
+    launches.push({ cwd, args, servers: env?.TENON_PI_MCP_SERVERS });
     child.on("message", (frame: Fields) => frames.push(frame));
     return child;
   };
@@ -83,6 +85,83 @@ function run(native: RuntimeSession, text: string) {
   })();
   return { id, finished, signal };
 }
+
+const mcpServers = {
+  tenon: { command: "/node", args: ["cli.js", "mcp", "--run", "one"], env: { TENON_HOME: "/a b", ELECTRON_RUN_AS_NODE: "1" } },
+};
+
+it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，权限重开沿用同一份", async harness => {
+  const f = fixture(harness);
+  expect(f.driver.capabilities.sessionMcp).toBe(true);
+  const input = { ...f.input, mcpServers };
+  const first = await f.driver.startSession(input);
+  onTestFinished(() => first.close());
+  const server = { name: "tenon", command: "/node", args: mcpServers.tenon.args,
+    env: [{ name: "TENON_HOME", value: "/a b" }, { name: "ELECTRON_RUN_AS_NODE", value: "1" }] };
+  expect(f.sent("session/new")[0]?.params).toEqual({ cwd: input.project.path, mcpServers: [server] });
+  if (harness === "agy") {
+    await first.configure!({ permissionMode: "full-access" }, input.signal);
+    expect(first.permissionMode).toBe("full-access");
+    expect(f.sent("session/resume")[0]?.params).toMatchObject({ sessionId: "native", mcpServers: [server] });
+  }
+  await first.close();
+  const next = { ...mcpServers.tenon, args: ["cli.js", "mcp", "--run", "two"] };
+  const second = await f.driver.resumeSession!({ ...input, mcpServers: { tenon: next } }, "native");
+  onTestFinished(() => second.close());
+  expect(f.sent("session/resume").at(-1)?.params).toEqual({
+    cwd: input.project.path, sessionId: "native", mcpServers: [{ ...server, args: next.args }],
+  });
+});
+
+it("Pi 只在指定的进程加载会话扩展，续接时注册本次服务并保留原始参数", async () => {
+  const f = fixture("pi");
+  expect(f.driver.capabilities).toMatchObject({ sessionMcp: true, defaultPermissionMode: "full-access" });
+  const input = { ...f.input, mcpServers };
+  const first = await f.driver.startSession(input);
+  expect(first.permissionMode).toBe("full-access");
+  await first.close();
+  const next = await f.driver.resumeSession!(input, "native");
+  onTestFinished(() => next.close());
+  expect(next.permissionMode).toBe("full-access");
+  const extension = expect.stringMatching(/\/runtime\/pi\/mcp\.js$/);
+  expect(f.launches.map(l => l.args)).toEqual([
+    ["--mode", "rpc", "--extension", extension],
+    ["--mode", "rpc", "--session", "native", "--extension", extension],
+  ]);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  for (const { servers } of f.launches) {
+    vi.stubEnv("TENON_PI_MCP_SERVERS", servers);
+    const registerMcpServer = vi.fn();
+    registerMcp({ registerMcpServer });
+    expect(registerMcpServer).toHaveBeenCalledExactlyOnceWith("tenon", { ...mcpServers.tenon, exposure: "deferred" });
+    expect(process.env.TENON_PI_MCP_SERVERS).toBeUndefined();
+  }
+});
+
+it.each(["agy", "grok", "pi"])("%s 回执只取最后一条回复原文，排除工具、思考和上一轮", async harness => {
+  const f = fixture(harness);
+  const native = await f.open();
+  expect((await run(native, "mapping").finished).at(-1)).toMatchObject({
+    type: "TurnEnded", finalText: harness === "pi" ? "correct" : "后\u2028说",
+  });
+  expect((await run(native, "reply").finished).at(-1)).toMatchObject({ finalText: "  终稿\n第二行  " });
+  expect((await run(native, "tool-only").finished).at(-1)).toMatchObject({ finalText: "" });
+});
+
+it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async harness => {
+  const f = fixture(harness);
+  const { registry, create, call, store } = testCore(new FakeRuntime(), f.input.project);
+  const target = registry.register(f.driver);
+  const { id: sessionId } = await create();
+  const task = harness === "agy" ? "mode-changed" : "reply";
+  const result = await call({ type: "Delegate", sessionId, targetRuntimeId: target.id, task, delegationId: "test" });
+  expect(result).toMatchObject({ permissionMode: harness === "agy" ? "auto" : "full-access" });
+  const permissionMode = harness === "agy" ? "auto-accept-edits" : "full-access";
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items[0]).toMatchObject({
+    type: "delegation", delegation: { permissionMode, state: "completed" },
+    receipt: { permissionMode, text: harness === "agy" ? "已切换" : "  终稿\n第二行  " },
+  }));
+});
 
 it("只注册可执行的三个新 CLI，不启动进程", () => {
   const { path } = testProject();
@@ -146,6 +225,7 @@ it("原生选项只回传对应的 optionId，同一拒绝优先本次，持久�
 it("agy 读取分组模型、按原生选项切换权限和计划，进出完全放开均用同 ID 续接", async () => {
   const f = fixture("agy");
   const native = await f.open({ permissionMode: "auto", modelId: "pro", options: { effort: "high", fast: true } });
+  expect(native.permissionMode).toBe("auto");
   expect(native.models?.map(m => m.id)).toEqual(["basic", "pro"]);
   expect(native.capabilities?.permissionModes).toEqual(["approval-required", "auto-accept-edits", "auto", "full-access"]);
   expect(f.sent("session/set_config_option").map(r => r.params)).toMatchObject([
@@ -153,8 +233,11 @@ it("agy 读取分组模型、按原生选项切换权限和计划，进出完全
     { configId: "fast", type: "boolean", value: true }, { configId: "access", value: "auto" },
   ]);
   await native.configure!({ permissionMode: "auto-accept-edits", planMode: true }, f.input.signal);
+  expect(native.permissionMode).toBe("approval-required");
   await native.configure!({ permissionMode: "auto-accept-edits" }, f.input.signal);
+  expect(native.permissionMode).toBe("auto-accept-edits");
   await native.configure!({}, f.input.signal);
+  expect(native.permissionMode).toBe("approval-required");
   expect(f.sent("session/set_config_option").slice(-3).map(r => r.params)).toMatchObject([
     { value: "plan" }, { value: "accept-edits" }, { value: "default" },
   ]);
@@ -185,8 +268,10 @@ it("Grok 不覆盖省略的权限，按会话发送 auto 和完全放开，拒�
   expect(f.launches[0]?.args).toEqual(["agent", "stdio"]);
   const method = "_x.ai/yolo_mode_changed";
   expect(f.sent(method)).toEqual([]);
+  expect(native.permissionMode).toBeUndefined();
   for (const config of [{ permissionMode: "auto" }, { permissionMode: "full-access" }, { planMode: true }, {}] as const) {
     await native.configure!(config, f.input.signal);
+    expect(native.permissionMode).toBe("permissionMode" in config ? config.permissionMode : "approval-required");
   }
   const events = await run(native, "bytes").finished;
   expect(events.findLast(e => "item" in e && e.item.type === "tool")).toMatchObject({
@@ -201,17 +286,32 @@ it("Grok 不覆盖省略的权限，按会话发送 auto 和完全放开，拒�
   });
 });
 
+it("Grok 委派首轮随会话请求指定自动审批，续接可切换完全放开", async () => {
+  const f = fixture("grok");
+  const native = await f.open({ permissionMode: "auto" });
+  expect(f.sent("session/new")[0]?.params).toMatchObject({ _meta: { yoloMode: false, autoMode: true } });
+  expect(native.permissionMode).toBe("auto");
+  await native.close();
+  const next = await f.driver.resumeSession!({
+    ...f.input, session: { ...f.input.session, config: { permissionMode: "full-access" } },
+  }, "native");
+  onTestFinished(() => next.close());
+  expect(f.sent("session/resume")[0]?.params).toMatchObject({ _meta: { yoloMode: true, autoMode: false } });
+  expect(next.permissionMode).toBe("full-access");
+});
+
 it("旧版 ACP 只声明 load 时加载旧会话并忽略历史，模型与模式用旧版方法切换", async () => {
   const f = fixture("acp", undefined, "legacy");
   const native = await f.driver.resumeSession!(f.input, "native");
   onTestFinished(() => native.close());
+  expect(native.permissionMode).toBe("approval-required");
   await native.configure!({ modelId: "b", planMode: true }, f.input.signal);
   const events = await run(native, "next").finished;
   expect(JSON.stringify(events)).not.toContain("history");
   expect(f.sent("session/load")).toHaveLength(1);
   expect(f.sent("session/set_model")).toHaveLength(1);
   expect(f.sent("session/set_mode")).toHaveLength(1);
-  expect((await run(native, "fail").finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "failed" });
+  expect((await run(native, "fail").finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "failed", finalText: "" });
 });
 
 it("原生会话 ID 变化或忽略请求档位时拒绝打开，不发送输入", async () => {

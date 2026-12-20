@@ -17,7 +17,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, command: 
   const catalog = command.type === "GetSessionInjections" && command.sessionId === sessionId;
   const preparing = runs.preparing.get(runId);
   if (preparing) {
-    if (catalog && preparing.sessionId === sessionId) return preparing;
+    if (catalog && preparing.catalog.sessionId === sessionId) {
+      preparing.ready();
+      return preparing.catalog;
+    }
     return deny();
   }
   if (runs.live.get(sessionId)?.run.id !== runId) deny();

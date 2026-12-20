@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
@@ -15,19 +16,24 @@ function dialog(frame: Fields) {
 }
 
 export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
-  function start(cwd: string, args: string[]) {
+  function start(cwd: string, args: string[], mcpServers?: OpenSession["mcpServers"]) {
     const argv = ["--mode", "rpc", ...args];
-    const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd }), "Pi");
+    let env: NodeJS.ProcessEnv | undefined;
+    if (mcpServers) {
+      argv.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
+      env = { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) };
+    }
+    const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env }), "Pi");
     rpc.incoming = frame => {
       if (dialog(frame)) rpc.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
     };
     return rpc;
   }
 
-  async function open({ project, session, signal }: OpenSession, resume?: string) {
+  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
-    const rpc = start(project.path, resume ? ["--session", resume] : []);
+    const rpc = start(project.path, resume ? ["--session", resume] : [], mcpServers);
     try {
       const state = await untilAbort(rpc.request("get_state"), signal);
       const id = string(state.sessionId);
@@ -45,12 +51,12 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   }
 
   return {
-    harness: "pi", accountId: "default",
+    harness: "pi", accountId: "default", waitForMcpTools: true,
     capabilities: {
       resume: true, steer: true, permissionRequest: false, usageReport: true,
-      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
+      sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
       reasoning: true, plan: false, planMode: false, subagents: false, fork: false, contextCompaction: true,
-      imageInput: false, permissionModes: ["full-access"],
+      imageInput: false, permissionModes: ["full-access"], defaultPermissionMode: "full-access",
     },
     async discover() {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
@@ -77,6 +83,7 @@ interface Steering {
 }
 
 class PiSession implements RuntimeSession {
+  readonly permissionMode = "full-access";
   private active?: TurnInbox;
   private readonly usage = new PiUsage();
   private readonly pending = new Set<Steering>();
@@ -169,7 +176,8 @@ class PiSession implements RuntimeSession {
     }
     const status = active.cancelled ? "cancelled" : failure ? "failed" : "completed";
     yield* items.finish(status);
-    yield { type: "TurnEnded", status, ...(status === "failed" ? { reason: failure!.slice(0, 65536) } : {}) };
+    yield { type: "TurnEnded", status, finalText: items.finalText,
+      ...(status === "failed" ? { reason: failure!.slice(0, 65536) } : {}) };
   }
 
   private current(turnId: string) {

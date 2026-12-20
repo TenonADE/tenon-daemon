@@ -41,9 +41,15 @@ export class AcpUsage {
 
 export class AcpItems extends Items {
   private segment = 0;
+  private replyId?: string;
   private serial = 0;
   private readonly terminals = new Map<string, string>();
   private readonly unknown = new Set<string>();
+
+  get finalText() {
+    const reply = this.replyId && this.items.get(this.replyId);
+    return reply && reply.type === "agentMessage" ? reply.text : "";
+  }
 
   notice(text: string) {
     return this.put({ type: "notice", id: "notice:" + this.serial++, status: "completed", text });
@@ -60,7 +66,10 @@ export class AcpItems extends Items {
     if (!key) throw new Error("Missing ACP toolCallId");
     const id = "tool:" + key;
     const current = this.items.get(id);
-    if (!current) this.segment++;
+    if (!current) {
+      this.segment++;
+      this.replyId = undefined;
+    }
     return acpTool(id, update, current?.type === "tool" ? current : undefined);
   }
 
@@ -71,9 +80,11 @@ export class AcpItems extends Items {
       case "agent_thought_chunk": {
         const type = name === "agent_message_chunk" ? "agentMessage" : "reasoning";
         const block = object(update.content);
-        const id = type + ":" + (string(update.messageId) ?? "#" + this.segment);
-        if (block.type === "text" && typeof block.text === "string") yield* this.text(id, type, block.text);
-        else yield* this.unrecognized(`${name}/${block.type}`);
+        const id = type + ":" + this.segment + ":" + (string(update.messageId) ?? "");
+        if (block.type === "text" && typeof block.text === "string") {
+          if (type === "agentMessage") this.replyId = id;
+          yield* this.text(id, type, block.text);
+        } else yield* this.unrecognized(`${name}/${block.type}`);
         break;
       }
       case "tool_call":
