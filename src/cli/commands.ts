@@ -88,7 +88,14 @@ export function program() {
 
   const project = cli.command("project");
   project.command("add <path>").action((path: string) => print(addProject(paths().config, path)));
-  project.command("list").action(() => print({ type: "ListProjectsResult", projects: readProjects(paths().config) }));
+  project.command("list").action(async () => {
+    try {
+      return await withClient(client => client.request({ type: "ListProjects" }));
+    } catch (error) {
+      if (!["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      print({ type: "ListProjectsResult", projects: readProjects(paths().config) });
+    }
+  });
 
   const session = cli.command("session");
   session.command("unattended <sessionId> <state>").action((sessionId, state) => {
@@ -107,7 +114,7 @@ export function program() {
   runtime.command("quota <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshQuota", runtimeId })));
   runtime.command("refresh <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshRuntime", runtimeId })));
   runtime.command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
-  configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
+  configurable(session.command("create").option("--project <id>", "省略时创建独立的私有工作区").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "自动批准本次或本会话许可，子会话继承")
     .option("--no-delegation-tools", "不注入委派工具"))

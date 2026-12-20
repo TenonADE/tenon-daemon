@@ -397,3 +397,11 @@ it("CLI 可创建无人值守会话，关闭后新审批等待人工回答", asy
   await cli("session", "unattended", session.id, "on");
   expect(driver.replies).toEqual(["allowOnce"]);
 });
+
+it("CLI 省略项目创建独立工作区并在在线项目列表显示", async () => {
+  const { home, runtime } = await launch();
+  const cli = useCli(home);
+  const session = await cli("session", "create", "--runtime", runtime.id, "--no-delegation-tools");
+  expect((await cli("project", "list")).projects.at(-1)).toMatchObject({ id: session.projectId, kind: "scratch" });
+  expect((await cli("injections", session.id)).sessionDelegationTools).toBe(false);
+});

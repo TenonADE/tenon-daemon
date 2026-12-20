@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { hostname, homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fail } from "./core/errors.js";
 import { decodeEntity, type Device, type Project } from "@tenonade/protocol";
 
 export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")) {
@@ -27,6 +28,32 @@ export function privateDirectory(path: string) {
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.()) throw new Error(`Unsafe directory: ${path}`);
   chmodSync(path, 0o700);
+}
+
+export function createScratch(file: string, sessionId: string): Project {
+  const root = join(dirname(file), "scratch");
+  const path = join(root, sessionId);
+  try {
+    privateDirectory(root);
+    mkdirSync(path, { mode: 0o700 });
+  } catch {
+    fail("WorkspaceUnavailable", "Could not create a private workspace");
+  }
+  return { type: "Project", id: "scratch:" + sessionId, deviceId: device.id, kind: "scratch", path, name: "无项目" };
+}
+
+// 重开时拒绝目录被移走、替换为链接或放宽权限，不替用户重建空目录。
+export function checkScratch(file: string, project: Project) {
+  const root = join(dirname(file), "scratch");
+  try {
+    if (dirname(project.path) !== root || project.id !== "scratch:" + basename(project.path)) throw new Error();
+    for (const path of [root, project.path]) {
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error();
+    }
+  } catch {
+    fail("WorkspaceUnavailable", "Private workspace is missing or unsafe");
+  }
 }
 
 function readConfig(file: string) {

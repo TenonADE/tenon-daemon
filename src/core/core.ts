@@ -4,6 +4,7 @@ import type {
   CommandResult, CreateSession, Delegate, Delegation, Handoff, Project, Request, Run, SendTurn, Session, SetDelegationTools, Turn,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
+import { createScratch } from "../paths.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
@@ -31,7 +32,7 @@ export class Core {
 
   constructor(
     readonly store: Store,
-    private readonly getProjects: () => Project[],
+    getProjects: () => Project[],
     readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
     config: string,
@@ -62,7 +63,7 @@ export class Core {
     const { command, requestId } = request;
     checkCancelled(signal);
     switch (command.type) {
-      case "ListProjects": return { type: "ListProjectsResult", projects: this.getProjects() };
+      case "ListProjects": return { type: "ListProjectsResult", projects: this.runs.projects() };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
@@ -176,18 +177,23 @@ export class Core {
   }
 
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
-    const { projectId, runtimeId, title, canDelegate = true, delegationTools = true } = command;
-    if (!projectId) fail("ProjectNotFound", "Missing project");
+    const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
+    const id = randomUUID();
+    const scratch = command.projectId === undefined ? createScratch(this.runs.config, id) : undefined;
+    const projectId = command.projectId ?? scratch!.id;
     const session: Session = {
-      type: "Session", id: randomUUID(), projectId, runtimeId, title,
+      type: "Session", id, projectId, runtimeId, title,
       kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
-    const live = await this.runs.open(session, signal, { preference: delegationTools });
+    const live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
     try {
       checkCancelled(signal);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
         { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
-      ] }], { request, result: session }, () => this.store.work.setTools(session.id, delegationTools));
+      ] }], { request, result: session }, () => {
+        if (scratch) this.store.saveScratch(scratch);
+        this.store.work.setTools(session.id, delegationTools);
+      });
       this.runs.live.set(session.id, live);
       return session;
     } catch (error) {
@@ -253,7 +259,7 @@ export class Core {
       const runtime = this.registry.get(parent.runtimeId).runtime;
       if (!runtime.capabilities.steer || origin) requireCapability(runtime, "steer", origin?.native);
     }
-    if (!this.getProjects().some(p => p.id === (command.projectId ?? parent.projectId))) {
+    if (!this.runs.projects().some(p => p.id === (command.projectId ?? parent.projectId))) {
       fail("NotFound", "Unknown target project");
     }
     const target = await this.registry.discover(targetRuntimeId);

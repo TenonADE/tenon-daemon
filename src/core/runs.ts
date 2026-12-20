@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { delegationToolsEnabled } from "@tenonade/protocol";
 import type { Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
 import { injections } from "../mcp/tools.js";
-import { readDelegation, setDelegation } from "../paths.js";
+import { checkScratch, readDelegation, setDelegation } from "../paths.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
@@ -37,10 +37,17 @@ export class Runs {
 
   constructor(
     readonly store: Store,
-    readonly projects: () => Project[],
+    private readonly configuredProjects: () => Project[],
     readonly registry: RuntimeRegistry,
     readonly config: string,
   ) {}
+
+  projects() {
+    const projects = this.configuredProjects();
+    const scratch = this.store.scratchProjects();
+    const ids = new Set(scratch.map(p => p.id));
+    return [...projects.filter(p => !ids.has(p.id)), ...scratch];
+  }
 
   global(enabled?: boolean) {
     const { tools } = enabled === undefined ? readDelegation(this.config) : setDelegation(this.config, { tools: enabled });
@@ -79,13 +86,14 @@ export class Runs {
   }
 
   async open(session: Session, signal: AbortSignal, options: {
-    runtime?: Runtime; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
+    runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
   } = {}): Promise<LiveRun> {
     const { previous, preference = this.preference(session.id), replay } = options;
     const tools = this.enabled(session, preference);
     const { driver } = this.registry.get(session.runtimeId);
-    const project = this.projects().find(item => item.id === session.projectId);
+    const project = options.project ?? this.projects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
+    if (project.kind === "scratch") checkScratch(this.config, project);
     const mcp = tools || !!replay?.omittedThrough;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);

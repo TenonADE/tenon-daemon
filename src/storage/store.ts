@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
-  type CommandResult, type PermissionMode, type Request, type Run, type Session, type SessionEvent, type Snapshot,
+  type CommandResult, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -36,6 +36,15 @@ export class Store {
 
   close() {
     this.db.close();
+  }
+
+  scratchProjects(): Project[] {
+    return this.db.prepare("SELECT payload FROM scratch_projects ORDER BY rowid").all()
+      .map(entity).filter(item => item.type === "Project");
+  }
+
+  saveScratch(project: Project) {
+    this.db.prepare("INSERT INTO scratch_projects(id, payload) VALUES (?, ?)").run(project.id, JSON.stringify(project));
   }
 
   listSessions(projectId?: string): Session[] {

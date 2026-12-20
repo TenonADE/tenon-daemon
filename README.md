@@ -40,7 +40,7 @@ pnpm build
 
 ## 运行与配置
 
-`TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。两个命令直接读写 Tenon 的 `config.json`，无需先启动 daemon。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置，已打开的桌面端可刷新查看。
+`TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置，已打开的桌面端可刷新查看。
 
 省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
 
@@ -79,7 +79,7 @@ node dist/cli.js daemon stop
 
 认证探测不调用模型。Claude 检查初始化账号，Codex 用 `account/read` 且不请求刷新令牌，ACP 以原生明确拒绝认证为准。Pi 返回空目录时用 `auth check --no-refresh` 核对当前提供方，不请求凭据。空目录本身不能证明未登录。
 
-需要持续更新的客户端发送 `{ "type": "ListRuntimes", "subscribe": true }`，收到列表后按 `RuntimeUpdated.runtime.id` 替换对应项。传 `false` 取消，重连时重新订阅。创建会话时使用已登记的项目 ID 和 Runtime ID。下面示例中的模型和选项需以本机返回的列表为准。
+需要持续更新的客户端发送 `{ "type": "ListRuntimes", "subscribe": true }`，收到列表后按 `RuntimeUpdated.runtime.id` 替换对应项。传 `false` 取消，重连时重新订阅。创建会话需要 Runtime ID，可选已登记的项目 ID。下面示例中的模型和选项需以本机返回的列表为准。
 
 ```sh
 tenon session create --project "$PROJECT_ID" --runtime "$RUNTIME_ID" \
@@ -96,9 +96,13 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 非服务模式下，`daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
-- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2，在现有条目库上按需建委派、通知、回放和工具开关表。启动时拒绝 v1 库，不转换、不删除。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
+- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。业务协议 v4 要求 `user_version = 4`。旧库无法推断委派授权，启动时明确拒绝，保留文件原状。开发期验证请使用新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
 - 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
+
+## 无项目会话
+
+`tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。
 
 ## 无人值守
 

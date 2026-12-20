@@ -2,6 +2,7 @@ import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 const schema = `
+  CREATE TABLE scratch_projects (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
   CREATE TABLE sessions (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, payload TEXT NOT NULL
   ) STRICT;
@@ -82,8 +83,8 @@ export function openDatabase(path: string): DatabaseSync {
       const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
       if (version === 0) {
         db.exec(schema);
-        db.exec("PRAGMA user_version = 2");
-      } else if (version !== 2) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
+        db.exec("PRAGMA user_version = 4");
+      } else if (version !== 4) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
       db.exec(collaboration);
     });
     return db;

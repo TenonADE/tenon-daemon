@@ -59,7 +59,7 @@ it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
     expect(db.prepare("SELECT status FROM items WHERE id='a'").get()).toMatchObject({ status: "expired" });
   } finally {
     db.close();
@@ -153,10 +153,10 @@ it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子�
   expect(store.snapshot(child.id).entities.at(-1)).toMatchObject({ status: "failed" });
 });
 
-it("拒绝旧数据库且保留文件，不在原地迁移会话", () => {
+it.each([1, 2, 3])("拒绝 v%i 旧数据库且保留文件，不在原地迁移会话", version => {
   const path = join(tempHome(), "v1.db");
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA user_version = 1; CREATE TABLE proof (name TEXT); INSERT INTO proof VALUES ('preserved')");
+  db.exec(`PRAGMA user_version = ${version}; CREATE TABLE proof (name TEXT); INSERT INTO proof VALUES ('preserved')`);
   db.close();
   expect(() => new Store(path)).toThrow("fresh TENON_HOME");
   const previous = new DatabaseSync(path, { readOnly: true });
