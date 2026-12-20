@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -105,28 +107,26 @@ it("同一安装路径与别名共用锁，更新完成重新探测所有账号"
 
 it("关闭 daemon 不等安装、不杀进程，不重试或写入迟到的回执", async () => {
   const { driver, calls, dir, probe } = fixture("claude", `
-    const fs = require("node:fs");
-    const timer = setInterval(() => {
-      if (!fs.existsSync(__dirname + "/release")) return;
-      clearInterval(timer);
-      process.stdout.write("finished", () => fs.writeFileSync(__dirname + "/done", ""));
-    }, 20);
+    const control = require("node:net").connect(__dirname + "/update.sock");
+    control.once("data", () => process.stdout.write("finished", () => control.end("1")));
     setTimeout(() => process.exit(2), 5000).unref();
   `);
+  // 安装进程记录参数后才连接，等 daemon 关闭后再放行输出，启动耗时不参与关闭断言。
+  const control = createServer().listen(join(dir, "update.sock"));
+  onTestFinished(() => { control.close(); });
+  await once(control, "listening");
   const { call, core, runtime, store } = testCore(driver);
   const commit = vi.spyOn(store, "commitBatch");
+  const started = once(control, "connection");
   const pending = call({ type: "UpdateRuntime", runtimeId: runtime.id }).catch(error => error);
-  await vi.waitFor(() => expect(calls()).toEqual([["update"]]));
-  let closed = false;
-  const stop = core.close().then(() => { closed = true; });
-  try {
-    await vi.waitFor(() => expect(closed).toBe(true));
-    expect(await pending).toMatchObject({ detail: { code: "Cancelled" } });
-  } finally {
-    writeFileSync(join(dir, "release"), "");
-    await stop;
-  }
-  await vi.waitFor(() => expect(existsSync(join(dir, "done"))).toBe(true));
+  const [installer] = await started;
+  onTestFinished(() => { installer.destroy(); });
+  expect(calls()).toEqual([["update"]]);
+  await core.close();
+  expect(await pending).toMatchObject({ detail: { code: "Cancelled" } });
+  const done = once(installer, "data");
+  installer.write("release");
+  expect((await done)[0].toString()).toBe("1");
   expect(calls()).toEqual([["update"]]);
   expect(probe).not.toHaveBeenCalled();
   expect(commit).not.toHaveBeenCalled();
