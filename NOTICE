@@ -14,7 +14,8 @@ EventSink.ts and adapterContract.ts, reimplemented in TypeScript without Effect.
 The Claude SDK input queue, session binding and steer acknowledgement are
 adapted from ClaudeAdapter.ts and ClaudeAgentSdkQueryRunner.test.ts.
 The shared Codex process, thread routing and steer delivery semantics are
-based on CodexAdapter.ts and CodexSteerReceipts.ts.
+based on CodexAdapter.ts and CodexSteerReceipts.ts. The recording format
+follows the provider transcripts in apps/server/testkit/fixtures.
 
 MIT License
 

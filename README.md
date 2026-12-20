@@ -1,10 +1,10 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。本机 CLI 和桌面端共用 Unix socket。局域网加密连接默认关闭。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入工具或提示，也不改外部 harness 配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批和事件同步。本机 CLI 和桌面端共用 Unix socket。局域网加密连接默认关闭。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。服务不注入提示、工具或 MCP。只有用户选择原生持久授权，才把明确的规则交回 harness。
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建协议包。
+使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上将 protocol 和 daemon 并排检出，先构建协议包。协议事件 v2 直接替换旧版。开发时并排检出 daemon 和 protocol 的 `feat/events-v2`，协议提交至少为 `2c5f20c`。
 
 ```sh
 cd protocol
@@ -12,8 +12,8 @@ pnpm install && pnpm build
 cd ../daemon
 pnpm install
 pnpm lint
-pnpm test
 pnpm typecheck
+pnpm test
 pnpm build
 ```
 
@@ -56,19 +56,35 @@ node dist/cli.js daemon start
 # 后台运行时改用下面的启动命令，等 socket 就绪才返回
 node dist/cli.js daemon start --detach
 node dist/cli.js daemon status
+node dist/cli.js runtime list
 node dist/cli.js session list
 node dist/cli.js session create --project /Users/me/Developer/demo --runtime "$RUNTIME_ID"
 node dist/cli.js send "$SESSION_ID" "hello"
 node dist/cli.js watch "$SESSION_ID" --cursor 0
-node dist/cli.js approve "$APPROVAL_ID" allow
-node dist/cli.js approve "$APPROVAL_ID" deny
+node dist/cli.js approve "$APPROVAL_ID" allowOnce
+node dist/cli.js answer "$QUESTION_ID" --select 1 --select 2 --text "补充说明"
+node dist/cli.js answer "$SECRET_QUESTION_ID" --stdin
 node dist/cli.js daemon stop
 ```
 
-创建会话需要已登记的 projectId 和 `ListRuntimes` 中的 runtimeId。安装适配器前可通过 `pnpm test test/e2e.test.ts` 验证完整流程。CLI 输出 JSON，watch 每行一个事件。审批 ID 由内核生成，格式为 `<sessionId>:<uuid>`，CLI 从中取 sessionId 并发送 `DecideApproval`。v1 没有停止进程的命令，stop 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
+`runtime list` 输出模型、可用选项、权限档位和计划模式支持情况。创建会话时使用已登记的项目 ID 和 Runtime ID。下面示例中的模型和选项需以本机返回的列表为准。
+
+```sh
+tenon session create --project "$PROJECT_ID" --runtime "$RUNTIME_ID" \
+  --model "$MODEL_ID" --option effort=high --permission-mode approval-required --plan
+tenon send "$SESSION_ID" "继续原计划"
+tenon send "$SESSION_ID" "实施" --model "$MODEL_ID" --option effort=high \
+  --permission-mode auto-accept-edits --no-plan
+tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
+```
+
+- 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
+- `watch` 每行输出一个 v2 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
+- `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
+- `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
-- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。迁移按 `user_version` 递增。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
+- `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2。启动时拒绝旧库，不转换、不删除。请为 v2 指定新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
 
 ## 局域网直连
@@ -91,44 +107,62 @@ tenon clients revoke <clientId>
 - 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
 
-## Claude Code
+## 原生会话与权限
 
-启动 daemon 时在 PATH 中找到可执行的 `claude` 就注册 `claude` / `default`。认证由本机 Claude Code 处理，可沿用订阅登录或 API Key。SDK 以项目目录为工作目录，使用 Claude Code 原生提示和 `user`、`project`、`local` 设置。仅登记可信项目，已有规则和钩子会生效。Tenon 不读取凭据，不写 Claude 配置，不追加提示、工具或 MCP。
+启动 daemon 时按 PATH 注册可执行的 `claude`、`codex`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
 
-- 新会话绑定原生 UUID。重启后按原 ID 和项目查找 Claude 的历史，找不到时明确报错。尚未发过消息的空会话可能没有可续接的原生记录。
-- 使用 `default` 权限模式。Claude 交给 `canUseTool` 的审批逐次交给用户，已有原生放行规则仍由 Claude 执行。`AskUserQuestion` 按题发送 `QuestionAsked`，客户端用 `AnswerQuestion` 回答，多选用逗号分隔的字符串。
-- 引导等待原生用户消息 UUID 确认。中断时有排队引导会一并请求撤回，需要 CLI 支持 `interrupt_cancel_queued_v1`。SDK 0.3.353 的 `interrupt({ cancelQueued: true })` 和 `command_lifecycle` 尚未列入公开类型，升级时应复核。
-- 用量取每次原生结果的 `usage.input_tokens` 和 `usage.output_tokens`，不累加历史用量。未开放会话级 MCP、内置工具禁用、远程执行或子会话。
+| 选择 | Claude Code | Codex 的 approvalPolicy / sandbox / approvalsReviewer |
+| --- | --- | --- |
+| 不指定 | 不传 `permissionMode` | 三项都不覆盖 |
+| `approval-required` | `default` | `untrusted` / `read-only` / `user` |
+| `auto-accept-edits` | `acceptEdits` | `on-request` / `workspace-write` / `user` |
+| `auto` | `auto` | `on-request` / `workspace-write` / `auto_review` |
+| `full-access` | `bypassPermissions` 并显式启用 `allowDangerouslySkipPermissions` | `never` / `danger-full-access` / `user` |
+| `--plan` | `plan` 优先，保留显式权限选择 | `collaborationMode.mode = plan`，权限独立 |
 
-`pnpm test` 用模拟 SDK 跑契约，不请求模型。仅在 MacBook 构建后单独执行真实冒烟，会消耗模型额度并留下 Claude 原生记录。脚本用临时 `TENON_HOME` 跑 CLI，检查流式回复、重启续接，以及批准指定临时文件的一次 Write。未登录时跳过。
+### Claude Code
+
+- 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
+- 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
+- 引导等待原生用户消息 UUID 确认。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
+
+### Codex
+
+- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。原生会话共享 `codex app-server --stdio`，按线程分流。启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
+- `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
+- 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
+
+### 只读子会话
+
+Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
+
+缺原文时先回读原生历史。启动回执、通知摘要和父用户的输入均不能当作子任务原文。原生线程可能仅提供加密载荷。仍无法恢复时卡片写 `failed` 和 `reason`，不改变父轮次结果。缺任务时 `task` 为空。原生任务缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，避免伪造用户消息。
+
+### 离线回放与真实验证
+
+`pnpm test` 不访问模型。`test/contract/replay.test.ts` 回放同级 `protocol/fixtures/events/` 和 `test/fixtures/<场景>/<provider>.ndjson`，校验条目顺序、终态、子会话、快照和使用量。首行 `transcript_start` 记录 provider、原生版本和场景。`emit_inbound` 与 `expect_outbound` 区分方向。录制保留适配器消费的帧，省略签名、环境信息、无关本机工具及输入 JSON 碎片，替换临时路径。
+
+以下命令会使用当前账号额度并留下原生记录。只在 MacBook 的隔离检出里手动执行。脚本使用临时项目与 `TENON_HOME`。冒烟测试验证真实流式回复、重启续接和一次受限文件操作的人工审批。录制脚本拒绝覆盖已有文件，新增场景需先定义录制输入并检查脱敏结果。
 
 ```sh
 TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs
+TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs
+node test/record/native.mjs codex plan-mode
 ```
-
-## Codex
-
-启动 daemon 时在 PATH 中找到可执行的 `codex` 就注册 `codex` / `default`。认证由本机 Codex CLI 处理。首次打开时启动 `codex app-server --stdio`，同一 Runtime 的会话共享一个进程。关闭会话用 `thread/unsubscribe`，关闭最后一个会话后退出进程。原生记录留在 Codex 目录，续接失败直接报错。
-
-- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts` 绑定实现。会话工作目录取项目路径，审批路由显式指定 `approvalsReviewer: "user"`，生产环境沿用本机的审批策略和沙箱设置。命令和补丁只回传单次允许或拒绝。普通提问逐题回答，v1 会明文记录回答，因此不接受标为 `isSecret` 的输入。
-- `turn/steer` 等到同一轮的原生用户消息匹配 `clientUserMessageId` 才算送达。用量取 `thread/tokenUsage/updated` 的累计输入和输出 token。工具输入和输出预览超过 128,000 个 UTF-16 码元时标记截断，以适应 v1 的帧上限。
-- `pnpm test` 使用模拟进程，无需登录或访问模型。真实冒烟仅在 MacBook 上构建后运行 `TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs`。它会使用当前账号发起两轮真实请求，中间重启 daemon 验证原生续接，未登录时跳过。临时项目使用只读沙箱和 `untrusted` 审批策略，测试只通过 CLI 批准该目录中的 `touch tenon-smoke-ok`。
 
 ## 客户端约定
 
 1. 本机使用 UTF-8 NDJSON，一行一条 protocol Message。远端先完成 Noise 握手，每条 WebSocket 二进制消息承载一帧密文，解密后为一条 UTF-8 JSON 消息。明文最多 1 MiB。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。远端从 WebSocket 建立到 Hello 的超时为 10 秒。
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
-4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于发送 SnapshotRequired，随后 StreamEnd。用 GetSnapshot 获取实体、事件和同一水位的 cursor。快照省略已有 MessageFinal 的文本增量。应用快照后从该 cursor 重订，不能把提示事件的 seq 直接当成已消费进度。v1 没有快照分页，快照超限时服务端会按额度分批回放原日志。若收到提示后数据继续增长导致 GetSnapshot 返回 FrameTooLarge，从原 cursor 重订即可。
-5. ApprovalRequested 和 QuestionAsked 只接受客户端的 DecideApproval 和 AnswerQuestion。相同请求 ID 重试幂等，换 ID 重复回答会被拒绝。取消和退出使待答项失效，不替人作决定。只信任本机私有 socket 和已配对的客户端，无法识别客户端是否由真人操作。
+4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。
+5. 快照 `items` 按首次出现排序，`entities` 包含会话、运行和轮次状态。`usage` 为最新用量，`delegations` 按 ID 保留最高 revision。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出和子任务原文按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。
+6. 请求撤回、中断、重启使待答条目 `expired`。不同请求 ID 不能重复回答。密文重试只核对会话和题目 ID，不保存可供比较的答案或摘要。只信任本机私有 socket 和已配对客户端，无法识别是否由真人操作。
 
 ## 接入 Runtime
 
-实现 [RuntimeDriver 和 RuntimeSession](src/runtime/driver.ts)，通过 `startDaemon({ drivers: [...] })` 注册。注册表按主机名、harness、accountId 生成稳定 ID。启动和 resume 接收会话、项目与本次操作的 AbortSignal，返回带非空 nativeSessionId 的会话。续接保持该 ID。
+实现 [RuntimeDriver 和 RuntimeSession](src/runtime/driver.ts)，通过 `startDaemon({ drivers: [...] })` 注册。注册表按主机、harness、accountId 生成稳定 ID。启动和 resume 返回非空 `nativeSessionId`，续接不能替换它。
 
-- sendTurn 返回异步事件流，驱动发 TextDelta、MessageFinal、ToolStarted、ToolFinished、UsageUpdated，末尾恰好一个 TurnEnded。进程意外退出要给出 failed 和 reason。内核分配 sessionId、turnId、runId 和 seq。
-- 通过回调 requestPermission、askQuestion 等待用户输入。取消或关闭会中止回调。cancelTurn 在中断被接受后返回，流交付 cancelled 终态。steerTurn 在原生用户消息确认后返回，内核记录该输入。
-- 能力以驱动与会话的交集为准。resume、steer、permissionRequest、usageReport 分别控制续接、引导、审批与用量。不支持时拒绝操作。v1 对启动、发言、取消和问答没有独立能力位。
-- 复制 [FakeRuntime 接入示例](test/contract/fake.test.ts) 的调用形式，用 `runtimeContract(name, setup)` 为每个场景提供独立驱动、提示词、就绪通知、进程退出触发器及回复校验。先跑 `pnpm test test/contract`。直接检查驱动的事件顺序和唯一终态，审批与问答通过内核验证去重与实际回传。
-
-参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
+- `discover` 读取初始模型和能力，`configure` 在新一轮提交前应用配置。`sendTurn` 交付条目、增量、用量和原生子会话的开始与结束信号，最后恰好一个 `TurnEnded`。内核负责分配条目、运行、会话、轮次和序号。
+- 审批和问答用 `requestPermission`、`askQuestion`，同时传递真实工具和子会话路由。引导在原生端确认送达后返回。取消、关闭会中止交互回调。
+- 参照 [FakeRuntime 示例](test/contract/fake.test.ts) 为驱动提供独立场景，运行 `pnpm test test/contract`。参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

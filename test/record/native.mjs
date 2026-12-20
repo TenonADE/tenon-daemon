@@ -1,7 +1,7 @@
 // 只在人工指定场景时请求模型。NDJSON 帧方向参照 t3code testkit（MIT，见 NOTICE）。
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,10 @@ const [, , provider, scenario] = process.argv;
 const claude = provider === "claude";
 if (!claude && provider !== "codex") throw new Error("Expected claude or codex");
 const version = execFileSync(provider, ["--version"], { encoding: "utf8" }).match(/\d+\.\d+\.\d+/)[0];
+if (!/^[a-z-]+$/.test(scenario)) throw new Error("Unknown scenario");
+const directory = join("test", "fixtures", scenario);
+const output = join(directory, provider + ".ndjson");
+if (existsSync(output)) throw new Error("Recording exists: " + output);
 const root = mkdtempSync(join(process.cwd(), "..", ".record-"));
 const cwd = join(root, "work");
 const target = join(root, "approved.txt");
@@ -139,6 +143,7 @@ async function recordCodex() {
       if (parentThreadId || source?.subagent) inbound(method, { method, params: { thread: { id, parentThreadId, source } } });
       return frame;
     }
+    if (method === "turn/moderationMetadata") return frame;
     if (id !== undefined || /^(item\/|turn\/|thread\/tokenUsage|error$|serverRequest\/resolved)/.test(method)) {
       if (params.questions?.some(q => q.isSecret)) throw new Error("Refusing to record a secret question");
       const item = params.item;
@@ -163,7 +168,10 @@ async function recordCodex() {
         } else if (method === "item/commandExecution/requestApproval") {
           const allow = scenario === "approval" && params.cwd === cwd &&
             /^(?:touch record-allow|(?:\/opt\/homebrew)?\/bin\/(?:zsh|bash|sh) -l?c 'touch record-allow')$/.test(params.command);
-          result = { decision: allow ? "accept" : "decline" };
+          const choices = params.availableDecisions ?? ["accept", "decline"];
+          const decision = allow && choices.includes("accept") ? "accept" : choices.includes("decline") ? "decline" : "cancel";
+          if (!choices.includes(decision)) throw new Error("No safe recording decision");
+          result = { decision };
         } else throw new Error("Unexpected callback " + method);
         outbound(method, { id, result });
         send({ id, result });
@@ -222,10 +230,9 @@ async function recordCodex() {
 try {
   if (claude) await recordClaude();
   else await recordCodex();
-  const directory = join("test", "fixtures", scenario);
   mkdirSync(directory, { recursive: true });
   const data = transcript.map(row => JSON.stringify(row, sanitize)).join("\n") + "\n";
-  writeFileSync(join(directory, provider + ".ndjson"), data, { flag: "wx" });
+  writeFileSync(output, data, { flag: "wx" });
   console.log(provider, version, scenario, transcript.length, "frames", Buffer.byteLength(data), "bytes");
 } finally {
   rmSync(root, { recursive: true, force: true });
