@@ -15,25 +15,31 @@ export async function handshake(name, request, cwd) {
   if (name === "codex") {
     const init = await request("initialize", { clientInfo, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
     await request("initialized");
+    const auth = await request("account/read", { refreshToken: false });
     const models = [];
     let cursor;
     do {
       const page = await request("model/list", { cursor, includeHidden: false });
-      if (!Array.isArray(page.data)) return { init, models: page.data };
+      if (!Array.isArray(page.data)) return { init, auth, models: page.data };
       models.push(...page.data);
       cursor = page.nextCursor;
     } while (cursor);
-    return { init, models };
+    return { init, auth, models };
   }
   const init = await request("initialize", {
     protocolVersion: 1, clientInfo, clientCapabilities: {
       elicitation: { form: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
     },
   });
-  return { init, session: await request("session/new", { cwd, mcpServers: [] }) };
+  try {
+    return { init, session: await request("session/new", { cwd, mcpServers: [] }) };
+  } catch (error) {
+    if (error.message === "ACP session/new: Authentication required") return { init, loginRequired: true };
+    throw error;
+  }
 }
 
-export function checkFields(name, { init, models, session, state }) {
+export function checkFields(name, { init, auth, models, session, state, loginRequired }) {
   const diff = [];
   const check = (path, ok) => { if (!ok) diff.push(path); };
   const text = (path, value) => check(path, typeof value === "string" && value.length > 0);
@@ -42,6 +48,7 @@ export function checkFields(name, { init, models, session, state }) {
     value.forEach((row, index) => visit(path + "[" + index + "]", row));
   };
   if (name === "claude") {
+    check("initialize.account", !!init.account && typeof init.account === "object");
     text("initialize.current_permission_mode", init.current_permission_mode);
     list("initialize.models", init.models, (path, row) => {
       text(path + ".value", row?.value);
@@ -52,6 +59,8 @@ export function checkFields(name, { init, models, session, state }) {
       }
     });
   } else if (name === "codex") {
+    check("account/read.requiresOpenaiAuth", typeof auth?.requiresOpenaiAuth === "boolean");
+    check("account/read.account", auth?.account === null || !!auth?.account && typeof auth.account === "object");
     text("initialize.userAgent", init.userAgent);
     list("model/list.data", models, (path, row) => {
       text(path + ".model", row?.model);
@@ -75,6 +84,7 @@ export function checkFields(name, { init, models, session, state }) {
     else text("initialize._meta.agentVersion", init._meta?.agentVersion);
     const caps = init.agentCapabilities;
     check("initialize.agentCapabilities.sessionCapabilities.resume | loadSession", caps?.sessionCapabilities?.resume || caps?.loadSession === true);
+    if (loginRequired) return diff;
     text("session/new.sessionId", session.sessionId);
     const options = session.configOptions;
     if (options != null) list("session/new.configOptions", options, (path, row) => {
@@ -142,7 +152,7 @@ if (import.meta.main) {
       const response = await probe(name, binary, cwd, stdio);
       const diff = checkFields(name, response);
       const count = response.models?.length ?? response.init?.models?.length;
-      console.log(JSON.stringify({ name, status: diff.length ? "diff" : "ok", count, diff }));
+      console.log(JSON.stringify({ name, status: diff.length ? "diff" : response.loginRequired ? "not-logged-in" : "ok", count, diff }));
       if (diff.length) process.exitCode = 1;
     } catch (error) {
       const stage = /\b(initialize|model\/list|session\/new|get_state)\b/.exec(error.message)?.[1];

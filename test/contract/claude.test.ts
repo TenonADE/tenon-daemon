@@ -144,12 +144,12 @@ it("Claude 空闲退出后首条输入直接续接，只发送一次", async () 
   expect(sent).toEqual(["first", "next"]);
 });
 
-it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注入或预批准工具", async () => {
+it("缺少 claude 时也登记，安装后，使用原生设置和提示，不注入或预批准工具", async () => {
   const input = opening();
   const path = join(input.project.path, "claude");
   vi.stubEnv("PATH", input.project.path);
   writeFileSync(path, "", { mode: 0o600 });
-  expect(localClaudeDrivers()).toEqual([]);
+  expect(localClaudeDrivers()).toMatchObject([{ harness: "claude" }]);
   chmodSync(path, 0o700);
   mockSdk(async function* () { yield result; });
   const [driver] = localClaudeDrivers();
@@ -633,4 +633,18 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   await session.close();
   init.mockResolvedValueOnce({ mcp_servers_applied: false });
   await expect(driver.startSession(input)).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
+});
+
+it("Claude 只在原生明确缺少认证时判为未登录，保留版本，账号不进入目录", async () => {
+  const sdk = mockSdk(async function* () { yield result; });
+  const { registry, runtime } = testCore(sdk.driver);
+  const response = { models: [{ value: "a" }], claude_code_version: "2.1.353" };
+  sdk.init.mockResolvedValueOnce({ ...response, account: { tokenSource: "none", apiProvider: "firstParty" } });
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "not-logged-in", cliVersion: "2.1.353", models: [] });
+  for (const account of [{ apiKeySource: "env" }, { apiProvider: "bedrock" }, { email: "private" }]) {
+    sdk.init.mockResolvedValueOnce({ ...response, account: { tokenSource: "none", ...account } });
+    const next = await registry.discover(runtime.id, true);
+    expect(next).toMatchObject({ discoveryStatus: "ready", models: [{ id: "a" }] });
+    expect(JSON.stringify(next)).not.toContain("private");
+  }
 });

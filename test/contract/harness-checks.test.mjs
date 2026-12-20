@@ -3,7 +3,7 @@ import { checkFields, handshake } from "../harness-checks.mjs";
 
 it.each([
   ["claude", ["initialize"]],
-  ["codex", ["initialize", "initialized", "model/list"]],
+  ["codex", ["initialize", "initialized", "account/read", "model/list"]],
   ["agy", ["initialize", "session/new"]],
   ["grok", ["initialize", "session/new"]],
   ["pi", ["get_state"]],
@@ -18,6 +18,7 @@ it.each([
 
 it("巡检逐页检查 Codex 模型能力，差异只含字段路径", async () => {
   const request = vi.fn().mockResolvedValueOnce({ userAgent: "codex" }).mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ requiresOpenaiAuth: true, account: null })
     .mockResolvedValueOnce({ data: [], nextCursor: "more" })
     .mockResolvedValueOnce({ data: [{ model: "private", serviceTiers: [{ id: "x" }] }], nextCursor: null });
   const result = await handshake("codex", request, "/project");
@@ -41,4 +42,15 @@ it.each([
   ["pi", { state: { sessionId: "a", model: { provider: 4 } } }, "get_state.model.provider"],
 ])("%s 握手的关键字段缺失或类型不符时报告路径", (name, response, path) => {
   expect(checkFields(name, response)).toContain(path);
+});
+
+it("ACP 未登录仍检查初始化字段，其余握手错误不吞掉", async () => {
+  const init = { protocolVersion: 1, agentInfo: { version: "1.6.1" }, agentCapabilities: { loadSession: true } };
+  const request = vi.fn().mockResolvedValueOnce(init).mockRejectedValueOnce(new Error("ACP session/new: Authentication required"));
+  const response = await handshake("agy", request, "/project");
+  expect(response.loginRequired).toBe(true);
+  expect(checkFields("agy", response)).toEqual([]);
+  expect(checkFields("agy", { ...response, init: { ...init, agentInfo: {} } })).toContain("initialize.agentInfo.version");
+  request.mockResolvedValueOnce(init).mockRejectedValueOnce(new Error("ACP session/new: timed out"));
+  await expect(handshake("agy", request, "/project")).rejects.toThrow("timed out");
 });

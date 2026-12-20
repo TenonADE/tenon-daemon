@@ -1,6 +1,7 @@
 import type {
   ModelOptionChoice, PermissionMode, RuntimeCapabilities, RuntimeModel, SessionConfig,
 } from "@tenonade/protocol";
+import type { Discovery } from "../driver.js";
 import { fail, RequestError } from "../../core/errors.js";
 import { fields, idOf, type AppServer, type Fields } from "./rpc.js";
 
@@ -89,7 +90,13 @@ async function listModels(server: AppServer) {
   return [...models.values()];
 }
 
-export async function discover(server: AppServer) {
+export async function discover(server: AppServer): Promise<Discovery> {
+  const { cliVersion } = server;
+  const auth = await server.request("account/read", { refreshToken: false }, 8000);
+  if (typeof auth.requiresOpenaiAuth !== "boolean" || auth.account === undefined) throw new Error("Invalid Codex account/read");
+  if (!auth.account && auth.requiresOpenaiAuth) return { status: "not-logged-in", models: [], cliVersion };
+  const account = auth.account ? fields(auth.account) : undefined;
+  const accountKey = JSON.stringify([auth.userId, account?.type, account?.email, account?.workspaceName]);
   const [models, limits, plans] = await Promise.all([
     listModels(server),
     server.request("configRequirements/read", {}, 5000),
@@ -107,7 +114,7 @@ export async function discover(server: AppServer) {
     }),
     planMode: plans.data.some(entry => entry.mode === "plan"),
   };
-  return { models, capabilities };
+  return { models, capabilities, cliVersion, accountKey };
 }
 
 export class ThreadConfig {

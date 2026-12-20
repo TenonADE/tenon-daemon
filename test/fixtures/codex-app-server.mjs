@@ -122,13 +122,14 @@ function receive(frame) {
       "danger-full-access": "dangerFullAccess" })[p?.sandbox] ?? "readOnly", networkAccess: false },
   };
   const fail = message => send({ id, error: { code: -32000, message } });
-  if (method === "initialize") return reply({});
+  if (method === "initialize") return reply({ userAgent: "tenon-daemon/0.177.4 (test)" });
   if (method === "initialized") {
     initialized = true;
     return;
   }
   if (!initialized) return fail("Missing initialized");
   switch (method) {
+    case "account/read": return reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
     case "configRequirements/read":
       return reply({ requirements: null });
     case "model/list":

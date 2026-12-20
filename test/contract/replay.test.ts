@@ -120,7 +120,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
   const db = scenario === "resume" ? join(work.path, "replay.db") : ":memory:";
   let context = testCore(driver, work, db);
   if (scenario === "auth-required") {
-    await expect(context.create()).rejects.toMatchObject({ detail: { code: "AcpStartFailed", message: expect.stringContaining("Authentication required") } });
+    await expect(context.create()).rejects.toMatchObject({ detail: { code: "RuntimeNotLoggedIn" } });
     expect(context.store.listSessions()).toEqual([]);
     return;
   }

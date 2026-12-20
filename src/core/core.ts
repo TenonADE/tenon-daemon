@@ -63,6 +63,7 @@ export class Core {
     checkCancelled(signal);
     switch (command.type) {
       case "ListProjects": return { type: "ListProjectsResult", projects: this.getProjects() };
+      case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);

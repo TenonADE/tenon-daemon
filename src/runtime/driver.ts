@@ -17,11 +17,21 @@ export interface OpenSession {
   readonly signal: AbortSignal;
 }
 
+export interface Discovery {
+  models: RuntimeModel[];
+  capabilities?: Partial<RuntimeCapabilities>;
+  status?: "not-installed" | "not-logged-in";
+  cliVersion?: string;
+  /** 仅用于识别账号切换，不进入目录、日志和持久化存储。 */
+  accountKey?: string;
+}
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
+  readonly cli?: () => string | undefined;
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
   readonly waitForMcpTools?: boolean;
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
-  discover?(signal: AbortSignal): Promise<{ models: RuntimeModel[]; capabilities?: Partial<RuntimeCapabilities> }>;
+  discover?(signal: AbortSignal): Promise<Discovery>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }

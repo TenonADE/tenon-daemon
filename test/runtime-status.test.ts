@@ -2,11 +2,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createGrokDriver } from "../src/runtime/acp/index.js";
-import { createCodexDriver } from "../src/runtime/codex/index.js";
-import { createPiDriver } from "../src/runtime/pi/index.js";
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { RuntimeRegistry } from "../src/runtime/registry.js";
+import { localClaudeDrivers } from "../src/runtime/claude/index.js";
+import { createGrokDriver, localAcpDrivers } from "../src/runtime/acp/index.js";
+import { createCodexDriver, localCodexDrivers } from "../src/runtime/codex/index.js";
+import { createPiDriver, localPiDrivers } from "../src/runtime/pi/index.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { testCore } from "./helpers.js";
+import { tempHome, testCore } from "./helpers.js";
 import { launch } from "./socket.js";
 
 function delayed(accountId = "slow") {
@@ -88,7 +92,7 @@ it("订阅按连接去重，退订和单次查询不再收到更新，取消一�
   expect(slow.probe).toHaveBeenCalledOnce();
 });
 
-it("同步探测错误保留单行原因，列目录不重试，带配置发送时重新探测并推送恢复", async () => {
+it("同步探测错误保留单行原因，列目录不重试，创建遇到失败后手动刷新并推送恢复", async () => {
   const driver = new FakeRuntime();
   const probe = vi.spyOn(driver, "discover").mockImplementationOnce(() => { throw new Error("offline\ntrace"); })
     .mockRejectedValueOnce(new Error("offline"));
@@ -99,9 +103,11 @@ it("同步探测错误保留单行原因，列目录不重试，带配置发送�
   expect(probe).toHaveBeenCalledOnce();
   const changes = vi.fn();
   client.on("runtime", changes);
-  const { id: sessionId } = await create();
+  await expect(create()).rejects.toMatchObject({ detail: { code: "RuntimeDiscoveryFailed" } });
   await vi.waitFor(() => expect(changes).toHaveBeenLastCalledWith(expect.objectContaining(failed)));
   expect(probe).toHaveBeenCalledTimes(2);
+  expect(await client.request({ type: "RefreshRuntime", runtimeId: runtime.id })).toMatchObject({ discoveryStatus: "ready" });
+  const { id: sessionId } = await create();
   const config = { modelId: "demo" };
   await client.request({ type: "SendTurn", sessionId, text: "ok", config });
   await vi.waitFor(() => expect(changes).toHaveBeenLastCalledWith(expect.objectContaining({ discoveryStatus: "ready" })));
@@ -126,9 +132,64 @@ it.each(["Delegate", "Handoff"] as const)("%s 只等待目标驱动，探测失�
   await setImmediate();
   expect(slow.driver.started).toHaveLength(0);
   slow.fail(new Error("unavailable"));
-  await expect(result).resolves.toMatchObject({ type: type === "Delegate" ? "Delegation" : "Ok" });
+  await expect(result).rejects.toMatchObject({ detail: { code: "RuntimeDiscoveryFailed" } });
   expect(slow.probe).toHaveBeenCalledOnce();
-  expect(slow.driver.started).toHaveLength(1);
+  expect(slow.driver.started).toHaveLength(0);
   expect(registry.list()[2]?.discoveryStatus).toBe("discovering");
   other.release();
+});
+
+it("五个内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 CLI", async () => {
+  const dir = tempHome();
+  const registry = new RuntimeRegistry("host");
+  onTestFinished(() => registry.close());
+  for (const driver of [...localClaudeDrivers(dir), ...localCodexDrivers(dir), ...localAcpDrivers(dir), ...localPiDrivers(dir)]) {
+    registry.register(driver);
+  }
+  const snapshot = registry.list();
+  expect(snapshot.map(r => r.harness)).toEqual(["claude", "codex", "agy", "grok", "pi"]);
+  for (const { id } of snapshot) {
+    const result = await registry.discover(id, true);
+    expect(result).toMatchObject({ id, discoveryStatus: "not-installed", models: [] });
+    for (const key of ["cliVersion", "quota", "discoveryError"]) expect(result).not.toHaveProperty(key);
+  }
+  const id = snapshot.at(-1)!.id;
+  writeFileSync(join(dir, "pi"), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo '1.10.0'; exit; fi
+if [ "$1" = "auth" ]; then echo '{"status":"not_ready","reason":"credentials_not_configured"}'; exit 1; fi
+read -r line
+echo '{"type":"response","id":"1","success":true,"data":{"models":[]}}'
+read -r line
+echo '{"type":"response","id":"2","success":true,"data":{"model":{"provider":"test"}}}'
+cat >/dev/null
+`, { mode: 0o700 });
+  expect(await registry.discover(id, true)).toMatchObject({ id, discoveryStatus: "not-logged-in", models: [], cliVersion: "1.10.0" });
+});
+
+it("只刷新指定 Runtime，同 ID 复用在途探测并推送前后状态", async () => {
+  const { client, driver, runtime, create } = await launch();
+  await create();
+  const gate = Promise.withResolvers<void>();
+  const discover = vi.spyOn(driver, "discover").mockImplementation(async () => {
+    await gate.promise;
+    return { models: [], cliVersion: "2.0.1", status: "not-logged-in" };
+  });
+  const changes = vi.fn();
+  client.on("runtime", changes);
+  await client.request({ type: "ListRuntimes", subscribe: true });
+  const refresh = () => client.request({ type: "RefreshRuntime", runtimeId: runtime.id });
+  const a = refresh(), b = refresh();
+  await vi.waitFor(() => expect(changes).toHaveBeenCalledWith(expect.objectContaining({ discoveryStatus: "discovering" })));
+  expect(discover).toHaveBeenCalledOnce();
+  gate.resolve();
+  const result = await a;
+  expect(await b).toEqual(result);
+  expect(result).toMatchObject({ cliVersion: "2.0.1", discoveryStatus: "not-logged-in", models: [] });
+  await vi.waitFor(() => expect(changes).toHaveBeenLastCalledWith(result));
+  expect(discover).toHaveBeenCalledOnce();
+  await expect(create()).rejects.toMatchObject({ detail: { code: "RuntimeNotLoggedIn" } });
+  discover.mockResolvedValue({ status: "not-installed", models: [] });
+  await expect(create()).rejects.toMatchObject({ detail: { code: "RuntimeNotInstalled" } });
+  expect((await client.request({ type: "ListRuntimes" })).runtimes[0]).not.toHaveProperty("cliVersion");
+  await expect(client.request({ type: "RefreshRuntime", runtimeId: "missing" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
 });

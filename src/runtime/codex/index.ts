@@ -1,8 +1,7 @@
 // 共享 app-server 和 thread 路由参考 t3code CodexAdapter.ts，按 Tenon 契约重写。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, resolve } from "node:path";
+import { localDriver } from "../discovery.js";
 import type { SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
@@ -20,18 +19,8 @@ function launchCodex(binary = "codex") {
   return spawn(binary, ["app-server", "--stdio"]);
 }
 
-export function localCodexDrivers(path = process.env.PATH ?? ""): RuntimeDriver[] {
-  for (const dir of path.split(delimiter)) {
-    if (!dir) continue;
-    const binary = resolve(dir, "codex");
-    try {
-      accessSync(binary, constants.X_OK);
-      if (statSync(binary).isFile()) return [createCodexDriver({ launch: () => launchCodex(binary) })];
-    } catch {
-      // 继续检查 PATH 中的下一个目录。
-    }
-  }
-  return [];
+export function localCodexDrivers(path?: string): RuntimeDriver[] {
+  return [localDriver("codex", binary => createCodexDriver({ launch: () => launchCodex(binary) }), path)];
 }
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {

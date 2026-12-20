@@ -74,11 +74,11 @@ function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallb
   return { turn, events };
 }
 
-it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () => {
+it("缺少可执行的 codex 也登记，注册不启动进程", () => {
   const { path } = testProject();
   const binary = join(path, "codex");
   writeFileSync(binary, "not executable", { mode: 0o600 });
-  expect(localCodexDrivers(path)).toEqual([]);
+  expect(localCodexDrivers(path)).toMatchObject([{ harness: "codex" }]);
   const next = testProject().path;
   symlinkSync(process.execPath, join(next, "codex"));
   expect(localCodexDrivers(path + ":" + next)).toMatchObject([{
@@ -459,4 +459,18 @@ it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普�
   expect(f.requests("thread/resume")[0]?.params).toMatchObject(overrides);
   await three.close();
   await two.close();
+});
+
+it("Codex 用 account/read 核实未登录，不刷新凭据，不从空模型目录推断认证", async () => {
+  const f = fixture();
+  const { registry, runtime } = testCore(f.driver);
+  const request = AppServer.prototype.request;
+  const spy = vi.spyOn(AppServer.prototype, "request").mockImplementation(async function (this: AppServer, ...args) {
+    if (args[0] === "account/read") return { account: null, requiresOpenaiAuth: true };
+    return request.apply(this, args);
+  });
+  onTestFinished(() => spy.mockRestore());
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "not-logged-in", models: [], cliVersion: "0.177.4" });
+  expect(f.requests("model/list")).toHaveLength(0);
+  expect(spy.mock.calls.find(args => args[0] === "account/read")?.[1]).toEqual({ refreshToken: false });
 });

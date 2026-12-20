@@ -2,8 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, resolve } from "node:path";
+import { localDriver } from "../discovery.js";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
@@ -16,18 +15,8 @@ import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCall
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
 
-export function localClaudeDrivers(): RuntimeDriver[] {
-  for (const dir of process.env.PATH?.split(delimiter) ?? []) {
-    if (!dir) continue;
-    const path = resolve(dir, "claude");
-    try {
-      accessSync(path, constants.X_OK);
-      if (statSync(path).isFile()) return [createClaudeDriver(path)];
-    } catch {
-      // PATH 中这一项没有可执行的 claude，继续查找。
-    }
-  }
-  return [];
+export function localClaudeDrivers(path?: string): RuntimeDriver[] {
+  return [localDriver("claude", createClaudeDriver, path)];
 }
 
 const modes = {
@@ -110,10 +99,15 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       try {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
         const result = await withSignal(deadline, () => sdk.initializationResult());
-        const { models } = result;
+        const { models, account, claude_code_version: cliVersion } = result;
+        if (account?.tokenSource === "none" && (!account.apiProvider || account.apiProvider === "firstParty") &&
+            (!account.apiKeySource || account.apiKeySource === "none") && !account.email && !account.subscriptionType) {
+          return { status: "not-logged-in", cliVersion, models: [] };
+        }
         if (!Array.isArray(models)) throw new Error("Missing Claude initialize models");
         const auto = models.some(model => model.supportsAutoMode);
-        return { models: catalog(models, !result.fast_mode_disabled_reason),
+        return { cliVersion, accountKey: account && JSON.stringify([account.email, account.organization, account.apiProvider,
+          account.tokenSource, account.apiKeySource]), models: catalog(models, !result.fast_mode_disabled_reason),
           capabilities: { permissionModes: this.capabilities.permissionModes.filter(mode => mode !== "auto" || auto) } };
       } finally {
         prompt.end();

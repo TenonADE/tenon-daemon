@@ -1,6 +1,6 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口按本机环境注册 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在委派工具有效或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在委派工具有效或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
@@ -64,6 +64,7 @@ node dist/cli.js daemon start
 node dist/cli.js daemon start --detach
 node dist/cli.js daemon status
 node dist/cli.js runtime list
+node dist/cli.js runtime refresh "$RUNTIME_ID"
 node dist/cli.js session list
 node dist/cli.js session create --project /Users/me/Developer/demo --runtime "$RUNTIME_ID"
 node dist/cli.js send "$SESSION_ID" "hello"
@@ -74,7 +75,9 @@ node dist/cli.js answer "$SECRET_QUESTION_ID" --stdin
 node dist/cli.js daemon stop
 ```
 
-`runtime list` 立即输出目录快照。`discoveryStatus` 为 `discovering` 时后台正在探测，`ready` 时可查看模型、选项和能力，`failed` 时 `discoveryError` 说明原因。重复列出目录不会重试。新建会话、委派、交接及带配置的轮次只等待所选 Runtime，失败后下次使用会重试，仍可按驱动的静态能力使用默认设置。
+`runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
+
+认证探测不调用模型。Claude 检查初始化账号，Codex 用 `account/read` 且不请求刷新令牌，ACP 以原生明确拒绝认证为准。Pi 返回空目录时用 `auth check --no-refresh` 核对当前提供方，不请求凭据。空目录本身不能证明未登录。
 
 需要持续更新的客户端发送 `{ "type": "ListRuntimes", "subscribe": true }`，收到列表后按 `RuntimeUpdated.runtime.id` 替换对应项。传 `false` 取消，重连时重新订阅。创建会话时使用已登记的项目 ID 和 Runtime ID。下面示例中的模型和选项需以本机返回的列表为准。
 
@@ -206,7 +209,7 @@ tenon clients revoke <clientId>
 
 ## 原生会话与权限
 
-启动 daemon 时按 PATH 注册可执行的 `claude`、`codex`、`agy`、`grok` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
+启动 daemon 时登记 `claude`、`codex`、`agy`、`grok` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
 
 | 选择 | Claude Code | Codex 的 approvalPolicy / sandbox / approvalsReviewer |
 | --- | --- | --- |
@@ -279,7 +282,7 @@ node test/harness-checks.mjs claude codex grok pi
 node test/harness-checks.mjs agy
 ```
 
-Claude 读取 SDK 初始化结果，Codex 初始化后分页读取 `model/list`，agy 和 Grok 只发 ACP `initialize` 与 `session/new`，Pi 只发 `get_state`。每行输出一个 JSON 对象。未安装时为 `skipped`，字段符合预期时为 `ok`，缺失或类型不符时为 `diff` 并列出路径，握手失败为 `error`。出现 `diff` 或 `error` 时退出码为 1。运行时也区分探测失败和正常的空列表，失败保留上次有效值并允许下次使用时重试。
+Claude 读取 SDK 初始化结果，Codex 初始化后检查 `account/read` 并分页读取 `model/list`，agy 和 Grok 只发 ACP `initialize` 与 `session/new`，Pi 只发 `get_state`。每行输出一个 JSON 对象。未安装时为 `skipped`，ACP 在 `session/new` 明确要求登录时只检查初始化字段并输出 `not-logged-in`，字段符合预期时为 `ok`，缺失或类型不符时为 `diff` 并列出路径，握手失败为 `error`。出现 `diff` 或 `error` 时退出码为 1。运行时也区分探测失败和正常的空列表，失败保留上次有效值并允许下次使用时重试。
 
 `pnpm test` 不访问模型。`test/contract/replay.test.ts` 回放同级 `protocol/fixtures/events/` 和 `test/fixtures/<场景>/<provider>.ndjson`，校验条目顺序、终态、子会话、快照和使用量。首行 `transcript_start` 记录 provider、原生版本和场景。`emit_inbound` 与 `expect_outbound` 区分方向。录制保留适配器消费的帧，省略签名、环境信息、无关本机工具及输入 JSON 碎片，替换临时路径。
 

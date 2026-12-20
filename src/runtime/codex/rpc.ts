@@ -17,6 +17,7 @@ export function idOf(value: unknown) {
 
 export class AppServer extends Stdio {
   readonly ready: Promise<void>;
+  cliVersion?: string;
 
   constructor(child: ChildProcessWithoutNullStreams, incoming: (message: Incoming) => void, disconnected: (error: Error) => void) {
     super(child, "Codex");
@@ -28,7 +29,10 @@ export class AppServer extends Stdio {
     this.ready = this.request("initialize", {
       clientInfo: { name: "tenon-daemon", title: "Tenon", version: "0.1.0" },
       capabilities: { experimentalApi: true, requiredHumanApproval: true, requestAttestation: false },
-    }).then(() => this.write({ method: "initialized" }));
+    }).then(result => {
+      this.cliVersion = /^[^/]+\/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/.exec(String(result.userAgent))?.[1];
+      this.write({ method: "initialized" });
+    });
   }
 
   reply(id: RequestId, result: Fields) {

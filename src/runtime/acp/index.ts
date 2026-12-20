@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
-import { executable, object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { localDriver } from "../discovery.js";
+import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AcpConfig } from "./config.js";
 import { approve, cancelled, elicit } from "./dialogs.js";
 import { AcpItems, AcpUsage, endOfPrompt, type End } from "./events.js";
@@ -90,19 +91,30 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
       cwd, mcpServers: servers, ...(resume ? { sessionId: resume } : {}),
       ...(access ? { _meta: { autoMode: access === "auto", yoloMode: access === "full-access" } } : {}),
     };
-    const result = await untilAbort(rpc.request(method, params, 60_000), signal);
+    const version = string(harness === "grok" ? object(info._meta).agentVersion : object(info.agentInfo).version);
+    const result = await untilAbort(rpc.request(method, params, 60_000), signal).catch(error => {
+      // ACP 的 authMethods 在已登录的 Grok 也存在，只有原生明确拒绝才能判定未登录。
+      if (discover && /: (authentication required|not (authenticated|logged in)|unauthorized)\b/i.test(error.message)) {
+        throw new LoginRequired(version);
+      }
+      throw error;
+    });
     const id = string(result.sessionId) ?? resume;
     if (!catalog && (!id || resume && resume !== id)) throw new Error("Missing or changed ACP session ID");
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, full, mcpServers, resume: Boolean(load), close: Boolean(sessions.close) };
+    return { rpc, id: id ?? "", settings, full, version, mcpServers, resume: Boolean(load), close: Boolean(sessions.close) };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
-    if (error instanceof RequestError) throw error;
+    if (error instanceof RequestError || error instanceof LoginRequired) throw error;
     fail(resume ? "AcpResumeFailed" : "AcpStartFailed", `${harness}: ${(error as Error).message}`);
   }
+}
+
+class LoginRequired extends Error {
+  constructor(readonly cliVersion?: string) { super("Authentication required"); }
 }
 
 type Connection = Awaited<ReturnType<typeof connect>>;
@@ -133,12 +145,15 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
         const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
-          return { models: connection.settings.models, capabilities: {
+          return { cliVersion: connection.version, models: connection.settings.models, capabilities: {
             resume: connection.resume, ...connection.settings.capabilities,
           } };
         } finally {
           await disconnect(connection);
         }
+      } catch (error) {
+        if (error instanceof LoginRequired) return { status: "not-logged-in", cliVersion: error.cliVersion, models: [] };
+        throw error;
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }
@@ -156,9 +171,7 @@ export function createGrokDriver(command = "grok", launch?: Launch) {
 }
 
 export function localAcpDrivers(path?: string) {
-  const agy = executable("agy", path);
-  const grok = executable("grok", path);
-  return [...(agy ? [createAgyDriver(agy)] : []), ...(grok ? [createGrokDriver(grok)] : [])];
+  return [localDriver("agy", createAgyDriver, path), localDriver("grok", createGrokDriver, path)];
 }
 
 class AcpSession implements RuntimeSession {

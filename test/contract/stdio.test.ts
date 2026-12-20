@@ -179,11 +179,11 @@ it.each(["agy", "grok", "pi"])("%s 探测不能把损坏的模型目录缓存成
   expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "failed", discoveryError: expect.any(String) });
 });
 
-it("只注册可执行的三个新 CLI，不启动进程", () => {
+it("缺少 CLI 时也登记三个驱动，不启动进程", () => {
   const { path } = testProject();
   writeFileSync(join(path, "agy"), "", { mode: 0o600 });
-  expect(localAcpDrivers(path)).toEqual([]);
-  expect(localPiDrivers(path)).toEqual([]);
+  expect(localAcpDrivers(path)).toMatchObject([{ harness: "agy" }, { harness: "grok" }]);
+  expect(localPiDrivers(path)).toMatchObject([{ harness: "pi" }]);
   const other = testProject().path;
   for (const name of ["agy", "grok", "pi"]) symlinkSync(process.execPath, join(other, name));
   expect([...localAcpDrivers(path + ":" + other), ...localPiDrivers(other)].map(d => d.harness)).toEqual(["agy", "grok", "pi"]);

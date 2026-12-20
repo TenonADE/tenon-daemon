@@ -99,7 +99,9 @@ export function program() {
     withClient(client => client.request({ type: "CancelSession", sessionId })));
   session.command("list").option("--project <id>").action(({ project }) =>
     withClient(client => client.request({ type: "ListSessions", projectId: project })));
-  cli.command("runtime").command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
+  const runtime = cli.command("runtime");
+  runtime.command("refresh <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshRuntime", runtimeId })));
+  runtime.command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
   configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "自动批准本次或本会话许可，子会话继承")

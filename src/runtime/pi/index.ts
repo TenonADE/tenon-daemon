@@ -7,7 +7,8 @@ import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { choices, tool } from "../items.js";
-import { executable, object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { localDriver, runCli } from "../discovery.js";
+import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { catalog, PiConfig } from "./config.js";
 import { PiItems, PiUsage } from "./events.js";
 
@@ -64,7 +65,13 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       try {
         signal.throwIfAborted();
         rpc = start(cwd, ["--no-session"]);
-        return { models: catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal)) };
+        const models = catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal));
+        if (!launch && !models.length) {
+          const state = await untilAbort(rpc.request("get_state", {}, 10000), signal);
+          const provider = string(object(state.model).provider);
+          if (provider && provider !== "unknown" && await missingLogin(command, provider, signal)) return { status: "not-logged-in", models };
+        }
+        return { models };
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });
@@ -75,8 +82,20 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 }
 
 export function localPiDrivers(path?: string) {
-  const pi = executable("pi", path);
-  return pi ? [createPiDriver(pi)] : [];
+  return [localDriver("pi", createPiDriver, path)];
+}
+
+// 空模型目录本身不说明认证状态。只查原生就绪信息，不取凭据或刷新令牌。
+async function missingLogin(binary: string, provider: string, signal: AbortSignal) {
+  try {
+    await runCli(binary, ["auth", "check", "--provider", provider, "--json", "--no-refresh"], { signal, timeout: 10_000 });
+    return false;
+  } catch (error) {
+    const { code, stdout } = error as { code?: number; stdout?: string };
+    if (code !== 1 || !stdout) throw new Error("Pi auth check failed");
+    const result = JSON.parse(stdout);
+    return result.status === "not_ready" && result.reason === "credentials_not_configured";
+  }
 }
 
 interface Steering {

@@ -5,12 +5,14 @@ import {
   decodeEntity, sessionConfigError, type Capability, type Runtime, type SessionConfig,
 } from "@tenonade/protocol";
 import { fail, RequestError } from "../core/errors.js";
+import { cliVersion } from "./discovery.js";
 import type { RuntimeDriver, RuntimeSession } from "./driver.js";
 
 interface Entry {
   runtime: Runtime;
   driver: RuntimeDriver;
   discovery?: Promise<Runtime>;
+  accountKey?: string;
 }
 
 export class RuntimeRegistry {
@@ -27,7 +29,7 @@ export class RuntimeRegistry {
     if (this.entries.has(id)) throw new Error(`Duplicate runtime: ${id}`);
     if (capabilities.resume && !driver.resumeSession) throw new Error("Missing resumeSession");
     const runtime = decodeEntity({ type: "Runtime", id, deviceId, harness, accountId, capabilities, models: [],
-      discoveryStatus: driver.discover ? "discovering" : "ready" });
+      discoveryStatus: driver.cli && !driver.cli() ? "not-installed" : driver.discover ? "discovering" : "ready" });
     if (runtime?.type !== "Runtime") throw new Error("Invalid runtime");
     this.entries.set(id, { runtime, driver });
     return runtime;
@@ -50,36 +52,58 @@ export class RuntimeRegistry {
     await Promise.all(Array.from(this.entries.values(), entry => entry.discovery));
   }
 
-  async discover(id: string): Promise<Runtime> {
+  async discover(id: string, refresh = false): Promise<Runtime> {
     const entry = this.get(id);
-    if (entry.runtime.discoveryStatus === "ready") return entry.runtime;
-    return entry.discovery ??= this.probe(entry);
+    const { runtime, driver } = entry;
+    if (entry.discovery) return entry.discovery;
+    if (!driver.discover || !refresh && runtime.discoveryStatus === "ready") return runtime;
+    entry.discovery = Promise.resolve().then(() => this.probe(entry));
+    if (runtime.discoveryStatus !== "discovering") {
+      delete runtime.discoveryError;
+      runtime.discoveryStatus = "discovering";
+      this.publish(runtime);
+    }
+    return entry.discovery;
+  }
+
+  private publish(runtime: Runtime) {
+    for (const notify of this.listeners) notify({ ...runtime });
   }
 
   private async probe(entry: Entry) {
     const { driver, runtime } = entry;
-    if (runtime.discoveryStatus === "failed") {
-      delete runtime.discoveryError;
-      runtime.discoveryStatus = "discovering";
-      for (const notify of this.listeners) notify(runtime);
-    }
     // 先交付目录快照，再启动子进程。同步抛错和异步失败走同一条路径。
     await setImmediate();
     const { signal } = this.shutdown;
     if (signal.aborted) return runtime;
     try {
-      const { models, capabilities } = await driver.discover!(signal);
-      const value = decodeEntity({ ...runtime, discoveryStatus: "ready", models,
-        capabilities: { ...runtime.capabilities, ...capabilities } });
-      if (value?.type !== "Runtime") throw new Error("Invalid runtime catalog");
-      Object.assign(runtime, value);
+      const result = await driver.discover!(signal);
+      const { status, models, capabilities, accountKey } = result;
+      const binary = driver.cli?.();
+      const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, signal) : undefined);
+      const changed = entry.accountKey !== accountKey;
+      const next = decodeEntity({ ...runtime, discoveryStatus: status ?? "ready", models: status ? [] : models,
+        cliVersion: status === "not-installed" ? undefined : version,
+        quota: status || changed ? undefined : runtime.quota,
+        capabilities: { ...driver.capabilities, ...capabilities } });
+      if (next?.type !== "Runtime") throw new Error("Invalid runtime catalog");
+      entry.accountKey = accountKey;
+      Object.assign(runtime, next);
+      if (next.cliVersion === undefined) delete runtime.cliVersion;
+      if (next.quota === undefined) delete runtime.quota;
     } catch (error) {
+      const binary = driver.cli?.();
+      if (binary && !signal.aborted) {
+        const version = await cliVersion(binary, signal).catch(() => undefined);
+        if (version) runtime.cliVersion = version;
+      }
       runtime.discoveryStatus = "failed";
       const message = error instanceof Error ? error.message.split(/[\r\n]/, 1)[0]?.trim() : "";
-      runtime.discoveryError = message?.slice(0, 160) || "Runtime discovery failed";
+      runtime.discoveryError = [...(message || "Runtime discovery failed")].slice(0, 160).join("");
+    } finally {
+      entry.discovery = undefined;
     }
-    entry.discovery = undefined;
-    for (const notify of this.listeners) notify(runtime);
+    if (!signal.aborted) this.publish(runtime);
     return runtime;
   }
 
@@ -89,6 +113,11 @@ export class RuntimeRegistry {
 }
 
 export function requireConfig(runtime: Runtime, config: SessionConfig, session?: RuntimeSession) {
+  if (!session) {
+    if (runtime.discoveryStatus === "not-installed") fail("RuntimeNotInstalled", "Runtime CLI is not installed");
+    if (runtime.discoveryStatus === "not-logged-in") fail("RuntimeNotLoggedIn", "Runtime authentication required");
+    if (runtime.discoveryStatus === "failed") fail("RuntimeDiscoveryFailed", runtime.discoveryError!);
+  }
   const error = sessionConfigError(runtime, config);
   if (error) throw new RequestError(error);
   if (session?.capabilities || session?.models) {
