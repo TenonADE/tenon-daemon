@@ -200,7 +200,7 @@ export class RuntimeRegistry {
       }
       // 已启动的安装不随请求撤回而中止。无论结果如何，等旧探测结束后再刷新所有账号。
       try {
-        await updateCli(runtime, binary);
+        await updateCli(runtime, binary, this.shutdown.signal);
       } finally {
         await Promise.all(affected.map(async entry => {
           await entry.discovery;

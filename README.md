@@ -237,7 +237,7 @@ tenon clients revoke <clientId>
 
 `tenon runtime check-update "$RUNTIME_ID"` 只查版本。Claude、Codex、Pi 读取官方 npm 包的 latest，agy 读取官方发布目录，Grok 用 `update --check --json`。只有返回 `canUpdate: true` 时才建议直接更新。`manual` 表示按说明使用原安装方式。
 
-`tenon runtime update "$RUNTIME_ID"` 显式调用原生更新，Pi 使用 `update self`，其余内置 CLI 使用 `update`。命令不接受程序或附加参数。同一安装同时只允许一次维护操作。无论成功或失败都重新探测共用该安装的账号，活跃会话继续使用原进程。失败原文优先取 stderr，其次为 stdout，超出 1 MiB 帧限制时报 `FrameTooLarge`。
+`tenon runtime update "$RUNTIME_ID"` 显式调用原生更新，Pi 使用 `update self`，其余内置 CLI 使用 `update`。命令不接受程序或附加参数。同一安装同时只允许一次维护操作。无论成功或失败都重新探测共用该安装的账号，活跃会话继续使用原进程。失败原文优先取 stderr，其次为 stdout，超出 1 MiB 帧限制时报 `FrameTooLarge`。daemon 关闭时停止等待，已启动的安装进程继续运行，不自动重试。
 
 ## 额度
 

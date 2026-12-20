@@ -100,6 +100,35 @@ it("同一安装路径与别名共用锁，更新完成重新探测所有账号"
   expect(calls()).toEqual([["update"]]);
 });
 
+it("关闭 daemon 不等安装、不杀进程，不重试或写入迟到的回执", async () => {
+  const { driver, calls, dir, probe } = fixture("claude", `
+    const fs = require("node:fs");
+    const timer = setInterval(() => {
+      if (!fs.existsSync(__dirname + "/release")) return;
+      clearInterval(timer);
+      process.stdout.write("finished", () => fs.writeFileSync(__dirname + "/done", ""));
+    }, 20);
+    setTimeout(() => process.exit(2), 5000).unref();
+  `);
+  const { call, core, runtime, store } = testCore(driver);
+  const commit = vi.spyOn(store, "commitBatch");
+  const pending = call({ type: "UpdateRuntime", runtimeId: runtime.id }).catch(error => error);
+  await vi.waitFor(() => expect(calls()).toEqual([["update"]]));
+  let closed = false;
+  const stop = core.close().then(() => { closed = true; });
+  try {
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(await pending).toMatchObject({ detail: { code: "Cancelled" } });
+  } finally {
+    writeFileSync(join(dir, "release"), "");
+    await stop;
+  }
+  await vi.waitFor(() => expect(existsSync(join(dir, "done"))).toBe(true));
+  expect(calls()).toEqual([["update"]]);
+  expect(probe).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
 it.each([
   ["stdin", "  fail\n  error \n", "  fail\n  error \n"], ["\n bad\n", "", "\n bad\n"], ["", "", "claude update exited (2)"],
 ])("失败保留原文，优先 stderr，仍然重新探测 %j", async (stdout, stderr, message) => {
