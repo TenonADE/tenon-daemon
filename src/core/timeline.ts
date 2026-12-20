@@ -44,7 +44,7 @@ export class Timeline {
     return this.target(route).turnId + ":" + key;
   }
 
-  protect(item: QuestionItem, answer: QuestionAnswer) {
+  protect(item: QuestionItem, answer: QuestionAnswer, native?: QuestionAnswer["mcpContent"]) {
     this.protectedTools.add(item.parentItemId);
     const protect = (value: string) => {
       if (!value) return;
@@ -55,7 +55,7 @@ export class Timeline {
     if (!item.elicitation) {
       for (const option of item.options) if (answer.selected.includes(option.id)) protect(option.label);
     }
-    for (const value of Object.values(answer.mcpContent ?? {})) {
+    for (const value of [...Object.values(answer.mcpContent ?? {}), ...Object.values(native ?? {})]) {
       if (Array.isArray(value)) value.forEach(protect);
       else protect(String(value));
     }

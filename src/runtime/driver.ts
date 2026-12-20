@@ -69,6 +69,8 @@ export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options" | "mcpSe
 };
 export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret" | "elicitation"> & {
   validate?: (answer: QuestionAnswer) => boolean;
+  /** 只供密文回显过滤器匹配原生值。映射与答案都不持久化。 */
+  decodeContent?: (content: NonNullable<QuestionAnswer["mcpContent"]>) => NonNullable<QuestionAnswer["mcpContent"]>;
 };
 
 export interface TurnCallbacks {

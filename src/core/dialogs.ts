@@ -13,6 +13,7 @@ type Pending = {
   sessionId: string;
   item: ApprovalItem | QuestionItem;
   validate?: Question["validate"];
+  decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
   resolve: (value: QuestionAnswer | ApprovalDecision) => void;
   reject: (reason: unknown) => void;
@@ -87,7 +88,8 @@ export class Dialogs {
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
     this.pending.set(id, { ...pending, sessionId, item, synthetic: input.synthetic,
-      validate: "secret" in input ? input.validate : undefined, dispose: () => signal?.removeEventListener("abort", expire) });
+      validate: "secret" in input ? input.validate : undefined, decodeContent: "secret" in input ? input.decodeContent : undefined,
+      dispose: () => signal?.removeEventListener("abort", expire) });
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval" && this.store.session(this.timeline.target().sessionId).unattended) {
       this.approve(sessionId, item);
@@ -135,7 +137,8 @@ export class Dialogs {
     }
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), request && { request, result });
     if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
-      this.timeline.protect(item, command.answer);
+      const { mcpContent } = command.answer;
+      this.timeline.protect(item, command.answer, mcpContent && pending.decodeContent?.(mcpContent));
     }
     pending.dispose();
     this.pending.delete(id);

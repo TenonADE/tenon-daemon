@@ -39,9 +39,14 @@ function fieldBinding(key: string, schema: Fields, required: boolean): Binding |
   const item = multi ? object(schema.items) : schema;
   if ([schema, item].some(s => ["$ref", "allOf", "not", "if", "pattern", "multipleOf", "exclusiveMinimum",
     "exclusiveMaximum", "const"].some(k => s[k] != null))) return;
+  const format = string(item.format);
+  if (format && !["password", "date", "date-time", "email", "uri"].includes(format)) return;
   const choices = item.enum ?? item.oneOf ?? item.anyOf;
   if (choices != null) {
-    if (!Array.isArray(choices) || !choices.length) return;
+    if (!Array.isArray(choices) || !choices.length ||
+        [item.enum, item.oneOf, item.anyOf].filter(v => v != null).length !== 1) return;
+    // 枚举仍须遵守原始数值、长度和格式约束，只向客户端提供可提交的值。
+    if (!bounds(item, "minimum", "maximum", false) || !bounds(item, "minLength", "maxLength")) return;
     const options: QuestionOption[] = [];
     const values = new Map<string, string | number | boolean>();
     const seen = new Set<unknown>();
@@ -49,6 +54,13 @@ function fieldBinding(key: string, schema: Fields, required: boolean): Binding |
       const value = typeof choice === "object" ? object(choice).const : choice;
       if (typeof value !== "string" && (multi || typeof value !== "boolean" && !Number.isFinite(value))) return;
       if (item.type && item.type !== typeof value && !(item.type === "integer" && Number.isSafeInteger(value))) return;
+      if (typeof value === "number" && (typeof item.minimum === "number" && value < item.minimum ||
+          typeof item.maximum === "number" && value > item.maximum)) continue;
+      if (typeof value === "string") {
+        const length = [...value].length;
+        if (typeof item.minLength === "number" && length < item.minLength ||
+            typeof item.maxLength === "number" && length > item.maxLength || !validFormat(format, value)) continue;
+      }
       const id = string(value) ?? "option:" + index;
       if (values.has(id) || seen.has(value)) return;
       seen.add(value);
@@ -69,8 +81,6 @@ function fieldBinding(key: string, schema: Fields, required: boolean): Binding |
   }
   if (kind === "string") {
     const limits = bounds(schema, "minLength", "maxLength");
-    const format = string(schema.format);
-    if (format && !["password", "date", "date-time", "email", "uri"].includes(format)) return;
     if (limits) return { field: { ...base, kind, ...limits }, format };
   }
 }
@@ -89,7 +99,8 @@ function validFormat(format: string | undefined, value: McpFormValue): boolean {
 
 function form(serverName: string, schema: Fields) {
   if (schema.type !== "object" || !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return;
-  if (["$ref", "oneOf", "anyOf", "allOf", "if", "not", "dependencies"].some(key => schema[key] != null)) return;
+  if (["$ref", "oneOf", "anyOf", "allOf", "if", "not", "dependencies", "dependentRequired", "dependentSchemas",
+    "minProperties", "maxProperties", "patternProperties"].some(key => schema[key] != null)) return;
   const required = schema.required ?? [];
   if (!Array.isArray(required) || !required.every(key => typeof key === "string" && Object.hasOwn(schema.properties!, key))) return;
   const bindings = new Map<string, Binding>();
@@ -165,7 +176,7 @@ export async function elicit(
       return { action: "accept", content: {}, ...(duration ? { _meta: { persist: duration } } : {}) };
     }
     question = { ...base, options: actions, multiSelect: false, allowFreeText: false,
-      elicitation: parsed.elicitation, secret: parsed.secret || params.secret === true, validate: parsed.validate };
+      elicitation: parsed.elicitation, secret: parsed.secret || params.secret === true, validate: parsed.validate, decodeContent: parsed.decode };
   }
   const answer = await callbacks.askQuestion(question);
   signal.throwIfAborted();

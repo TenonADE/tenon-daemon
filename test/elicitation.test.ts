@@ -42,3 +42,18 @@ it("用原生值映射选择项 ID，重复标签不会改变答案或吞掉零"
     properties: { option: { type: "integer", enum: [42, 0], enumNames: ["same", "same"] } } } });
   expect(result).toEqual({ action: "accept", content: { option: 0 } });
 });
+
+it("枚举原生值仍须通过取值范围、Unicode 长度和格式校验", async () => {
+  const f = fixture();
+  f.askQuestion.mockResolvedValueOnce({ selected: ["accept"], text: "", mcpContent: { n: "option:1", word: "🦊", mail: "a@b.c" } });
+  const result = await f.issue({ requestedSchema: { type: "object", required: ["n", "word", "mail"], properties: {
+    n: { type: "integer", minimum: 0, maximum: 5, enum: [-1, 0, 6] },
+    word: { type: "string", enum: ["", "🦊", "longer"], minLength: 1, maxLength: 1 },
+    mail: { type: "string", format: "email", enum: ["invalid", "a@b.c"] },
+  } } });
+  const form = f.askQuestion.mock.calls[0]![0].elicitation;
+  expect(form).toMatchObject({ fields: {
+    n: { options: [{ id: "option:1" }] }, word: { options: [{ id: "🦊" }] }, mail: { options: [{ id: "a@b.c" }] },
+  } });
+  expect(result.content).toEqual({ n: 0, word: "🦊", mail: "a@b.c" });
+});

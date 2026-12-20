@@ -686,17 +686,19 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
   const project = testProject();
   const file = join(project.path, "mcp.db");
   const secret = "password-" + randomUUID();
+  const pin = 913726584;
   const received = vi.fn();
   const sdk = mockSdk(async function* (prompts, options) {
     for await (const _ of prompts) {
       const response = await options.onElicitation!({
         serverName: "private", message: "Login", mode: "form", requestedSchema: { type: "object",
-          properties: { value: { type: "string", format: "password" } }, required: ["value"] },
+          properties: { value: { type: "string", format: "password" },
+            pin: { type: "integer", enum: [pin], enumNames: ["portal"] } }, required: ["value", "pin"] },
       }, { requestId: "token", signal: new AbortController().signal });
       received(response);
       yield { type: "assistant", message: { content: [{ type: "tool_use", id: "echo", name: "mcp__private__fetch", input: response }] } };
       yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "echo", content: secret }] } };
-      yield { ...answer, message: { content: [{ type: "text", text: "received " + secret }] } };
+      yield { ...answer, message: { content: [{ type: "text", text: "received " + secret + " with pin " + pin }] } };
       yield { ...result, result: secret };
     }
   });
@@ -710,15 +712,19 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
   });
   expect(question).toMatchObject({ secret: true, elicitation: { type: "form", serverName: "private" } });
   const submit = (value: string) => call({ type: "AnswerQuestion", sessionId, questionId: question.id,
-    answer: { selected: ["accept"], text: "", mcpContent: { value } } }, "one");
+    answer: { selected: ["accept"], text: "", mcpContent: { value, pin: "option:0" } } }, "one");
   await submit(secret);
   await submit("different");
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
-  expect(received).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { value: secret } });
+  expect(received).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { value: secret, pin } });
   expect(store.item(sessionId, question.id)).not.toHaveProperty("answer");
   expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(secret);
   const { readFileSync } = await import("node:fs");
-  for (const path of [file, file + "-wal"]) expect(readFileSync(path).includes(secret)).toBe(false);
+  for (const path of [file, file + "-wal"]) {
+    const bytes = readFileSync(path);
+    expect(bytes.includes(secret)).toBe(false);
+    expect(bytes.includes(String(pin))).toBe(false);
+  }
 });
 
 it("Claude 只在精确消息 UUID 仍可读时分叉，原生新 ID 用 resume 打开", async () => {
