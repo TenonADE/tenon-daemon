@@ -15,6 +15,7 @@ for await (const frame of frames(process.stdin)) {
   if (method === "initialize" && !handshake) reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
   else if (method === "session/new" && !handshake) reply({ sessionId });
   else if (method === "session/close" && rows[0]?.label !== method) reply({});
+  else if (type === "get_commands") send({ type: "response", command: type, id, success: true, data: { commands: [] } });
   else if (type === "get_state" || type === "get_available_models") {
     send({ type: "response", command: type, id, success: true, data: type === "get_state" ? { sessionId } : { models: [] } });
   } else {

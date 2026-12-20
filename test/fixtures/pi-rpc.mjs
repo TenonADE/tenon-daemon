@@ -3,7 +3,7 @@ import { frames } from "./ndjson.mjs";
 const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
 const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
 const state = { sessionId: "native", model, thinkingLevel: "medium" };
-if (process.argv[2] === "pi-fork") state.sessionFile = "/work/session.jsonl";
+if (process.argv[2] === "pi-fork" || process.argv[2] === "pi-children") state.sessionFile = "/work/session.jsonl";
 const send = event => process.stdout.write(JSON.stringify(event) + "\n");
 const start = () => send({ type: "message_start", message: { role: "assistant" } });
 const user = text => send({ type: "message_end", message: { role: "user", content: [{ type: "text", text }] } });
@@ -43,6 +43,8 @@ for await (const frame of frames(process.stdin)) {
   const { type, id, message } = frame;
   const reply = data => send({ type: "response", id, success: true, command: type, data });
   if (type === "get_state") reply(state);
+  else if (type === "get_commands") reply({ commands: process.argv[2] === "pi-children" ?
+    [{ name: "subagents", source: "extension", sourceInfo: { source: "npm:pi-subagents" } }] : [] });
   else if (type === "get_entries") {
     const tail = { id: "tail", parentId: "user", type: "message", message: { role: "assistant" } };
     const rows = [
@@ -69,7 +71,20 @@ for await (const frame of frames(process.stdin)) {
   } else if (type === "prompt") {
     reply({ disposition: "started" });
     user(message);
-    if (message === "quota-error") {
+    if (message === "child" || message === "no-report") {
+      const runId = "00001111-2026-0000-0000-000000000001";
+      const tool = { toolName: "subagent", toolCallId: "tool" };
+      const row = { index: 0, task: "[prompt redacted]", exitCode: 0 };
+      const details = { runId, mode: "single", results: [row] };
+      send({ ...tool, type: "tool_execution_start", args: { task: "full task", async: false, agent: "worker" } });
+      for (let i = 0; i < 2; i++) send({ ...tool, type: "tool_execution_update", partialResult: { details } });
+      if (message === "child") row.finalOutput = " exact report\n";
+      const result = { content: content("status and mission"), details };
+      for (let i = 0; i < 2; i++) send({ ...tool, type: "tool_execution_end", result });
+      send({ ...tool, type: "tool_execution_start", args: { action: "status", id: runId } });
+      send({ ...tool, type: "tool_execution_end", result });
+      finish("parent");
+    } else if (message === "quota-error") {
       for (const attempt of [1, 1]) send({ type: "auto_retry_start", attempt, delayMs: 200 });
       send({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "429",
         error: { code: "insufficient_quota", resetsAt: 123 } } });

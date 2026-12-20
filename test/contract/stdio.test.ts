@@ -629,3 +629,28 @@ it("agy 只有已验证版本声明插话，原生记录要匹配本轮、完整
   expect(ack).toHaveBeenCalledTimes(2);
   expect(point).toHaveBeenCalledWith((await agyLog("native"))!.stamp);
 });
+
+it.each(["child", "no-report"])("Pi 只为已加载的扩展声明子任务，重复进度和管理工具不复制子会话 %s", async text => {
+  const vanilla = fixture("pi");
+  expect((await vanilla.driver.discover!(vanilla.input.signal)).capabilities).toMatchObject({ subagents: false, subSessions: false });
+  const f = fixture("pi", undefined, "pi-children");
+  const { create, call, store, runtime } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  expect(runtime.capabilities).toMatchObject({ subagents: true, subSessions: true });
+  await call({ type: "SendTurn", sessionId, text });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const cards = store.snapshot(sessionId).items.filter(i => i.type === "subagent");
+  expect(cards).toHaveLength(1);
+  const card = cards[0]!;
+  expect(card.task).toBe("full task");
+  expect(store.session(card.childSessionId)).toMatchObject({ readOnly: true, canDelegate: false, parentSessionId: sessionId });
+  const reports = store.snapshot(card.childSessionId).items.filter(i => i.type === "agentMessage");
+  if (text === "child") {
+    expect(card).toMatchObject({ status: "completed", result: " exact report\n" });
+    expect(reports).toMatchObject([{ text: " exact report\n" }]);
+  } else {
+    expect(card).toMatchObject({ status: "failed", reason: expect.stringContaining("结果原文") });
+    expect(card).not.toHaveProperty("result");
+    expect(reports).toHaveLength(0);
+  }
+});

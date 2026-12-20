@@ -13,6 +13,7 @@ import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch 
 import { catalog, PiConfig } from "./config.js";
 import { PiItems, PiUsage } from "./events.js";
 import { forkPi } from "./fork.js";
+import { hasSubagents, PiChildren } from "./children.js";
 
 function dialog(frame: Fields) {
   return frame.type === "extension_ui_request" && ["select", "input", "editor", "confirm"].includes(String(frame.method));
@@ -50,7 +51,9 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       const settings = new PiConfig(rpc, session.runtimeId, state);
       const models = catalog(await untilAbort(rpc.request("get_available_models"), signal));
       await settings.apply(session.config, signal);
-      return new PiSession(rpc, id, project.path, settings, models, !!state.sessionFile);
+      const file = string(state.sessionFile);
+      const children = file && await hasSubagents(rpc, signal) ? new PiChildren(file) : undefined;
+      return new PiSession(rpc, id, project.path, settings, models, !!file, children);
     } catch (error) {
       await rpc.close();
       signal.throwIfAborted();
@@ -82,7 +85,8 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
         }
         const version = launch ? undefined : await cliVersion(command, "pi", signal);
         const [major, minor = 0] = (version ?? "").split(".").map(Number);
-        return { models, cliVersion: version, capabilities: { fork: major === 1 && minor >= 10 } };
+        const subagents = await hasSubagents(rpc, signal);
+        return { models, cliVersion: version, capabilities: { fork: major === 1 && minor >= 10, subagents, subSessions: subagents } };
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });
@@ -125,12 +129,14 @@ class PiSession implements RuntimeSession {
   private leaf?: string;
 
   constructor(private rpc: Stdio, readonly nativeSessionId: string, private cwd: string,
-    private settings: PiConfig, readonly models: RuntimeModel[], private readonly persisted: boolean) {
+    private settings: PiConfig, readonly models: RuntimeModel[], private readonly persisted: boolean,
+    private readonly children?: PiChildren) {
     const idle = rpc.incoming;
     rpc.incoming = frame => this.active ? this.active.push(frame) : idle(frame);
     rpc.disconnected = error => this.active?.push(error);
   }
 
+  get capabilities() { return { subagents: !!this.children, subSessions: !!this.children }; }
   get alive() { return !this.closed && this.rpc.alive; }
 
   configure(config: SessionConfig, signal: AbortSignal) {
@@ -201,6 +207,7 @@ class PiSession implements RuntimeSession {
           }
           initial = false;
         }
+        if (this.children) yield* this.children.read(frame);
         yield* items.read(frame);
       }
     } catch (error) {
