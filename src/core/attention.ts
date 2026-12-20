@@ -41,9 +41,6 @@ export class Attention {
   ask(item: Dialog["item"]) {
     this.blocked.delete(item.parentItemId);
     this.dialogTools.add(item.parentItemId);
-    this.store.remote.filterReceipt(this.timeline.target().turnId, text => this.redact(text));
-    this.protect(item.prompt);
-    if (item.type === "question" && item.elicitation?.type === "url") this.protect(item.elicitation.url);
   }
 
   sync() {
@@ -63,21 +60,23 @@ export class Attention {
     this.sync();
   }
 
-  // Runtime 可能在终稿或失败原因中直接回显对话。仅本轮保留匹配值，不写入引用。
+  // Runtime 可能在终稿或失败原因中直接回显密文。仅本轮保留匹配值。
   private protect(value: string) {
     if (!value) return;
     this.privateText.add(value);
     this.privateText.add(JSON.stringify(value).slice(1, -1));
   }
 
-  answer(item: QuestionItem, answer: QuestionAnswer, native?: QuestionAnswer["mcpContent"]) {
-    if (item.secret) {
-      this.protect(answer.text);
+  protectAnswer(item: QuestionItem, answer: QuestionAnswer, native?: QuestionAnswer["mcpContent"]) {
+    this.protect(answer.text);
+    // MCP 外层选项是确认、拒绝、取消，密文由表单内容提供。
+    if (!item.elicitation) {
       for (const option of item.options) if (answer.selected.includes(option.id)) this.protect(option.label);
     }
     for (const value of Object.values(native ?? answer.mcpContent ?? {})) {
       for (const field of Array.isArray(value) ? value : [value]) this.protect(String(field));
     }
+    if (this.privateText.size) this.store.remote.filterReceipt(this.timeline.target().turnId, text => this.redact(text));
   }
 
   private redact(text: string) {

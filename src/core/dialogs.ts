@@ -154,11 +154,11 @@ export class Dialogs {
       drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
     }
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), request && { request, result });
-    if (item.type === "question" && (item.secret || this.attention) && command.type === "AnswerQuestion") {
+    if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
       const { mcpContent } = command.answer;
       const native = mcpContent && pending.decodeContent?.(mcpContent);
-      if (item.secret) this.timeline.protect(item, command.answer, native);
-      this.attention?.answer(item, command.answer, native);
+      this.timeline.protect(item, command.answer, native);
+      this.attention?.protectAnswer(item, command.answer, native);
     }
     pending.dispose();
     this.pending.delete(id);

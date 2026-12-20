@@ -598,10 +598,10 @@ it("订阅在变化水位追平时补齐缺失 revision，等额度期间发生�
   ]));
 });
 
-it("原生子任务审批、主线问题和独立阻塞共享全量引用，B 仲裁回答，A 不保存原文和密文", async () => {
+it("原生子任务审批、主线问题和阻塞只推引用，B 仲裁回答，回执保留提示原文并过滤密文", async () => {
   const { connect, send, card, driver, open, deviceB, sessionId, client, target, daemon, db, b } = await setup();
   const resume = Promise.withResolvers<void>();
-  const prompt = "private approval prompt";
+  const prompt = "Run pnpm test";
   const question = "private question prompt";
   const secret = "9x7!";
   const frames: unknown[] = [];
@@ -654,17 +654,18 @@ it("原生子任务审批、主线问题和独立阻塞共享全量引用，B �
     answer: { selected: [], text: secret } });
   await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], delegation: { state: "running" } }));
   expect(driver.replies).toEqual(["allowOnce", secret]);
+  const saved = () => JSON.stringify([frames, db.snapshot(sessionId), db.events(sessionId, 0, db.highWater(sessionId))]);
+  for (const value of [prompt, question, secret, "private native", "private tool"]) expect(saved()).not.toContain(value);
   resume.resolve();
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
-  expect(card().receipt?.text).toBe("ok [redacted] [redacted] [redacted]");
-  const saved = JSON.stringify([frames, db.snapshot(sessionId), db.events(sessionId, 0, db.highWater(sessionId))]);
-  for (const value of [prompt, question, secret, "private native", "private tool"]) expect(saved).not.toContain(value);
+  expect(card().receipt?.text).toBe(`ok ${prompt} ${question} [redacted]`);
+  expect(saved()).not.toContain(secret);
 });
 
 it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水位追平时也覆盖待办", async () => {
   const { connect, send, client, sessionId, driver, open, target, daemon, card, db, key, online, offline, enable } = await setup();
   const url = "https://example.org/private-confirm";
-  const formValue = "private-form-value";
+  const formValue = { name: "main", enabled: true, count: 1 };
   const frames: unknown[] = [];
   daemon.peers.on("stream", (_, frame) => frames.push(frame));
   open.mockImplementationOnce(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
@@ -673,11 +674,12 @@ it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水
         prompt: "private read", options: ["allowOnce", "deny"] }));
       const ask = (id: string, params: object) => elicit({ serverName: "server", message: "private " + id, ...params },
         tool(id, "other", "MCP", null), callbacks, callbacks.signal);
-      const form = await ask("form", { requestedSchema: { type: "object", required: ["name"],
-        properties: { name: { type: "string" } } } });
+      const form = await ask("form", { requestedSchema: { type: "object", required: ["name", "enabled", "count"],
+        properties: { name: { type: "string" }, enabled: { type: "boolean" }, count: { type: "integer" } } } });
       const reply = await ask("url", { mode: "url", url });
       driver.replies.push(reply.action);
-      yield { type: "TurnEnded", status: "completed", finalText: `result ${form.content?.name} ${url}` };
+      yield { type: "TurnEnded", status: "completed",
+        finalText: `result ${form.content?.name} ${form.content?.enabled} ${form.content?.count} ${url}` };
     },
   }));
   await connect();
@@ -689,7 +691,7 @@ it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水
   const form = card().pending![0]!;
   await offline();
   await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId: form.itemId,
-    answer: { selected: ["accept"], text: "", mcpContent: { name: formValue } } });
+    answer: { selected: ["accept"], text: "", mcpContent: formValue } });
   const current = async () => (await target.client.request({ type: "GetSnapshot", sessionId: child })).items
     .find(i => i.type === "question" && i.status === "pending");
   await vi.waitFor(async () => expect(await current()).toMatchObject({ elicitation: { type: "url", url } }));
@@ -704,11 +706,30 @@ it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水
   await online();
   await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question", itemId: questionId }]));
   expect(db.remote.outbound(key)!.changeSeq).toBe(seq);
+  expect(JSON.stringify([frames, db.events(sessionId, 0, db.highWater(sessionId))])).not.toMatch(/private|allowOnce|"main"/);
   await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId, answer: { selected: ["decline"], text: "" } });
-  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], receipt: { text: "result [redacted] [redacted]" } }));
+  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], receipt: { text: `result main true 1 ${url}` } }));
   expect(driver.replies).toEqual(["allowOnce", "decline"]);
-  expect(JSON.stringify([frames, db.events(sessionId, 0, db.highWater(sessionId))])).not.toMatch(/private|allowOnce/);
 }, 10000);
+
+it("密码表单只过滤回执正文和失败原因中的密文，保留确认动作和普通提示", async () => {
+  const { connect, send, driver, open, target, card } = await setup();
+  open.mockImplementationOnce(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      const form = await elicit({ serverName: "server", message: "校验", requestedSchema: {
+        type: "object", required: ["pin"], properties: { pin: { type: "string", format: "password" } },
+      } }, tool("form", "other", "MCP", null), callbacks, callbacks.signal);
+      const text = `确认校验 ${form.content?.pin}`;
+      yield { type: "TurnEnded", status: "failed", finalText: text, reason: text };
+    },
+  }));
+  await connect();
+  const { childSessionId } = await send({ notification: "after_turn" });
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question" }]));
+  await target.client.request({ type: "AnswerQuestion", sessionId: childSessionId!, questionId: card().pending![0]!.itemId,
+    answer: { selected: ["accept"], text: "", mcpContent: { pin: "4712" } } });
+  await vi.waitFor(() => expect(card().receipt).toMatchObject({ text: "确认校验 [redacted]", reason: "确认校验 [redacted]" }));
+});
 
 it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期的提问", async () => {
   const { connect, send, target, daemon, startA, startB, card, cancel, b, key, source } = await setup();
