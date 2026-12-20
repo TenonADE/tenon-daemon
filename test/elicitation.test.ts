@@ -1,7 +1,9 @@
 import { expect, it, vi } from "vitest";
-import type { TurnCallbacks } from "../src/runtime/driver.js";
+import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
+import { FakeRuntime } from "./fake-runtime.js";
+import { testCore } from "./helpers.js";
 
 function fixture() {
   const signal = new AbortController().signal;
@@ -78,4 +80,28 @@ it("枚举原生值仍须通过取值范围、Unicode 长度和格式校验", as
     n: { options: [{ id: "option:1" }] }, word: { options: [{ id: "🦊" }] }, mail: { options: [{ id: "a@b.c" }] },
   } });
   expect(result.content).toEqual({ n: 0, word: "🦊", mail: "a@b.c" });
+});
+
+it("两个客户端并发回答同一表单，仅第一个有效答案交回原生回调", async () => {
+  const driver = new FakeRuntime();
+  const open = driver.startSession.bind(driver);
+  const result = vi.fn();
+  vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      result(await elicit({ serverName: "server", message: "submit", requestedSchema: {
+        type: "object", required: ["count"], properties: { count: { type: "integer", minimum: 1 } },
+      } }, tool("form", "other", "form", null), callbacks, callbacks.signal));
+      yield { type: "TurnEnded", status: "completed" };
+    },
+  }));
+  const { call, create, store } = testCore(driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "form" });
+  const question = () => store.snapshot(sessionId).items.find(item => item.type === "question");
+  await vi.waitFor(() => expect(question()?.status).toBe("pending"));
+  const answer = (count: number) => call({ type: "AnswerQuestion", sessionId, questionId: question()!.id,
+    answer: { selected: ["accept"], text: "", mcpContent: { count } } });
+  await expect(answer(0)).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
+  await Promise.all([answer(1), expect(answer(2)).rejects.toMatchObject({ detail: { code: "NotPending" } })]);
+  await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({ action: "accept", content: { count: 1 } }));
 });

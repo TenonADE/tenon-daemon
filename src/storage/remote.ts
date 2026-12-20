@@ -381,6 +381,12 @@ export class RemoteStore {
     };
     this.append(record, { type: "RemoteReceipt", key: record.request.key,
       changeSeq: ++record.changeSeq, revision, turnId, receipt });
+    // 恢复中断轮次时没有活跃的 Dialogs。与回执一起提交清空事件，不能等待 ACK。
+    if (record.pending.length) {
+      record.pending = [];
+      record.changeSeq++;
+      this.append(record, changed(record));
+    }
   }
 
   // 在一个事务中冻结两个水位和待发序号（含丢 ACK 的旧版）。按流量额度逐条取不可变的正文。

@@ -3,14 +3,16 @@ import {
   canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
   type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
-import type { Approval, Question, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
+import { Attention } from "./attention.js";
 import { fail } from "./errors.js";
 import type { Timeline } from "./timeline.js";
 
 type Pending = {
   sessionId: string;
+  route?: string;
   item: ApprovalItem | QuestionItem;
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
@@ -24,6 +26,7 @@ export class Dialogs {
   private readonly controller = new AbortController();
   private readonly pending = new Map<string, Pending>();
   readonly callbacks: TurnCallbacks;
+  readonly attention?: Attention;
 
   constructor(
     private readonly store: Store,
@@ -32,6 +35,8 @@ export class Dialogs {
     native: RuntimeSession,
     private readonly waiting?: (value: boolean) => void,
   ) {
+    const inbound = store.remote.byChild(timeline.target().sessionId);
+    if (inbound) this.attention = new Attention(store, timeline, inbound.delegation, this.pending);
     this.callbacks = {
       signal: this.controller.signal,
       forkPoint: (nativeId, item) => {
@@ -87,15 +92,28 @@ export class Dialogs {
     const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
-    this.pending.set(id, { ...pending, sessionId, item, synthetic: input.synthetic,
+    this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic,
       validate: "secret" in input ? input.validate : undefined, decodeContent: "secret" in input ? input.decodeContent : undefined,
       dispose: () => signal?.removeEventListener("abort", expire) });
+    this.attention?.ask(item);
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval" && this.store.session(this.timeline.target().sessionId).unattended) {
       this.approve(sessionId, item);
     }
-    if (this.pending.size === 1 && this.pending.has(id)) this.waiting?.(true);
+    if (this.pending.has(id)) this.changed(true);
     return pending.promise;
+  }
+
+  private changed(added = false) {
+    if (this.attention) this.attention.sync();
+    else if (this.pending.size === (added ? 1 : 0)) this.waiting?.(added);
+  }
+
+  observe(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>) {
+    if (event.type === "ChildEnded") {
+      for (const [id, pending] of this.pending) if (pending.route === event.id) this.expire(id);
+    }
+    this.attention?.observe(event);
   }
 
   private approve(sessionId: string, item: ApprovalItem) {
@@ -136,13 +154,15 @@ export class Dialogs {
       drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
     }
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), request && { request, result });
-    if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
+    if (item.type === "question" && (item.secret || this.attention) && command.type === "AnswerQuestion") {
       const { mcpContent } = command.answer;
-      this.timeline.protect(item, command.answer, mcpContent && pending.decodeContent?.(mcpContent));
+      const native = mcpContent && pending.decodeContent?.(mcpContent);
+      if (item.secret) this.timeline.protect(item, command.answer, native);
+      this.attention?.answer(item, command.answer, native);
     }
     pending.dispose();
     this.pending.delete(id);
-    if (!this.pending.size) this.waiting?.(false);
+    this.changed();
     pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
     return result;
   }
@@ -153,10 +173,10 @@ export class Dialogs {
     const { sessionId, item } = pending;
     this.pending.delete(id);
     pending.dispose();
-    if (!this.pending.size) this.waiting?.(false);
     if (this.store.item(sessionId, id)?.status === "pending") {
       this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired" } })]);
     }
+    this.changed();
     pending.reject(new Error("Request expired"));
   }
 
@@ -167,5 +187,6 @@ export class Dialogs {
   close() {
     this.controller.abort();
     for (const id of this.pending.keys()) this.expire(id);
+    this.attention?.close();
   }
 }

@@ -2,12 +2,16 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { AcceptRemoteDelegation, Delegate, PeerAccess, PermissionMode } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { device, paths, setLan, writePrivateJson } from "../src/paths.js";
+import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
+import { elicit } from "../src/runtime/elicitation.js";
+import { tool } from "../src/runtime/items.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
@@ -593,3 +597,154 @@ it("订阅在变化水位追平时补齐缺失 revision，等额度期间发生�
     { type: "RemoteReceipt", revision: 2, receipt: { text: "second" } },
   ]));
 });
+
+it("原生子任务审批、主线问题和独立阻塞共享全量引用，B 仲裁回答，A 不保存原文和密文", async () => {
+  const { connect, send, card, driver, open, deviceB, sessionId, client, target, daemon, db, b } = await setup();
+  const resume = Promise.withResolvers<void>();
+  const prompt = "private approval prompt";
+  const question = "private question prompt";
+  const secret = "9x7!";
+  const frames: unknown[] = [];
+  daemon.peers.on("stream", (_, frame) => frames.push(frame));
+  open.mockImplementationOnce(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      const route = "native";
+      yield { type: "ChildStarted", id: route, task: "private native task" };
+      const blocked = tool("hold", "other", "private tool title", null, "pending");
+      yield { type: "ItemAdded", item: blocked };
+      const approval = callbacks.requestPermission({ route, tool: tool("file", "read", "file", null),
+        prompt, options: ["allowOnce", "deny"] });
+      const answer = callbacks.askQuestion({ tool: tool("q", "other", "ask", null), prompt: question,
+        secret: true, multiSelect: false, allowFreeText: true, options: [] });
+      driver.replies.push(await approval);
+      yield { type: "ChildEnded", id: route, status: "completed", result: "private native result" };
+      const { text } = await answer;
+      driver.replies.push(text);
+      yield { type: "ItemUpdated", item: { ...blocked, status: "running" } };
+      await resume.promise;
+      yield { type: "TurnEnded", status: "completed", finalText: `ok ${prompt} ${question} ${text}` };
+    },
+  }));
+  await connect("collaborate");
+  const { childSessionId } = await send({ notification: "after_turn" });
+  await vi.waitFor(() => expect(card().pending).toHaveLength(3));
+  const [approval, ask, blocked] = card().pending!;
+  const native = (await target.client.request({ type: "ListSessions" })).sessions.find(s => s.readOnly)!;
+  const ref = async (sessionId: string, type: string, kind = type) => {
+    const { items } = await target.client.request({ type: "GetSnapshot", sessionId });
+    const item = items.find(i => i.type === type && i.status === "pending")!;
+    return { deviceId: deviceB, sessionId, turnId: item.turnId, itemId: item.id, kind, status: "pending",
+      delegationId: "d", rootSessionId: card().delegation.rootSessionId };
+  };
+  expect(approval).toEqual(await ref(native.id, "approval"));
+  expect(ask).toEqual(await ref(childSessionId!, "question"));
+  expect(blocked).toEqual(await ref(childSessionId!, "tool", "blocked"));
+  expect(card().delegation.state).toBe("awaiting_input");
+  await expect(target.client.request({ type: "SetUnattended", sessionId: childSessionId!, enabled: true }))
+    .rejects.toMatchObject(denied);
+  const decide = { type: "DecideApproval", sessionId: native.id, approvalId: approval!.itemId, decision: "allowOnce" } as const;
+  await expect(client.request(decide)).rejects.toMatchObject(error("SessionNotFound"));
+  const other = await Client.connect(paths(b).socket);
+  onTestFinished(() => other.close());
+  const decisions = await Promise.allSettled([target.client.request(decide), other.request(decide)]);
+  expect(decisions.filter(d => d.status === "fulfilled")).toHaveLength(1);
+  expect(decisions.find(d => d.status === "rejected")?.reason).toMatchObject(error("NotPending"));
+  await vi.waitFor(() => expect(card().pending).toEqual([ask, blocked]));
+  await target.client.request({ type: "AnswerQuestion", sessionId: childSessionId!, questionId: ask!.itemId,
+    answer: { selected: [], text: secret } });
+  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], delegation: { state: "running" } }));
+  expect(driver.replies).toEqual(["allowOnce", secret]);
+  resume.resolve();
+  await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
+  expect(card().receipt?.text).toBe("ok [redacted] [redacted] [redacted]");
+  const saved = JSON.stringify([frames, db.snapshot(sessionId), db.events(sessionId, 0, db.highWater(sessionId))]);
+  for (const value of [prompt, question, secret, "private native", "private tool"]) expect(saved).not.toContain(value);
+});
+
+it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水位追平时也覆盖待办", async () => {
+  const { connect, send, client, sessionId, driver, open, target, daemon, card, db, key, online, offline, enable } = await setup();
+  const url = "https://example.org/private-confirm";
+  const formValue = "private-form-value";
+  const frames: unknown[] = [];
+  daemon.peers.on("stream", (_, frame) => frames.push(frame));
+  open.mockImplementationOnce(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      driver.replies.push(await callbacks.requestPermission({ tool: tool("read", "read", "file", null),
+        prompt: "private read", options: ["allowOnce", "deny"] }));
+      const ask = (id: string, params: object) => elicit({ serverName: "server", message: "private " + id, ...params },
+        tool(id, "other", "MCP", null), callbacks, callbacks.signal);
+      const form = await ask("form", { requestedSchema: { type: "object", required: ["name"],
+        properties: { name: { type: "string" } } } });
+      const reply = await ask("url", { mode: "url", url });
+      driver.replies.push(reply.action);
+      yield { type: "TurnEnded", status: "completed", finalText: `result ${form.content?.name} ${url}` };
+    },
+  }));
+  await connect();
+  await client.request({ type: "SetUnattended", sessionId, enabled: true });
+  const { childSessionId } = await send({ notification: "after_turn" });
+  const child = childSessionId!;
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question" }]));
+  expect(driver.replies).toEqual(["allowOnce"]);
+  const form = card().pending![0]!;
+  await offline();
+  await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId: form.itemId,
+    answer: { selected: ["accept"], text: "", mcpContent: { name: formValue } } });
+  const current = async () => (await target.client.request({ type: "GetSnapshot", sessionId: child })).items
+    .find(i => i.type === "question" && i.status === "pending");
+  await vi.waitFor(async () => expect(await current()).toMatchObject({ elicitation: { type: "url", url } }));
+  const questionId = (await current())!.id;
+  await enable();
+  await online();
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question", itemId: questionId }]));
+  await offline();
+  const seq = db.remote.outbound(key)!.changeSeq;
+  db.remote.updateOutbound(key, { pending: [form] });
+  await enable();
+  await online();
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question", itemId: questionId }]));
+  expect(db.remote.outbound(key)!.changeSeq).toBe(seq);
+  await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId, answer: { selected: ["decline"], text: "" } });
+  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], receipt: { text: "result [redacted] [redacted]" } }));
+  expect(driver.replies).toEqual(["allowOnce", "decline"]);
+  expect(JSON.stringify([frames, db.events(sessionId, 0, db.highWater(sessionId))])).not.toMatch(/private|allowOnce/);
+}, 10000);
+
+it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期的提问", async () => {
+  const { connect, send, target, daemon, startA, startB, card, cancel, b, key, source } = await setup();
+  await connect();
+  const { childSessionId } = await send({ task: "ask" });
+  const sessionId = childSessionId!;
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question" }]));
+  const questionId = card().pending![0]!.itemId;
+
+  // 保留未走正常关闭流程的 SQLite 快照，单独验证 Store.recover 路径。
+  const snapshot = join(b, "interrupted.db");
+  const live = new DatabaseSync(paths(b).database);
+  try { live.prepare("VACUUM INTO ?").run(snapshot); } finally { live.close(); }
+  const crashed = new Store(snapshot);
+  try {
+    const afterChangeSeq = crashed.remote.byChild(sessionId)!.changeSeq;
+    crashed.recover();
+    expect(crashed.item(sessionId, questionId)?.status).toBe("expired");
+    expect(crashed.remote.byChild(sessionId)?.pending).toEqual([]);
+    const replay = crashed.remote.replay(source.peerId, { type: "WatchRemoteDelegation", key, afterRevision: 0, afterChangeSeq });
+    expect(replay.events).toContainEqual(expect.objectContaining({ type: "RemoteDelegationChanged", pending: [] }));
+  } finally { crashed.close(); }
+
+  await cancel();
+  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], delegation: { state: "cancelled" } }));
+  await expect(target.client.request({ type: "AnswerQuestion", sessionId, questionId,
+    answer: { selected: ["1"], text: "" } })).rejects.toMatchObject(error("NotPending"));
+  await target.client.request({ type: "SendTurn", sessionId, text: "approve" });
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "approval" }]));
+  const approvalId = card().pending![0]!.itemId;
+  await daemon.close();
+  await target.daemon.close();
+  const restarted = await startB();
+  await startA();
+  await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], delegation: { revision: 2, state: "cancelled" } }),
+    { timeout: 4000 });
+  await expect(restarted.client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" }))
+    .rejects.toMatchObject(error("NotPending"));
+}, 10000);

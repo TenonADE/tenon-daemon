@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
+import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
@@ -93,4 +94,37 @@ it("首次受理时逐层继承，重试不覆盖单独设置，重启保留快�
   const restarted = testCore(driver, testProject(home), file);
   expect(restarted.store.snapshot(two).entities[0]).toMatchObject({ unattended: true });
   expect(restarted.store.listSessions().map(s => s.unattended)).toEqual([true, false, false]);
+});
+
+it("无人值守开启和重新开启时，MCP 表单和 URL 都要等待用户", async () => {
+  const driver = new FakeRuntime();
+  const open = driver.startSession.bind(driver);
+  vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      const ask = (id: string, params: object) => elicit({ serverName: "server", ...params },
+        tool(id, "other", "MCP", null), callbacks, callbacks.signal);
+      const replies = await Promise.all([
+        ask("form", { requestedSchema: { type: "object", properties: {} } }),
+        ask("url", { mode: "url", url: "https://example.org/confirm" }),
+      ]);
+      driver.replies.push(...replies.map(reply => reply.action));
+      yield { type: "TurnEnded", status: "completed" };
+    },
+  }));
+  const { call, create, store } = testCore(driver);
+  const { id: sessionId } = await create();
+  const toggle = (enabled: boolean) => call({ type: "SetUnattended", sessionId, enabled });
+  await toggle(true);
+  await call({ type: "SendTurn", sessionId, text: "go" });
+  const questions = () => store.snapshot(sessionId).items.filter(i => i.type === "question");
+  await vi.waitFor(() => expect(questions()).toHaveLength(2));
+  await toggle(false);
+  await toggle(true);
+  expect(questions()).toMatchObject([
+    { status: "pending", elicitation: { type: "form" } }, { status: "pending", elicitation: { type: "url" } },
+  ]);
+  for (const { id } of questions()) {
+    await call({ type: "AnswerQuestion", sessionId, questionId: id, answer: { selected: ["decline"], text: "" } });
+  }
+  await vi.waitFor(() => expect(driver.replies).toEqual(["decline", "decline"]));
 });
