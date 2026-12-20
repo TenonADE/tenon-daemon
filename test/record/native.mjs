@@ -12,7 +12,7 @@ const [, , provider, scenario] = process.argv;
 const claude = provider === "claude";
 if (!claude && provider !== "codex") throw new Error("Expected claude or codex");
 const version = execFileSync(provider, ["--version"], { encoding: "utf8" }).match(/\d+\.\d+\.\d+/)[0];
-const root = mkdtempSync(join(process.cwd(), ".record-"));
+const root = mkdtempSync(join(process.cwd(), "..", ".record-"));
 const cwd = join(root, "work");
 const target = join(root, "approved.txt");
 const prompts = {
@@ -49,7 +49,7 @@ function outbound(label, frame) { transcript.push({ type: "expect_outbound", lab
 
 // 只保留适配器消费的原生消息。签名、加密块、配置、环境清单和账号信息均不落盘。
 function sanitize(key, value) {
-  if (["signature", "encrypted_content", "encryptedContent", "request_id", "session_state",
+  if (["output_file", "signature", "encrypted_content", "encryptedContent", "request_id", "session_state",
        "apiKeySource", "service_tier", "rate_limit_info", "modelUsageByAgent", "metadata",
        "invocation", "requestId", "debug", "gitInfo", "permission_denials"].includes(key)) return;
   if (value?.type === "redacted_thinking") return { type: value.type };
@@ -98,7 +98,8 @@ async function recordClaude() {
           if (frame.subtype === "task_started" && frame.task_type === "local_agent") tasks.add(frame.task_id);
           if (!["status", "compact_boundary", "task_started", "task_notification"].includes(frame.subtype)) continue;
         } else if (!["assistant", "user", "result", "stream_event"].includes(frame.type)) continue;
-        if (frame.event?.delta?.type === "signature_delta") continue;
+        if (["signature_delta", "input_json_delta"].includes(frame.event?.delta?.type)) continue;
+        if (frame.type === "user" && frame.isSynthetic && typeof frame.message.content === "string") continue;
         inbound(frame.subtype ?? frame.type, frame);
         if (frame.type === "result") {
           if (frame.is_error) throw new Error("Claude reported " + (frame.terminal_reason ?? frame.subtype));
@@ -141,6 +142,7 @@ async function recordCodex() {
     if (id !== undefined || /^(item\/|turn\/|thread\/tokenUsage|error$|serverRequest\/resolved)/.test(method)) {
       if (params.questions?.some(q => q.isSecret)) throw new Error("Refusing to record a secret question");
       const item = params.item;
+      if (item?.type === "mcpToolCall" || /memory\.project/.test(item?.command ?? "")) return frame;
       if (item?.type === "subAgentActivity") children.add(item.agentThreadId);
       if (item?.tool === "spawnAgent") for (const receiver of item.receiverThreadIds) children.add(receiver);
       inbound(method, frame);
@@ -191,7 +193,6 @@ async function recordCodex() {
     send({ method: "initialized" });
     const approval = scenario === "approval";
     const { thread, model } = await rpc("thread/start", {
-      ...(scenario === "plan-mode" ? { model: "gpt-5.5" } : {}),
       cwd, approvalPolicy: approval ? "untrusted" : "on-request", approvalsReviewer: "user",
       sandbox: scenario === "edit" ? "workspace-write" : "read-only",
     });
@@ -207,7 +208,7 @@ async function recordCodex() {
       for (;;) {
         const { method, params } = await read();
         if (method !== "turn/completed" || params.threadId !== threadId) continue;
-        if (params.turn.status !== "completed") throw new Error("Codex turn " + params.turn.status);
+        if (params.turn.status !== "completed") throw new Error("Codex turn " + params.turn.status + " " + params.turn.error?.codexErrorInfo);
         break;
       }
     }
