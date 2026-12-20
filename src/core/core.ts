@@ -110,6 +110,12 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "CheckRuntimeUpdate":
+      case "UpdateRuntime": {
+        const result = await this.registry.maintain(command.runtimeId, command.type === "UpdateRuntime", signal);
+        if (command.type === "UpdateRuntime") this.store.commitBatch([], { request, result });
+        return result;
+      }
       case "SetUnattended": {
         const { sessionId, enabled } = command;
         const session = this.store.session(sessionId);

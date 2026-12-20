@@ -3,7 +3,7 @@ import {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
-import { fail, RequestError } from "../core/errors.js";
+import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { device } from "../paths.js";
 import type { FrameSink } from "./frames.js";
 import type { LanAccess } from "./lan-access.js";
@@ -66,7 +66,12 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, loc
       const error = err instanceof RequestError ? err.detail : {
         type: "CommandError" as const, code: "InternalError", message: "Request failed",
       };
-      send({ type: "Error", requestId, error });
+      try {
+        send({ type: "Error", requestId, error });
+      } catch (cause) {
+        if (!isFrameTooLarge(cause)) throw cause;
+        send({ type: "Error", requestId, error: { type: "CommandError", code: "FrameTooLarge", message: "Error exceeds 1 MiB" } });
+      }
     } finally {
       requests.delete(requestId);
     }

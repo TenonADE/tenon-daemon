@@ -44,8 +44,8 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       permissionModes,
     },
     discover(signal) {
-      runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
-      return runtime.discover(signal);
+      // 独立进程反映刚更新的 CLI 和当前登录状态，不打断旧线程。
+      return new CodexRuntime(options, () => {}).discover(signal);
     },
     async refreshQuota(signal) {
       const server = new AppServer((options.launch ?? launchCodex)(), () => {}, () => {});

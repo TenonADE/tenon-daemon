@@ -207,6 +207,12 @@ tenon clients revoke <clientId>
 - 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
 
+## 手动检查和更新 CLI
+
+`tenon runtime check-update "$RUNTIME_ID"` 只查版本。Claude、Codex、Pi 读取官方 npm 包的 latest，agy 读取官方发布目录，Grok 用 `update --check --json`。只有返回 `canUpdate: true` 时才建议直接更新。`manual` 表示按说明使用原安装方式。
+
+`tenon runtime update "$RUNTIME_ID"` 显式调用原生更新，Pi 使用 `update self`，其余内置 CLI 使用 `update`。命令不接受程序或附加参数。同一安装同时只允许一次维护操作。无论成功或失败都重新探测共用该安装的账号，活跃会话继续使用原进程。失败原文优先取 stderr，其次为 stdout，超出 1 MiB 帧限制时报 `FrameTooLarge`。
+
 ## 额度
 
 `tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。探测、对话和只读查询给支持的 CLI 传入进程级禁用自动更新选项。

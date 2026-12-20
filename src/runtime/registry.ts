@@ -5,6 +5,7 @@ import {
   decodeEntity, sessionConfigError, type Capability, type QuotaWindow, type Runtime, type SessionConfig,
 } from "@tenonade/protocol";
 import { fail, RequestError } from "../core/errors.js";
+import { checkUpdate, installation, updateCli } from "./maintenance.js";
 import { cliVersion } from "./discovery.js";
 import type { RuntimeDriver, RuntimeSession } from "./driver.js";
 
@@ -20,6 +21,7 @@ interface Entry {
 export class RuntimeRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(runtime: Runtime) => void>();
+  private readonly busy = new Set<string>();
   private readonly shutdown = new AbortController();
 
   constructor(private readonly deviceId: string) {}
@@ -160,6 +162,47 @@ export class RuntimeRegistry {
     };
     entry.query = query().finally(() => { entry.query = undefined; });
     return entry.query;
+  }
+
+  async maintain(id: string, update: boolean, signal: AbortSignal) {
+    const { driver, runtime } = this.get(id);
+    requireCapability(runtime, update ? "updateCli" : "checkCliUpdate");
+    const binary = driver.cli?.();
+    const key = installation(binary);
+    if (!binary || !key) fail(update ? "RuntimeUpdateFailed" : "RuntimeUpdateCheckFailed", "Runtime CLI not installed");
+    if (this.busy.has(key) || this.busy.has(binary)) fail("RuntimeBusy", "Runtime CLI is busy");
+    const affected: Entry[] = [];
+    const locks = new Set([key, binary]);
+    for (const entry of this.entries.values()) {
+      const alias = entry.driver.cli?.();
+      if (alias && installation(alias) === key) {
+        affected.push(entry);
+        locks.add(alias);
+      }
+    }
+    for (const path of locks) this.busy.add(path);
+    try {
+      if (!update) {
+        const info = await checkUpdate(runtime, binary, signal);
+        if (info.method === "manual" && runtime.capabilities.updateCli) {
+          runtime.capabilities = { ...runtime.capabilities, updateCli: false };
+          this.publish(runtime);
+        }
+        return info;
+      }
+      // 已启动的安装不随请求撤回而中止。无论结果如何，等旧探测结束后再刷新所有账号。
+      try {
+        await updateCli(runtime, binary);
+      } finally {
+        await Promise.all(affected.map(async entry => {
+          await entry.discovery;
+          if (!this.shutdown.signal.aborted) await this.discover(entry.runtime.id, true);
+        }));
+      }
+      return runtime;
+    } finally {
+      for (const path of locks) this.busy.delete(path);
+    }
   }
 
   get(id: string) {
