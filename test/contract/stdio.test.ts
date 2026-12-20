@@ -9,7 +9,7 @@ import { offered } from "../../src/runtime/acp/dialogs.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession } from "../../src/runtime/driver.js";
 import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
 import registerMcp from "../../src/runtime/pi/mcp.js";
-import type { Fields, Launch } from "../../src/runtime/stdio.js";
+import { TurnInbox, type Fields, type Launch } from "../../src/runtime/stdio.js";
 import { FakeRuntime } from "../fake-runtime.js";
 import { testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
@@ -378,8 +378,11 @@ it.each(["agy", "pi"])("%s 忽略取消时终止进程树，收口为 cancelled 
   if (first.type !== "Turn") throw new Error("Expected turn");
   await f.whenRunning();
   const child = f.children.at(-1)!;
-  const descendant = f.sent("descendant")[0]?.pid as number | undefined;
-  if (harness === "agy") expect(descendant).toBeGreaterThan(0);
+  const descendant = harness === "agy" ? await vi.waitFor(() => {
+    const pid = f.sent("descendant")[0]?.pid;
+    if (typeof pid !== "number") throw new Error("Waiting for descendant");
+    return pid;
+  }) : undefined;
   const cancel = call({ type: "CancelTurn", sessionId, turnId: first.id });
   const ends = () => store.events(sessionId, 0, store.highWater(sessionId)).filter(e => e.type === "TurnEnded");
   await vi.waitFor(() => expect(ends()).toMatchObject([{ turnId: first.id, status: "cancelled" }]), { timeout: 3500 });
@@ -391,6 +394,16 @@ it.each(["agy", "pi"])("%s 忽略取消时终止进程树，收口为 cancelled 
   await call({ type: "SendTurn", sessionId, text: "next" });
   await vi.waitFor(() => expect(ends()).toMatchObject([{ status: "cancelled" }, { status: "completed" }]));
   expect(store.lastRun(sessionId)).toMatchObject({ id: expect.not.stringMatching(first.runId), nativeSessionId: "native" });
+});
+
+it("收到原生终态跳出事件流后，迟到的断线通知不能写入已关闭的流", async () => {
+  const inbox = new TurnInbox("turn");
+  inbox.push({ type: "agent_settled" });
+  for await (const event of inbox.events) {
+    expect(event).toEqual({ type: "agent_settled" });
+    break;
+  }
+  expect(() => inbox.push(new Error("disconnected"))).not.toThrow();
 });
 
 it("Pi 清队列失败仍发送 abort，只结束一次", async () => {

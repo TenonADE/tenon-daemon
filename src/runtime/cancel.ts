@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 
 // 从用户发起取消起计时，不能等取消 RPC 应答后才启动。正常收尾时撤掉定时器。
 export class CancelDeadline {
@@ -21,9 +21,25 @@ export class CancelDeadline {
   }
 }
 
-// 独占进程用 detached 启动，进程组只属于这个原生会话。共享的 Codex 不走这里。
-export function killGroup(child: ChildProcess) {
+// 独占进程用 detached 启动，工具另建进程组时还要按父子关系找出后代。共享的 Codex 不走这里。
+export function killTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  // 只在强制取消时取一次快照，先处理后代，避免父进程退出后失去归属关系。
+  const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 300 });
+  const children = new Map<number, number[]>();
+  for (const row of ps.stdout?.trim().split("\n") ?? []) {
+    const [pid, parent] = row.trim().split(/\s+/).map(Number);
+    if (pid && parent) {
+      const list = children.get(parent) ?? [];
+      list.push(pid);
+      children.set(parent, list);
+    }
+  }
+  const descendants = new Set(children.get(child.pid));
+  for (const pid of descendants) for (const next of children.get(pid) ?? []) descendants.add(next);
+  for (const pid of [...descendants].reverse()) {
+    try { process.kill(pid, "SIGKILL"); } catch { /* 已经退出。 */ }
+  }
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch {

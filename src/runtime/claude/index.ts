@@ -11,7 +11,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import { CancelDeadline, killGroup } from "../cancel.js";
+import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
@@ -68,7 +68,7 @@ async function drainDiscovery(sdk: Query, signal: AbortSignal) {
 }
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal, session: requested, mcpServers }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested, mcpServers, permissionBeforePlan }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -80,7 +80,8 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
       session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers);
-      await session.initialize(requested.config, deadline);
+      const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
+      await session.initialize(config, deadline);
       return session;
     } catch (error) {
       await session?.close();
@@ -272,7 +273,7 @@ class ClaudeSession implements RuntimeSession {
       if (result?.mode !== mode) throw new Error("Claude did not restore permission mode");
       if (this.config.planMode) {
         this.config = { ...this.config, planMode: false };
-        callbacks.planModeExited?.();
+        callbacks.planModeExited?.(this.config.permissionMode);
       }
     } catch (error) {
       this.retired = true;
@@ -287,6 +288,10 @@ class ClaudeSession implements RuntimeSession {
   }
 
   async configure(config: SessionConfig, signal: AbortSignal) {
+    // 单独开计划时记住刚刚生效的选择，不能恢复到启动进程时可能更高的权限。
+    if (config.planMode && !config.permissionMode && this.config.permissionMode) {
+      config = { ...config, permissionMode: this.config.permissionMode };
+    }
     if (isDeepStrictEqual(config, this.config)) return;
     this.checkModel(config, this.nativeModels);
     const mode = permission(config);
@@ -294,7 +299,7 @@ class ClaudeSession implements RuntimeSession {
     // 清空设置时重新装载项目原生默认值。未授予 bypass 的进程不能在原地提升权限。
     const reset = (!mode && previous) || (this.config.modelId && !config.modelId) ||
       Object.keys(this.config.options ?? {}).some(key => !Object.hasOwn(config.options ?? {}, key));
-    if (reset || (mode === "bypassPermissions" && previous !== mode)) {
+    if (reset || (config.permissionMode === "full-access" && this.config.permissionMode !== "full-access")) {
       await this.initialize(config, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
       return;
     }
@@ -411,7 +416,7 @@ class ClaudeSession implements RuntimeSession {
       if (active.interrupt) return active.interrupt;
       active.deadline.start(() => {
         this.retired = true;
-        if (this.child) killGroup(this.child);
+        if (this.child) killTree(this.child);
       });
       active.interrupt = withSignal(active.deadline.signal, () =>
         active.steers.size ? this.sdk.interrupt({ cancelQueued: true }) : this.sdk.interrupt()

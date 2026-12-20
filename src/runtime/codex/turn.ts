@@ -25,6 +25,7 @@ export class CodexTurn {
   private controller!: ReadableStreamDefaultController<Incoming | Error>;
   private readonly inbox = new ReadableStream<Incoming | Error>({
     start: controller => { this.controller = controller; },
+    cancel: () => { this.ended = true; },
   });
   private ended = false;
   private readonly deadline = new CancelDeadline();

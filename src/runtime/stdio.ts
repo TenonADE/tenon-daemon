@@ -4,7 +4,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
-import { CancelDeadline, killGroup } from "./cancel.js";
+import { CancelDeadline, killTree } from "./cancel.js";
 
 export type Fields = Record<string, unknown>;
 type RequestId = number | string;
@@ -24,7 +24,11 @@ export function executable(name: string, path = process.env.PATH ?? "") {
 // 先排入原生帧，再逐个交给内核。等用户回答时仍可接收撤回、中断和断开。
 export class TurnInbox {
   private controller!: ReadableStreamDefaultController<Fields | Error>;
-  readonly events = new ReadableStream<Fields | Error>({ start: c => { this.controller = c; } });
+  readonly events = new ReadableStream<Fields | Error>({
+    start: c => { this.controller = c; },
+    // for-await 的 break 先关闭流，驱动的 finally 可能晚于断线回调。
+    cancel: () => this.stop(),
+  });
   readonly done = new AbortController();
   readonly interrupt = new AbortController();
   private readonly deadline = new CancelDeadline();
@@ -187,7 +191,7 @@ export class Stdio {
   }
 
   terminate() {
-    killGroup(this.child);
+    killTree(this.child);
     this.stop(new Error(`${this.protocol} cancelled`));
   }
 

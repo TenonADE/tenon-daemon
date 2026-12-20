@@ -95,7 +95,7 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2，在现有条目库上按需建委派、通知、回放和工具开关表。启动时拒绝 v1 库，不转换、不删除。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
-- 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后终止该会话的独立进程组，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
+- 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
 
 ## 本机委派与回执
 
@@ -213,7 +213,7 @@ tenon clients revoke <clientId>
 
 ### Claude Code
 
-- 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。本轮 `TurnStarted` 保留提交时的配置。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
+- 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
 - 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
 - 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。

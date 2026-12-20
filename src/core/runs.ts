@@ -81,7 +81,10 @@ export class Runs {
     if (previous) requireCapability(runtime, "resume");
     if (mcp) requireCapability(runtime, "sessionMcp");
     const id = randomUUID();
-    const input: OpenSession = { session, project, signal, ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}) };
+    const prior = previous ?? this.live.get(session.id)?.run;
+    const input: OpenSession = { session, project, signal, ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}),
+      ...(prior?.runtimeId === session.runtimeId && session.config.planMode && !session.config.permissionMode
+        ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
       catalog: injections(session.id, tools, !!replay?.omittedThrough, replay?.prompt), ready: listed.resolve,

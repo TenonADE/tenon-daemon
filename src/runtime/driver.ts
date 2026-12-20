@@ -9,6 +9,8 @@ import type {
 export interface OpenSession {
   readonly session: Readonly<Session>;
   readonly project: Readonly<Project>;
+  /** 在计划期间重启时，原生默认值可能与进入计划前的选择不同。 */
+  readonly permissionBeforePlan?: PermissionMode;
   /** 仅本次原生会话的 stdio 服务。ACP 用 session/new 的 mcpServers。 */
   readonly mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
   /** 仅限本次打开操作。取消时驱动须释放未交付的原生会话。 */
@@ -48,7 +50,7 @@ export interface TurnCallbacks {
   readonly signal: AbortSignal;
   requestPermission(input: Approval): Promise<ApprovalDecision>;
   /** 用户批准后，原生端已经恢复原来的权限。只更新当前会话，不改轮次历史。 */
-  planModeExited?(): void;
+  planModeExited?(permissionMode?: PermissionMode): void;
   askQuestion(input: Question): Promise<QuestionAnswer>;
 }
 

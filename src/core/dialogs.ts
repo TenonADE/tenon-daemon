@@ -35,9 +35,9 @@ export class Dialogs {
         requireCapability(runtime, "permissionRequest", native);
         return this.ask(input) as Promise<ApprovalDecision>;
       },
-      planModeExited: () => {
+      planModeExited: permissionMode => {
         this.controller.signal.throwIfAborted();
-        this.store.exitPlanMode(this.timeline.target().sessionId);
+        this.store.exitPlanMode(this.timeline.target().sessionId, permissionMode);
       },
       askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
     };

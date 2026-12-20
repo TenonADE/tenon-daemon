@@ -93,7 +93,8 @@ for await (const frame of frames(process.stdin)) {
     const input = params.prompt[0].text;
     if (input === "wait") {
       if (flavor === "hung") {
-        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore" });
+        // 工具可能为自己的 shell 另建进程组。
+        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore", detached: true });
         process.send({ type: "descendant", pid: child.pid });
       }
       continue;
