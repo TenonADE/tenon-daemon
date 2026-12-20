@@ -154,10 +154,12 @@ it("缺少 claude 时也登记，安装后，使用原生设置和提示，不�
   mockSdk(async function* () { yield result; });
   const [driver] = localClaudeDrivers();
   expect(driver).toMatchObject({ harness: "claude", accountId: "default" });
+  await driver!.discover!(input.signal);
+  expect(vi.mocked(query).mock.calls[0]![0].options?.env?.DISABLE_AUTOUPDATER).toBe("1");
   const session = await driver!.startSession(input);
   onTestFinished(() => session.close());
-  expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
-    env: expect.objectContaining({ DISABLE_AUTOUPDATER: "1" }), pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
+  expect(vi.mocked(query).mock.calls[1]![0].options).toEqual({
+    pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
     onElicitation: expect.any(Function), canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },

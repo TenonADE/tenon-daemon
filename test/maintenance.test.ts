@@ -70,7 +70,10 @@ it("相同或较低版本禁用更新，异常响应不猜测，缺少能力拒�
 });
 
 it("Grok 原生检查只带 --check 和 --json，外部安装返回手动说明", async () => {
-  const { driver, calls } = fixture("grok", 'console.log(JSON.stringify({currentVersion:"1.2.3",latestVersion:"1.3.0",installer:"brew"}))');
+  const { driver, calls } = fixture("grok", `
+    if (process.env.GROK_DISABLE_AUTOUPDATER !== "1") process.exit(2);
+    console.log(JSON.stringify({currentVersion:"1.2.3",latestVersion:"1.3.0",installer:"brew"}));
+  `);
   const { call, runtime } = testCore(driver);
   expect(await call({ type: "CheckRuntimeUpdate", runtimeId: runtime.id })).toMatchObject({
     canUpdate: false, method: "manual", instructions: expect.stringContaining("手动"),

@@ -23,6 +23,7 @@ const prompts = {
 function fixture(harness: string, project = testProject(), flavor = harness) {
   const children: ChildProcessWithoutNullStreams[] = [];
   const frames: Fields[] = [];
+  const envs: (NodeJS.ProcessEnv | undefined)[] = [];
   const launches: { cwd: string; args: string[]; servers?: string }[] = [];
   const pi = harness === "pi";
   const launch: Launch = (cwd, args, env) => {
@@ -32,6 +33,7 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
       silent: true, cwd, detached: true,
     }) as ChildProcessWithoutNullStreams;
     children.push(child);
+    envs.push(env);
     launches.push({ cwd, args, servers: env?.TENON_PI_MCP_SERVERS });
     child.on("message", (frame: Fields) => frames.push(frame));
     return child;
@@ -53,7 +55,7 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
     onTestFinished(() => session.close());
     return session;
   }
-  return { driver, input, open, children, launches, frames, sent, whenRunning };
+  return { driver, input, open, children, launches, envs, frames, sent, whenRunning };
 }
 
 for (const harness of ["acp", "agy", "grok", "pi"]) {
@@ -93,6 +95,22 @@ function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => v
 const mcpServers = {
   tenon: { command: "/node", args: ["cli.js", "mcp", "--run", "one"], env: { TENON_HOME: "/a b", ELECTRON_RUN_AS_NODE: "1" } },
 };
+
+it.each([["agy", "AGY_CLI_DISABLE_AUTO_UPDATE"], ["grok", "GROK_DISABLE_AUTOUPDATER"], ["pi", "PI_SKIP_VERSION_CHECK"]] as const)(
+  "%s 只在探测中禁用自动更新，会话与续接继承原环境", async (harness, flag) => {
+    vi.stubEnv(flag, undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const f = fixture(harness);
+    const input = { ...f.input, mcpServers };
+    await f.driver.discover!(input.signal);
+    const first = await f.driver.startSession(input);
+    await first.close();
+    const resumed = await f.driver.resumeSession!(input, first.nativeSessionId);
+    await resumed.close();
+    expect(f.envs.map(env => env?.[flag])).toEqual(["1", undefined, undefined]);
+    expect(process.env.TENON_PI_MCP_SERVERS).toBeUndefined();
+  },
+);
 
 it.each(["agy", "grok", "pi"])("%s 空闲退出后首条输入直接续接，只发送一次", async harness => {
   const f = fixture(harness);

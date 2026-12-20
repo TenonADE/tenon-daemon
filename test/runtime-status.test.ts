@@ -155,6 +155,7 @@ it("五个内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 
   }
   const id = snapshot.at(-1)!.id;
   writeFileSync(join(dir, "pi"), `#!/bin/sh
+[ "$PI_SKIP_VERSION_CHECK" = 1 ] || exit 2
 if [ "$1" = "--version" ]; then echo '1.10.0'; exit; fi
 if [ "$1" = "auth" ]; then echo '{"status":"not_ready","reason":"credentials_not_configured"}'; exit 1; fi
 read -r line

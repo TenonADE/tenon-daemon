@@ -241,7 +241,9 @@ tenon clients revoke <clientId>
 
 ## 额度
 
-`tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。探测、对话和只读查询给支持的 CLI 传入进程级禁用自动更新选项。
+`tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。
+
+Tenon 只在后台探测、版本和登录检查、额度查询及更新检查时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
 
 `Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。
 

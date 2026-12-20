@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { codexQuota } from "../quota.js";
-import { localDriver } from "../discovery.js";
+import { localDriver, probeEnv } from "../discovery.js";
 import type { SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
@@ -13,15 +13,15 @@ import { CodexTurn } from "./turn.js";
 import { Commands } from "./commands.js";
 
 interface Options {
-  launch?: () => ChildProcessWithoutNullStreams;
+  launch?: (env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 }
 
-function launchCodex(binary = "codex") {
-  return spawn(binary, ["app-server", "--stdio"]);
+function launchCodex(env?: NodeJS.ProcessEnv, binary = "codex") {
+  return spawn(binary, ["app-server", "--stdio"], { env });
 }
 
 export function localCodexDrivers(path?: string): RuntimeDriver[] {
-  return [localDriver("codex", binary => createCodexDriver({ launch: () => launchCodex(binary) }), path)];
+  return [localDriver("codex", binary => createCodexDriver({ launch: env => launchCodex(env, binary) }), path)];
 }
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
@@ -45,10 +45,10 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     },
     discover(signal) {
       // 独立进程反映刚更新的 CLI 和当前登录状态，不打断旧线程。
-      return new CodexRuntime(options, () => {}).discover(signal);
+      return new CodexRuntime(options, () => {}, probeEnv("codex")).discover(signal);
     },
     async refreshQuota(signal) {
-      const server = new AppServer((options.launch ?? launchCodex)(), () => {}, () => {});
+      const server = new AppServer((options.launch ?? launchCodex)(probeEnv("codex")), () => {}, () => {});
       try {
         await untilAbort(server.ready, signal);
         const result = await untilAbort(server.request("account/rateLimits/read", {}), signal);
@@ -80,8 +80,8 @@ class CodexRuntime {
   private opening = 0;
   private disconnected = false;
 
-  constructor(options: Options, release: () => void) {
-    this.server = new AppServer((options.launch ?? launchCodex)(), message => {
+  constructor(options: Options, release: () => void, env?: NodeJS.ProcessEnv) {
+    this.server = new AppServer((options.launch ?? launchCodex)(env), message => {
       const { params, method } = message;
       // 额度回报属于整个 app-server，原生通知没有 threadId。共享进程只上报一次。
       if (method === "account/rateLimits/updated") {

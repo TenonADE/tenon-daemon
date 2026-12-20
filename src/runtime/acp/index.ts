@@ -74,7 +74,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
   const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
-  const env = probeEnv(harness);
+  const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP");
   // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
   rpc.incoming = frame => idle(frame, rpc);

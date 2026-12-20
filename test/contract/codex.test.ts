@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
 import { AppServer } from "../../src/runtime/codex/rpc.js";
+import * as discovery from "../../src/runtime/discovery.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
@@ -17,9 +18,11 @@ interface Frame {
 
 function fixture(project = testProject()) {
   const frames: Frame[] = [];
+  const probes: boolean[] = [];
   const children: ChildProcessWithoutNullStreams[] = [];
   const driver = createCodexDriver({
-    launch() {
+    launch(env) {
+      probes.push(env?.TENON_TEST_PROBE === "1");
       const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), {
         silent: true,
       }) as ChildProcessWithoutNullStreams;
@@ -40,7 +43,7 @@ function fixture(project = testProject()) {
   const whenRunning = async () => {
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
   };
-  return { driver, input, requests, replies, children, whenRunning };
+  return { driver, input, requests, replies, children, whenRunning, probes };
 }
 
 const prompts = {
@@ -473,6 +476,20 @@ it("Codex 用 account/read 核实未登录，不刷新凭据，不从空模型�
   expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "not-logged-in", models: [], cliVersion: "0.177.4" });
   expect(f.requests("model/list")).toHaveLength(0);
   expect(spy.mock.calls.find(args => args[0] === "account/read")?.[1]).toEqual({ refreshToken: false });
+});
+
+it("Codex 后台探测和额度查询的环境不会进入共享会话进程", async () => {
+  // Codex 当前没有禁用自动更新的变量，用标记验证进程边界。
+  const env = vi.spyOn(discovery, "probeEnv").mockReturnValue({ TENON_TEST_PROBE: "1" });
+  onTestFinished(() => env.mockRestore());
+  const f = fixture();
+  await f.driver.discover!(f.input.signal);
+  const first = await f.driver.startSession(f.input);
+  await f.driver.refreshQuota!(f.input.signal);
+  const second = await f.driver.startSession(f.input);
+  expect(f.probes).toEqual([true, false, true]);
+  await first.close();
+  await second.close();
 });
 
 it("Codex 账号级稀疏通知不需要 threadId，原生查询独立返回窗口", async () => {

@@ -5,7 +5,8 @@ import { executable } from "./stdio.js";
 
 export const runCli = promisify(execFile);
 
-// 仅作用于探测、会话和只读查询。agy 的普通子命令也可能启动原生后台更新。
+// 只给 Tenon 后台探测、版本与登录检查、额度查询和更新检查禁用自动更新。
+// 真实会话和用户显式发起的安装继承原环境。agy 的只读子命令也可能启动后台更新。
 export function probeEnv(harness: string): NodeJS.ProcessEnv {
   const flags: Record<string, string> = {
     agy: "AGY_CLI_DISABLE_AUTO_UPDATE", grok: "GROK_DISABLE_AUTOUPDATER",

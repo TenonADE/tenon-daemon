@@ -20,13 +20,8 @@ function dialog(frame: Fields) {
 }
 
 export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
-  function start(cwd: string, args: string[], mcpServers?: OpenSession["mcpServers"]) {
+  function start(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
     const argv = ["--mode", "rpc", ...args];
-    const env = probeEnv("pi");
-    if (mcpServers) {
-      argv.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
-      env.TENON_PI_MCP_SERVERS = JSON.stringify(mcpServers);
-    }
     const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "Pi");
     rpc.incoming = frame => {
       if (dialog(frame)) rpc.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
@@ -39,7 +34,10 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string, fork?: NativeFork) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
-    const rpc = start(project.path, resume ? ["--session", resume] : [], mcpServers);
+    const args = resume ? ["--session", resume] : [];
+    if (mcpServers) args.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
+    const env = mcpServers ? { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) } : undefined;
+    const rpc = start(project.path, args, env);
     try {
       const state = fork ? await forkPi(rpc, signal, fork) : await untilAbort(rpc.request("get_state"), signal);
       if (!state) {
@@ -76,7 +74,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       let rpc: Stdio | undefined;
       try {
         signal.throwIfAborted();
-        rpc = start(cwd, ["--no-session"]);
+        rpc = start(cwd, ["--no-session"], probeEnv("pi"));
         const models = catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal));
         if (!launch && !models.length) {
           const state = await untilAbort(rpc.request("get_state", {}, 10000), signal);

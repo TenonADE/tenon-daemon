@@ -211,7 +211,7 @@ class ClaudeSession implements RuntimeSession {
     const input = new PassThrough({ objectMode: true });
     let child: ChildProcess | undefined;
     const options: Options = {
-      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd, env: probeEnv("claude"),
+      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
         return child = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
       },
