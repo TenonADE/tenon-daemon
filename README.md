@@ -176,7 +176,7 @@ tenon mcp --session "$ROOT"
 
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
 
-Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
+Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
 新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 

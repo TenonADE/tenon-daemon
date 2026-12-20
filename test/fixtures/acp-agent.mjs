@@ -71,9 +71,10 @@ for await (const frame of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: "1.6.1" }, _meta: { agentVersion: "1.0.116" },
-      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {} },
+      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
   } else if (method === "session/new") reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
+  else if (method === "session/fork") reply({ sessionId: flavor === "agy-v4-same" ? sessionId : "copy", ...state });
   else if (method === "session/resume" || method === "session/load") {
     update("agent_message_chunk", { content: text("history") });
     reply({ ...state, ...(flavor === "wrong" ? { sessionId: "different" } : {}) });

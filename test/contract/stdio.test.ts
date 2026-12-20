@@ -1,10 +1,11 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionConfig } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createAcpDriver, createAgyDriver, createGrokDriver, localAcpDrivers } from "../../src/runtime/acp/index.js";
+import { agyLog } from "../../src/runtime/acp/agy-log.js";
 import { offered } from "../../src/runtime/acp/dialogs.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession } from "../../src/runtime/driver.js";
 import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
@@ -503,4 +504,34 @@ it.each(["same", "cancel"])("Pi 原生分叉被取消或沿用旧 ID 时报错 %
   await expect(f.driver.forkSession!(f.input, { nativeSessionId: "native", boundaryId: "tail", latest: true }))
     .rejects.toThrow(/Pi fork/);
   expect(f.sent("clone")).toHaveLength(1);
+});
+
+it("agy 仅在支持 session/fork 的最新轮末、原生记录没变且新 ID 不同时使用原生分叉", async () => {
+  const f = fixture("agy", testProject(), "agy-v4");
+  const root = f.input.project.path;
+  vi.stubEnv("ANTIGRAVITY_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const dir = join(root, "brain/native/.system_generated/logs");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "transcript.jsonl");
+  writeFileSync(file, "{}\n");
+  const point = { nativeSessionId: "native", boundaryId: (await agyLog("native"))!.stamp, latest: true };
+  expect((await f.driver.discover!(f.input.signal)).capabilities?.fork).toBe(true);
+  const fork = f.driver.forkSession!;
+  const copy = await fork({ ...f.input, mcpServers }, point);
+  expect(copy?.nativeSessionId).toBe("copy");
+  await copy!.close();
+  expect(f.sent("session/fork")).toMatchObject([{ params: {
+    sessionId: "native", cwd: root, mcpServers: [{ name: "tenon", args: mcpServers.tenon.args }],
+  } }]);
+  const g = fixture("agy", f.input.project, "agy-v4-same");
+  await expect(g.driver.forkSession!(g.input, point)).rejects.toThrow(/session ID/);
+  expect(await fork(f.input, { ...point, latest: false })).toBeUndefined();
+  expect(await fork(f.input, { ...point, nativeSessionId: "missing" })).toBeUndefined();
+  writeFileSync(file, "{}\n{}\n");
+  expect(await fork(f.input, point)).toBeUndefined();
+  expect(f.sent("session/fork")).toHaveLength(1);
+  symlinkSync(join(root, "brain/native"), join(root, "brain/link"));
+  expect(await agyLog("link")).toBeUndefined();
+  expect(await agyLog("../native")).toBeUndefined();
 });

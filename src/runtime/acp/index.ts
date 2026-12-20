@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { agyLog } from "./agy-log.js";
 import { AcpConfig } from "./config.js";
 import { elicit } from "../elicitation.js";
 import { approve, cancelled } from "./dialogs.js";
@@ -66,7 +67,7 @@ function idle(frame: Fields, rpc: Stdio) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, discover, mcpServers }: { resume?: string; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
+  { resume, fork, discover, mcpServers }: { resume?: string; fork?: NativeFork; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
@@ -83,7 +84,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
-    const method = catalog ? "session/options" : resume ? load! : "session/new";
+    const canFork = harness === "agy" && atLeast(object(info.agentInfo).version, 6, 1) && !!sessions.fork;
+    const method = catalog ? "session/options" : fork ? "session/fork" : resume ? load! : "session/new";
     const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
     const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
     const servers = Object.entries(mcpServers ?? {}).map(([name, { command, args, env }]) => ({
@@ -92,10 +94,14 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     // Grok 的权限通知没有独立应答。首轮权限随新建或续接请求一起交给原生端。
     const access = grok && config.permissionMode && !config.planMode ? config.permissionMode : undefined;
     const params = catalog ? { cwd } : {
-      cwd, mcpServers: servers, ...(resume ? { sessionId: resume } : {}),
+      cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
       ...(access ? { _meta: { autoMode: access === "auto", yoloMode: access === "full-access" } } : {}),
     };
     const version = string(harness === "grok" ? object(info._meta).agentVersion : object(info.agentInfo).version);
+    if (fork && (!canFork || !fork.latest || (await agyLog(fork.nativeSessionId))?.stamp !== fork.boundaryId)) {
+      throw new NoForkPoint();
+    }
+    signal.throwIfAborted();
     const result = await untilAbort(rpc.request(method, params, 60_000), signal).catch(error => {
       // ACP 的 authMethods 在已登录的 Grok 也存在，只有原生明确拒绝才能判定未登录。
       if (discover && /: (authentication required|not (authenticated|logged in)|unauthorized)\b/i.test(error.message)) {
@@ -104,18 +110,20 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
       throw error;
     });
     const id = string(result.sessionId) ?? resume;
-    if (!catalog && (!id || resume && resume !== id)) throw new Error("Missing or changed ACP session ID");
+    if (!catalog && (!id || resume && resume !== id || fork && fork.nativeSessionId === id)) throw new Error("Missing or changed ACP session ID");
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, full, version, mcpServers, resume: Boolean(load), close: Boolean(sessions.close) };
+    return { rpc, id: id ?? "", settings, full, version, mcpServers, fork: canFork, resume: Boolean(load), close: Boolean(sessions.close) };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
-    if (error instanceof RequestError || error instanceof LoginRequired) throw error;
+    if (error instanceof RequestError || error instanceof LoginRequired || error instanceof NoForkPoint) throw error;
     fail(resume ? "AcpResumeFailed" : "AcpStartFailed", `${harness}: ${(error as Error).message}`);
   }
 }
+
+class NoForkPoint extends Error {}
 
 class LoginRequired extends Error {
   constructor(readonly cliVersion?: string) { super("Authentication required"); }
@@ -138,8 +146,8 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string) {
-    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers });
+  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string, fork?: NativeFork) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
   return {
@@ -151,7 +159,7 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
           return { cliVersion: connection.version, models: connection.settings.models, capabilities: {
-            resume: connection.resume, ...connection.settings.capabilities,
+            resume: connection.resume, fork: connection.fork, ...connection.settings.capabilities,
           } };
         } finally {
           await disconnect(connection);
@@ -167,6 +175,14 @@ export function createAcpDriver(options: Options): RuntimeDriver {
       const { stdout } = await runCli(options.command, ["usage", "--json"], { signal, env: probeEnv(harness), timeout: 30_000 });
       return agyQuota(JSON.parse(stdout));
     } : undefined,
+    async forkSession(input, point) {
+      if (!point.latest) return;
+      try {
+        return await open(input, undefined, point);
+      } catch (error) {
+        if (!(error instanceof NoForkPoint)) throw error;
+      }
+    },
     startSession: input => open(input), resumeSession: open,
   };
 }
@@ -198,7 +214,7 @@ class AcpSession implements RuntimeSession {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
   }
   get models() { return this.connection.settings.models; }
-  get capabilities() { return { resume: this.connection.resume, ...this.connection.settings.capabilities }; }
+  get capabilities() { return { fork: this.connection.fork, resume: this.connection.resume, ...this.connection.settings.capabilities }; }
 
   private listen() {
     const { rpc, settings, id } = this.connection;
@@ -235,6 +251,7 @@ class AcpSession implements RuntimeSession {
     const active = this.active = new TurnInbox(turn.id);
     const { rpc, id: sessionId } = this.connection;
     const items = new AcpItems();
+    const initial = this.connection.fork ? await agyLog(sessionId) : undefined;
     const signal = AbortSignal.any([callbacks.signal, active.done.signal, active.interrupt.signal]);
     const pending = new Map<string | number, AbortController>();
     let end: End = { type: "TurnEnded", status: "failed", reason: "ACP disconnected" };
@@ -305,6 +322,10 @@ class AcpSession implements RuntimeSession {
     }
     if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
     yield* items.finish(end.status);
+    if (end.status === "completed" && this.connection.fork) {
+      const log = await agyLog(sessionId);
+      if (log?.size && log.stamp !== initial?.stamp) callbacks.forkPoint?.(log.stamp);
+    }
     yield { ...end, finalText: end.status === "completed" ? items.finalText : "" };
   }
 
