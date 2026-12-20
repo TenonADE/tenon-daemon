@@ -3,6 +3,7 @@ import { frames } from "./ndjson.mjs";
 const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
 const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
 const state = { sessionId: "native", model, thinkingLevel: "medium" };
+if (process.argv[2] === "pi-fork") state.sessionFile = "/work/session.jsonl";
 const send = event => process.stdout.write(JSON.stringify(event) + "\n");
 const start = () => send({ type: "message_start", message: { role: "assistant" } });
 const user = text => send({ type: "message_end", message: { role: "user", content: [{ type: "text", text }] } });
@@ -42,6 +43,22 @@ for await (const frame of frames(process.stdin)) {
   const { type, id, message } = frame;
   const reply = data => send({ type: "response", id, success: true, command: type, data });
   if (type === "get_state") reply(state);
+  else if (type === "get_entries") {
+    const tail = { id: "tail", parentId: "user", type: "message", message: { role: "assistant" } };
+    const rows = [
+      { id: "first", parentId: null, type: "message", message: { role: "assistant" } },
+      { id: "abandoned", parentId: "first", type: "message", message: { role: "user" } },
+      { id: "user", parentId: "first", type: "message", message: { role: "user" } }, tail,
+    ];
+    if (state.sessionId === "forked") rows.splice(1);
+    reply({ leafId: rows.at(-1).id, entries: rows.slice(1 + rows.findIndex(row => row.id === frame.since)) });
+  } else if (type === "clone" || type === "fork") {
+    if (process.argv[2] === "cancel") reply({ cancelled: true });
+    else {
+      if (process.argv[2] !== "same") state.sessionId = type === "fork" ? "forked" : "cloned";
+      reply({ cancelled: false });
+    }
+  }
   else if (type === "get_available_models") reply(process.argv[2] === "malformed" ? {} : { models });
   else if (type === "set_model") {
     state.model = models.find(row => row.id === frame.modelId && row.provider === frame.provider);

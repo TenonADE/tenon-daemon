@@ -75,14 +75,14 @@ for (const harness of ["acp", "agy", "grok", "pi"]) {
   });
 }
 
-function run(native: RuntimeSession, text: string) {
+function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => void) {
   const id = randomUUID();
   const signal = new AbortController().signal;
   const reject = async (): Promise<never> => { throw new Error("Unexpected dialog"); };
   const finished = (async () => {
     const events: RuntimeEvent[] = [];
     for await (const event of native.sendTurn({ id, type: "Turn", runId: "run", config: {}, status: "running", text },
-      { signal, requestPermission: reject, askQuestion: reject })) events.push(event);
+      { signal, requestPermission: reject, askQuestion: reject, forkPoint })) events.push(event);
     return events;
   })();
   return { id, finished, signal };
@@ -473,4 +473,34 @@ it.each(["agy", "grok", "pi"])("%s 结构化额度错误优先于 429，原生�
     { status: "failed", error: { kind: "quota_exhausted", retryAt: 123000 } },
   ]);
   if (harness === "pi") expect(results.filter(e => e.type === "ItemAdded" && e.item.type === "notice")).toHaveLength(1);
+});
+
+it("Pi 从原生叶子定位，fork 排除下一条输入，clone 包含当前分支，跳过已放弃的分支", async () => {
+  const f = fixture("pi", testProject(), "pi-fork");
+  const original = await f.open();
+  const point = vi.fn();
+  await run(original, "one", point).finished;
+  expect(point).toHaveBeenCalledWith("tail");
+  const copy = (boundaryId: string) => f.driver.forkSession!(f.input, {
+    nativeSessionId: original.nativeSessionId, boundaryId, latest: boundaryId === "tail",
+  });
+  for (const id of ["abandoned", "missing", "user"]) expect(await copy(id)).toBeUndefined();
+  const fork = await copy("first");
+  expect(fork?.nativeSessionId).toBe("forked");
+  expect(f.sent("fork")).toMatchObject([{ entryId: "user" }]);
+  await fork!.close();
+  const clone = await copy("tail");
+  expect(clone?.nativeSessionId).toBe("cloned");
+  expect(f.sent("clone")).toHaveLength(1);
+  await clone!.close();
+  expect(original.nativeSessionId).toBe("native");
+  expect(original.alive).toBe(true);
+  expect(f.launches.at(-1)?.args).toContain("--session");
+});
+
+it.each(["same", "cancel"])("Pi 原生分叉被取消或沿用旧 ID 时报错 %s", async flavor => {
+  const f = fixture("pi", testProject(), flavor);
+  await expect(f.driver.forkSession!(f.input, { nativeSessionId: "native", boundaryId: "tail", latest: true }))
+    .rejects.toThrow(/Pi fork/);
+  expect(f.sent("clone")).toHaveLength(1);
 });

@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { choices, tool } from "../items.js";
-import { localDriver, probeEnv, runCli } from "../discovery.js";
+import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { catalog, PiConfig } from "./config.js";
 import { PiItems, PiUsage } from "./events.js";
+import { forkPi } from "./fork.js";
 
 function dialog(frame: Fields) {
   return frame.type === "extension_ui_request" && ["select", "input", "editor", "confirm"].includes(String(frame.method));
@@ -32,18 +33,24 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
     return rpc;
   }
 
-  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string) {
+  function open(input: OpenSession, resume?: string): Promise<PiSession>;
+  function open(input: OpenSession, resume: string, fork: NativeFork): Promise<PiSession | undefined>;
+  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string, fork?: NativeFork) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
     const rpc = start(project.path, resume ? ["--session", resume] : [], mcpServers);
     try {
-      const state = await untilAbort(rpc.request("get_state"), signal);
+      const state = fork ? await forkPi(rpc, signal, fork) : await untilAbort(rpc.request("get_state"), signal);
+      if (!state) {
+        await rpc.close();
+        return;
+      }
       const id = string(state.sessionId);
-      if (!id || resume && id !== resume) throw new Error("Missing or changed Pi session ID");
+      if (!id || !fork && resume && id !== resume) throw new Error("Missing or changed Pi session ID");
       const settings = new PiConfig(rpc, session.runtimeId, state);
       const models = catalog(await untilAbort(rpc.request("get_available_models"), signal));
       await settings.apply(session.config, signal);
-      return new PiSession(rpc, id, project.path, settings, models);
+      return new PiSession(rpc, id, project.path, settings, models, !!state.sessionFile);
     } catch (error) {
       await rpc.close();
       signal.throwIfAborted();
@@ -73,12 +80,15 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
           const provider = string(object(state.model).provider);
           if (provider && provider !== "unknown" && await missingLogin(command, provider, signal)) return { status: "not-logged-in", models };
         }
-        return { models };
+        const version = launch ? undefined : await cliVersion(command, "pi", signal);
+        const [major, minor = 0] = (version ?? "").split(".").map(Number);
+        return { models, cliVersion: version, capabilities: { fork: major === 1 && minor >= 10 } };
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });
       }
     },
+    forkSession: (input, point) => open(input, point.nativeSessionId, point),
     startSession: input => open(input), resumeSession: open,
   };
 }
@@ -112,9 +122,10 @@ class PiSession implements RuntimeSession {
   private readonly usage = new PiUsage();
   private readonly pending = new Set<Steering>();
   private closed = false;
+  private leaf?: string;
 
   constructor(private rpc: Stdio, readonly nativeSessionId: string, private cwd: string,
-    private settings: PiConfig, readonly models: RuntimeModel[]) {
+    private settings: PiConfig, readonly models: RuntimeModel[], private readonly persisted: boolean) {
     const idle = rpc.incoming;
     rpc.incoming = frame => this.active ? this.active.push(frame) : idle(frame);
     rpc.disconnected = error => this.active?.push(error);
@@ -204,6 +215,14 @@ class PiSession implements RuntimeSession {
     }
     const status = active.cancelled ? "cancelled" : failure ? "failed" : "completed";
     yield* items.finish(status);
+    if (status === "completed" && !initial && this.persisted && callbacks.forkPoint) {
+      const history = await this.rpc.request("get_entries", { since: this.leaf }, 3000).catch(() => undefined);
+      const leaf = string(history?.leafId);
+      if (leaf && Array.isArray(history?.entries) && history.entries.some(e => e.id === leaf)) {
+        this.leaf = leaf;
+        callbacks.forkPoint(leaf);
+      }
+    }
     yield { type: "TurnEnded", status, finalText: items.finalText,
       ...(status === "failed" ? { reason: failure!.slice(0, 65536), error: items.failure === failure ? items.error : turnError(failure!) } : {}) };
   }

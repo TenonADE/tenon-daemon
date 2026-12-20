@@ -297,7 +297,7 @@ Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` �
 
 ### Pi
 
-使用 `pi --mode rpc`，每个会话一个进程。模型 ID 是 `provider/id`，`thinking` 可选值来自该模型的推理能力。通过 `set_model` 和 `set_thinking_level` 切换并用 `get_state` 复核。续接用 `--session <id>`，不使用会自动新建缺失记录的 `--session-id`。
+使用 `pi --mode rpc`，每个会话一个进程。模型 ID 是 `provider/id`，`thinking` 可选值来自该模型的推理能力。通过 `set_model` 和 `set_thinking_level` 切换并用 `get_state` 复核。Pi 1.10 在整轮结束时记住 `get_entries.leafId`。分叉从独立进程沿当前分支核对边界，下一条是用户消息时以它的 ID 调用 `fork`，位于末尾时调用 `clone`。核对新 ID 和截止点，找不到精确边界时回放。续接用 `--session <id>`，不使用会自动新建缺失记录的 `--session-id`。
 
 Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束本轮，避免重试时提前收尾。
 
