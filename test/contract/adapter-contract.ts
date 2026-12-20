@@ -30,7 +30,7 @@ function expectUnsupported(runtime: Runtime, capability: Capability, native?: Ru
 }
 
 function collect(native: RuntimeSession, input: OpenSession, text: string, runId = randomUUID()) {
-  const turn: Turn = { type: "Turn", id: randomUUID(), runId, text };
+  const turn: Turn = { type: "Turn", id: randomUUID(), runId, text, status: "running", config: input.session.config };
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected interactive request"); };
   const callbacks: TurnCallbacks = {
     signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected,
@@ -39,7 +39,7 @@ function collect(native: RuntimeSession, input: OpenSession, text: string, runId
     const events: RuntimeEvent[] = [];
     for await (const event of native.sendTurn(turn, callbacks)) {
       const decoded = decodeEvent({
-        ...event, sessionId: input.session.id, turnId: turn.id, runId: turn.runId, seq: events.length + 1,
+        ...event, ...("item" in event ? { item: { ...event.item, turnId: turn.id } } : {}), sessionId: input.session.id, turnId: turn.id, runId: turn.runId, seq: events.length + 1,
       });
       expect(decoded?.type).toBe(event.type);
       events.push(event);
@@ -64,7 +64,7 @@ export function runtimeContract(name: string, setup: Setup) {
     const fixture = await prepare(scenario);
     const runtime = new RuntimeRegistry(fixture.project.deviceId).register(fixture.driver);
     const session: Session = {
-      type: "Session", id: randomUUID(), runtimeId: runtime.id, projectId: fixture.project.id,
+      type: "Session", id: randomUUID(), runtimeId: runtime.id, projectId: fixture.project.id, kind: "main", readOnly: false, config: {},
     };
     const input: OpenSession = { project: fixture.project, session, signal: new AbortController().signal };
     const native = await fixture.driver.startSession(input);
@@ -88,7 +88,7 @@ export function runtimeContract(name: string, setup: Setup) {
       for (const text of [prompts[0], prompts[1] ?? prompts[0]]) {
         const { events, terminal } = await collect(native, input, text, runId).finished;
         expect(terminal.status).toBe("completed");
-        expect(events.some(e => e.type === "MessageFinal" && e.role === "assistant" && e.text)).toBe(true);
+        expect(events.some(e => "item" in e && e.item.type === "agentMessage" && e.item.status === "completed" && e.item.text)).toBe(true);
       }
     });
 
@@ -134,7 +134,7 @@ export function runtimeContract(name: string, setup: Setup) {
       expect((await finished).terminal.status).toBe("completed");
     });
 
-    for (const reply of ["allow", "deny", "b"] as const) {
+    for (const reply of ["allowOnce", "deny", "b"] as const) {
       const approval = reply !== "b";
       it(`人工回复 ${reply} 只交付一次，拒绝用其他请求重复决定`, async () => {
         const f = await prepare(approval ? "approval" : "question");
@@ -148,17 +148,17 @@ export function runtimeContract(name: string, setup: Setup) {
           return;
         }
         await call({ type: "SendTurn", sessionId, text: f.prompts[0] });
-        const events = () => store.snapshot(sessionId).events;
+        const events = () => store.events(sessionId, 0, store.highWater(sessionId));
         const pending = await vi.waitFor(() => {
-          const event = events().find(e => e.type === "ApprovalRequested" || e.type === "QuestionAsked");
+          const event = store.snapshot(sessionId).items.find(e => e.type === "approval" || e.type === "question");
           if (!event) throw new Error("Waiting for interactive request");
           return event;
         });
         expect(events().some(e => e.type === "TurnEnded")).toBe(false);
-        const command = pending.type === "ApprovalRequested" && reply !== "b"
-          ? { type: "DecideApproval" as const, sessionId, approvalId: pending.approvalId, decision: reply }
-          : pending.type === "QuestionAsked" && reply === "b"
-            ? { type: "AnswerQuestion" as const, sessionId, questionId: pending.questionId, answer: reply }
+        const command = pending.type === "approval" && reply !== "b"
+          ? { type: "DecideApproval" as const, sessionId, approvalId: pending.id, decision: reply }
+          : pending.type === "question" && reply === "b"
+            ? { type: "AnswerQuestion" as const, sessionId, questionId: pending.id, answer: { selected: [pending.options[1]!.id], text: "" } }
             : undefined;
         if (!command) throw new Error("Wrong interactive request");
         const id = randomUUID();
@@ -166,7 +166,16 @@ export function runtimeContract(name: string, setup: Setup) {
         expect(await call(command, id)).toEqual({ type: "Ok" });
         await expect(call(command)).rejects.toMatchObject({ detail: { code: "NotPending" } });
         await vi.waitFor(() => expect(events().filter(e => e.type === "TurnEnded")).toHaveLength(1));
-        const decisions = events().filter(e => e.type === "ApprovalDecided" || e.type === "QuestionAnswered");
+        const decisions = events().filter(e => e.type === "ItemUpdated" && e.item.status === "answered");
+        const sequence = events();
+        const parent = sequence.findIndex(e => e.type === "ItemAdded" && e.item.id === pending.parentItemId);
+        const child = sequence.findIndex(e => e.type === "ItemAdded" && e.item.id === pending.id);
+        expect(parent).toBeGreaterThan(0);
+        expect(child).toBeGreaterThan(parent);
+        expect(sequence.slice(0, 4)).toMatchObject([
+          { type: "SessionCreated" }, { type: "RunStarted" }, { type: "TurnStarted" },
+          { type: "ItemAdded", item: { type: "userMessage" } },
+        ]);
         expect(decisions).toHaveLength(1);
         expect(events().at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" });
         await f.verifyReply?.(reply);

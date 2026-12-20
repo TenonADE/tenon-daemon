@@ -5,9 +5,9 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Store } from "../src/storage/store.js";
 import { request, tempHome } from "./helpers.js";
 
-const session: Session = { type: "Session", id: "s", projectId: "project", runtimeId: "runtime" };
-const run: Run = { type: "Run", id: "r", sessionId: "s", runtimeId: "runtime", nativeSessionId: "native" };
-const turn: Turn = { type: "Turn", id: "t", runId: "r", text: "hello" };
+const session: Session = { type: "Session", id: "s", projectId: "project", runtimeId: "runtime", kind: "main", readOnly: false, config: {} };
+const run: Run = { type: "Run", id: "r", sessionId: "s", runtimeId: "runtime", nativeSessionId: "native", status: "running" };
+const turn: Turn = { type: "Turn", id: "t", runId: "r", text: "hello", status: "running", config: {} };
 const receipt = {
   request: request({ type: "CreateSession", runtimeId: "runtime", projectId: "project" }),
   result: session,
@@ -37,7 +37,10 @@ it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未
   const first = new Store(path);
   first.commit(session.id, [
     { type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
-    { type: "ApprovalRequested", approvalId: "a", turnId: turn.id, prompt: "Read?" },
+    { type: "ItemAdded", item: { type: "tool", id: "tool", turnId: turn.id, kind: "read", status: "pending",
+      title: "Read", rawInput: null, content: [], locations: [] } },
+    { type: "ItemAdded", item: { type: "approval", id: "a", turnId: turn.id, prompt: "Read?",
+      status: "pending", parentItemId: "tool", options: ["allowOnce", "deny"] } },
   ], receipt);
   first.close();
   const next = new Store(path);
@@ -46,18 +49,17 @@ it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未
   next.recover();
   expect(next.receipt(receipt.request)).toEqual(session);
   const snapshot = next.snapshot(session.id);
-  expect(snapshot.entities).toEqual([session, run, turn]);
-  expect(snapshot.cursor).toBe(6);
-  expect(snapshot.events.slice(-2)).toMatchObject([
+  expect(snapshot.entities).toMatchObject([session, { status: "failed" }, { status: "failed" }]);
+  expect(snapshot.cursor).toBe(10);
+  expect(snapshot.items).toMatchObject([{ status: "cancelled" }, { status: "expired" }, { type: "error" }]);
+  expect(next.events(session.id, 8, 10)).toMatchObject([
     { type: "TurnEnded", status: "failed" }, { type: "RunEnded", status: "failed" },
   ]);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
-    expect(db.prepare("SELECT closed, reply FROM approvals WHERE id='a'").get()).toMatchObject({
-      closed: 1, reply: null,
-    });
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(db.prepare("SELECT status FROM items WHERE id='a'").get()).toMatchObject({ status: "expired" });
   } finally {
     db.close();
   }

@@ -25,9 +25,9 @@ it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async
   const send = { type: "SendTurn", sessionId, text: "中文🦊" } as const;
   const turn = await client.request(send, "send-once");
   expect(received).toHaveBeenCalledTimes(1);
-  first.credit(3);
-  events.push(await first.event(), await first.event(), await first.event());
-  expect(events.at(-1)).toMatchObject({ type: "TextDelta", delta: send.text });
+  first.credit(5);
+  for (let i = 0; i < 5; i++) events.push(await first.event());
+  expect(events.at(-1)).toMatchObject({ type: "ItemDelta", field: "text", delta: send.text });
   client.close();
 
   const next = await connect();
@@ -37,13 +37,13 @@ it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async
   stream.credit(3);
   events.push(await stream.event(), await stream.event(), await stream.event());
   expect(events.map(e => e.type)).toEqual([
-    "SessionCreated", "RunStarted", "TurnStarted", "TextDelta", "MessageFinal", "UsageUpdated", "TurnEnded",
+    "SessionCreated", "RunStarted", "TurnStarted", "ItemAdded", "ItemAdded", "ItemDelta", "ItemUpdated", "UsageUpdated", "TurnEnded",
   ]);
-  expect(events.map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  expect(events.map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   expect(events.every(event => event.sessionId === sessionId)).toBe(true);
   await next.request({ type: "Unsubscribe", streamId: stream.streamId });
   expect(await stream.next()).toEqual({ type: "StreamEnd", streamId: stream.streamId });
-  await expect(next.request({ type: "Subscribe", sessionId, cursor: 8 })).rejects.toMatchObject({
+  await expect(next.request({ type: "Subscribe", sessionId, cursor: 10 })).rejects.toMatchObject({
     detail: { code: "InvalidCursor" },
   });
 });
@@ -61,9 +61,10 @@ it("积压超过 5000 条，获取同一水位的快照后从下一条继续", a
   const snapshot = await client.request({ type: "GetSnapshot", sessionId });
   expect(snapshot.cursor).toBe(marker.seq);
   expect(snapshot.entities.map(entity => entity.type)).toEqual(["Session", "Run", "Turn"]);
-  expect(snapshot.events.at(-1)).toMatchObject({ type: "TurnEnded", seq: snapshot.cursor });
-  expect(snapshot.events.some(e => e.type === "TextDelta")).toBe(false);
-  expect(snapshot.events.find(e => e.type === "MessageFinal")?.text).toHaveLength(5001);
+  expect(snapshot.entities.at(-1)).toMatchObject({ type: "Turn", status: "completed" });
+  expect(snapshot.items).toHaveLength(2);
+  expect(snapshot.items.find(e => e.type === "agentMessage")?.text).toHaveLength(5001);
+  expect(snapshot.usage).toMatchObject({ inputTokens: 3, outputTokens: 7 });
 
   const again = await subscribe(client, sessionId, snapshot.cursor);
   again.credit(1);
@@ -80,13 +81,13 @@ it("紧凑快照也超过 1 MiB 时按额度回放完整日志，避免反复索
   });
   const stream = await subscribe(client, sessionId, 0);
   const seqs: number[] = [];
-  stream.credit(5006);
+  stream.credit(5007);
   for (;;) {
     const event = await stream.event();
     seqs.push(event.seq);
     if (event.type === "TurnEnded") break;
   }
-  expect(seqs).toEqual(Array.from({ length: 5006 }, (_, index) => index + 1));
+  expect(seqs).toEqual(Array.from({ length: 5007 }, (_, index) => index + 1));
 }, 20_000);
 
 it("重启后保留历史和幂等记录，下一轮用原生 ID 启动新 Run", async () => {
@@ -104,8 +105,8 @@ it("重启后保留历史和幂等记录，下一轮用原生 ID 启动新 Run",
   expect(driver.resumed).toEqual(driver.started);
   expect(driver.turns).toHaveLength(2);
   const snapshot = await next.request({ type: "GetSnapshot", sessionId });
-  expect(snapshot.events.filter(e => e.type === "RunStarted")).toHaveLength(2);
-  expect(snapshot.events.filter(e => e.type === "RunEnded")).toHaveLength(1);
+  expect(snapshot.entities.filter(e => e.type === "Run")).toHaveLength(2);
+  expect(snapshot.entities.filter(e => e.type === "Run" && e.status === "completed")).toHaveLength(1);
 });
 
 it("未声明 resume 时拒绝续接，不新建原生会话", async () => {
@@ -128,7 +129,7 @@ it("未开启审批能力时向客户端返回 UnsupportedCapability", async () 
   driver.capabilities.permissionRequest = false;
   const { client, create, runtime } = await launch(driver);
   const { id: sessionId } = await create();
-  await expect(client.request({ type: "DecideApproval", sessionId, approvalId: "a", decision: "allow" }))
+  await expect(client.request({ type: "DecideApproval", sessionId, approvalId: "a", decision: "allowOnce" }))
     .rejects.toMatchObject({
       detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionRequest" },
     });
@@ -143,17 +144,19 @@ it("客户端重连后可看到待审批项，不能跨会话或在取消后批�
   client.close();
   const next = await connect();
   const snapshot = await next.request({ type: "GetSnapshot", sessionId });
-  const pending = snapshot.events.at(-1);
-  if (pending?.type !== "ApprovalRequested") throw new Error("Expected approval");
+  const pending = snapshot.items.at(-1);
+  if (pending?.type !== "approval") throw new Error("Expected approval");
   const decision = {
-    type: "DecideApproval", sessionId, approvalId: pending.approvalId, decision: "allow",
+    type: "DecideApproval", sessionId, approvalId: pending.id, decision: "allowOnce",
   } as const;
   await expect(next.request({ ...decision, sessionId: other.id })).rejects.toMatchObject({
     detail: { code: "NotPending" },
   });
   const stream = await subscribe(next, sessionId, snapshot.cursor);
-  stream.credit(1);
+  stream.credit(3);
   await next.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { type: "approval", status: "expired" } });
+  expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { type: "tool", status: "cancelled" } });
   expect(await stream.event()).toMatchObject({ type: "TurnEnded", turnId: turn.id, status: "cancelled" });
   await expect(next.request(decision)).rejects.toMatchObject({ detail: { code: "NotPending" } });
   expect(driver.replies).toEqual([]);
@@ -231,12 +234,15 @@ it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () =
   stream.credit(10);
   expect(await cli("send", session.id, "approve")).toMatchObject({ type: "Turn" });
   expect((await stream.event()).type).toBe("TurnStarted");
-  expect((await stream.event()).type).toBe("ToolStarted");
-  const pending = await stream.event();
-  if (pending.type !== "ApprovalRequested") throw new Error("Expected approval");
+  expect(await stream.event()).toMatchObject({ type: "ItemAdded", item: { type: "userMessage", text: "approve" } });
+  expect(await stream.event()).toMatchObject({ type: "ItemAdded", item: { type: "tool" } });
+  const request = await stream.event();
+  if (request.type !== "ItemAdded" || request.item.type !== "approval") throw new Error("Expected approval");
+  const { id } = request.item;
   expect(driver.replies).toEqual([]);
-  expect(await cli("approve", pending.approvalId, "deny")).toEqual({ type: "Ok" });
-  expect(await stream.event()).toMatchObject({ type: "ApprovalDecided", decision: "deny" });
-  expect(await stream.event()).toMatchObject({ type: "ToolFinished", success: false });
+  await expect(cli("approve", id, "allowAlways")).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
+  expect(await cli("approve", id, "deny")).toEqual({ type: "Ok" });
+  expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { type: "approval", decision: "deny" } });
+  expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { type: "tool", status: "failed" } });
   expect(driver.replies).toEqual(["deny"]);
 });

@@ -4,7 +4,7 @@ import { testCore } from "./helpers.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import type { RuntimeEvent } from "../src/runtime/driver.js";
 
-it("用主机、harness、账号区分 Runtime，拒绝重复注册", () => {
+it("用主机、harness、账号区分 Runtime，拒绝重复注册", async () => {
   const registry = new RuntimeRegistry("host");
   const driver = new FakeRuntime();
   const runtime = registry.register(driver);
@@ -14,7 +14,7 @@ it("用主机、harness、账号区分 Runtime，拒绝重复注册", () => {
   const second = new FakeRuntime();
   Object.assign(second, { accountId: "other" });
   registry.register(second);
-  expect(registry.list()).toHaveLength(2);
+  expect(await registry.list()).toHaveLength(2);
 });
 
 it("同 ID 并发创建只开一次原生会话，同 ID 不同载荷报错", async () => {
@@ -45,16 +45,16 @@ it("活动轮次互斥，steer 与取消必须命中正确的轮次", async () =
     detail: { code: "TurnNotActive" },
   });
   await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "next" });
-  await vi.waitFor(() => expect(store.snapshot(sessionId).events.at(-1)).toMatchObject({
+  await vi.waitFor(() => expect(store.events(sessionId, 0, store.highWater(sessionId)).at(-1)).toMatchObject({
     type: "TurnEnded", status: "completed",
   }));
-  expect(store.snapshot(sessionId).events).toContainEqual(expect.objectContaining({
-    type: "MessageFinal", role: "user", text: "next",
+  expect(store.snapshot(sessionId).items).toContainEqual(expect.objectContaining({
+    type: "userMessage", text: "next",
   }));
   const second = await call(send);
   if (second.type !== "Turn") throw new Error("Expected turn");
   await call({ type: "CancelTurn", sessionId, turnId: second.id });
-  await vi.waitFor(() => expect(store.snapshot(sessionId).events.at(-1)).toMatchObject({
+  await vi.waitFor(() => expect(store.events(sessionId, 0, store.highWater(sessionId)).at(-1)).toMatchObject({
     type: "TurnEnded", status: "cancelled",
   }));
 });
@@ -87,8 +87,8 @@ it.each(["early-exit", "throw", "spoof", "duplicate", "invalid-end", "oversize"]
       async *sendTurn(): AsyncIterable<RuntimeEvent> {
         if (mode === "throw") throw new Error("EOF");
         if (mode === "invalid-end") yield { type: "TurnEnded", status: "failed", reason: "" };
-        if (mode === "oversize") yield { type: "TextDelta", messageId: "m", delta: "x".repeat(1024 * 1024) };
-        if (mode === "spoof") yield { type: "ApprovalDecided" } as unknown as RuntimeEvent;
+        if (mode === "oversize") yield { type: "ItemDelta", itemId: "m", field: "text", delta: "x".repeat(1024 * 1024) };
+        if (mode === "spoof") yield { type: "ItemAdded", item: { type: "approval", status: "answered" } } as unknown as RuntimeEvent;
         if (mode === "duplicate") {
           yield { type: "TurnEnded", status: "completed" };
           yield { type: "TurnEnded", status: "cancelled" };
@@ -98,8 +98,8 @@ it.each(["early-exit", "throw", "spoof", "duplicate", "invalid-end", "oversize"]
   const { call, create, store } = testCore(driver);
   const { id: sessionId } = await create();
   await call({ type: "SendTurn", sessionId, text: "go" });
-  const events = () => store.snapshot(sessionId).events;
+  const events = () => store.events(sessionId, 0, store.highWater(sessionId));
   await vi.waitFor(() => expect(events().filter(e => e.type === "TurnEnded")).toHaveLength(1));
   expect(events().find(e => e.type === "TurnEnded")?.status).toBe(mode === "duplicate" ? "completed" : "failed");
-  expect(events().some(e => e.type === "ApprovalDecided")).toBe(false);
+  expect(events().some(e => "item" in e && e.item.type === "approval")).toBe(false);
 });

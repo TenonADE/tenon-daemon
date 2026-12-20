@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { RuntimeCapabilities, Turn } from "@tenonade/protocol";
+import { Items, tool } from "../src/runtime/items.js";
 import type {
   OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks,
 } from "../src/runtime/driver.js";
@@ -11,7 +12,9 @@ export class FakeRuntime implements RuntimeDriver {
   readonly accountId = "test";
   readonly capabilities: RuntimeCapabilities = {
     resume: true, steer: true, sessionMcp: false, disableBuiltinTools: false,
-    nativeRemoteExec: false, permissionRequest: true, subSessions: false, usageReport: true,
+    nativeRemoteExec: false, permissionRequest: true, subSessions: true, usageReport: true,
+    reasoning: true, plan: true, planMode: true, subagents: true, fork: false,
+    contextCompaction: true, imageInput: false, permissionModes: ["approval-required", "auto"],
   };
   readonly ready = Promise.withResolvers<void>();
   readonly replies: string[] = [];
@@ -19,6 +22,13 @@ export class FakeRuntime implements RuntimeDriver {
   readonly resumed: string[] = [];
   readonly started: string[] = [];
   child?: ChildProcess;
+
+  async discover(): ReturnType<NonNullable<RuntimeDriver["discover"]>> {
+    return { models: [{ id: "demo", label: "Demo", optionDescriptors: [
+      { type: "select", id: "effort", label: "Effort", options: [{ id: "high", label: "High" }] },
+      { type: "boolean", id: "fast", label: "Fast" },
+    ] }] };
+  }
 
   async startSession(_input: OpenSession) {
     const id = randomUUID();
@@ -42,11 +52,13 @@ class FakeSession implements RuntimeSession {
     const { driver } = this;
     driver.turns.push(turn);
     const messageId = randomUUID();
+    const items = new Items();
     let text = turn.text;
     if (text === "large-tools") {
       for (let i = 0; i < 2501; i++) {
-        yield { type: "ToolStarted", toolCallId: String(i), name: "read" };
-        yield { type: "ToolFinished", toolCallId: String(i), success: true, output: "x".repeat(500) };
+        const call = tool(String(i), "read", "read", null);
+        yield items.put(call);
+        yield items.put({ ...call, status: "completed", content: [{ type: "markdown", text: "x".repeat(500) }] });
       }
       yield { type: "TurnEnded", status: "completed" };
       return;
@@ -72,23 +84,33 @@ class FakeSession implements RuntimeSession {
       text = result;
     }
     if (text === "approve") {
-      yield { type: "ToolStarted", toolCallId: turn.id, name: "read" };
-      const decision = await callbacks.requestPermission({ prompt: "Read file?", toolCallId: turn.id });
+      const call = tool("tool", "read", "read", null, "pending");
+      yield items.put(call);
+      const decision = await callbacks.requestPermission({ prompt: "Read file?", tool: call, options: ["allowOnce", "deny"] });
       driver.replies.push(decision);
-      yield { type: "ToolFinished", toolCallId: turn.id, success: decision === "allow" };
+      yield items.put({ ...call, status: decision === "allowOnce" ? "completed" : "failed" });
       text = decision;
     }
-    if (text === "ask") {
-      text = await callbacks.askQuestion({ prompt: "Which file?", options: ["a", "b"] });
+    if (text === "ask" || text === "secret" || text === "multi") {
+      const call = tool("ask", "other", "ask", null);
+      yield items.put(call);
+      const reply = await callbacks.askQuestion({ prompt: "Which file?", tool: call,
+        options: [{ id: "1", label: "a" }, { id: "2", label: "b" }], multiSelect: text === "multi",
+        secret: text === "secret", allowFreeText: text !== "ask" });
+      text = [...reply.selected.map(id => id === "1" ? "a" : "b"), reply.text].filter(Boolean).join(", ");
       driver.replies.push(text);
+      yield items.put({ ...call, rawInput: { answers: text }, content: [{ type: "markdown", text }], status: "completed" });
     }
     if (text === "burst") {
-      for (let i = 0; i < 5001; i++) yield { type: "TextDelta", messageId, delta: "x" };
+      for (let i = 0; i < 5001; i++) yield* items.text(messageId, "agentMessage", "x");
       text = "x".repeat(5001);
+    } else if (text === "huge") {
+      text = '🦊中文\n"\\'.repeat(150_000);
+      yield* items.text(messageId, "agentMessage", text);
     } else {
-      yield { type: "TextDelta", messageId, delta: text };
+      yield* items.text(messageId, "agentMessage", text);
     }
-    yield { type: "MessageFinal", messageId, role: "assistant", text };
+    yield items.put({ type: "agentMessage", id: messageId, status: "completed", text });
     if (driver.capabilities.usageReport) yield { type: "UsageUpdated", inputTokens: 3, outputTokens: 7 };
     yield { type: "TurnEnded", status: "completed" };
   }

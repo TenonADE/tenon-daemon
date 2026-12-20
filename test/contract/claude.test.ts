@@ -82,7 +82,7 @@ runtimeContract("Claude", scenario => {
     verifyReply: reply => {
       const expected = reply === "b"
         ? { behavior: "allow", updatedInput: { questions, answers: { "Which?": "b" } } }
-        : reply === "allow" ? { behavior: "allow", updatedInput: file } : { behavior: "deny", message: expect.any(String) };
+        : reply === "allowOnce" ? { behavior: "allow", updatedInput: file } : { behavior: "deny", message: expect.any(String) };
       expect(replies).toEqual([{ ...expected, toolUseID: "call" }]);
     },
   };
@@ -92,7 +92,7 @@ function opening(): OpenSession {
   const project = testProject();
   return {
     project, signal: new AbortController().signal,
-    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "claude" },
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "claude", config: {}, kind: "main", readOnly: false },
   };
 }
 
@@ -106,7 +106,7 @@ async function open(script: Script) {
 
 async function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = {}) {
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected question or permission request"); };
-  const stream = session.sendTurn({ type: "Turn", id: "turn", runId: "run", text: "one" }, {
+  const stream = session.sendTurn({ type: "Turn", id: "turn", runId: "run", text: "one", config: {}, status: "running" }, {
     signal: new AbortController().signal, askQuestion: unexpected, requestPermission: unexpected, ...callbacks,
   });
   const events: RuntimeEvent[] = [];
@@ -129,7 +129,7 @@ it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注
   expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
     pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
-    canUseTool: expect.any(Function), permissionMode: "default", includePartialMessages: true,
+    canUseTool: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
   });
 });
@@ -147,12 +147,13 @@ it("流式正文与完整消息 ID 对齐，工具结果保留错误标记，用
   });
   const events = await run(session);
   const first = events[0];
-  if (first?.type !== "TextDelta") throw new Error("Expected a TextDelta");
-  expect(events).toEqual([
-    { type: "TextDelta", messageId: first.messageId, delta: "ok" },
-    { type: "MessageFinal", role: "assistant", messageId: first.messageId, text: "ok" },
-    { type: "ToolStarted", toolCallId: "call", name: "Write", input: JSON.stringify(file) },
-    { type: "ToolFinished", toolCallId: "call", success: false, output: "denied" },
+  if (first?.type !== "ItemAdded") throw new Error("Expected ItemAdded");
+  expect(events).toMatchObject([
+    { type: "ItemAdded", item: { type: "agentMessage", text: "", status: "running" } },
+    { type: "ItemDelta", itemId: first.item.id, delta: "ok" },
+    { type: "ItemUpdated", item: { id: first.item.id, text: "ok", status: "completed" } },
+    { type: "ItemAdded", item: { type: "tool", kind: "edit", id: "call", title: "Write", rawInput: file } },
+    { type: "ItemUpdated", item: { id: "call", status: "failed", content: [{ type: "markdown", text: "denied" }] } },
     { type: "UsageUpdated", inputTokens: 7, outputTokens: 3 },
     { type: "TurnEnded", status: "completed" },
   ]);
@@ -191,10 +192,11 @@ it("多道提问逐题交给用户，按原始题面回传自由文本和多选�
     replies.push(await options.canUseTool!("AskUserQuestion", input, tool));
     yield result;
   });
-  const askQuestion = vi.fn().mockResolvedValueOnce("other").mockResolvedValueOnce("a, b");
+  const askQuestion = vi.fn().mockResolvedValueOnce({ selected: [], text: "other" }).mockResolvedValueOnce({ selected: ["1", "2"], text: "" });
   expect((await run(session, { askQuestion })).at(-1)).toMatchObject({ status: "completed" });
-  expect(askQuestion).toHaveBeenNthCalledWith(1, { prompt: "Which?", options: ["a", "b"] });
-  expect(askQuestion).toHaveBeenNthCalledWith(2, { prompt: expect.stringContaining("可多选"), options: ["a", "b"] });
+  const options = [{ id: "1", label: "a" }, { id: "2", label: "b" }];
+  expect(askQuestion.mock.calls[0]![0]).toMatchObject({ prompt: "Which?", options, multiSelect: false, allowFreeText: true });
+  expect(askQuestion.mock.calls[1]![0]).toMatchObject({ prompt: "More?", options, multiSelect: true });
   expect(replies).toEqual([{
     behavior: "allow", toolUseID: "call", updatedInput: { ...input, answers: { "Which?": "other", "More?": "a, b" } },
   }]);
@@ -248,7 +250,7 @@ it("已确认的引导还在排队时，收完第二段回复再结束这一轮"
   await running.promise;
   await session.steerTurn!("turn", "two", input.signal);
   const events = await finished;
-  expect(events.filter(event => event.type === "MessageFinal").map(event => event.text)).toEqual(["first", "second"]);
+  expect(events.flatMap(event => "item" in event && event.item.type === "agentMessage" ? [event.item.text] : [])).toEqual(["first", "second"]);
   expect(events.filter(event => event.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed" }]);
 });
 

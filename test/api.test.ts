@@ -25,7 +25,7 @@ it("握手前拒绝业务消息和不兼容版本，不能偷跑后续命令", a
   const request = JSON.stringify({ type: "Request", requestId: "early", command }) + "\n";
   for (const message of [
     request,
-    '{"type":"Hello","versions":{"min":2,"max":3}}\n',
+    '{"type":"Hello","versions":{"min":1,"max":1}}\n',
     '{"type":"Hello","versions":{"min":3,"max":1}}\n',
   ]) {
     const socket = await raw(files.socket);
@@ -49,7 +49,7 @@ it("按 UTF-8 字节限帧，允许 1 MiB 及跨块字符，超长无换行也�
   socket.write(Buffer.concat([line.subarray(split), Buffer.alloc(maxFrameBytes - line.length, 32)]));
   socket.write("\n");
   const [data] = await once(socket, "data");
-  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 1 });
+  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 2 });
   const ended = once(socket, "close");
   socket.write("汉".repeat(Math.floor(maxFrameBytes / 3) + 1));
   await ended;
@@ -82,7 +82,7 @@ it("拒绝第二个实例且不对原进程执行异常恢复", async () => {
   await client.request({ type: "SendTurn", sessionId, text: "wait" });
   await expect(startDaemon({ home })).rejects.toThrow("already running");
   const snapshot = await client.request({ type: "GetSnapshot", sessionId });
-  expect(snapshot.events.at(-1)?.type).toBe("TurnStarted");
+  expect(snapshot.entities.at(-1)).toMatchObject({ type: "Turn", status: "running" });
 });
 
 it("stop 等待慢速驱动关闭，不在关闭期间重新握手", async () => {

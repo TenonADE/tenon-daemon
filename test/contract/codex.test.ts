@@ -32,7 +32,7 @@ function fixture(project = testProject()) {
   });
   const input: OpenSession = {
     project, signal: new AbortController().signal,
-    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "codex" },
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "codex", kind: "main", readOnly: false, config: {} },
   };
   const requests = (method: string) => frames.filter(frame => frame.method === method);
   const replies = () => frames.filter(frame => frame.result !== undefined).map(frame => frame.result);
@@ -54,13 +54,13 @@ runtimeContract("codex", (scenario, project) => {
     crash: () => { expect(f.children[0]!.kill("SIGKILL")).toBe(true); },
     async verifyReply(reply) {
       await vi.waitFor(() => expect(f.replies()).toEqual([reply === "b" ? { answers: { file: { answers: ["b"] } } }
-        : { decision: reply === "allow" ? "accept" : "decline" }]));
+        : { decision: reply === "allowOnce" ? "accept" : "decline" }]));
     },
   };
 });
 
 function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallbacks> = {}) {
-  const turn = { type: "Turn" as const, id: randomUUID(), runId: randomUUID(), text };
+  const turn = { type: "Turn" as const, id: randomUUID(), runId: randomUUID(), text, config: {}, status: "running" as const };
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected callback"); };
   const stream = session.sendTurn(turn, {
     signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected, ...overrides,
@@ -84,7 +84,7 @@ it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () 
     harness: "codex", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      nativeRemoteExec: false, subSessions: false, sessionMcp: false, disableBuiltinTools: false,
+      nativeRemoteExec: false, subSessions: true, sessionMcp: false, disableBuiltinTools: false,
     },
   }]);
 });
@@ -97,13 +97,14 @@ it("同一进程并行开两个 thread，消息不串线，最后一次 close �
   await vi.waitFor(() => expect(f.requests("thread/start")).toHaveLength(2));
   expect(f.requests("initialize")).toHaveLength(1);
   expect(f.requests("thread/start").map(frame => frame.params)).toEqual(
-    Array(2).fill({ cwd: f.input.project.path, approvalsReviewer: "user" }),
+    Array(2).fill({ cwd: f.input.project.path }),
   );
   const a = run(one, "wait");
   const b = run(two, "中文🦊\u2028next");
-  expect(await b.events).toEqual([
-    { type: "TextDelta", messageId: "msg", delta: b.turn.text },
-    { type: "MessageFinal", messageId: "msg", role: "assistant", text: b.turn.text },
+  expect(await b.events).toMatchObject([
+    { type: "ItemAdded", item: { id: "msg", type: "agentMessage", text: "" } },
+    { type: "ItemDelta", itemId: "msg", delta: b.turn.text },
+    { type: "ItemUpdated", item: { id: "msg", type: "agentMessage", text: b.turn.text } },
     { type: "UsageUpdated", inputTokens: 17, outputTokens: 5 },
     { type: "TurnEnded", status: "completed" },
   ]);
@@ -111,7 +112,8 @@ it("同一进程并行开两个 thread，消息不串线，最后一次 close �
   expect(f.children[0]!.exitCode).toBeNull();
   await one.cancelTurn(a.turn.id, f.input.signal);
   expect(await a.events).toMatchObject([
-    { type: "TextDelta", delta: "wait" }, { type: "TurnEnded", status: "cancelled" },
+    { type: "ItemAdded" }, { type: "ItemDelta", delta: "wait" },
+    { type: "ItemUpdated", item: { status: "cancelled" } }, { type: "TurnEnded", status: "cancelled" },
   ]);
   await one.close();
   expect(f.requests("thread/unsubscribe").map(frame => frame.params?.threadId))
@@ -124,33 +126,33 @@ it("映射命令、补丁与 MCP，忽略重复终态", async () => {
   const session = await f.driver.startSession(f.input);
   onTestFinished(() => session.close());
   expect(await run(session, "tools").events).toMatchObject([
-    { type: "TextDelta" },
-    { type: "ToolStarted", name: "exec_command", toolCallId: "cmd", input: "pwd" },
-    { type: "ToolFinished", toolCallId: "cmd", success: true, output: "/project" },
-    { type: "ToolStarted", name: "apply_patch", toolCallId: "patch", input: expect.stringContaining("a.txt") },
-    { type: "ToolFinished", toolCallId: "patch", success: true },
-    { type: "ToolStarted", name: "mcp__docs__get", toolCallId: "mcp", input: '{"id":1}' },
-    { type: "ToolFinished", toolCallId: "mcp", success: false, output: expect.stringContaining("missing") },
-    { type: "MessageFinal", role: "assistant", text: "tools" },
+    { type: "ItemAdded" }, { type: "ItemDelta" },
+    { type: "ItemAdded", item: { title: "exec_command", id: "cmd", command: "pwd", kind: "execute" } },
+    { type: "ItemUpdated", item: { id: "cmd", status: "completed", output: "/project" } },
+    { type: "ItemAdded", item: { title: "apply_patch", id: "patch", kind: "edit" } },
+    { type: "ItemUpdated", item: { id: "patch", status: "completed", content: [{ type: "diff", path: "a.txt" }] } },
+    { type: "ItemAdded", item: { title: "docs / get", id: "mcp", rawInput: { id: 1 } } },
+    { type: "ItemUpdated", item: { id: "mcp", status: "failed", content: [{ text: "missing" }] } },
+    { type: "ItemUpdated", item: { type: "agentMessage", text: "tools" } },
     { type: "UsageUpdated", inputTokens: 17, outputTokens: 5 },
     { type: "TurnEnded", status: "completed" },
   ]);
 });
 
-it.each(["allow", "deny"] as const)("补丁审批仅按用户的 %s 决定回复一次", async choice => {
+it.each(["allowOnce", "deny"] as const)("补丁审批仅按用户的 %s 决定回复一次", async choice => {
   const f = fixture();
   const session = await f.driver.startSession(f.input);
   onTestFinished(() => session.close());
   const decision = Promise.withResolvers<typeof choice>();
   const requestPermission = vi.fn(() => decision.promise);
   const { events } = run(session, "patch", { requestPermission });
-  await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledWith({
-    prompt: expect.stringContaining("a.txt"), toolCallId: "tool",
-  }));
+  await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledWith(expect.objectContaining({
+    prompt: expect.stringContaining("a.txt"), tool: expect.objectContaining({ id: "tool" }),
+  })));
   expect(f.replies()).toEqual([]);
   decision.resolve(choice);
   expect((await events).at(-1)).toMatchObject({ status: "completed" });
-  await vi.waitFor(() => expect(f.replies()).toEqual([{ decision: choice === "allow" ? "accept" : "decline" }]));
+  await vi.waitFor(() => expect(f.replies()).toEqual([{ decision: choice === "allowOnce" ? "accept" : "decline" }]));
 });
 
 it("中断等待审批的轮次无需等待回调，也不会自动作决定", async () => {
@@ -159,8 +161,8 @@ it("中断等待审批的轮次无需等待回调，也不会自动作决定", a
   const { id: sessionId } = await create();
   const turn = await call({ type: "SendTurn", text: "approval", sessionId });
   if (turn.type !== "Turn") throw new Error("Expected turn");
-  const last = () => store.snapshot(sessionId).events.at(-1);
-  await vi.waitFor(() => expect(last()).toMatchObject({ type: "ApprovalRequested" }));
+  const last = () => store.events(sessionId, 0, store.highWater(sessionId)).at(-1);
+  await vi.waitFor(() => expect(last()).toMatchObject({ type: "ItemAdded", item: { type: "approval" } }));
   await call({ type: "CancelTurn", sessionId, turnId: turn.id });
   await vi.waitFor(() => expect(last()).toMatchObject({ type: "TurnEnded", status: "cancelled" }));
   expect(f.replies()).toEqual([]);
@@ -175,7 +177,7 @@ it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时
     const steer = session.steerTurn!(turn.id, text, f.input.signal);
     if (text === "early") await steer;
     else await expect(steer).rejects.toThrow("not delivered");
-    expect((await events).filter(event => event.type === "MessageFinal")).toHaveLength(1);
+    expect((await events).filter(event => event.type === "ItemUpdated" && event.item.type === "agentMessage")).toHaveLength(1);
   }
 });
 
@@ -186,18 +188,21 @@ it("原生消息紧接轮次结束时，内核仍记入一次已送达的引导�
   const turn = await call({ type: "SendTurn", text: "wait", sessionId });
   if (turn.type !== "Turn") throw new Error("Expected turn");
   await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "last" });
-  await vi.waitFor(() => expect(store.snapshot(sessionId).events.slice(-2)).toMatchObject([
-    { type: "MessageFinal", role: "user", text: "last" }, { type: "TurnEnded", status: "completed" },
-  ]));
+  await vi.waitFor(() => expect(store.events(sessionId, 0, store.highWater(sessionId)).at(-1)).toMatchObject({
+    type: "TurnEnded", status: "completed",
+  }));
+  expect(store.snapshot(sessionId).items.filter(item => item.type === "userMessage").map(item => item.text))
+    .toEqual(["wait", "last"]);
 });
 
-it("续接失败、原生 ID 变化或自动审查均明确报错，不新建替代会话", async () => {
+it("续接核对原生 ID，未指定权限时沿用本机设置", async () => {
   const f = fixture();
   await expect(f.driver.resumeSession!(f.input, "missing")).rejects.toMatchObject({
     detail: { code: "CodexResumeFailed", message: expect.stringContaining("Unknown native thread") },
   });
   await expect(f.driver.resumeSession!(f.input, "changed")).rejects.toThrow("different thread ID");
-  await expect(f.driver.resumeSession!(f.input, "auto")).rejects.toThrow("human approvals reviewer");
+  const resumed = await f.driver.resumeSession!(f.input, "auto");
+  await resumed.close();
   expect(f.requests("thread/start")).toHaveLength(0);
 });
 

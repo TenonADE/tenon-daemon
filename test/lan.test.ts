@@ -76,7 +76,7 @@ async function launchLan() {
     }
     async function hello() {
       send({ type: "Hello", versions: PROTOCOL_VERSIONS });
-      expect(await next()).toMatchObject({ type: "Welcome", device, version: 1 });
+      expect(await next()).toMatchObject({ type: "Welcome", device, version: 2 });
     }
     async function call(command: Command) {
       send(request(command));
@@ -172,11 +172,11 @@ it("加密订阅按 Credit 送达，断线后从 cursor 补推跨分片事件", 
   const text = "远".repeat(30_000);
   await local.request({ type: "SendTurn", sessionId, text });
   const next = await subscribe(parsePairingLink(link).publicKey, 1);
-  next.credit(6);
-  for (let seq = 2; seq <= 7; seq++) {
+  next.credit(8);
+  for (let seq = 2; seq <= 9; seq++) {
     const frame = await next.next();
     expect(frame).toMatchObject({ type: "StreamData", event: { sessionId, seq } });
-    if (seq === 5) expect(frame).toMatchObject({ event: { type: "MessageFinal", text } });
+    if (seq === 7) expect(frame).toMatchObject({ event: { type: "ItemUpdated", item: { type: "agentMessage", text } } });
   }
 });
 
