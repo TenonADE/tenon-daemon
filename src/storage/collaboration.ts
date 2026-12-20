@@ -126,17 +126,43 @@ export class CollaborationStore {
       .run(sessionId, Number(enabled));
   }
 
+  // 冻结截止水位内的主线。后续回放、再次分叉和交接均不再读取上游会话。
+  savePrefix(id: string, messages: HistoryMessage[]) {
+    const insert = this.db.prepare("INSERT INTO fork_messages(session_id,position,item_id,role,text) VALUES(?,?,?,?,?)");
+    for (const [offset, msg] of messages.entries()) insert.run(id, offset + 1, msg.itemId, msg.role, msg.text);
+  }
+
+  *prefix(id: string, reverse = false, after = 0, through = Number.MAX_SAFE_INTEGER) {
+    const rows = this.db.prepare(`SELECT position, item_id, role, text FROM fork_messages
+      WHERE session_id = ? AND position > ? AND position <= ? ORDER BY position ${reverse ? "DESC" : "ASC"}`)
+      .iterate(id, after, through);
+    for (const row of rows) {
+      const message: HistoryMessage = { itemId: String(row.item_id), role: row.role === "user" ? "user" : "assistant",
+        text: String(row.text) };
+      yield { index: Number(row.position), message };
+    }
+  }
+
   *messages(sessionId: string, reverse = false, after = 0, through = Number.MAX_SAFE_INTEGER) {
+    // 前缀位置从 1 开始，后续消息按本库 rowid 排序。不把上游行号暴露为可寻址的游标。
+    const count = Number(this.db.prepare("SELECT max(position) AS n FROM fork_messages WHERE session_id = ?")
+      .get(sessionId)?.n ?? 0);
+    if (count && !reverse) yield* this.prefix(sessionId, false, after, through);
+    if (through > count) yield* this.localMessages(sessionId, reverse, after, through, count);
+    if (count && reverse) yield* this.prefix(sessionId, true, after, through);
+  }
+
+  private *localMessages(sessionId: string, reverse: boolean, after: number, through: number, count: number) {
     const rows = this.db.prepare(`SELECT rowid, id, json_extract(payload, '$.type') AS type,
       json_extract(payload, '$.text') AS text FROM items
       WHERE session_id = ? AND rowid > ? AND rowid <= ? AND json_extract(payload, '$.parentItemId') IS NULL
       AND json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
-      ORDER BY rowid ${reverse ? "DESC" : "ASC"}`).iterate(sessionId, after, through);
+      ORDER BY rowid ${reverse ? "DESC" : "ASC"}`).iterate(sessionId, after - count, through - count);
     for (const row of rows) {
       const message: HistoryMessage = {
         role: row.type === "userMessage" ? "user" : "assistant", itemId: String(row.id), text: String(row.text),
       };
-      yield { index: Number(row.rowid), message };
+      yield { index: count + Number(row.rowid), message };
     }
   }
 

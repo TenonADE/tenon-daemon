@@ -98,6 +98,13 @@ export function program() {
   });
 
   const session = cli.command("session");
+  session.command("fork <sessionId>").option("--turn <id>").option("--item <id>").option("--title <title>")
+    .option("--budget <tokens>").action((sessionId, args) => {
+      if (!!args.turn === !!args.item) throw new Error("请选择 --turn 或 --item 之一");
+      return withClient(client => client.request({ type: "ForkSession", sessionId, title: args.title,
+        at: args.turn ? { kind: "turn", id: args.turn } : { kind: "item", id: args.item },
+        replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget) }));
+    });
   session.command("unattended <sessionId> <state>").action((sessionId, state) => {
     if (state !== "on" && state !== "off") throw new Error("Expected on or off");
     return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));

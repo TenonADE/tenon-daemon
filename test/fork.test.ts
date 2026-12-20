@@ -1,0 +1,164 @@
+import { join } from "node:path";
+import type { ForkPoint, ForkSession, Session, Turn } from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
+import { startDaemon } from "../src/api/server.js";
+import { FakeRuntime } from "./fake-runtime.js";
+import { launch } from "./socket.js";
+import { tempHome, testCore, testProject } from "./helpers.js";
+
+async function fixture() {
+  const dir = tempHome();
+  const file = join(dir, "fork.db");
+  const project = testProject(dir);
+  const driver = new FakeRuntime();
+  const f = testCore(driver, project, file);
+  const { call, runtime, store } = f;
+  const source = await call({ type: "CreateSession", projectId: project.id, runtimeId: runtime.id,
+    unattended: true, delegationTools: false, canDelegate: false, config: { permissionMode: "auto" } });
+  if (source.type !== "Session") throw new Error("Missing source");
+  const sessionId = source.id;
+  const send = async (id: string, text: string) => {
+    const turn = await call({ type: "SendTurn", sessionId: id, text });
+    if (turn.type !== "Turn") throw new Error();
+    await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
+    return turn;
+  };
+  const fork = async (at: ForkPoint, opts: Partial<ForkSession> = {}, id?: string): Promise<Session> => {
+    const result = await call({ type: "ForkSession", sessionId, at, ...opts }, id);
+    if (result.type !== "Session") throw new Error();
+    return result;
+  };
+  return { ...f, dir, file, project, driver, source, sessionId, fork, send };
+}
+
+it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算内前缀只随一次显式输入发送", async () => {
+  const { store, driver, sessionId, fork, send, call, source } = await fixture();
+  const first = await send(sessionId, "earlier");
+  const throughSeq = store.highWater(sessionId);
+  await send(sessionId, "later");
+  const at = { kind: "turn", id: first.id } as const;
+  const before = store.snapshot(sessionId);
+  const create = () => fork(at, { title: "new" }, "same");
+  const [copy, retry] = await Promise.all([create(), create()]);
+  expect(await create()).toEqual(retry);
+  expect(copy).toEqual(retry);
+  expect(copy.id).not.toBe(sessionId);
+  expect(copy).toMatchObject({ title: "new", runtimeId: source.runtimeId, projectId: source.projectId, kind: "main",
+    readOnly: false, canDelegate: false, config: source.config, unattended: false,
+    forkedFrom: { at, sessionId, throughSeq, method: "replay", replayBudgetTokens: 16000 } });
+  expect(copy.forkedFrom!.replayedTokens).toBeGreaterThan(0);
+  expect(store.work.override(copy.id)).toBe(false);
+  expect(store.events(copy.id, 0, 100).map(e => e.type)).toEqual(["SessionCreated", "RunStarted"]);
+  expect(store.snapshot(copy.id).items).toEqual([]);
+  expect(driver.turns).toHaveLength(2);
+  expect(driver.started).toHaveLength(2);
+  await send(copy.id, "next");
+  await send(copy.id, "last");
+  expect(driver.turns[2]!.text).toContain("earlier");
+  expect(driver.turns[2]!.text).not.toContain("later");
+  expect(driver.turns[3]!.text).toBe("last");
+  expect(store.snapshot(sessionId)).toEqual(before);
+  await expect(call({ type: "ReadHistory", sessionId: copy.id })).rejects.toMatchObject({ detail: { code: "HistoryUnavailable" } });
+});
+
+it("条目按首个终态截断，保留终段增量，排除稍后插入和更正的正文", async () => {
+  const { store, sessionId, fork, call } = await fixture();
+  const turn: Turn = { type: "Turn", id: "t", runId: store.lastRun(sessionId).id, text: "input", config: {}, status: "running" };
+  const item = { type: "agentMessage", turnId: turn.id, id: "a", text: "one", status: "running" } as const;
+  store.commit(sessionId, [
+    { type: "TurnStarted", turn },
+    { type: "ItemAdded", item: { type: "userMessage", turnId: "t", id: "u", status: "completed", text: "input" } },
+    { type: "ItemAdded", item },
+    { type: "ItemAdded", item: { ...item, id: "later", status: "completed", text: "skip" } },
+    { type: "ItemDelta", itemId: "a", field: "text", delta: " two", endStatus: "completed" },
+    { type: "ItemUpdated", item: { ...item, text: "revised", status: "completed" } },
+    { type: "TurnEnded", turnId: turn.id, status: "completed" },
+  ]);
+  const copy = await fork({ kind: "item", id: item.id }, { replayBudgetTokens: 1 });
+  expect(copy.forkedFrom).toMatchObject({ throughSeq: 7, replayedTokens: 0, replayBudgetTokens: 1 });
+  const page = await call({ type: "ReadHistory", sessionId: copy.id });
+  expect(page).toEqual({ type: "HistoryPage", sessionId: copy.id, messages: [
+    { itemId: "u", role: "user", text: "input" }, { itemId: "a", role: "assistant", text: "one two" },
+  ] });
+  expect(store.snapshot(sessionId).items[1]).toMatchObject({ text: "revised" });
+  await expect(call({ type: "ReadHistory", sessionId })).rejects.toMatchObject({ detail: { code: "HistoryUnavailable" } });
+});
+
+it("多级分叉、交接与重启都只回读祖先允许的前缀，预算外历史要求会话 MCP", async () => {
+  const { driver, source, store, fork, send, call, core, registry, project, file } = await fixture();
+  const first = await send(source.id, "inside");
+  await send(source.id, "outside");
+  const at = { kind: "turn", id: first.id } as const;
+  const caps = registry.get(source.runtimeId).runtime.capabilities;
+  caps.sessionMcp = false;
+  await expect(fork(at, { replayBudgetTokens: 1 })).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
+  caps.sessionMcp = true;
+  const one = await fork(at, { replayBudgetTokens: 1 });
+  const second = await send(one.id, "next");
+  await send(one.id, "hidden");
+  const two = await fork({ kind: "turn", id: second.id }, { sessionId: one.id, replayBudgetTokens: 1 });
+  const read = { type: "ReadHistory", sessionId: two.id } as const;
+  const expected = { messages: ["inside", "inside", "next", "next"].map(text => ({ text })) };
+  expect(await call(read)).toMatchObject(expected);
+  expect(store.snapshot(two.id).items).toEqual([]);
+  const other = Object.assign(new FakeRuntime(), { accountId: "different" });
+  const target = registry.register(other);
+  await call({ type: "Handoff", sessionId: two.id, toRuntimeId: target.id, replayBudgetTokens: 1 });
+  expect(await call(read)).toMatchObject(expected);
+  await core.close();
+  const next = testCore(driver, project, file);
+  next.registry.register(other);
+  await next.call({ type: "SendTurn", sessionId: two.id, text: "go" });
+  expect(await next.call(read)).toMatchObject(expected);
+});
+
+it("无效、跨会话、未完成和忙碌分叉点拒绝创建", async () => {
+  const { create, fork, sessionId, call, send, store } = await fixture();
+  const other = await create();
+  const t = await send(other.id, "other");
+  for (const at of [{ kind: "turn", id: t.id }, { kind: "item", id: store.snapshot(other.id).items[0]!.id }] as const) {
+    await expect(fork(at)).rejects.toMatchObject({ detail: { code: "InvalidForkPoint" } });
+  }
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error();
+  await expect(fork({ kind: "turn", id: turn.id })).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "cancelled" }));
+  store.commit(sessionId, [{ type: "ItemAdded", item: {
+    type: "agentMessage", turnId: turn.id, id: "running", text: "", status: "running",
+  } }]);
+  await expect(fork({ kind: "item", id: "running" })).rejects.toMatchObject({ detail: { code: "InvalidForkPoint" } });
+  expect(store.listSessions()).toHaveLength(2);
+});
+
+it("无项目委派分叉保持目录，断开父链，MCP 只能回读新会话，旧 Run 和游标失效", async () => {
+  const { client, files, home, runtime, daemon, driver, connect } = await launch();
+  const root = await client.request({ type: "CreateSession", runtimeId: runtime.id, unattended: true });
+  const child = await client.request({ type: "Delegate", sessionId: root.id, task: "huge", notification: "none",
+    delegationId: "id", targetRuntimeId: runtime.id, canDelegate: false });
+  const source = child.childSessionId!;
+  await vi.waitFor(async () => expect((await client.request({ type: "GetDelegationTree", sessionId: root.id }))
+    .delegations[0]?.state).toBe("completed"));
+  const at = { kind: "turn", id: driver.turns[0]!.id } as const;
+  const command = { type: "ForkSession", sessionId: source, at, replayBudgetTokens: 1 } as const;
+  const copy = await client.request(command, "copy");
+  expect(copy).toMatchObject({ projectId: root.projectId, unattended: false, canDelegate: false });
+  expect(copy).not.toHaveProperty("delegatedFrom");
+  expect((await client.request({ type: "GetDelegationTree", sessionId: root.id })).delegations).toHaveLength(1);
+  const read = { type: "ReadHistory", sessionId: copy.id } as const;
+  const scoped = await Client.connect(files.socket, { sessionId: copy.id });
+  onTestFinished(() => scoped.close());
+  const page = await scoped.request(read);
+  expect(page.messages[0]?.text).toBe("huge");
+  expect(page.nextCursor).toBeTruthy();
+  await expect(scoped.request({ ...read, sessionId: source })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  await daemon.close();
+  const restarted = await startDaemon({ home, drivers: [driver] });
+  onTestFinished(() => restarted.close());
+  const next = await connect();
+  expect(await next.request(command, "copy")).toEqual(copy);
+  await next.request({ type: "SendTurn", sessionId: copy.id, text: "resume" });
+  await expect(next.request({ ...read, cursor: page.nextCursor })).rejects.toMatchObject({ detail: { code: "InvalidHistoryCursor" } });
+  expect((await next.request(read)).messages).toEqual(page.messages);
+}, 12000);

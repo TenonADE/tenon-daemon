@@ -49,7 +49,7 @@ export async function changeRun(
         method: live ? "native" : "replay", replayedTokens: 0 };
       if (!live) {
         const budget = command.replayBudgetTokens ?? 16_000;
-        replay = selectReplay(store.work, id, budget);
+        replay = selectReplay(store.work.messages(id, true), budget);
         item.replayBudgetTokens = budget;
         item.replayedTokens = estimate(replay.prompt);
         live = await runs.open(session, signal, { runtime: target, preference, replay });

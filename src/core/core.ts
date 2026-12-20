@@ -13,6 +13,7 @@ import { startTurn, Timeline } from "./timeline.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, permission, transition, update } from "./delegation.js";
+import { forkSession } from "./fork.js";
 import { readHistory } from "./history.js";
 import { changeRun } from "./change-run.js";
 import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
@@ -133,6 +134,9 @@ export class Core {
         return result;
       }
       case "CreateSession": return this.create(request, command, signal);
+      case "ForkSession":
+        return this.exclusive(command.sessionId, signal, operation =>
+          forkSession(this.runs, request, command, operation), "SessionBusy");
       case "SendTurn": return this.send(command, signal, request);
       case "CancelDelegation":
       case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
