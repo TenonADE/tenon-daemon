@@ -744,7 +744,17 @@ it("Pi 后台任务在父轮结束后继续，跨轮进度和原生终稿各一�
   const { store, child, cards, send, status, output, sessionId } = await background();
   await send("continue");
   expect(cards()[0]?.status).toBe("running");
-  expect(store.snapshot(child).items.filter(i => i.type === "tool")).toMatchObject([{ status: "completed" }]);
+  // 父轮结束不保证后台观察已读到工具结果，按子会话提交检查进度。
+  const tools = () => store.snapshot(child).items.filter(i => i.type === "tool");
+  const progress = Promise.withResolvers<void>();
+  const observe = () => {
+    if (tools().some(item => item.status === "completed")) progress.resolve();
+  };
+  const unsubscribe = store.subscribe(child, observe);
+  observe();
+  await progress.promise;
+  unsubscribe();
+  expect(tools()).toMatchObject([{ status: "completed" }]);
   status("complete");
   await new Promise(resolve => setTimeout(resolve, 470));
   writeFileSync(output, "  actual output\n");
