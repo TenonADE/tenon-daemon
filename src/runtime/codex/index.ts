@@ -3,10 +3,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
-import type { Turn } from "@tenonade/protocol";
-import { fail } from "../../core/errors.js";
+import type { SessionConfig, Turn } from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
+import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
+import { receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
 
 interface Options {
@@ -45,7 +47,13 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     harness: "codex", accountId: "default",
     capabilities: {
       resume: true, steer: true, permissionRequest: true, usageReport: true,
-      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
+      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
+      permissionModes,
+    },
+    discover() {
+      runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
+      return runtime.discover();
     },
     startSession: input => open(input),
     async resumeSession(input, threadId) {
@@ -53,6 +61,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
         return await open(input, threadId);
       } catch (error) {
         input.signal.throwIfAborted();
+        if (error instanceof RequestError) throw error;
         // API 只会向客户端透传 RequestError。
         fail("CodexResumeFailed", `Codex thread/resume failed: ${(error as Error).message}`);
       }
@@ -63,14 +72,31 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
 class CodexRuntime {
   private readonly server: AppServer;
   private readonly sessions = new Map<string, CodexSession>();
+  private readonly children = new Map<string, CodexSession>();
   private opening = 0;
   private disconnected = false;
 
   constructor(private options: Options, release: () => void) {
     this.server = new AppServer((options.launch ?? launchCodex)(), message => {
-      const session = this.sessions.get(String(message.params.threadId));
-      if (session) session.receive(message);
-      else if (message.id !== undefined) this.server.reject(message.id, "Unknown Codex thread");
+      const { params, method } = message;
+      let id = String(params.threadId);
+      if (method === "thread/started") {
+        const thread = fields(params.thread);
+        const source = thread.source as { subagent?: { thread_spawn?: { parent_thread_id?: string } } } | undefined;
+        const parent = thread.parentThreadId ?? source?.subagent?.thread_spawn?.parent_thread_id;
+        if (!parent) return;
+        id = String(parent);
+        params.parentThreadId = id;
+      }
+      const session = this.sessions.get(id) ?? this.children.get(id);
+      if (session) {
+        const ids = method === "thread/started" ? [String(fields(params.thread).id)] :
+          (method === "item/started" || method === "item/completed") && params.item ? receivers(fields(params.item)) : [];
+        for (const child of ids) {
+          if (!this.sessions.has(child) && !this.children.has(child)) this.children.set(child, session);
+        }
+        session.receive(message);
+      } else if (message.id !== undefined) this.server.reject(message.id, "Unknown Codex thread");
     }, error => {
       this.disconnected = true;
       release();
@@ -86,14 +112,25 @@ class CodexRuntime {
     if (!this.disconnected) await this.server.request("thread/unsubscribe", { threadId }, 3000);
   }
 
-  async open({ signal, project }: OpenSession, resumeId?: string) {
+  async discover() {
+    this.opening++;
+    try {
+      await this.server.ready;
+      return await discover(this.server);
+    } finally {
+      this.opening--;
+      await this.closeIfIdle();
+    }
+  }
+
+  async open({ signal, project, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
       signal.throwIfAborted();
       const params = {
-        cwd: project.path, approvalsReviewer: "user", approvalPolicy: this.options.approvalPolicy,
-        sandbox: this.options.sandbox,
+        cwd: project.path, approvalPolicy: this.options.approvalPolicy, sandbox: this.options.sandbox,
+        ...threadOptions(config),
       };
       const request = resumeId === undefined
         ? this.server.request("thread/start", params)
@@ -103,23 +140,29 @@ class CodexRuntime {
         // 取消时别的会话仍可能在用此进程，迟到的 thread 也要释放。
         if (signal.aborted && !this.sessions.has(id)) await this.unsubscribe(id);
         signal.throwIfAborted();
-        return { id, reviewer: result.approvalsReviewer };
+        return { id, result };
       });
-      const { id, reviewer } = await untilAbort(loaded, signal);
+      const { id, result } = await untilAbort(loaded, signal);
       if (this.sessions.has(id)) throw new Error("Codex thread already open");
       if (resumeId !== undefined && id !== resumeId) {
         await this.unsubscribe(id);
         throw new Error("Codex thread/resume returned a different thread ID");
       }
-      if (reviewer !== undefined && reviewer !== "user") {
+      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config);
+      try {
+        checkSettings(runtimeId, config, result);
+        await settings.apply(config, signal);
+        signal.throwIfAborted();
+      } catch (error) {
         await this.unsubscribe(id);
-        throw new Error("Codex did not select the human approvals reviewer");
+        throw error;
       }
-      const session = new CodexSession(this.server, id, async () => {
+      const session = new CodexSession(this.server, id, settings, async () => {
         try {
           await this.unsubscribe(id);
         } finally {
           this.sessions.delete(id);
+          for (const [key, owner] of this.children) if (owner === session) this.children.delete(key);
           await this.closeIfIdle();
         }
       });
@@ -139,8 +182,13 @@ class CodexSession implements RuntimeSession {
   constructor(
     private server: AppServer,
     readonly nativeSessionId: string,
+    private settings: ThreadConfig,
     private release: () => Promise<void>,
   ) {}
+
+  configure(config: SessionConfig, signal: AbortSignal) {
+    return this.settings.apply(config, signal);
+  }
 
   receive(message: Incoming | Error) {
     if (this.active && !this.closing) this.active.receive(message);

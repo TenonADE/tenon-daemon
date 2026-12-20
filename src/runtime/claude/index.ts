@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import {
   getSessionInfo, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import type { ModelOptionChoice, RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
@@ -41,7 +41,7 @@ function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
     const optionDescriptors: RuntimeModel["optionDescriptors"] = [];
     if (model.supportsEffort !== false && model.supportedEffortLevels?.length) optionDescriptors.push({
       type: "select", id: "effort", label: "推理强度",
-      options: model.supportedEffortLevels.map(id => ({ id, label: id })),
+      options: model.supportedEffortLevels.map(id => ({ id, label: id })) as [ModelOptionChoice, ...ModelOptionChoice[]],
     });
     if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "快速模式" });
     return { id: model.value, label: model.displayName || model.value, optionDescriptors };

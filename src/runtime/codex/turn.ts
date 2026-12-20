@@ -4,7 +4,10 @@ import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import type { Turn } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
-import { answer, itemEvent, preview, turnEnded, usageEvent } from "./events.js";
+import { tool } from "../items.js";
+import { Children } from "./children.js";
+import { CodexItems, turnEnded } from "./events.js";
+import { approve, ask } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Incoming } from "./rpc.js";
 
 function input(text: string) {
@@ -14,7 +17,9 @@ function input(text: string) {
 export class CodexTurn {
   private readonly started: Promise<string>;
   private readonly receipts = new Map<string, PromiseWithResolvers<void>>();
-  private readonly tools = new Map<string, string | undefined>();
+  private readonly root = new CodexItems();
+  private readonly children: Children;
+  private readonly requests = new Map<string | number, AbortController>();
   private controller!: ReadableStreamDefaultController<Incoming | Error>;
   private readonly inbox = new ReadableStream<Incoming | Error>({
     start: controller => { this.controller = controller; },
@@ -27,6 +32,7 @@ export class CodexTurn {
     readonly turn: Readonly<Turn>,
     private callbacks: TurnCallbacks,
   ) {
+    this.children = new Children(server, threadId);
     this.started = server.request("turn/start", {
       threadId, clientUserMessageId: turn.id, input: input(turn.text),
     }).then(result => idOf(fields(result.turn).id));
@@ -61,68 +67,141 @@ export class CodexTurn {
     await untilAbort(this.server.request("turn/interrupt", { threadId: this.threadId, turnId }), signal);
   }
 
-  private handleRequest(id: string | number, { method, params }: Incoming) {
-    const changes = this.tools.get(String(params.itemId));
-    // 不能堵住通知队列，否则等待审批时无法中断。
-    void answer(method, params, this.callbacks, changes).then(result => {
-      if (!this.ended && !this.callbacks.signal.aborted) this.server.reply(id, result);
-    }, error => {
-      if (!this.ended) this.server.reject(id, String(error));
-    });
+  private *handleRequest(message: Incoming, lane: CodexItems): Generator<RuntimeEvent> {
+    const { method, params, id } = message;
+    if (id === undefined) return;
+    const question = method === "item/tool/requestUserInput";
+    if (!question && method !== "item/fileChange/requestApproval" && method !== "item/commandExecution/requestApproval") {
+      this.server.reject(id, "Unsupported Codex request");
+      return;
+    }
+    const call = lane.callbackTool(method, params);
+    if (!lane.items.has(call.id)) yield lane.put(call);
+    const controller = new AbortController();
+    this.requests.set(id, controller);
+    const signal = AbortSignal.any([this.callbacks.signal, controller.signal]);
+    // 不等待用户回调，保持中断、撤回通知和其他线程可用。
+    const work = question ? ask(params.questions, call, this.callbacks, signal, lane.route) :
+      approve(method, params, call, this.callbacks, signal, lane.route);
+    void work.then(result => {
+      if (this.ended || signal.aborted) return;
+      if (question) this.answered(params);
+      this.server.reply(id, result);
+    }, () => {
+      if (!this.ended && !controller.signal.aborted) this.server.reject(id, "Request cancelled");
+    }).finally(() => this.requests.delete(id));
+  }
+
+  private answered(params: Incoming["params"], failed = false) {
+    const { threadId, turnId, itemId } = params;
+    this.receive({ method: "tenon/questionEnded", params: { threadId, turnId, itemId, failed } });
+  }
+
+  // 0.177 的异步问答没有 server request，答案通过该轮原生 steer 交付。
+  private *asyncQuestion(message: Incoming, lane: CodexItems): Generator<RuntimeEvent> {
+    const { params } = message;
+    const item = fields(params.item);
+    const itemId = idOf(item.id);
+    if (lane.items.has(itemId)) return;
+    const call = tool(itemId, "other", "request_user_input_async", { questions: item.questions });
+    yield lane.put(call);
+    const signal = this.callbacks.signal;
+    void ask(item.questions, call, this.callbacks, signal, lane.route, true).then(async result => {
+      if (this.ended || signal.aborted) return;
+      const text = Object.values(result.answers).map(answer => answer.answers.join(", ")).join("\n");
+      if (lane.route) {
+        await this.server.request("turn/steer", { threadId: params.threadId,
+          expectedTurnId: params.turnId, clientUserMessageId: randomUUID(), input: input(text) });
+      } else await this.steer(text, signal);
+      this.answered({ ...params, itemId });
+    }).catch(() => this.answered({ ...params, itemId }, true));
   }
 
   async *events(): AsyncGenerator<RuntimeEvent> {
-    let end: Extract<RuntimeEvent, { type: "TurnEnded" }>;
+    let end: Extract<RuntimeEvent, { type: "TurnEnded" }> = {
+      type: "TurnEnded", status: "failed", reason: "Codex disconnected",
+    };
     try {
-      // 先缓存可能早于 turn/start 响应的通知，再按原生 turn ID 过滤。
       const turnId = await this.started;
       for await (const message of this.inbox) {
         if (message instanceof Error) throw message;
         const { id, method, params } = message;
-        if (method === "thread/closed") throw new Error("Codex thread closed");
+        if (method === "serverRequest/resolved") {
+          const requestId = params.requestId;
+          if (typeof requestId === "number" || typeof requestId === "string") this.requests.get(requestId)?.abort();
+          continue;
+        }
+        if (method === "thread/started") {
+          const thread = fields(params.thread);
+          const parent = idOf(params.parentThreadId);
+          if (parent === this.threadId || this.children.threads.has(parent)) {
+            yield* this.children.register(idOf(thread.id), parent === this.threadId ? undefined : parent);
+          }
+          continue;
+        }
+        const thread = idOf(params.threadId);
+        const child = this.children.threads.get(thread);
+        if (thread !== this.threadId && !child) {
+          if (id !== undefined) this.server.reject(id, "Unknown Codex thread");
+          continue;
+        }
+        if (method === "thread/closed") {
+          if (child) continue;
+          throw new Error("Codex thread closed");
+        }
+        const lane = child?.lane ?? this.root;
+        if (method === "turn/started" && child) child.turnId = idOf(fields(params.turn).id);
         if (method === "turn/completed") {
           const turn = fields(params.turn);
+          if (child) {
+            if (!child.turnId || turn.id === child.turnId) child.status = turnEnded(turn).status;
+            continue;
+          }
           if (turn.id !== turnId) continue;
           end = turnEnded(turn);
           break;
         }
-        if (params.turnId !== turnId) {
+        if (child && !child.turnId && typeof params.turnId === "string") child.turnId = params.turnId;
+        if (params.turnId !== (child ? child.turnId : turnId)) {
           if (id !== undefined) this.server.reject(id, "No matching Codex turn");
           continue;
         }
         if (id !== undefined) {
-          this.handleRequest(id, message);
-        } else if (method === "item/agentMessage/delta" && typeof params.delta === "string" && params.delta) {
-          yield { type: "TextDelta", messageId: idOf(params.itemId), delta: params.delta };
-        } else if (method === "item/started" || method === "item/completed") {
+          yield* this.handleRequest(message, lane);
+          continue;
+        }
+        if (method === "tenon/questionEnded") {
+          const question = lane.items.get(idOf(params.itemId));
+          if (question?.type === "tool") yield lane.put({ ...question, status: params.failed ? "failed" : "completed" });
+          continue;
+        }
+        if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
-          if (item.type === "userMessage" && typeof item.clientId === "string") {
-            this.receipts.get(item.clientId)?.resolve();
+          if (item.type === "userMessage" && !child && typeof item.clientId === "string") this.receipts.get(item.clientId)?.resolve();
+          if (item.type === "subAgentActivity" || item.type === "collabAgentToolCall") {
+            yield* this.children.activity(item, lane.route);
+            continue;
           }
-          const event = itemEvent(item, method === "item/started");
-          if (event?.type === "ToolStarted") {
-            this.tools.set(event.toolCallId, item.type === "fileChange" ? event.input : undefined);
+          if (item.type === "agentMessage" && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) {
+            if (method === "item/completed") yield* this.asyncQuestion(message, lane);
+            continue;
           }
-          if (event?.type === "ToolFinished") this.tools.delete(event.toolCallId);
-          if (event) yield event;
-        } else if (method === "item/fileChange/patchUpdated") {
-          this.tools.set(idOf(params.itemId), preview(params.changes));
-        } else if (method === "thread/tokenUsage/updated") {
-          yield usageEvent(params);
-        } else if (method === "error" && params.willRetry === false) {
+        }
+        if (method === "error" && params.willRetry !== true) {
+          if (child) { child.status = "failed"; continue; }
           throw new Error(String(fields(params.error).message));
         }
+        yield* lane.read(message);
       }
     } catch (error) {
-      end = { type: "TurnEnded", status: "failed", reason: (error as Error).message };
+      end = { type: "TurnEnded", status: "failed", reason: (error as Error).message.slice(0, 65_536) };
     } finally {
       this.ended = true;
+      for (const pending of this.requests.values()) pending.abort();
       for (const receipt of this.receipts.values()) receipt.reject(new Error("Codex steer was not delivered"));
     }
-    // 中断和进程退出时原生端可能不再逐个发送 item/completed。
-    for (const toolCallId of this.tools.keys()) {
-      yield { type: "ToolFinished", toolCallId, success: false };
-    }
-    yield end!;
+    yield* this.children.finish(end.status);
+    yield* this.root.finish(end.status);
+    yield end;
   }
 }

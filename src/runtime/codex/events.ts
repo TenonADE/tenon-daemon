@@ -1,90 +1,256 @@
-import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
-import { fields, idOf, type Fields } from "./rpc.js";
+import type { DiffContent, ItemStatus, PlanStep } from "@tenonade/protocol";
+import { turnDiff, unifiedDiff } from "../diff.js";
+import type { RuntimeEvent, RuntimeTool } from "../driver.js";
+import { blocks, Items, resource, tool, toolKind } from "../items.js";
+import { fields, idOf, type Fields, type Incoming } from "./rpc.js";
 
-// 工具输出可能包含大文件和 base64。给 v1 的 1 MiB 帧留足 JSON 转义和信封空间。
-export function preview(value: unknown) {
-  if (value == null) return undefined;
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  return text.length > 128_000 ? text.slice(0, 128_000) + "\n…[truncated]" : text;
-}
+type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 
-export function itemEvent(item: Fields, started: boolean): RuntimeEvent | undefined {
-  const id = idOf(item.id);
-  if (item.type === "agentMessage" && !started && typeof item.text === "string") {
-    return { type: "MessageFinal", messageId: id, role: "assistant", text: item.text };
-  }
-
-  const begin = (name: string, input: unknown): RuntimeEvent => ({
-    type: "ToolStarted", toolCallId: id, name, input: preview(input),
-  });
-  const finish = (output: unknown, ok = true): RuntimeEvent => ({
-    type: "ToolFinished", toolCallId: id, success: item.status === "completed" && ok, output: preview(output),
-  });
-  switch (item.type) {
-    case "commandExecution":
-      return started ? begin("exec_command", item.command)
-        : finish(item.aggregatedOutput, item.exitCode == null || item.exitCode === 0);
-    case "fileChange":
-      return started ? begin("apply_patch", item.changes) : finish(item.changes);
-    case "mcpToolCall":
-      return started ? begin(`mcp__${item.server}__${item.tool}`, item.arguments)
-        : finish(item.error ?? item.result, !item.error);
-  }
-}
-
-export function usageEvent(params: Fields): RuntimeEvent {
-  const { inputTokens, outputTokens } = fields(fields(params.tokenUsage).total);
-  if (typeof inputTokens !== "number" || typeof outputTokens !== "number") {
-    throw new Error("Invalid Codex token usage");
-  }
-  return { type: "UsageUpdated", inputTokens, outputTokens };
-}
-
-export function turnEnded(turn: Fields): Extract<RuntimeEvent, { type: "TurnEnded" }> {
+export function turnEnded(turn: Fields): End {
   if (turn.status === "completed") return { type: "TurnEnded", status: "completed" };
   if (turn.status === "interrupted") return { type: "TurnEnded", status: "cancelled" };
   const reason = turn.error && fields(turn.error).message;
-  return { type: "TurnEnded", status: "failed", reason: String(reason || "Codex turn failed") };
+  return { type: "TurnEnded", status: "failed", reason: String(reason || "Codex turn failed").slice(0, 65_536) };
 }
 
-function approvalPrompt(p: Fields, patch: boolean, changes?: string) {
-  const action = patch ? "apply_patch" : p.kind ?? "command";
-  return [
-    action, typeof p.command === "string" && p.command.replaceAll("\n", "\\n"), p.cwd && `cwd: ${p.cwd}`,
-    patch && changes, p.grantRoot && `grantRoot: ${p.grantRoot}`,
-    p.networkApprovalContext && JSON.stringify(p.networkApprovalContext),
-    p.additionalPermissions && JSON.stringify(p.additionalPermissions),
-    p.reason,
-  ].filter(Boolean).join("\n");
+function status(item: Fields, done: boolean): ItemStatus {
+  if (!done) return "running";
+  if (item.status === "interrupted" || item.status === "cancelled") return "cancelled";
+  if (item.error || item.success === false || item.status === "failed" || item.status === "declined" ||
+      typeof item.exitCode === "number" && item.exitCode !== 0) return "failed";
+  return "completed";
 }
 
-export async function answer(
-  method: string, params: Fields, callbacks: TurnCallbacks, changes?: string,
-): Promise<Fields> {
-  callbacks.signal.throwIfAborted();
-  switch (method) {
-    case "item/commandExecution/requestApproval":
-    case "item/fileChange/requestApproval": {
-      const choice = await callbacks.requestPermission({
-        toolCallId: idOf(params.itemId),
-        prompt: approvalPrompt(params, method === "item/fileChange/requestApproval", changes),
-      });
-      return { decision: choice === "allow" ? "accept" : "decline" };
-    }
-    case "item/tool/requestUserInput": {
-      if (!Array.isArray(params.questions)) throw new Error("Invalid Codex questions");
-      const answers: Fields = Object.create(null);
-      for (const question of params.questions) {
-        callbacks.signal.throwIfAborted();
-        const q = fields(question);
-        // v1 的回答会明文记入会话日志，不能承接密文输入。
-        if (q.isSecret) throw new Error("Secret questions are unsupported");
-        const options = Array.isArray(q.options) ? q.options.map(option => String(fields(option).label)) : undefined;
-        const text = await callbacks.askQuestion({ prompt: String(q.question), options });
-        answers[idOf(q.id)] = { answers: [text] };
+function command(id: string, item: Fields, state: ItemStatus, previous?: RuntimeTool): RuntimeTool {
+  const text = String(item.command || previous?.command || "");
+  const command = tool(id, text ? "execute" : "other", "exec_command", text || null, state);
+  if (text) {
+    command.command = text;
+    if (item.cwd || previous?.cwd) command.cwd = String(item.cwd || previous?.cwd);
+    command.output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : previous?.output ?? "";
+    if (typeof item.exitCode === "number") command.exitCode = item.exitCode;
+  }
+  return command;
+}
+
+function edit(id: string, changes: unknown, state: ItemStatus): RuntimeTool {
+  const files = Array.isArray(changes) ? changes : [];
+  const content = new Map<string, DiffContent>();
+  let kind: RuntimeTool["kind"] = "edit";
+  for (const file of files) {
+    if (!file?.path) continue;
+    const path = file.kind?.move_path ?? file.kind?.movePath ?? file.path;
+    if (files.length === 1 && file.kind?.type === "delete") kind = "delete";
+    if (files.length === 1 && path !== file.path) kind = "move";
+    const diff = unifiedDiff(path, String(file.diff ?? ""), file.kind?.type);
+    const previous = content.get(path);
+    if (previous) {
+      previous.hunks.push(...diff.hunks);
+      previous.additions += diff.additions;
+      previous.deletions += diff.deletions;
+      previous.truncated ||= diff.truncated;
+    } else content.set(path, diff);
+  }
+  const item = tool(id, kind, "apply_patch", changes, state);
+  item.content = [...content.values()];
+  item.locations = [...content.values()].map(({ path, hunks }) => ({ path, line: hunks[0]?.newStart }));
+  return item;
+}
+
+function dynamic(id: string, item: Fields, state: ItemStatus): RuntimeTool {
+  const name = String(item.tool);
+  const title = item.server ? `${item.server} / ${name}` : name;
+  const call = tool(id, toolKind(name), title, item.arguments, state);
+  const result = item.result && typeof item.result === "object" ? fields(item.result) : undefined;
+  const args = item.arguments && typeof item.arguments === "object" && !Array.isArray(item.arguments) ? fields(item.arguments) : {};
+  if (typeof args.path === "string" && args.path) call.locations = [{ path: args.path }];
+  if (["exec_command", "run_command", "shell", "bash"].includes(name) && typeof args.command === "string" && args.command) {
+    Object.assign(call, { kind: "execute", command: args.command, output: "" });
+    if (typeof args.cwd === "string" && args.cwd) call.cwd = args.cwd;
+  }
+  if (item.error || result?.isError) call.status = "failed";
+  const error = item.error ? fields(item.error).message : undefined;
+  call.content = blocks(error ?? result?.content ?? item.contentItems ?? item.result);
+  const data = result?.structuredContent;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const structured = fields(data);
+    if (Array.isArray(structured.changes)) call.content.push(...edit(id, structured.changes, state).content);
+    else if (typeof structured.diff === "string" && structured.path) {
+      call.content.push(unifiedDiff(String(structured.path), structured.diff));
+    } else if (!call.content.length) call.content = blocks(JSON.stringify(data));
+  }
+  if (call.kind === "execute") {
+    call.output = call.content.flatMap(block => block.type === "markdown" ? [block.text] : []).join("\n");
+    call.content = call.content.filter(block => block.type !== "markdown");
+  }
+  return call;
+}
+
+function webSearch(id: string, item: Fields, state: ItemStatus): RuntimeTool {
+  const { query, action } = item;
+  const result = tool(id, "search", String(query || "Web search"), { query, action }, state);
+  const links = Array.isArray(item.results) ? item.results : [];
+  for (const link of [action, ...links]) {
+    if (!link || typeof link !== "object") continue;
+    const { url, title } = fields(link);
+    result.content.push(...resource(url, "text/html", title));
+  }
+  if (typeof item.description === "string") result.content.push(...blocks(item.description));
+  return result;
+}
+
+export class CodexItems extends Items {
+  private readonly sources = new Map<string, "summary" | "content">();
+  private readonly outputBeforeCommand = new Map<string, string>();
+  private hasChanges = false;
+  private diff?: string;
+  final?: string;
+  task?: string;
+
+  callbackTool(method: string, p: Fields) {
+    const id = idOf(p.itemId);
+    const existing = this.items.get(id);
+    if (existing?.type === "tool") return existing;
+    if (method === "item/commandExecution/requestApproval") return command(id, p, "pending");
+    if (method === "item/fileChange/requestApproval") return edit(id, p.changes, "pending");
+    return tool(id, "other", "request_user_input", { questions: p.questions }, "pending");
+  }
+
+  *read({ method, params: p }: Incoming): Generator<RuntimeEvent> {
+    const delta = typeof p.delta === "string" ? p.delta : "";
+    switch (method) {
+      case "item/agentMessage/delta":
+      case "item/plan/delta":
+        yield* this.text(idOf(p.itemId), method === "item/plan/delta" ? "plan" : "agentMessage", delta);
+        break;
+      case "item/reasoning/summaryTextDelta":
+      case "item/reasoning/textDelta": {
+        if (!delta) break;
+        const id = idOf(p.itemId);
+        const source = method === "item/reasoning/textDelta" ? "content" : "summary";
+        if (this.sources.has(id) && this.sources.get(id) !== source) break;
+        this.sources.set(id, source);
+        const index = (source === "summary" ? p.summaryIndex : p.contentIndex) ?? 0;
+        yield* this.text(`${id}:${index}`, "reasoning", delta);
+        break;
       }
-      return { answers };
+      case "item/commandExecution/outputDelta": {
+        const id = idOf(p.itemId);
+        const call = this.items.get(id);
+        if (call?.type === "tool" && call.kind === "execute") yield* this.output(call, delta);
+        else this.outputBeforeCommand.set(id, (this.outputBeforeCommand.get(id) ?? "") + delta);
+        break;
+      }
+      case "item/fileChange/patchUpdated":
+        this.hasChanges ||= Array.isArray(p.changes) && p.changes.length > 0;
+        yield this.put(edit(idOf(p.itemId), p.changes, "running"));
+        break;
+      case "turn/diff/updated":
+        if (typeof p.diff === "string") this.diff = p.diff;
+        break;
+      case "turn/plan/updated": {
+        const steps: PlanStep[] = Array.isArray(p.plan) ? p.plan.filter(row => row.step).map(row => ({
+          text: row.step, status: row.status === "inProgress" ? "running" : row.status === "completed" ? "completed" : "pending",
+        })) : [];
+        const done = steps.length && steps.every(step => step.status === "completed");
+        yield this.put({ type: "plan", id: "turn-plan", steps, status: done ? "completed" : "running",
+          ...(typeof p.explanation === "string" ? { text: p.explanation } : {}) });
+        break;
+      }
+      case "item/started":
+      case "item/completed":
+        yield* this.item(fields(p.item), method === "item/completed");
+        break;
+      case "thread/tokenUsage/updated": {
+        const usage = fields(p.tokenUsage);
+        const { inputTokens, outputTokens } = fields(usage.total);
+        if (typeof inputTokens !== "number" || typeof outputTokens !== "number") break;
+        const used = usage.last && fields(usage.last).totalTokens;
+        const limit = usage.modelContextWindow;
+        yield { type: "UsageUpdated", route: this.route, inputTokens, outputTokens,
+          ...(typeof used === "number" && used >= 0 ? { contextUsedTokens: used } : {}),
+          ...(typeof limit === "number" && limit > 0 ? { contextLimitTokens: limit } : {}) };
+        break;
+      }
     }
-    default: throw new Error(`Unsupported Codex request: ${method}`);
+  }
+
+  *item(item: Fields, done: boolean): Generator<RuntimeEvent> {
+    const id = idOf(item.id);
+    const before = this.items.get(id);
+    const state = status(item, done);
+    switch (item.type) {
+      case "userMessage":
+        if (!this.task && Array.isArray(item.content)) {
+          this.task = item.content.filter(block => block.type === "text").map(block => block.text).join("");
+        }
+        break;
+      case "agentMessage":
+      case "plan": {
+        if (item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) break;
+        if (before && !done) break;
+        const text = typeof item.text === "string" ? item.text : before && "text" in before ? before.text ?? "" : "";
+        if (item.type === "plan") yield this.put({ type: item.type, id, text, steps: [], status: state });
+        else {
+          if (done && (!item.phase || item.phase === "final_answer")) this.final = text;
+          yield this.put({ type: item.type, id, text, status: state });
+        }
+        break;
+      }
+      case "reasoning": {
+        const source = this.sources.get(id) ?? (Array.isArray(item.summary) && item.summary.some(Boolean) ? "summary" : "content");
+        const parts = item[source];
+        if (!Array.isArray(parts)) break;
+        for (const [index, text] of parts.entries()) {
+          if (typeof text !== "string" || !text) continue;
+          this.sources.set(id, source);
+          yield this.put({ type: "reasoning", id: `${id}:${index}`, text, status: state });
+        }
+        break;
+      }
+      case "commandExecution": {
+        const previous = before?.type === "tool" ? before : undefined;
+        const early = this.outputBeforeCommand.get(id);
+        if (early && item.command) {
+          const start = command(id, { ...item, aggregatedOutput: "" }, "running");
+          yield this.put(start);
+          yield* this.output(start, early);
+          this.outputBeforeCommand.delete(id);
+          if (!done) break;
+          item = { ...item, aggregatedOutput: item.aggregatedOutput ?? early };
+        }
+        yield this.put(command(id, item, state, previous));
+        break;
+      }
+      case "fileChange": {
+        const changes = Array.isArray(item.changes) && item.changes.length ? item.changes :
+          before?.type === "tool" ? before.rawInput : item.changes;
+        this.hasChanges ||= Array.isArray(changes) && changes.length > 0;
+        yield this.put(edit(id, changes, state));
+        break;
+      }
+      case "mcpToolCall":
+      case "dynamicToolCall":
+        yield this.put(dynamic(id, item, state));
+        break;
+      case "webSearch":
+        yield this.put(webSearch(id, item, state));
+        break;
+      case "imageView":
+        yield this.put({ ...tool(id, "read", "image_view", item.path, state), locations: [{ path: idOf(item.path) }] });
+        break;
+      case "contextCompaction":
+        yield this.put({ type: "compaction", id, status: state });
+        break;
+    }
+  }
+
+  *finish(status: End["status"]): Generator<RuntimeEvent> {
+    if (!this.hasChanges && this.diff) {
+      const content = turnDiff(this.diff);
+      if (content.length) yield this.put({ ...tool("turn-diff", "edit", "Turn diff", null, "completed"), content,
+        locations: content.map(({ path }) => ({ path })) });
+    }
+    yield* super.finish(status);
   }
 }

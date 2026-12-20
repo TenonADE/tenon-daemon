@@ -14,13 +14,12 @@ export class Items {
 
   *text(id: string, type: "agentMessage" | "reasoning" | "plan", delta: string): Generator<RuntimeEvent> {
     if (!delta) return;
-    let item = this.items.get(id);
-    if (!item) {
-      item = type === "plan" ? { type, id, text: "", status: "running", steps: [] } :
-        { type, id, text: "", status: "running" };
-      yield this.put(item);
-    }
-    if (item.status !== "running" || item.type !== type) return;
+    const current = this.items.get(id);
+    const item: RuntimeItem = current ?? (type === "plan"
+      ? { type, id, text: "", status: "running", steps: [] }
+      : { type, id, text: "", status: "running" });
+    if (!current) yield this.put(item);
+    if (item.status !== "running" || item.type !== type || !("text" in item)) return;
     this.items.set(id, { ...item, text: (item.text ?? "") + delta });
     yield { type: "ItemDelta", itemId: id, field: "text", delta, route: this.route };
   }

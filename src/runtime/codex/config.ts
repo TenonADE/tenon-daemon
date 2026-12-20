@@ -1,0 +1,151 @@
+import { isDeepStrictEqual } from "node:util";
+import type {
+  ModelOptionChoice, PermissionMode, RuntimeCapabilities, RuntimeModel, SessionConfig,
+} from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
+import { fields, idOf, type AppServer, type Fields } from "./rpc.js";
+
+// codex-cli 0.177.4 的 thread/start 使用 sandbox，thread/settings/update 使用 sandboxPolicy。
+const modes = {
+  "approval-required": { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user" },
+  "auto-accept-edits": { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "user" },
+  auto: { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review" },
+  "full-access": { approvalPolicy: "never", sandbox: "danger-full-access", approvalsReviewer: "user" },
+} as const;
+
+export const permissionModes = Object.keys(modes) as PermissionMode[];
+
+function policy(mode: PermissionMode) {
+  const { approvalPolicy, approvalsReviewer, sandbox } = modes[mode];
+  const sandboxPolicy = sandbox === "danger-full-access" ? { type: "dangerFullAccess" } :
+    sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : {
+      type: "workspaceWrite", writableRoots: [], networkAccess: false,
+      excludeTmpdirEnvVar: false, excludeSlashTmp: false,
+    };
+  return { approvalPolicy, approvalsReviewer, sandboxPolicy };
+}
+
+export function threadOptions(config: SessionConfig) {
+  return {
+    ...(config.permissionMode ? modes[config.permissionMode] : {}),
+    ...(config.modelId ? { model: config.modelId } : {}),
+  };
+}
+
+function unsupported(runtimeId: string, permissionMode: PermissionMode): never {
+  throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "permissionModes", permissionMode });
+}
+
+export function checkSettings(runtimeId: string, config: SessionConfig, result: Fields) {
+  const mode = config.permissionMode;
+  if (mode) {
+    const expected = policy(mode);
+    const sandbox = result.sandbox ?? result.sandboxPolicy;
+    if (result.approvalPolicy !== expected.approvalPolicy || result.approvalsReviewer !== expected.approvalsReviewer ||
+        !sandbox || fields(sandbox).type !== expected.sandboxPolicy.type) unsupported(runtimeId, mode);
+  }
+  if (config.modelId && result.model !== config.modelId) fail("InvalidSessionConfig", "Codex did not select the requested model");
+}
+
+async function listModels(server: AppServer) {
+  const models = new Map<string, RuntimeModel>();
+  let cursor: string | undefined;
+  do {
+    const result = await server.request("model/list", { cursor, includeHidden: false }, 8000);
+    if (!Array.isArray(result.data)) break;
+    for (const entry of result.data) {
+      const model = fields(entry);
+      if (model.hidden) continue;
+      const id = idOf(model.model ?? model.id);
+      const descriptors: RuntimeModel["optionDescriptors"] = [];
+      const options: ModelOptionChoice[] = [];
+      for (const row of Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []) {
+        const effort = idOf(fields(row).reasoningEffort);
+        options.push({ id: effort, label: effort });
+      }
+      if (options.length) descriptors.push({
+        type: "select", id: "effort", label: "推理强度", options: [options[0]!, ...options.slice(1)],
+        ...(options.some(option => option.id === model.defaultReasoningEffort)
+          ? { defaultValue: String(model.defaultReasoningEffort) } : {}),
+      });
+      models.set(id, { id, label: String(model.displayName || id), optionDescriptors: descriptors });
+    }
+    cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+  } while (cursor);
+  return [...models.values()];
+}
+
+export async function discover(server: AppServer) {
+  const [models, limits, plans] = await Promise.all([
+    listModels(server).catch(() => []),
+    server.request("configRequirements/read", {}, 5000).catch(() => undefined),
+    server.request("collaborationMode/list", {}, 5000).catch(() => undefined),
+  ]);
+  const requirements = limits?.requirements ? fields(limits.requirements) : {};
+  const allowed = (list: unknown, value: string) => !Array.isArray(list) || list.includes(value);
+  const capabilities: Partial<RuntimeCapabilities> = {
+    permissionModes: permissionModes.filter(mode => {
+      const p = modes[mode];
+      return allowed(requirements.allowedApprovalPolicies, p.approvalPolicy) &&
+        allowed(requirements.allowedApprovalsReviewers, p.approvalsReviewer) &&
+        allowed(requirements.allowedSandboxModes, p.sandbox);
+    }),
+    planMode: Array.isArray(plans?.data) && plans.data.some(entry => entry.mode === "plan"),
+  };
+  return { models, capabilities };
+}
+
+export class ThreadConfig {
+  private current: SessionConfig;
+  private defaults?: Fields;
+
+  constructor(
+    private server: AppServer, private runtimeId: string, private threadId: string,
+    private cwd: string, private original: Fields, config: SessionConfig,
+  ) {
+    this.current = { modelId: config.modelId, permissionMode: config.permissionMode };
+    if (!config.modelId && !config.permissionMode) this.defaults = original;
+  }
+
+  private async readDefaults() {
+    if (this.defaults) return this.defaults;
+    // start 的显式选择会覆盖本机值。清空选择时用无输入的临时线程询问同项目原生默认值。
+    const defaults = await this.server.request("thread/start", { cwd: this.cwd, ephemeral: true });
+    await this.server.request("thread/unsubscribe", { threadId: idOf(fields(defaults.thread).id) });
+    return this.defaults = defaults;
+  }
+
+  async apply(config: SessionConfig, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const previous = this.current;
+    const change: Fields = {};
+    if (config.permissionMode !== previous.permissionMode) {
+      if (config.permissionMode) Object.assign(change, policy(config.permissionMode));
+      else {
+        const defaults = await this.readDefaults();
+        Object.assign(change, { approvalPolicy: defaults.approvalPolicy, approvalsReviewer: defaults.approvalsReviewer,
+          sandboxPolicy: defaults.sandbox });
+      }
+    }
+    if (config.modelId !== previous.modelId || config.planMode !== previous.planMode ||
+        !isDeepStrictEqual(config.options, previous.options)) {
+      const defaults = !config.modelId && (previous.modelId || this.defaults) ? await this.readDefaults() : this.original;
+      const model = config.modelId ?? defaults.model;
+      const effort = config.options?.effort ?? (config.modelId ? null : defaults.reasoningEffort ?? null);
+      change.collaborationMode = { mode: config.planMode ? "plan" : "default", settings: {
+        model, reasoning_effort: effort, developer_instructions: null,
+      } };
+    }
+    if (Object.keys(change).length) {
+      signal.throwIfAborted();
+      try {
+        await this.server.request("thread/settings/update", { threadId: this.threadId, ...change });
+      } catch (error) {
+        if (change.sandboxPolicy && config.permissionMode) unsupported(this.runtimeId, config.permissionMode);
+        if (config.planMode) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "planMode" });
+        fail("InvalidSessionConfig", (error as Error).message);
+      }
+    }
+    this.current = config;
+  }
+}

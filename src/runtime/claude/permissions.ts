@@ -58,7 +58,7 @@ export async function requestTool(
   const updates = grant(options);
   const scope = updates?.[0]?.destination;
   const extended = scope === "session" ? "allowSession" : "allowAlways";
-  const decisions: ApprovalDecision[] = ["allowOnce"];
+  const decisions: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
   if (updates) decisions.push(extended);
   decisions.push("deny", "cancel");
   const prompt = [options.title, options.description, name, JSON.stringify(input),
