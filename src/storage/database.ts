@@ -1,8 +1,7 @@
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-const migrations = [
-  `
+const schema = `
   CREATE TABLE sessions (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, payload TEXT NOT NULL
   ) STRICT;
@@ -25,14 +24,20 @@ const migrations = [
   CREATE TABLE commands (
     request_id TEXT PRIMARY KEY, command TEXT NOT NULL, response TEXT NOT NULL
   ) STRICT;
-  CREATE TABLE approvals (
-    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
-    turn_id TEXT NOT NULL REFERENCES turns(id), kind TEXT NOT NULL,
-    request TEXT NOT NULL, reply TEXT, closed INTEGER NOT NULL DEFAULT 0
+  CREATE TABLE items (
+    session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL,
+    turn_id TEXT REFERENCES turns(id), status TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY (session_id, id)
   ) STRICT;
-  CREATE INDEX pending_approvals ON approvals(turn_id) WHERE closed = 0;
-  `,
-];
+  CREATE INDEX open_items ON items(turn_id) WHERE status IN ('pending', 'running');
+  CREATE TABLE usage (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE delegations (
+    session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL,
+    revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (session_id, id)
+  ) STRICT;
+`;
 
 export function transaction<T>(db: DatabaseSync, work: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T {
   db.exec("BEGIN IMMEDIATE");
@@ -57,9 +62,10 @@ export function openDatabase(path: string): DatabaseSync {
     db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
     transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
-      if (version > migrations.length) throw new Error(`Unsupported database version: ${version}`);
-      for (const sql of migrations.slice(version)) db.exec(sql);
-      db.exec(`PRAGMA user_version = ${migrations.length}`);
+      if (version === 2) return;
+      if (version !== 0) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME for v2.`);
+      db.exec(schema);
+      db.exec("PRAGMA user_version = 2");
     });
     return db;
   } catch (error) {

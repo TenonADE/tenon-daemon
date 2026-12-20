@@ -1,0 +1,106 @@
+import { isDeepStrictEqual } from "node:util";
+import type { ItemDelta, SessionItem, ToolItem } from "@tenonade/protocol";
+import { maxEventBytes } from "../wire.js";
+import { fail } from "../core/errors.js";
+import type { NewEvent } from "./store.js";
+
+type Delta = Omit<ItemDelta, "sessionId" | "seq">;
+
+// 用可能的最长序号和真实 StreamData 信封留出空间。按码点分割，JSON 转义也计入字节。
+export function fits(sessionId: string, event: NewEvent) {
+  return Buffer.byteLength(JSON.stringify({ ...event, sessionId, seq: Number.MAX_SAFE_INTEGER })) <= maxEventBytes;
+}
+
+function* split(sessionId: string, event: Delta): Generator<NewEvent> {
+  const { delta, endStatus, exitCode, ...base } = event;
+  let start = 0;
+  while (start < delta.length) {
+    // 一个 UTF-16 码元最多编码为六个字节，二分找能容纳的最大前缀。
+    let lo = start, hi = Math.min(start + maxEventBytes, delta.length);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits(sessionId, { ...event, delta: delta.slice(start, mid) })) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo < delta.length && delta.codePointAt(lo - 1)! > 0xffff) lo--;
+    if (lo <= start) fail("FrameTooLarge", "Item metadata exceeds 1 MiB");
+    yield { ...(lo === delta.length ? event : base), delta: delta.slice(start, lo) };
+    start = lo;
+  }
+  if (!delta && endStatus) yield { ...base, delta, endStatus, exitCode };
+}
+
+// diff 只有展示截断标记，没有增量协议。尽可能保留路径、计数和原生输入。
+function compactTool(item: ToolItem, canFit: (tool: ToolItem) => boolean): ToolItem {
+  if (canFit(item)) return item;
+  const content = item.content.map(block => block.type === "diff" ? {
+    ...block, oldText: undefined, newText: undefined, hunks: [], truncated: true,
+  } : block);
+  const compact = { ...item, content };
+  if (canFit(compact)) return compact;
+  compact.content = content.filter(block => block.type === "diff");
+  compact.content.push({ type: "markdown", text: "工具详情超过单帧上限，已省略超长内容。" });
+  if (!canFit(compact)) compact.rawInput = null;
+  return compact;
+}
+
+export function* segments(
+  sessionId: string, event: NewEvent, current: (id: string) => SessionItem | undefined,
+): Generator<NewEvent> {
+  if (fits(sessionId, event)) {
+    yield event;
+    return;
+  }
+  if (event.type === "ItemDelta") return yield* split(sessionId, event);
+  if (event.type !== "ItemAdded" && event.type !== "ItemUpdated") fail("FrameTooLarge", "Event exceeds 1 MiB");
+  const { type, item } = event;
+  const previous = type === "ItemUpdated" ? current(item.id) : undefined;
+  const { status, id: itemId } = item;
+  const endStatus = status === "completed" || status === "failed" || status === "cancelled" ? status : undefined;
+  const changes: Delta[] = [];
+  function append(field: Delta["field"], delta: string, finish = true, exitCode?: number) {
+    if (delta || (finish && endStatus)) changes.push({
+      type: "ItemDelta", itemId, field, delta, endStatus: finish ? endStatus : undefined, exitCode,
+    });
+  }
+  let base: SessionItem;
+  switch (item.type) {
+    case "agentMessage":
+    case "plan":
+    case "reasoning":
+      base = { ...item, status: "running", text: "" };
+      append("text", item.text ?? "");
+      break;
+    case "tool": {
+      const executable = item.kind === "execute";
+      base = compactTool(executable ? { ...item, status: "running", output: "", exitCode: undefined } : item,
+        tool => fits(sessionId, { type, item: tool }));
+      if (executable) append("output", item.output ?? "", true, item.exitCode);
+      break;
+    }
+    case "subagent": {
+      const first = String.fromCodePoint(item.task.codePointAt(0)!);
+      base = { ...item, status: "running", task: first, result: undefined };
+      append("task", item.task.slice(first.length), item.result === undefined);
+      if (item.result !== undefined) append("result", item.result);
+      break;
+    }
+    default: fail("FrameTooLarge", "Item exceeds 1 MiB");
+  }
+
+  // 原生终稿没有修正前缀时只补最后一段，避免再传一次超长正文。
+  if (previous?.status === "running" && changes.length) {
+    const last = changes.at(-1)!;
+    const prefix = String(Reflect.get(previous, last.field) ?? "");
+    const full = String(Reflect.get(item, last.field) ?? "");
+    if (full.startsWith(prefix) && isDeepStrictEqual(
+      JSON.parse(JSON.stringify({ ...previous, ...(last.exitCode === undefined ? {} : { exitCode: last.exitCode }),
+        status, [last.field]: full })), JSON.parse(JSON.stringify(item)),
+    )) {
+      yield* split(sessionId, { ...last, delta: full.slice(prefix.length) });
+      return;
+    }
+  }
+  yield { type, item: base };
+  for (const change of changes) yield* split(sessionId, change);
+}

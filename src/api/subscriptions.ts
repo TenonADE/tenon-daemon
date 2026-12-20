@@ -87,7 +87,7 @@ export class Subscriptions {
       const { sessionId, latest, cursor, highWater, credit } = stream;
       if (!credit || cursor === latest) continue;
       if (!stream.replayOnly && latest - cursor > maxBacklog) {
-        // v1 没有快照分页。若响应放不进单帧，则保留原游标，继续逐页补推。
+        // 快照没有分页。若响应放不进单帧，则保留原游标，继续逐页补推。
         try {
           encodeFrame({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
         } catch (error) {

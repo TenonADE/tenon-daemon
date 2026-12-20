@@ -4,6 +4,7 @@ import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol
 import { Client } from "../api/client.js";
 import { isFrameTooLarge } from "../core/errors.js";
 import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
+import { answerInput, configurable, repeat, selection } from "./input.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
 function print(value: unknown) {
@@ -41,7 +42,7 @@ async function watch(client: Client, sessionId: string, cursor: number) {
     if (!snapshot) return;
     try {
       const current = await client.request({ type: "GetSnapshot", sessionId });
-      for (const event of current.events) if (event.seq > cursor) print(event);
+      print(current);
       cursor = current.cursor;
     } catch (error) {
       if (!isFrameTooLarge(error)) throw error;
@@ -84,18 +85,33 @@ export function program() {
   const session = cli.command("session");
   session.command("list").option("--project <id>").action(({ project }) =>
     withClient(client => client.request({ type: "ListSessions", projectId: project })));
-  session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
-    .action(({ project, runtime }) => withClient(client =>
-      client.request({ type: "CreateSession", projectId: project, runtimeId: runtime })));
-  cli.command("send <sessionId> <text>").action((sessionId, text) =>
-    withClient(client => client.request({ type: "SendTurn", sessionId, text })));
+  cli.command("runtime").command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
+  configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>"))
+    .action(args => withClient(client => client.request({
+      type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args),
+    })));
+  configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
+    withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
   cli.command("watch <sessionId>").addOption(new Option("--cursor <seq>").default("0"))
     .action((sessionId, { cursor }) => withClient(client => watch(client, sessionId, Number(cursor))));
   cli.command("approve <approvalId> <decision>").action((approvalId: string, decision: ApprovalDecision) => {
-    if (!["allow", "deny"].includes(decision)) throw new Error("Expected allow or deny");
+    if (!["allowOnce", "allowSession", "allowAlways", "deny", "cancel"].includes(decision)) {
+      throw new Error("Expected allowOnce, allowSession, allowAlways, deny or cancel");
+    }
     const [sessionId, id] = approvalId.split(":");
     if (!sessionId || !id) throw new Error("Invalid approval ID");
     return withClient(client => client.request({ type: "DecideApproval", sessionId, approvalId, decision }));
   });
+  cli.command("answer <questionId>")
+    .option("--select <optionId>", "选择选项，可重复", repeat)
+    .option("--text <text>", "补充非密文答案")
+    .option("--stdin", "从标准输入读取文本")
+    .option("--stdin-json", "从标准输入读取包含 selected 和 text 的 JSON")
+    .action(async (questionId: string, args) => {
+      const [sessionId, id] = questionId.split(":");
+      if (!sessionId || !id) throw new Error("Invalid question ID");
+      const answer = await answerInput(questionId, args);
+      return withClient(client => client.request({ type: "AnswerQuestion", sessionId, questionId, answer }));
+    });
   return cli;
 }

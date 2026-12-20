@@ -1,77 +1,120 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AnswerQuestion, ApprovalDecision, DecideApproval, Request, Runtime,
+import {
+  canRespondToItem, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
+  type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
-import type { RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import type { Approval, Question, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
-import type { Store } from "../storage/store.js";
+import type { NewEvent, Store } from "../storage/store.js";
 import { fail } from "./errors.js";
+import type { Timeline } from "./timeline.js";
 
-type Pending = PromiseWithResolvers<ApprovalDecision> | PromiseWithResolvers<string>;
+type Pending = {
+  sessionId: string;
+  item: ApprovalItem | QuestionItem;
+  resolve: (value: QuestionAnswer | ApprovalDecision) => void;
+  reject: (reason: unknown) => void;
+  dispose: () => void;
+};
 
 export class Dialogs {
   private readonly controller = new AbortController();
-  private readonly permissions = new Map<string, PromiseWithResolvers<ApprovalDecision>>();
-  private readonly questions = new Map<string, PromiseWithResolvers<string>>();
+  private readonly pending = new Map<string, Pending>();
   readonly callbacks: TurnCallbacks;
 
   constructor(
     private readonly store: Store,
-    private readonly sessionId: string,
-    turnId: string,
+    private readonly timeline: Timeline,
     runtime: Runtime,
     native: RuntimeSession,
   ) {
-    const { signal } = this.controller;
-    // 只交付请求入口。决定、回答和关闭由内核持有。
     this.callbacks = {
-      signal,
-      requestPermission: async ({ prompt, toolCallId }) => {
-        signal.throwIfAborted();
+      signal: this.controller.signal,
+      requestPermission: async input => {
         requireCapability(runtime, "permissionRequest", native);
-        const approvalId = sessionId + ":" + randomUUID();
-        store.commit(sessionId, [{ type: "ApprovalRequested", approvalId, turnId, prompt, toolCallId }]);
-        const pending = Promise.withResolvers<ApprovalDecision>();
-        this.permissions.set(approvalId, pending);
-        return pending.promise;
+        return this.ask(input) as Promise<ApprovalDecision>;
       },
-      askQuestion: async ({ prompt, options }) => {
-        signal.throwIfAborted();
-        const questionId = randomUUID();
-        store.commit(sessionId, [{ type: "QuestionAsked", questionId, turnId, prompt, options }]);
-        const pending = Promise.withResolvers<string>();
-        this.questions.set(questionId, pending);
-        return pending.promise;
-      },
+      askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
     };
   }
 
-  answer(request: Request, command: DecideApproval | AnswerQuestion) {
-    const receipt = { request, result: { type: "Ok" } as const };
-    if (command.type === "DecideApproval") {
-      const { approvalId, decision } = command;
-      const pending = this.permissions.get(approvalId);
-      if (!pending) fail("NotPending", "Approval is not pending");
-      this.store.commit(this.sessionId, [{ type: "ApprovalDecided", approvalId, decision }], receipt);
-      this.permissions.delete(approvalId);
-      pending.resolve(decision);
-    } else {
-      const { questionId, answer } = command;
-      const pending = this.questions.get(questionId);
-      if (!pending) fail("NotPending", "Question is not pending");
-      this.store.commit(this.sessionId, [{ type: "QuestionAnswered", questionId, answer }], receipt);
-      this.questions.delete(questionId);
-      pending.resolve(answer);
+  private ask(input: Approval | Question) {
+    const { signal, route, tool, prompt } = input;
+    this.controller.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    const { sessionId, turnId } = this.timeline.target(route);
+    const parentItemId = this.timeline.itemId(route, tool.id);
+    const secret = "secret" in input && input.secret;
+    const id = sessionId + (secret ? ":secret:" : ":") + randomUUID();
+    const base = { id, turnId, prompt, parentItemId, status: "pending" as const };
+    const item: ApprovalItem | QuestionItem = "secret" in input
+      ? { ...base, type: "question", options: input.options, secret, multiSelect: input.multiSelect,
+          allowFreeText: input.allowFreeText }
+      : { ...base, type: "approval", options: input.options };
+    const drafts: NewEvent[] = [];
+    const existing = this.store.item(sessionId, parentItemId);
+    if (!existing) {
+      drafts.push({ type: "ItemAdded", item: { ...tool, id: parentItemId, turnId, status: "pending" } });
+    } else if (existing.type !== "tool" || !["pending", "running"].includes(existing.status)) {
+      fail("NotPending", "Tool is not active");
     }
+    drafts.push({ type: "ItemAdded", item });
+    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)));
+    const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
+    const expire = () => this.expire(id);
+    signal?.addEventListener("abort", expire, { once: true });
+    this.pending.set(id, { ...pending, sessionId, item, dispose: () => signal?.removeEventListener("abort", expire) });
+    return pending.promise;
+  }
+
+  answer(request: Request, command: DecideApproval | AnswerQuestion) {
+    const id = command.type === "DecideApproval" ? command.approvalId : command.questionId;
+    const pending = this.pending.get(id);
+    const { sessionId } = command;
+    if (!pending || pending.sessionId !== sessionId) fail("NotPending", "Request is not pending");
+    const { item } = pending;
+    if (!canRespondToItem(item, command)) fail("InvalidAnswer", "Answer is not offered by this request");
+    const receipt = { request, result: { type: "Ok" } as const };
+    const drafts: NewEvent[] = [];
+    if (command.type === "DecideApproval" && item.type === "approval") {
+      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision } });
+    } else if (command.type === "AnswerQuestion" && item.type === "question") {
+      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered",
+        ...(item.secret ? {} : { answer: command.answer }) } });
+    }
+    const tool = this.store.item(sessionId, item.parentItemId);
+    if (tool?.type === "tool" && tool.status === "pending" &&
+        (command.type === "AnswerQuestion" || command.decision.startsWith("allow"))) {
+      drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
+    }
+    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), receipt);
+    if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
+      this.timeline.protect(item, command.answer);
+    }
+    pending.dispose();
+    this.pending.delete(id);
+    pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
     return receipt.result;
+  }
+
+  private expire(id: string) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    const { sessionId, item } = pending;
+    this.pending.delete(id);
+    pending.dispose();
+    if (this.store.item(sessionId, id)?.status === "pending") {
+      this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired" } })]);
+    }
+    pending.reject(new Error("Request expired"));
+  }
+
+  closeTool(parentItemId: string) {
+    for (const [id, { item }] of this.pending) if (item.parentItemId === parentItemId) this.expire(id);
   }
 
   close() {
     this.controller.abort();
-    const reject = (pending: Pending) => pending.reject(this.controller.signal.reason);
-    this.permissions.forEach(reject);
-    this.questions.forEach(reject);
-    this.permissions.clear();
-    this.questions.clear();
+    for (const id of this.pending.keys()) this.expire(id);
   }
 }

@@ -4,14 +4,16 @@ import type {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { RuntimeEvent, RuntimeSession } from "../runtime/driver.js";
-import { requireCapability, type RuntimeRegistry } from "../runtime/registry.js";
+import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
+import { startTurn, Timeline } from "./timeline.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail } from "./errors.js";
 
 interface ActiveTurn {
   turn: Turn;
   dialogs: Dialogs;
+  timeline: Timeline;
 }
 
 interface LiveRun {
@@ -41,14 +43,14 @@ export class Core {
     checkCancelled(signal);
     switch (command.type) {
       case "ListProjects": return { type: "ListProjectsResult", projects: this.getProjects() };
-      case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
+      case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: await this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
     }
 
     // 异步打开原生会话时，跨连接重试也只能调用驱动一次。
     const existing = this.pending.get(requestId);
-    const key = JSON.stringify(command);
+    const key = this.store.commandKey(command);
     if (existing) {
       if (existing.command !== key) fail("RequestConflict", "Request ID already in use");
       return existing.result;
@@ -71,12 +73,18 @@ export class Core {
   private async execute(request: Request, signal: AbortSignal): Promise<CommandResult> {
     const { command } = request;
     checkCancelled(signal);
+    if ("sessionId" in command && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
+        this.store.session(command.sessionId).readOnly) {
+      fail("ReadOnlySession", "Native subagent sessions are read-only");
+    }
     switch (command.type) {
       case "CreateSession": return this.create(request, command, signal);
       case "SendTurn": return this.send(request, command, signal);
       case "DecideApproval":
       case "AnswerQuestion": {
-        const live = this.runs.get(command.sessionId);
+        let session = this.store.session(command.sessionId);
+        while (session.parentSessionId) session = this.store.session(session.parentSessionId);
+        const live = this.runs.get(session.id);
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
         return live.active.dialogs.answer(request, command);
@@ -93,7 +101,7 @@ export class Core {
           await native.steerTurn!(turnId, command.text, signal);
           if (live.active !== active) fail("TurnNotActive", "Turn ended before steer acknowledgement");
           this.store.commit(sessionId, [{
-            type: "MessageFinal", messageId: request.requestId, turnId, role: "user", text: command.text,
+            type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId, status: "completed", text: command.text },
           }], receipt);
         } else {
           await native.cancelTurn(turnId, signal);
@@ -110,6 +118,9 @@ export class Core {
     const { runtime, driver } = this.registry.get(session.runtimeId);
     const project = this.getProjects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
+    if (Object.keys(session.config).length) await this.registry.discover(runtime.id);
+    requireConfig(runtime, session.config);
+    checkCancelled(signal);
     const input = { session, project, signal };
     if (previous) requireCapability(runtime, "resume");
     const native = previous
@@ -120,16 +131,25 @@ export class Core {
       checkCancelled(signal);
       fail("InvalidRuntime", "Missing or changed native session ID");
     }
+    try {
+      requireConfig(runtime, session.config, native);
+    } catch (error) {
+      await native.close();
+      throw error;
+    }
     const run: Run = {
       type: "Run", id: randomUUID(), sessionId: session.id, runtimeId: runtime.id,
-      nativeSessionId: native.nativeSessionId,
+      nativeSessionId: native.nativeSessionId, status: "running",
     };
     return { run, runtime, native };
   }
 
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
     const { projectId, runtimeId, title } = command;
-    const session: Session = { type: "Session", id: randomUUID(), projectId, runtimeId, title };
+    const session: Session = {
+      type: "Session", id: randomUUID(), projectId, runtimeId, title,
+      kind: "main", readOnly: false, config: command.config ?? {},
+    };
     const live = await this.open(session, signal);
     try {
       checkCancelled(signal);
@@ -144,25 +164,33 @@ export class Core {
     }
   }
 
-  private async send(request: Request, { sessionId, text }: SendTurn, signal: AbortSignal) {
+  private async send(request: Request, command: SendTurn, signal: AbortSignal) {
+    const { sessionId, text } = command;
     const current = this.runs.get(sessionId);
     if (current?.active || this.opening.has(sessionId)) fail("TurnBusy", "A turn is already running");
+    this.opening.add(sessionId);
     let live = current;
     try {
       const events: NewEvent[] = [];
+      const session = this.store.session(sessionId);
+      const config = command.config ?? session.config;
       if (!live) {
-        this.opening.add(sessionId);
-        live = await this.open(this.store.session(sessionId), signal, this.store.lastRun(sessionId));
+        live = await this.open({ ...session, config }, signal, this.store.lastRun(sessionId));
         events.push({ type: "RunStarted", run: live.run });
+      } else {
+        if (Object.keys(config).length) await this.registry.discover(live.runtime.id);
+        requireConfig(live.runtime, config, live.native);
+        checkCancelled(signal);
+        await live.native.configure?.(config, signal);
       }
       checkCancelled(signal);
-      const turn: Turn = { type: "Turn", id: randomUUID(), runId: live.run.id, text };
-      events.push({ type: "TurnStarted", turn });
-      this.store.commit(sessionId, events, { request, result: turn });
+      const turn: Turn = { type: "Turn", id: randomUUID(), runId: live.run.id, text, config, status: "running" };
+      this.store.commit(sessionId, [...events, ...startTurn(turn)], { request, result: turn });
       this.runs.set(sessionId, live);
-      const dialogs = new Dialogs(this.store, sessionId, turn.id, live.runtime, live.native);
-      live.active = { turn, dialogs };
-      void this.consume(live, live.active).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
+      const timeline = new Timeline(this.store, live.run, turn);
+      const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native);
+      live.active = { turn, dialogs, timeline };
+      void this.consume(live, live.active).catch(() => this.logger.error({ sessionId }, "Turn failed"));
       return turn;
     } catch (error) {
       if (live && !current) await live.native.close();
@@ -174,7 +202,7 @@ export class Core {
 
   private async consume(live: LiveRun, active: ActiveTurn) {
     const { run, native, runtime } = live;
-    const { turn, dialogs } = active;
+    const { turn, dialogs, timeline } = active;
     const turnId = turn.id;
     let end: Extract<RuntimeEvent, { type: "TurnEnded" }> = {
       type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event",
@@ -186,32 +214,23 @@ export class Core {
           end = event;
           break;
         }
-        // 不接收驱动伪造的审批、提问结果或生命周期事件。
-        switch (event.type) {
-          case "UsageUpdated":
-            requireCapability(runtime, "usageReport", native);
-            this.store.commit(run.sessionId, [{ ...event, runId: run.id }]);
-            break;
-          case "TextDelta":
-          case "MessageFinal":
-          case "ToolStarted":
-          case "ToolFinished":
-            this.store.commit(run.sessionId, [{ ...event, turnId }]);
-            break;
-          default: throw new Error("Invalid runtime event");
-        }
+        if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
+        if (event.type === "ChildStarted") requireCapability(runtime, "subagents", native);
+        timeline.accept(event, id => dialogs.closeTool(id));
       }
       if (live.active !== active) return;
+      end = timeline.redact(end);
+      timeline.close(end.status);
       this.recordEnd(run, turnId, end);
-    } catch (err) {
+    } catch {
       if (live.active !== active) return;
       if (dialogs.callbacks.signal.aborted) {
         end = { type: "TurnEnded", status: "cancelled" };
       } else {
-        this.logger.warn({ err, turnId }, "Runtime stream failed");
+        this.logger.warn({ turnId }, "Runtime stream failed");
         end = { type: "TurnEnded", status: "failed", reason: "Runtime stream failed" };
       }
-      // 包括驱动给出不符合协议的终态，回滚后用内核的合法终态收尾。
+      timeline.close(end.status);
       this.recordEnd(run, turnId, end);
     }
     live.active = undefined;
@@ -240,6 +259,7 @@ export class Core {
       if (active) {
         live.active = undefined;
         active.dialogs.close();
+        active.timeline.close("cancelled");
         events.push({ type: "TurnEnded", turnId: active.turn.id, status: "cancelled" });
       }
       events.push({ type: "RunEnded", runId: run.id, status: "completed" });

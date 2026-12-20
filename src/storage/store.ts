@@ -1,15 +1,18 @@
 // 事务提交后发布的语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { randomUUID } from "node:crypto";
 import {
-  decodeEntity, decodeEvent, decodeMessage,
+  applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type Request, type Run, type Session, type SessionEvent, type Snapshot,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
+import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
+type Receipt = { request: Request; result: CommandResult };
 type Listener = (seq: number) => void;
 
 function entity(row: { payload?: unknown }) {
@@ -67,15 +70,21 @@ export class Store {
     `).all(id, after, through, limit).map(storedEvent);
   }
 
+  item(sessionId: string, id: string) {
+    const row = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND id = ?").get(sessionId, id);
+    return row && decodeItem(JSON.parse(String(row.payload)));
+  }
+
   snapshot(sessionId: string): Snapshot {
-    // 单写者，读取期间没有异步间隙。实体、事件和 cursor 属于同一水位。
+    // 单写者，读取期间没有异步间隙。所有投影与 cursor 对应同一水位。
     const session = this.session(sessionId);
     const cursor = this.highWater(sessionId);
-    const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor, entities: [session], events: [] };
+    const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor, entities: [session], items: [] };
     let size = Buffer.byteLength(JSON.stringify(snapshot));
     function include(row: { payload?: unknown }) {
       size += Buffer.byteLength(String(row.payload));
       if (size > maxFrameBytes) fail("FrameTooLarge", "Snapshot exceeds 1 MiB");
+      return JSON.parse(String(row.payload));
     }
     const runs = this.db.prepare("SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid");
     const turns = this.db.prepare(`
@@ -83,22 +92,15 @@ export class Store {
       WHERE r.session_id = ? ORDER BY t.rowid
     `);
     for (const query of [runs, turns]) {
-      for (const row of query.iterate(sessionId)) {
-        include(row);
-        snapshot.entities.push(entity(row));
-      }
+      for (const row of query.iterate(sessionId)) snapshot.entities.push(include(row));
     }
-    // 倒序扫描，跳过已有最终消息的增量。过大的会话在超限时就停止读取。
-    const complete = new Set<string>();
-    const rows = this.db.prepare("SELECT payload FROM events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC");
-    for (const row of rows.iterate(sessionId, cursor)) {
-      const event = storedEvent(row);
-      if (event.type === "MessageFinal") complete.add(event.turnId + ":" + event.messageId);
-      if (event.type === "TextDelta" && complete.has(event.turnId + ":" + event.messageId)) continue;
-      include(row);
-      snapshot.events.push(event);
-    }
-    snapshot.events.reverse();
+    const items = this.db.prepare("SELECT payload FROM items WHERE session_id = ? ORDER BY rowid");
+    for (const row of items.iterate(sessionId)) snapshot.items.push(include(row));
+    const usage = this.db.prepare("SELECT payload FROM usage WHERE session_id = ?").get(sessionId);
+    if (usage) snapshot.usage = include(usage);
+    const delegations = this.db.prepare("SELECT payload FROM delegations WHERE session_id = ? ORDER BY rowid");
+    for (const row of delegations.iterate(sessionId)) (snapshot.delegations ??= []).push(include(row));
+    if (Buffer.byteLength(JSON.stringify(snapshot)) > maxFrameBytes) fail("FrameTooLarge", "Snapshot exceeds 1 MiB");
     return snapshot;
   }
 
@@ -112,43 +114,89 @@ export class Store {
     };
   }
 
+  // 密文问题只能核对会话和题目 ID。回执不保存答案、摘要或可离线猜测的散列。
+  commandKey(command: Command) {
+    if (command.type === "AnswerQuestion") {
+      const item = this.item(command.sessionId, command.questionId);
+      if (item?.type === "question" && item.secret) {
+        return JSON.stringify({ type: command.type, sessionId: command.sessionId, questionId: command.questionId });
+      }
+    }
+    return JSON.stringify(command);
+  }
+
   receipt(request: Request): CommandResult | undefined {
     const row = this.db.prepare("SELECT command, response FROM commands WHERE request_id = ?")
       .get(request.requestId);
     if (!row) return;
-    if (row.command !== JSON.stringify(request.command)) fail("RequestConflict", "Request ID already used");
+    if (row.command !== this.commandKey(request.command)) fail("RequestConflict", "Request ID already used");
     const message = decodeMessage(JSON.parse(String(row.response)));
     if (message?.type !== "Response") throw new Error("Invalid stored response");
     return message.result;
   }
 
-  commit(sessionId: string, drafts: NewEvent[], receipt?: { request: Request; result: CommandResult }) {
-    let last = 0;
+  commit(sessionId: string, drafts: NewEvent[], receipt?: Receipt) {
+    return this.commitBatch([{ sessionId, drafts }], receipt);
+  }
+
+  // 父卡片和子会话的正反向链接必须一起可见。
+  commitBatch(groups: { sessionId: string; drafts: NewEvent[] }[], receipt?: Receipt) {
+    const committed = new Map<string, number>();
     const result = transaction(this.db, () => {
       if (receipt) {
         const previous = this.receipt(receipt.request);
         if (previous) return previous;
       }
-      let seq = this.highWater(sessionId);
-      for (const draft of drafts) {
-        const event = decodeEvent({ ...draft, sessionId, seq: ++seq });
-        if (!event) fail("InvalidEvent", "Invalid event");
-        const payload = JSON.stringify(event);
-        checkEventSize(payload);
-        this.project(event);
-        this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)")
-          .run(sessionId, seq, payload);
-        last = seq;
+      for (const { sessionId, drafts } of groups) {
+        let seq = this.highWater(sessionId);
+        const append = (draft: NewEvent) => {
+          for (const part of segments(sessionId, draft, id => this.item(sessionId, id))) {
+            const event = decodeEvent({ ...part, sessionId, seq: ++seq });
+            if (!event || event.type !== part.type) fail("InvalidEvent", "Invalid event");
+            const payload = JSON.stringify(event);
+            checkEventSize(payload);
+            this.project(event);
+            this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
+            committed.set(sessionId, seq);
+          }
+        };
+        for (const draft of drafts) {
+          if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
+          append(draft);
+        }
       }
       if (receipt) {
         const { request: { requestId, command }, result } = receipt;
         this.db.prepare("INSERT INTO commands(request_id, command, response) VALUES (?, ?, ?)")
-          .run(requestId, JSON.stringify(command), JSON.stringify({ type: "Response", requestId, result }));
+          .run(requestId, this.commandKey(command), JSON.stringify({ type: "Response", requestId, result }));
         return result;
       }
     });
-    if (last) this.listeners.get(sessionId)?.forEach(notify => notify(last));
+    for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
+  }
+
+  private finishItems(sessionId: string, end: Extract<NewEvent, { type: "TurnEnded" }>, append: (event: NewEvent) => void) {
+    const { turnId, status, reason } = end;
+    const open = this.db.prepare(`
+      SELECT payload FROM items WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running')
+      ORDER BY rowid DESC
+    `).all(sessionId, turnId);
+    for (const row of open) {
+      const item = decodeItem(JSON.parse(String(row.payload)))!;
+      if (item.type === "approval" || item.type === "question") {
+        append({ type: "ItemUpdated", item: { ...item, status: "expired" } });
+      } else if (item.type === "subagent") {
+        append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",
+          reason: reason ?? "子任务未返回完整结果" } });
+      } else if (item.type !== "userMessage" && item.type !== "notice" && item.type !== "error") {
+        const completedText = status === "completed" && ["agentMessage", "reasoning", "plan"].includes(item.type);
+        append({ type: "ItemUpdated", item: { ...item, status: completedText ? "completed" : "cancelled" } });
+      }
+    }
+    if (status === "failed") append({ type: "ItemAdded", item: {
+      type: "error", id: randomUUID(), status, turnId, message: reason || "运行失败", retryable: true,
+    } });
   }
 
   // 上一进程异常退出。旧 turn 的外部副作用可能已发生，绝不重发。
@@ -178,37 +226,67 @@ export class Store {
         db.prepare("INSERT INTO runs(id, session_id, payload) VALUES (?, ?, ?)")
           .run(event.run.id, sessionId, JSON.stringify(event.run));
         break;
-      case "TurnStarted":
-        db.prepare("INSERT INTO turns(id, run_id, payload) VALUES (?, ?, ?)")
-          .run(event.turn.id, event.turn.runId, JSON.stringify(event.turn));
-        break;
-      case "RunEnded":
-        if (!db.prepare("UPDATE runs SET status = ? WHERE id = ? AND session_id = ? AND status IS NULL")
-          .run(event.status, event.runId, sessionId).changes) fail("RunClosed", "Run is not active");
-        break;
-      case "TurnEnded":
-        if (!db.prepare("UPDATE turns SET status = ? WHERE id = ? AND status IS NULL")
-          .run(event.status, event.turnId).changes) fail("TurnClosed", "Turn is not active");
-        db.prepare("UPDATE approvals SET closed = 1 WHERE turn_id = ? AND closed = 0").run(event.turnId);
-        break;
-      case "ApprovalRequested":
-      case "QuestionAsked": {
-        const id = event.type === "ApprovalRequested" ? event.approvalId : event.questionId;
-        db.prepare("INSERT INTO approvals(id, session_id, turn_id, kind, request) VALUES (?, ?, ?, ?, ?)")
-          .run(id, sessionId, event.turnId, event.type, JSON.stringify(event));
-        break;
-      }
-      case "ApprovalDecided":
-      case "QuestionAnswered": {
-        const approval = event.type === "ApprovalDecided";
-        const id = approval ? event.approvalId : event.questionId;
-        const reply = approval ? event.decision : event.answer;
-        const kind = approval ? "ApprovalRequested" : "QuestionAsked";
+      case "TurnStarted": {
+        const session = this.session(sessionId);
+        db.prepare("UPDATE sessions SET payload = ? WHERE id = ?")
+          .run(JSON.stringify({ ...session, config: event.turn.config }), sessionId);
         if (!db.prepare(`
-          UPDATE approvals SET reply = ?, closed = 1
-          WHERE id = ? AND session_id = ? AND kind = ? AND closed = 0
-        `).run(reply, id, sessionId, kind).changes) fail("NotPending", "Request is not pending");
+          INSERT INTO turns(id, run_id, payload)
+          SELECT ?, id, ? FROM runs WHERE id = ? AND session_id = ? AND status IS NULL
+        `).run(event.turn.id, JSON.stringify(event.turn), event.turn.runId, sessionId).changes) {
+          fail("RunClosed", "Run is not active");
+        }
+        break;
       }
+      case "RunEnded":
+      case "TurnEnded": {
+        const run = event.type === "RunEnded";
+        const table = run ? "runs" : "turns";
+        const owner = run ? "session_id = ?" : "run_id IN (SELECT id FROM runs WHERE session_id = ?)";
+        if (!db.prepare(`
+          UPDATE ${table} SET status = ?, payload = json_patch(payload, ?)
+          WHERE id = ? AND ${owner} AND status IS NULL
+        `).run(event.status, JSON.stringify({ status: event.status, reason: event.reason }),
+          run ? event.runId : event.turnId, sessionId).changes) {
+          fail(run ? "RunClosed" : "TurnClosed", "Execution is not active");
+        }
+        break;
+      }
+      case "ItemAdded": {
+        const { item } = event;
+        if (item.type === "approval" || item.type === "question") {
+          const tool = this.item(sessionId, item.parentItemId);
+          if (tool?.type !== "tool" || tool.turnId !== item.turnId) fail("InvalidItem", "Missing parent tool");
+        }
+        db.prepare("INSERT INTO items(session_id, id, turn_id, status, payload) VALUES (?, ?, ?, ?, ?)")
+          .run(sessionId, item.id, item.turnId ?? null, item.status, JSON.stringify(item));
+        break;
+      }
+      case "ItemDelta":
+      case "ItemUpdated": {
+        const id = event.type === "ItemDelta" ? event.itemId : event.item.id;
+        const before = this.item(sessionId, id);
+        if (!before) fail("InvalidItem", "Missing item");
+        const item: SessionItem = event.type === "ItemDelta" ? applyItemDelta(before, event) : event.item;
+        if (item.type !== before.type || item.turnId !== before.turnId || item.parentItemId !== before.parentItemId) {
+          fail("InvalidItem", "Cannot change item identity");
+        }
+        if ((before.type === "approval" || before.type === "question") && before.status !== "pending") {
+          fail("NotPending", "Request is not pending");
+        }
+        db.prepare("UPDATE items SET status = ?, payload = ? WHERE session_id = ? AND id = ?")
+          .run(item.status, JSON.stringify(item), sessionId, id);
+        break;
+      }
+      case "UsageUpdated":
+        db.prepare("INSERT OR REPLACE INTO usage(session_id, payload) VALUES (?, ?)").run(sessionId, JSON.stringify(event));
+        break;
+      case "DelegationStateChanged":
+        db.prepare(`
+          INSERT INTO delegations(session_id, id, revision, payload) VALUES (?, ?, ?, ?)
+          ON CONFLICT(session_id, id) DO UPDATE SET revision = excluded.revision, payload = excluded.payload
+          WHERE excluded.revision > delegations.revision
+        `).run(sessionId, event.delegationId, event.revision, JSON.stringify(event));
     }
   }
 }

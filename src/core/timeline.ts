@@ -1,0 +1,157 @@
+import { randomUUID } from "node:crypto";
+import type {
+  EndStatus, QuestionAnswer, QuestionItem, Run, Session, SubagentItem, Turn,
+} from "@tenonade/protocol";
+import type { RuntimeEvent } from "../runtime/driver.js";
+import { fits } from "../storage/segments.js";
+import type { NewEvent, Store } from "../storage/store.js";
+
+type Target = { sessionId: string; turnId: string; run: Run };
+interface Child extends Target {
+  parent: Target;
+  card: SubagentItem;
+  ended?: boolean;
+}
+
+export function startTurn(turn: Turn): NewEvent[] {
+  return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
+    type: "userMessage", id: randomUUID(), turnId: turn.id, status: "completed", text: turn.text,
+  } }];
+}
+
+// 每个根轮次只认已经登记的原生子路由，未知子事件绝不能落到主线。
+export class Timeline {
+  private readonly root: Target;
+  private readonly children = new Map<string, Child>();
+  private readonly protectedTools = new Set<string>();
+  private readonly secrets = new Set<string>();
+
+  constructor(private readonly store: Store, run: Run, private readonly turn: Turn) {
+    this.root = { sessionId: run.sessionId, turnId: turn.id, run };
+  }
+
+  target(route?: string): Target {
+    if (route === undefined) return this.root;
+    const child = this.children.get(route);
+    if (!child || child.ended) throw new Error("Unknown subagent route");
+    return child;
+  }
+
+  itemId(route: string | undefined, key: string) {
+    return this.target(route).turnId + ":" + key;
+  }
+
+  protect(item: QuestionItem, answer: QuestionAnswer) {
+    this.protectedTools.add(item.parentItemId);
+    if (answer.text) this.secrets.add(answer.text);
+    for (const option of item.options) if (answer.selected.includes(option.id)) this.secrets.add(option.label);
+  }
+
+  // 仅在本轮内过滤原生回显。不能按增量单独替换，密文可能恰好跨帧。
+  redact<T>(value: T): T {
+    if (!this.secrets.size || value === undefined) return value;
+    return JSON.parse(JSON.stringify(value, (key, field) => {
+      if (typeof field !== "string" || /^(type|status|kind|id|turnId|parentItemId|childSessionId|decision|runId)$/.test(key)) {
+        return field;
+      }
+      for (const secret of this.secrets) field = field.replaceAll(secret, "[redacted]");
+      return field;
+    }));
+  }
+
+  accept(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>, closeTool: (id: string) => void) {
+    const { route } = event;
+    const { sessionId, turnId, run } = this.target(route);
+    switch (event.type) {
+      case "ChildStarted": return this.startChild(event);
+      case "ChildEnded": return this.endChild(event);
+      case "UsageUpdated":
+        this.store.commit(sessionId, [{ ...event, runId: run.id }]);
+        break;
+      case "ItemDelta":
+        if (!this.secrets.size) this.store.commit(sessionId, [{ ...event, itemId: this.itemId(route, event.itemId) }]);
+        break;
+      case "ItemAdded":
+      case "ItemUpdated": {
+        const { item } = event;
+        if (!["tool", "reasoning", "agentMessage", "plan", "error", "notice", "compaction"].includes(item.type)) {
+          throw new Error("Invalid runtime item");
+        }
+        const id = this.itemId(route, item.id);
+        const before = this.store.item(sessionId, id);
+        if (item.type === "tool" && !["pending", "running"].includes(item.status)) closeTool(id);
+        // canUseTool / requestApproval 先到时，工具可能已随请求写入。
+        const type = before ? "ItemUpdated" : "ItemAdded";
+        const next = { ...item, id, turnId,
+          ...(item.parentItemId ? { parentItemId: this.itemId(route, item.parentItemId) } : {}) };
+        if (before?.type === "tool" && next.type === "tool" && this.protectedTools.has(id)) {
+          next.rawInput = before.rawInput;
+          next.content = [];
+          if (next.kind === "execute") next.output = "";
+        }
+        this.store.commit(sessionId, [this.redact({ type, item: next })]);
+        break;
+      }
+      default: throw new Error("Invalid runtime event");
+    }
+  }
+
+  private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>) {
+    if (this.children.has(event.id)) return;
+    const parent = this.target(event.route);
+    const { projectId, runtimeId } = this.store.session(parent.sessionId);
+    const id = randomUUID();
+    const parentItemId = this.itemId(event.route, "child:" + event.id);
+    const session: Session = {
+      type: "Session", kind: "subagent", readOnly: true, id, projectId, runtimeId, config: this.turn.config,
+      parentSessionId: parent.sessionId, parentItemId,
+    };
+    const run: Run = {
+      type: "Run", id: randomUUID(), runtimeId, sessionId: id, status: "running",
+      nativeSessionId: event.nativeSessionId ?? parent.run.nativeSessionId,
+    };
+    const task = this.redact(event.task ?? "");
+    const card: SubagentItem = {
+      type: "subagent", id: parentItemId, turnId: parent.turnId, childSessionId: id,
+      task, status: "running",
+    };
+    const turn: Turn = {
+      type: "Turn", id: randomUUID(), runId: run.id, status: "running", config: session.config, text: task,
+    };
+    const drafts: NewEvent[] = [{ type: "SessionCreated", session }, { type: "RunStarted", run }];
+    // 原生子轮次不再执行输入。没有原文或输入超帧时仅指向父条目，不伪造用户消息。
+    if (task && fits(id, { type: "TurnStarted", turn })) drafts.push(...startTurn(turn));
+    else drafts.push({ type: "TurnStarted", turn: { ...turn, text: "tenon:item:" + parentItemId } });
+    this.store.commitBatch([
+      { sessionId: id, drafts },
+      { sessionId: parent.sessionId, drafts: task ? [{ type: "ItemAdded", item: card }] : [] },
+    ]);
+    this.children.set(event.id, { sessionId: id, turnId: turn.id, run, parent, card });
+  }
+
+  private endChild(event: Extract<RuntimeEvent, { type: "ChildEnded" }>) {
+    const child = this.children.get(event.id);
+    if (!child || child.ended) return;
+    const { card, sessionId, parent, turnId, run } = child;
+    const task = event.task || card.task;
+    const missing = !task ? "无法从原生历史取得子任务原文" :
+      event.result === undefined && event.status === "completed" ? "无法从原生历史取得子任务结果原文" : undefined;
+    const status = missing ? "failed" : event.status;
+    const reason = this.redact(missing ?? event.reason);
+    const item = this.redact({ ...card, task, status, reason, result: event.result });
+    this.store.commitBatch([
+      { sessionId, drafts: [{ type: "TurnEnded", turnId, status, reason },
+        { type: "RunEnded", runId: run.id, status, reason }] },
+      { sessionId: parent.sessionId, drafts: [{ type: card.task ? "ItemUpdated" : "ItemAdded", item }] },
+    ]);
+    child.ended = true;
+  }
+
+  close(status: EndStatus) {
+    for (const [id, child] of [...this.children].reverse()) {
+      if (!child.ended) this.endChild({
+        type: "ChildEnded", id, status: status === "cancelled" ? status : "failed", reason: "原生子任务未返回完整结果",
+      });
+    }
+  }
+}

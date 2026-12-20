@@ -18,6 +18,8 @@ const envelope = Buffer.byteLength(JSON.stringify({
   type: "StreamData", streamId: "0".repeat(36), event: null,
 })) - "null".length;
 
+export const maxEventBytes = maxFrameBytes - envelope;
+
 export function checkEventSize(payload: string) {
   if (Buffer.byteLength(payload) + envelope > maxFrameBytes) fail("FrameTooLarge", "Event exceeds 1 MiB");
 }
