@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
-  canTransitionDelegation, delegationItemStatus, delegationPathError, resolveDelegate, type Delegate,
+  canTransitionDelegation, delegationItemStatus, remoteDelegationPathError, resolveDelegate, type Delegate,
   type Delegation, type DelegationItem, type DelegationPermissionMode, type DelegationReceipt, type DelegationState,
-  type DelegationTree, type EndStatus, type Runtime, type Session, type SessionConfig,
+  type DelegationTree, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef,
 } from "@tenonade/protocol";
 import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
 import { fits } from "../storage/segments.js";
 import type { Notification } from "../storage/collaboration.js";
 import type { NewEvent, Store } from "../storage/store.js";
+import type { Runs } from "./runs.js";
 import { fail, RequestError } from "./errors.js";
 
 export function permission(runtime: Runtime, config: SessionConfig, native?: RuntimeSession): DelegationPermissionMode {
@@ -35,12 +36,37 @@ export function notificationText({ id, receipt }: Notification) {
     permissionMode: receipt.permissionMode, note: "正文过长，完整回复见此版本的委派条目。" });
 }
 
+export async function openDelegated(runs: Runs, child: Session, runtime: Runtime,
+  command: Pick<Delegate, "config">, signal: AbortSignal) {
+  try {
+    return await runs.open(child, signal, { runtime });
+  } catch (error) {
+    // 模型或项目级能力可能比 Runtime 目录更窄，仅缺省档位可以重开无输入的原生会话。
+    if (command.config?.permissionMode || child.config.permissionMode !== "auto" ||
+        !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
+          error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) throw error;
+    delete child.config.permissionMode;
+    return runs.open(child, signal, { runtime });
+  }
+}
+
+export function delegatedTitle(task: string) {
+  return task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "委派任务";
+}
+
+export function checkCard(item: DelegationItem) {
+  // 任务原文不能分段。为后续子链接、回执元数据、失败原因留空间。
+  if (!fits(item.delegation.parentSessionId, { type: "ItemAdded", item: { ...item, reason: " ".repeat(2048) } })) {
+    fail("FrameTooLarge", "Delegation metadata and task exceed the event budget");
+  }
+}
+
 export class Delegations {
   constructor(private readonly store: Store) {}
 
   path(session: Session) {
     const path = [session.id];
-    while (session.delegatedFrom) {
+    while (session.delegatedFrom && !session.delegatedFrom.peerId) {
       const { sessionId, delegationId } = session.delegatedFrom;
       if (path.includes(sessionId)) fail("DelegationCycle", "Cyclic delegation path");
       const { delegation } = this.store.work.get(sessionId, delegationId);
@@ -51,45 +77,63 @@ export class Delegations {
     return path;
   }
 
+  // MCP 的本机可见范围在入边处截止。计算权限和层数时再接回 A 的可信路径。
+  ancestry(session: Session, deviceId: string) {
+    const local = this.path(session);
+    const path: SessionRef[] = local.map(sessionId => ({ deviceId, sessionId }));
+    let root = local.length === 1 ? session : this.store.session(local[0]!);
+    // 分叉是独立会话，继承来源限制，不新增委派层。
+    while (root.forkedFrom) {
+      const source = this.store.session(root.forkedFrom.sessionId);
+      const chain = this.path(source);
+      path.unshift(...chain.slice(0, -1).map(sessionId => ({ deviceId, sessionId })));
+      root = this.store.session(chain[0]!);
+    }
+    if (!root.delegatedFrom) return { path: path.slice(-local.length) };
+    const inbound = this.store.remote.byChild(root.id);
+    if (!inbound || inbound.sourcePeerId !== root.delegatedFrom.peerId) fail("PermissionDenied", "Invalid remote link");
+    path.unshift(...inbound.request.parentContext.path);
+    return { path, inbound };
+  }
+
   tree(session: Session, runtime: Runtime): DelegationTree {
     if (session.delegatedFrom || session.readOnly) fail("PermissionDenied", "Only the root can read the tree");
     const delegations = this.store.work.children(session.id);
-    for (const { childSessionId } of delegations) {
-      if (childSessionId) delegations.push(...this.store.work.children(childSessionId));
+    for (const { childSessionId, targetPeerId } of delegations) {
+      if (childSessionId && !targetPeerId) delegations.push(...this.store.work.children(childSessionId));
     }
     return { type: "DelegationTree", rootSessionId: session.id, rootRuntimeId: session.runtimeId,
       rootDeviceId: runtime.deviceId, delegations };
   }
 
-  checkPath(parent: Session) {
-    if (!parent.canDelegate) fail("DelegationNotAllowed", "Session cannot delegate");
-    const path = this.path(parent);
-    const problem = delegationPathError(path, parent.canDelegate);
+  checkPath(parent: Session, deviceId: string) {
+    const ancestry = this.ancestry(parent, deviceId);
+    const problem = remoteDelegationPathError(ancestry.path, parent.canDelegate, deviceId);
     if (problem) throw new RequestError(problem);
-    return path;
+    return ancestry;
   }
 
-  queue(command: Delegate, parent: Session, target: Runtime, path: string[], turnId?: string) {
+  queue(command: Delegate, parent: Session, target: Runtime, path: SessionRef[], turnId?: string) {
     const id = randomUUID();
-    const problem = delegationPathError(path, parent.canDelegate, id);
+    const problem = remoteDelegationPathError(path, parent.canDelegate, target.deviceId, id);
     if (problem) throw new RequestError(problem);
     const { projectId, config, notification, task, delegationId, canDelegate, unattended } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
-    const title = task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "委派任务";
+    const title = delegatedTitle(task);
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
+      ...(parent.workspaceId && projectId === parent.projectId && { workspaceId: parent.workspaceId }),
       readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId } };
     const item: DelegationItem = {
       type: "delegation", id: randomUUID(), turnId, task, notification, status: "pending",
       delegation: {
         type: "Delegation", id: delegationId, canDelegate, depth: path.length, state: "queued", revision: 0,
-        parentSessionId: parent.id, rootSessionId: path[0]!, runtimeId: target.id, deviceId: target.deviceId,
+        parentSessionId: parent.id, rootSessionId: path[0]!.sessionId,
+        ...(path[0]!.deviceId !== target.deviceId && { rootDeviceId: path[0]!.deviceId, parentDeviceId: target.deviceId }),
+        runtimeId: target.id, deviceId: target.deviceId,
         projectId, permissionMode: permission(target, config),
       },
     };
-    // 任务原文不能分段。为后续子链接、回执元数据、失败原因留空间。
-    if (!fits(parent.id, { type: "ItemAdded", item: { ...item, reason: " ".repeat(2048) } })) {
-      fail("FrameTooLarge", "Delegation metadata and task exceed the event budget");
-    }
+    checkCard(item);
     this.store.commitBatch([{ sessionId: parent.id, drafts: [{ type: "ItemAdded", item }] }], undefined,
       () => this.store.work.register(command, item));
     return { item, child };
@@ -97,7 +141,7 @@ export class Delegations {
 
   incoming(sessionId: string) {
     const link = this.store.session(sessionId).delegatedFrom;
-    return link && this.store.work.get(link.sessionId, link.delegationId);
+    return link && !link.peerId ? this.store.work.get(link.sessionId, link.delegationId) : undefined;
   }
 
   waiting(sessionId: string, waiting: boolean) {
@@ -112,7 +156,7 @@ export class Delegations {
     drafts: NewEvent[], muted: boolean, finalText?: string, nativeMode?: RuntimeSession["permissionMode"]) {
     const item = this.incoming(sessionId);
     if (!item) {
-      this.store.commit(sessionId, drafts);
+      this.store.commitBatch([{ sessionId, drafts, remoteResult: { text: finalText, permissionMode: nativeMode } }]);
       return;
     }
     const { work } = this.store;

@@ -11,8 +11,7 @@ import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
 import { RemoteStore, type RemoteResult } from "./remote.js";
-
-export type WorkspaceRecord = { id: string; projectId: string; path: string; baseCommit: string; createdAt: string };
+import type { WorkspaceRecord } from "../workspaces/index.js";
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;

@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { resolveDelegate } from "@tenonade/protocol";
 import type {
   CommandResult, CreateSession, Delegate, Delegation, Handoff, Project, Request, Run, SendTurn, Session, SetDelegationTools, Turn,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { createScratch } from "../paths.js";
+import { createScratch, device } from "../paths.js";
+import { authorizeInbound, requireMode } from "../peers/authorization.js";
+import { remoteIntent } from "../peers/features.js";
+import type { PeerManager } from "../peers/manager.js";
+import { workspaceResolver } from "../workspaces/index.js";
+import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
@@ -12,12 +17,12 @@ import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
-import { Delegations, notificationText, permission, transition, update } from "./delegation.js";
+import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { readHistory } from "./history.js";
 import { changeRun } from "./change-run.js";
 import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
-import type { Notification } from "../storage/collaboration.js";
+import { checkRequest, type Notification } from "../storage/collaboration.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
@@ -25,6 +30,8 @@ type Launch = { command: Delegate; controller: AbortController; result: Promise<
 export class Core {
   readonly runs: Runs;
   readonly links: Delegations;
+  readonly remote?: RemoteDelegations;
+  private readonly deviceId = device.id;
   private readonly opening = new Map<string, AbortController>();
   private readonly launching = new Map<string, Launch>();
   private readonly notifying = new Map<string, Promise<void>>();
@@ -39,9 +46,15 @@ export class Core {
     readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
     config: string,
+    peers?: PeerManager,
   ) {
-    this.runs = new Runs(store, getProjects, registry, config);
+    this.runs = new Runs(store, getProjects, registry, config, workspaceResolver(store));
     this.links = new Delegations(store);
+    if (peers) {
+      this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
+        this.startChild(child, live, task));
+      peers.handleRequest = this.remote.handleRequest;
+    }
     store.recover();
     this.links.recover();
   }
@@ -124,6 +137,7 @@ export class Core {
         const { sessionId, enabled } = command;
         const session = this.store.session(sessionId);
         const result = { ...session, unattended: enabled };
+        if (enabled) this.checkExecution(result);
         this.store.commit(sessionId, (session.unattended ?? false) === enabled ? [] :
           [{ type: "UnattendedChanged", enabled }], { request, result });
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
@@ -136,6 +150,7 @@ export class Core {
       }
       case "CreateSession": return this.create(request, command, signal);
       case "ForkSession":
+        this.checkExecution(this.store.session(command.sessionId));
         return this.exclusive(command.sessionId, signal, operation =>
           forkSession(this.runs, request, command, operation), "SessionBusy");
       case "SendTurn": return this.send(command, signal, request);
@@ -155,6 +170,7 @@ export class Core {
         const live = this.runs.live.get(session.id);
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
+        this.checkExecution(session);
         return live.active.dialogs.answer(command, request);
       }
       case "SteerTurn":
@@ -165,6 +181,7 @@ export class Core {
         const { native, runtime, active } = live;
         const receipt = { request, result: { type: "Ok" } as const };
         if (command.type === "SteerTurn") {
+          this.checkExecution(this.store.session(sessionId));
           requireCapability(runtime, "steer", native);
           await native.steerTurn!(turnId, command.text, signal);
           if (live.active !== active) fail("TurnNotActive", "Turn ended before steer acknowledgement");
@@ -222,8 +239,18 @@ export class Core {
     }
   }
 
+  private checkExecution(session: Session, live = this.runs.live.get(session.id), configuring = false) {
+    if (!session.delegatedFrom && !session.forkedFrom) return;
+    const { inbound } = this.links.ancestry(session, this.deviceId);
+    if (!inbound) return;
+    const runtime = this.registry.get(session.runtimeId).runtime;
+    const mode = permission(runtime, session.config, configuring ? undefined : live?.native);
+    authorizeInbound(this.remote!.peers.lan, inbound, session.projectId, runtime, mode, !!session.unattended);
+  }
+
   private async change(command: Handoff | SetDelegationTools, signal: AbortSignal, request?: Request) {
     const session = this.store.session(command.sessionId);
+    if (command.type === "Handoff") this.checkExecution({ ...session, runtimeId: command.toRuntimeId }, undefined, true);
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request);
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
@@ -238,9 +265,7 @@ export class Core {
     const key = JSON.stringify([sessionId, delegationId]);
     const pending = this.launching.get(key);
     if (pending) {
-      if (!isDeepStrictEqual(pending.command, command)) {
-        fail("DelegationConflict", "Delegation ID already used with different parameters");
-      }
+      checkRequest(pending.command, command);
       return pending.result;
     }
     if (this.cancelling.has(sessionId) || this.runs.live.get(sessionId)?.active?.cancel) {
@@ -258,12 +283,18 @@ export class Core {
 
   private async launch(parent: Session, command: Delegate, signal: AbortSignal) {
     const { targetRuntimeId, targetDeviceId, task } = command;
-    const path = this.links.checkPath(parent);
+    const { path, inbound } = this.links.checkPath(parent, this.deviceId);
+    const remote = remoteIntent(command, this.deviceId);
+    if (remote && inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
     const origin = this.runs.live.get(parent.id);
     const turnId = origin?.active?.turn.id;
     if (command.notification === "steer") {
       const runtime = this.registry.get(parent.runtimeId).runtime;
       if (!runtime.capabilities.steer || origin) requireCapability(runtime, "steer", origin?.native);
+    }
+    if (remote) {
+      if (!this.remote) fail("TargetOffline", "Peer is not connected");
+      return this.remote.launch(parent, command, path, signal, turnId);
     }
     if (!this.runs.projects().some(p => p.id === (command.projectId ?? parent.projectId))) {
       fail("NotFound", "Unknown target project");
@@ -271,31 +302,30 @@ export class Core {
     const target = await this.registry.discover(targetRuntimeId);
     if (targetDeviceId && targetDeviceId !== target.deviceId) fail("TargetOffline", "Target device is not available");
     checkCancelled(signal);
+    const checkChild = (config: Session["config"], live?: LiveRun) => {
+      if (!inbound) return;
+      const parentRuntime = this.registry.get(parent.runtimeId).runtime;
+      const parentMode = permission(parentRuntime, parent.config, origin?.native);
+      const mode = permission(target, config, live?.native);
+      const access = authorizeInbound(this.remote!.peers.lan, inbound, command.projectId ?? parent.projectId,
+        target, mode, !!parent.unattended);
+      requireMode(access, parentMode, mode, !!parent.unattended, target);
+    };
+    if (inbound) {
+      this.checkExecution(parent);
+      checkChild(resolveDelegate(command, parent, target).config);
+    }
     const { item, child } = this.links.queue(command, parent, target, path, turnId);
     let live: LiveRun | undefined;
     try {
-      try {
-        live = await this.runs.open(child, signal, { runtime: target });
-      } catch (error) {
-        // 模型或项目级能力可能比 Runtime 目录更窄，仅缺省档位可以重开无输入的原生会话。
-        if (command.config?.permissionMode || child.config.permissionMode !== "auto" ||
-            !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
-              error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) throw error;
-        delete child.config.permissionMode;
-        live = await this.runs.open(child, signal, { runtime: target });
-      }
+      live = await openDelegated(this.runs, child, target, command, signal);
       checkCancelled(signal);
+      checkChild(child.config, live);
       const accepted = transition(item, "accepted", {
         childSessionId: child.id, permissionMode: permission(target, child.config, live.native),
       });
       const running = transition(accepted, "running");
-      const turn = this.turn(live.run, task, child.config);
-      this.store.commitBatch([
-        { sessionId: child.id, drafts: [{ type: "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
-          ...startTurn(turn)] },
-        { sessionId: parent.id, drafts: [update(accepted), update(running)] },
-      ]);
-      this.begin(live, turn);
+      this.startChild(child, live, task, { sessionId: parent.id, drafts: [update(accepted), update(running)] });
       return running.delegation;
     } catch (error) {
       const stopped = signal.aborted;
@@ -308,6 +338,16 @@ export class Core {
     }
   }
 
+  private startChild(child: Session, live: LiveRun, task: string, parent?: { sessionId: string; drafts: NewEvent[] }) {
+    const turn = this.turn(live.run, task, child.config);
+    this.store.commitBatch([
+      { sessionId: child.id, drafts: [{ type: "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+        ...startTurn(turn)] },
+      ...(parent ? [parent] : []),
+    ]);
+    this.begin(live, turn);
+  }
+
   private turn(run: Run, text: string, config: Session["config"]): Turn {
     return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
   }
@@ -317,6 +357,7 @@ export class Core {
     return this.exclusive(sessionId, signal, async operation => {
       const session = this.store.session(sessionId);
       const config = command.config ?? session.config;
+      if (command.config) this.checkExecution({ ...session, config }, undefined, true);
       const enabled = this.runs.enabled(session);
       let current = this.runs.live.get(sessionId);
       if (current && current.tools !== "unavailable" && (current.tools === "on") !== enabled) {
@@ -350,6 +391,7 @@ export class Core {
           events.push({ type: "RunStarted", run: live.run });
         }
         checkCancelled(operation);
+        this.checkExecution({ ...session, config }, live);
         const turn = this.turn(live.run, text, config);
         if (notice) {
           events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
@@ -483,11 +525,14 @@ export class Core {
 
   private async cancel(request: Request, sessionId: string, delegationId?: string) {
     const selected = delegationId ? this.store.work.find(sessionId, delegationId) : undefined;
+    if (selected?.delegation.targetPeerId) fail("PeerUnsupported", "Remote cancellation unavailable");
     const start = delegationId ? selected && selected.delegation.childSessionId : sessionId;
     const branch = new Set<string>();
     if (start) branch.add(start);
     for (const id of branch) {
-      for (const child of this.store.work.children(id)) if (child.childSessionId) branch.add(child.childSessionId);
+      for (const child of this.store.work.children(id)) {
+        if (child.childSessionId && !child.targetPeerId) branch.add(child.childSessionId);
+      }
     }
     const launches = [...this.launching.values()].filter(({ command }) => branch.has(command.sessionId) ||
       (command.sessionId === sessionId && command.delegationId === delegationId));
@@ -528,7 +573,8 @@ export class Core {
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled([this.registry.close(), ...Array.from(this.pending.values(), item => item.result),
+    await Promise.allSettled([this.registry.close(), ...(this.remote?.accepting ?? []),
+      ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);
     const closing: Promise<void>[] = [];
     for (const live of this.runs.live.values()) {

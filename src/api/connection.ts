@@ -8,7 +8,7 @@ import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { device } from "../paths.js";
 import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
-import { peerCommand, peerFeatures, remoteIntent, requireFeatures } from "../peers/features.js";
+import { peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
@@ -74,11 +74,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     }
     if (peerCommand(command)) fail("PermissionDenied", "Requires an authenticated daemon");
     requireFeatures(command, features, device.id);
-    if (remoteIntent(command, device.id) || command.type === "ListDelegationTargets") {
-      // 远端意图不能落入只处理本机的 Delegate。
-      fail("PeerUnsupported", "Remote delegation unavailable");
-    }
     switch (command.type) {
+      case "ListDelegationTargets": fail("PeerUnsupported", "Target discovery unavailable");
       case "BindDelegationPeer":
         if (!caller) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
