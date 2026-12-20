@@ -82,7 +82,7 @@ function claude(file: string) {
     }
     const iterator = messages();
     return {
-      next: () => iterator.next(), return: () => iterator.return(), initializationResult: async () => ({}),
+      next: () => iterator.next(), return: () => iterator.return(), initializationResult: async () => ({ models: [] }),
     } as unknown as Query;
   });
   return createClaudeDriver();

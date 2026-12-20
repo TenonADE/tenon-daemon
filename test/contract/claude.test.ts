@@ -32,7 +32,7 @@ const file = { file_path: "/example" };
 type Script = (prompts: AsyncIterable<SDKUserMessage>, options: Options) => AsyncGenerator<unknown, void>;
 
 function mockSdk(script: Script) {
-  const init = vi.fn(async () => ({}));
+  const init = vi.fn(async (): Promise<object> => ({ models: [] }));
   const setPermissionMode = vi.fn(async (mode: string) => ({ mode }));
   const applyFlagSettings = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
@@ -331,6 +331,40 @@ it("Claude 接受中断但没有结果时，结束本轮并废弃原生连接", 
   } finally {
     gate.resolve();
   }
+});
+
+it("Claude 缺失 models 是探测失败，空数组是正常目录", async () => {
+  const sdk = mockSdk(async function* () { yield result; });
+  sdk.init.mockResolvedValueOnce({}).mockResolvedValueOnce({ models: [] });
+  const { registry, runtime } = testCore(sdk.driver);
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "failed" });
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "ready", models: [] });
+});
+
+it("Claude 探测完成只结束输入，等待 SDK 自行退出", async () => {
+  const eof = vi.fn();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const prompt of prompts) yield prompt;
+    eof();
+  });
+  sdk.init.mockResolvedValue({ models: [] });
+  expect(await sdk.driver.discover!(new AbortController().signal)).toMatchObject({ models: [] });
+  await vi.waitFor(() => expect(eof).toHaveBeenCalledOnce());
+  expect(sdk.closed).not.toHaveBeenCalled();
+});
+
+it("Claude 分段累计输入和缓存读写，重复的 result 不重算", async () => {
+  const { session } = await open(async function* () {
+    const part = { ...result, uuid: "one", queued_turn_count: 1,
+      usage: { ...usage, cache_read_input_tokens: 13, cache_creation_input_tokens: 11 } };
+    yield part;
+    yield part;
+    yield { ...result, uuid: "two" };
+  });
+  const events = [...await run(session), ...await run(session), ...await run(session)];
+  expect(events.filter(e => e.type === "UsageUpdated")).toMatchObject([
+    { inputTokens: 31, outputTokens: 3 }, { inputTokens: 38, outputTokens: 6 },
+  ]);
 });
 
 it("中断在 SDK 接受后立即返回，不等待审批和最终结果", async () => {

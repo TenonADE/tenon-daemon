@@ -55,6 +55,11 @@ export class AcpConfig {
     private rpc: Stdio, private runtimeId: string, private sessionId: string, private harness: string,
     state: Fields, private grokAccess: boolean, private agyFlag: boolean,
   ) {
+    // ACP 允许省略模型目录。已返回的目录必须有合法的数组结构。
+    if (state.configOptions != null && !Array.isArray(state.configOptions) ||
+        state.models != null && !Array.isArray(object(state.models).availableModels)) {
+      throw new Error("Invalid ACP model catalog");
+    }
     this.options = options(state.configOptions);
     this.legacyModels = object(state.models);
     this.legacyModes = object(state.modes);

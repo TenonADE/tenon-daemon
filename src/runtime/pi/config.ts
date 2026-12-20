@@ -15,9 +15,10 @@ function levels(model: Fields) {
 
 export function catalog(response: Fields): RuntimeModel[] {
   const models = new Map<string, RuntimeModel>();
-  for (const model of Array.isArray(response.models) ? response.models : []) {
+  if (!Array.isArray(response.models)) throw new Error("Invalid Pi get_available_models response");
+  for (const model of response.models) {
     const id = modelId(model);
-    if (!id) continue;
+    if (!id) throw new Error("Missing Pi model provider or ID");
     const [first, ...rest] = levels(model).map(id => ({ id, label: id }));
     models.set(id, { id, label: string(model.name) ?? id, optionDescriptors: first ? [
       { type: "select", id: "thinking", label: "推理强度", options: [first, ...rest] },

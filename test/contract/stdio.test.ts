@@ -173,6 +173,12 @@ it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async
   }));
 });
 
+it.each(["agy", "grok", "pi"])("%s 探测不能把损坏的模型目录缓存成空目录", async harness => {
+  const f = fixture(harness, testProject(), "malformed");
+  const { registry, runtime } = testCore(f.driver, f.input.project);
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "failed", discoveryError: expect.any(String) });
+});
+
 it("只注册可执行的三个新 CLI，不启动进程", () => {
   const { path } = testProject();
   writeFileSync(join(path, "agy"), "", { mode: 0o600 });

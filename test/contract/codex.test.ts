@@ -274,12 +274,66 @@ it("取消一次打开后清理迟到的原生 thread，保留其他会话", asy
   expect((await run(session, "still alive").events).at(-1)).toMatchObject({ status: "completed" });
 });
 
+it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可以缓存", async () => {
+  const f = fixture();
+  const { registry, runtime } = testCore(f.driver, f.input.project);
+  const request = AppServer.prototype.request;
+  let count = 0;
+  const rpc = vi.spyOn(AppServer.prototype, "request").mockImplementation(async function (this: AppServer, ...args) {
+    if (args[0] === "model/list") {
+      count++;
+      if (count === 1) throw new Error("model/list timed out");
+      if (count === 2) return { data: [{ model: "partial" }], nextCursor: "more" };
+      if (count === 3) return {};
+      return { data: [] };
+    }
+    return request.apply(this, args);
+  });
+  onTestFinished(() => rpc.mockRestore());
+  const models = [{ id: "cached", label: "Cached", optionDescriptors: [] }];
+  runtime.models = models;
+  expect(await registry.discover(runtime.id)).toMatchObject({
+    discoveryStatus: "failed", discoveryError: "model/list timed out", models,
+  });
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "failed", models });
+  expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "ready", models: [] });
+  expect(await registry.discover(runtime.id)).not.toHaveProperty("discoveryError");
+  expect(count).toBe(4);
+});
+
+it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", async () => {
+  const f = fixture();
+  const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);
+  await registry.discover(runtime.id);
+  expect(runtime.models[0]?.optionDescriptors.find(d => d.id === "serviceTier")).toEqual({
+    type: "select", id: "serviceTier", label: "速度", options: [
+      { id: "default", label: "标准" }, { id: "priority", label: "Fast" }, { id: "flex", label: "Flex" },
+    ],
+  });
+  expect(runtime.models[1]?.optionDescriptors).toEqual([]);
+  const { id: sessionId } = await create();
+  await expect(call({ type: "SendTurn", text: "no", sessionId,
+    config: { modelId: "second", options: { serviceTier: "priority" } } })).rejects.toMatchObject({
+    detail: { code: "InvalidSessionConfig" },
+  });
+  for (const serviceTier of [undefined, "priority", "flex", "default", undefined]) {
+    const config = { modelId: "first", ...(serviceTier ? { options: { serviceTier } } : {}) };
+    await call({ type: "SendTurn", text: serviceTier ?? "local", sessionId, config });
+    await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  }
+  expect(f.requests("turn/start").map(row => row.params?.serviceTierForTurn)).toEqual([undefined, "priority", "flex", "default", undefined]);
+  expect(f.requests("thread/settings/update")).toHaveLength(1);
+  for (const method of ["thread/start", "thread/settings/update", "turn/start"]) {
+    for (const row of f.requests(method)) expect(row.params).not.toHaveProperty("serviceTier");
+  }
+});
+
 it("原生模型分页、选项和模式更新在发送前完成，清空时恢复本机默认值", async () => {
   const f = fixture();
   const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);
   await registry.discover(runtime.id);
   expect(runtime.models).toMatchObject([
-    { id: "first", optionDescriptors: [{ id: "effort", defaultValue: "high" }] },
+    { id: "first", optionDescriptors: [{ id: "effort", defaultValue: "high" }, { id: "serviceTier" }] },
     { id: "second", optionDescriptors: [] },
   ]);
   expect(runtime.capabilities.planMode).toBe(true);

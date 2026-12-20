@@ -35,19 +35,19 @@ export class CodexTurn {
     private threadId: string,
     readonly turn: Readonly<Turn>,
     private callbacks: TurnCallbacks,
-    permissions: Fields,
+    options: Fields,
     private commands: Commands,
     private retire: () => void,
   ) {
     this.children = new Children(server, threadId);
-    this.started = untilAbort(this.start(permissions), this.deadline.signal);
+    this.started = untilAbort(this.start(options), this.deadline.signal);
   }
 
-  private async start(permissions: Fields) {
+  private async start(options: Fields) {
     await this.commands.drain();
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
     const result = await this.server.request("turn/start", {
-      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text), ...permissions,
+      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text), ...options,
     });
     return idOf(fields(result.turn).id);
   }

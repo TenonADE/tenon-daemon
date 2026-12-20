@@ -217,7 +217,7 @@ class CodexSession implements RuntimeSession {
 
   async *sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks) {
     if (!this.alive || this.active) throw new Error("Codex session closed or busy");
-    this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnPermissions,
+    this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnOptions,
       this.commands, () => { this.retired = true; });
     try {
       yield* this.active.events();

@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type {
   ModelOptionChoice, PermissionMode, RuntimeCapabilities, RuntimeModel, SessionConfig,
 } from "@tenonade/protocol";
@@ -59,7 +58,7 @@ async function listModels(server: AppServer) {
   let cursor: string | undefined;
   do {
     const result = await server.request("model/list", { cursor, includeHidden: false }, 8000);
-    if (!Array.isArray(result.data)) break;
+    if (!Array.isArray(result.data)) throw new Error("Invalid Codex model/list data");
     for (const entry of result.data) {
       const model = fields(entry);
       if (model.hidden) continue;
@@ -75,6 +74,14 @@ async function listModels(server: AppServer) {
         ...(options.some(option => option.id === model.defaultReasoningEffort)
           ? { defaultValue: String(model.defaultReasoningEffort) } : {}),
       });
+      const tiers = new Map<string, ModelOptionChoice>();
+      for (const row of Array.isArray(model.serviceTiers) ? model.serviceTiers : []) {
+        const { id, name } = fields(row);
+        if (typeof id === "string" && id && id !== "default") tiers.set(id, { id, label: String(name || id) });
+      }
+      if (tiers.size) descriptors.push({
+        type: "select", id: "serviceTier", label: "速度", options: [{ id: "default", label: "标准" }, ...tiers.values()],
+      });
       models.set(id, { id, label: String(model.displayName || id), optionDescriptors: descriptors });
     }
     cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
@@ -84,11 +91,12 @@ async function listModels(server: AppServer) {
 
 export async function discover(server: AppServer) {
   const [models, limits, plans] = await Promise.all([
-    listModels(server).catch(() => []),
-    server.request("configRequirements/read", {}, 5000).catch(() => undefined),
-    server.request("collaborationMode/list", {}, 5000).catch(() => undefined),
+    listModels(server),
+    server.request("configRequirements/read", {}, 5000),
+    server.request("collaborationMode/list", {}, 5000),
   ]);
-  const requirements = limits?.requirements ? fields(limits.requirements) : {};
+  const requirements = limits.requirements ? fields(limits.requirements) : {};
+  if (!Array.isArray(plans.data)) throw new Error("Invalid Codex collaborationMode/list data");
   const allowed = (list: unknown, value: string) => !Array.isArray(list) || list.includes(value);
   const capabilities: Partial<RuntimeCapabilities> = {
     permissionModes: permissionModes.filter(mode => {
@@ -97,7 +105,7 @@ export async function discover(server: AppServer) {
         allowed(requirements.allowedApprovalsReviewers, p.approvalsReviewer) &&
         allowed(requirements.allowedSandboxModes, p.sandbox);
     }),
-    planMode: Array.isArray(plans?.data) && plans.data.some(entry => entry.mode === "plan"),
+    planMode: plans.data.some(entry => entry.mode === "plan"),
   };
   return { models, capabilities };
 }
@@ -123,9 +131,12 @@ export class ThreadConfig {
     return this.defaults = defaults;
   }
 
-  get turnPermissions() {
-    if (this.current.permissionMode) return policy(this.current.permissionMode);
-    return nativePolicy(this.defaults ?? this.original);
+  get turnOptions() {
+    const mode = this.current.permissionMode;
+    const permissions = mode ? policy(mode) : nativePolicy(this.defaults ?? this.original);
+    // 只覆盖本轮。省略速度时继续沿用本机配置，包括用户自己的付费档。
+    const tier = this.current.options?.serviceTier;
+    return { ...permissions, ...(tier ? { serviceTierForTurn: tier } : {}) };
   }
 
   get permissionMode() {
@@ -144,13 +155,10 @@ export class ThreadConfig {
     const previous = this.current;
     const change: Fields = {};
     if (config.permissionMode !== previous.permissionMode) {
-      if (config.permissionMode) Object.assign(change, policy(config.permissionMode));
-      else {
-        Object.assign(change, nativePolicy(await this.readDefaults()));
-      }
+      Object.assign(change, config.permissionMode ? policy(config.permissionMode) : nativePolicy(await this.readDefaults()));
     }
     if (config.modelId !== previous.modelId || config.planMode !== previous.planMode ||
-        !isDeepStrictEqual(config.options, previous.options)) {
+        config.options?.effort !== previous.options?.effort) {
       const defaults = !config.modelId && (previous.modelId || this.defaults) ? await this.readDefaults() : this.original;
       const model = config.modelId ?? defaults.model;
       const effort = config.options?.effort ?? (config.modelId ? null : defaults.reasoningEffort ?? null);

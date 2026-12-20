@@ -134,6 +134,7 @@ function receive(frame) {
     case "model/list":
       return reply(p.cursor ? { data: [{ id: "m2", model: "second", displayName: "Two" }] } : {
         data: [{ model: "first", displayName: "One", defaultReasoningEffort: "high",
+          serviceTiers: [{ id: "priority", name: "Fast" }, { id: "flex", name: "Flex" }], defaultServiceTier: "priority",
           supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: "more",
       });
     case "collaborationMode/list":

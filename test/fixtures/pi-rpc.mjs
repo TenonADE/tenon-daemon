@@ -42,7 +42,7 @@ for await (const frame of frames(process.stdin)) {
   const { type, id, message } = frame;
   const reply = data => send({ type: "response", id, success: true, command: type, data });
   if (type === "get_state") reply(state);
-  else if (type === "get_available_models") reply({ models });
+  else if (type === "get_available_models") reply(process.argv[2] === "malformed" ? {} : { models });
   else if (type === "set_model") {
     state.model = models.find(row => row.id === frame.modelId && row.provider === frame.provider);
     reply(state.model);

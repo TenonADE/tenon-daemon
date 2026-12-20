@@ -27,7 +27,8 @@ export class ClaudeUsage {
     if (result.uuid && this.seen.has(result.uuid)) return;
     if (result.uuid) this.seen.add(result.uuid);
     // 每个 result 是一段原生回复的计数。上下文占用从当前窗口单独取。
-    this.inputTokens += result.usage.input_tokens;
+    const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens } = result.usage;
+    this.inputTokens += input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
     this.outputTokens += result.usage.output_tokens;
     const models = Object.values(result.modelUsage ?? {});
     const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);

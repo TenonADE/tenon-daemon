@@ -57,6 +57,16 @@ function rejectMode(runtimeId: string, config: SessionConfig): never {
     : { type: "UnsupportedCapability", runtimeId, capability: "permissionModes", permissionMode: config.permissionMode });
 }
 
+// initialize 回应后 CLI 仍可能在轮换 OAuth 凭据，结束输入，让它保存完后自然退出。
+async function drainDiscovery(sdk: Query, signal: AbortSignal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  try {
+    while (!(await withSignal(deadline, () => sdk.next())).done) { /* 排空最后的状态通知。 */ }
+  } catch {
+    if (deadline.aborted) await sdk.return().catch(() => {});
+  }
+}
+
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   async function open({ project, signal, session: requested, mcpServers }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
@@ -99,13 +109,15 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       try {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
         const result = await withSignal(deadline, () => sdk.initializationResult());
-        const models = result.models ?? [];
+        const { models } = result;
+        if (!Array.isArray(models)) throw new Error("Missing Claude initialize models");
         const auto = models.some(model => model.supportsAutoMode);
         return { models: catalog(models, !result.fast_mode_disabled_reason),
           capabilities: { permissionModes: this.capabilities.permissionModes.filter(mode => mode !== "auto" || auto) } };
       } finally {
         prompt.end();
-        await sdk.return();
+        if (signal.aborted) await sdk.return();
+        else void drainDiscovery(sdk, signal);
       }
     },
     startSession: input => open(input),

@@ -73,7 +73,7 @@ for await (const frame of frames(process.stdin)) {
     reply({ protocolVersion: 1, agentInfo: { version: "1.6.1" }, _meta: { agentVersion: "1.0.116" },
       agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {} },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
-  } else if (method === "session/new") reply({ sessionId, ...state });
+  } else if (method === "session/new") reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
   else if (method === "session/resume" || method === "session/load") {
     update("agent_message_chunk", { content: text("history") });
     reply({ ...state, ...(flavor === "wrong" ? { sessionId: "different" } : {}) });
