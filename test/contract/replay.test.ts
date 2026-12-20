@@ -1,0 +1,187 @@
+import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { query, type Query } from "@anthropic-ai/claude-agent-sdk";
+import { applyItemDelta, decodeEvent, type SessionEvent, type SessionItem } from "@tenonade/protocol";
+import { afterEach, expect, it, vi } from "vitest";
+import { createClaudeDriver } from "../../src/runtime/claude/index.js";
+import { createCodexDriver } from "../../src/runtime/codex/index.js";
+import { Store } from "../../src/storage/store.js";
+import { testCore } from "../helpers.js";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
+  query: vi.fn(), getSessionMessages: async () => [], getSubagentMessages: async () => [],
+}));
+afterEach(() => vi.resetAllMocks());
+
+const fixtures = new URL("../fixtures/", import.meta.url);
+const files = readdirSync(fixtures, { recursive: true }).filter(name => name.endsWith(".ndjson")).sort();
+
+function project(events: SessionEvent[]) {
+  const items = new Map<string, SessionItem>();
+  for (const [index, event] of events.entries()) {
+    expect(event.seq).toBe(index + 1);
+    expect(decodeEvent(event)).toEqual(event);
+    if (event.type === "ItemAdded") {
+      expect(items.has(event.item.id)).toBe(false);
+      items.set(event.item.id, event.item);
+    } else if (event.type === "ItemUpdated") {
+      expect(items.get(event.item.id)?.type).toBe(event.item.type);
+      items.set(event.item.id, event.item);
+    } else if (event.type === "ItemDelta") {
+      items.set(event.itemId, applyItemDelta(items.get(event.itemId)!, event));
+    }
+  }
+  return [...items.values()];
+}
+
+const samples = new URL("../../../protocol/fixtures/events/", import.meta.url);
+it.each(readdirSync(samples).filter(path => path.endsWith(".ndjson")))("协议样本 %s 能按原顺序入库并还原投影", path => {
+  const rows = readFileSync(new URL(path, samples), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const store = new Store(":memory:");
+  try {
+    const id = rows[0].sessionId;
+    for (const row of rows) store.commit(id, [row]);
+    const events = store.events(id, 0, rows.length + 5);
+    expect(events).toEqual(rows);
+    const snapshot = store.snapshot(id);
+    expect(snapshot.items).toEqual(project(events));
+    expect(snapshot.usage).toEqual(events.findLast(event => event.type === "UsageUpdated"));
+    expect(snapshot.entities[0]).toMatchObject({ config: rows[2].turn.config });
+    expect(snapshot.entities.at(-1)).toMatchObject({ status: rows.at(-2).status });
+  } finally {
+    store.close();
+  }
+});
+
+function recording(file: string) {
+  return readFileSync(new URL(file, fixtures), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+}
+
+function claude(file: string) {
+  const [, ...rows] = recording(file);
+  vi.mocked(query).mockImplementation(({ prompt, options }) => {
+    async function* messages() {
+      if (typeof prompt === "string") throw new Error("Expected streaming input");
+      for await (const input of prompt) {
+        const start = rows.shift();
+        expect(input.message.content).toBe(start.frame.message.content);
+        while (rows[0]?.type === "emit_inbound" && rows[0].label !== "getSubagentMessages") {
+          const { frame, label } = rows.shift();
+          if (label === "canUseTool") {
+            const actual = await options!.canUseTool!(frame.name, frame.input, {
+              ...frame.options, signal: new AbortController().signal,
+            });
+            expect(actual).toMatchObject(rows.shift().frame);
+          } else yield { ...frame, session_id: options!.sessionId };
+        }
+      }
+    }
+    const iterator = messages();
+    return {
+      next: () => iterator.next(), return: () => iterator.return(), initializationResult: async () => ({}),
+    } as unknown as Query;
+  });
+  return createClaudeDriver();
+}
+
+function codex(file: string) {
+  return createCodexDriver({
+    launch: () => fork(new URL("../fixtures/codex-replay.mjs", import.meta.url), [fileURLToPath(new URL(file, fixtures))],
+      { silent: true }) as ChildProcessWithoutNullStreams,
+  });
+}
+
+it.each(files)("离线回放原生事件 %s", async file => {
+  const [header, ...rows] = recording(file);
+  const { provider, scenario, version } = header;
+  expect(header.type).toBe("transcript_start");
+  expect(version).toMatch(/^\d+\.\d+\.\d+/);
+  const { create, call, store } = testCore(provider === "claude" ? claude(file) : codex(file));
+  const { id: sessionId } = await create();
+  const prompts = rows.filter(row => row.type === "expect_outbound" &&
+    ["prompt.offer", "turn/start", "thread/compact/start"].includes(row.label));
+  let count = 0;
+  for (const prompt of prompts) {
+    const text = prompt.frame.message?.content ?? prompt.frame.params?.input?.[0].text ?? "/compact";
+    const turn = await call({ type: "SendTurn", text, sessionId });
+    if (turn.type !== "Turn") throw new Error("Expected Turn");
+    await vi.waitFor(async () => {
+      const state = store.snapshot(sessionId);
+      for (const item of state.items.filter(item => item.status === "pending")) {
+        if (item.type === "approval") {
+          const decision = count++ === 0 ? "allowOnce" : item.options.includes("deny") ? "deny" : "cancel";
+          await call({ type: "DecideApproval", sessionId, approvalId: item.id, decision });
+        }
+        if (item.type === "question") {
+          await call({ type: "AnswerQuestion", sessionId, questionId: item.id, answer: {
+            selected: [item.options[0]!.id], text: "Green",
+          } });
+        }
+      }
+      expect(state.entities.find(entity => entity.id === turn.id)).toMatchObject({ status: "completed" });
+    }, { interval: 10, timeout: 3000 });
+  }
+  const snapshot = store.snapshot(sessionId);
+  const events = store.events(sessionId, 0, snapshot.cursor);
+  const items = project(events);
+  expect(snapshot.items).toEqual(items);
+  expect(items.filter(item => item.status === "pending" || item.status === "running")).toHaveLength(0);
+  expect(events.filter(event => event.type === "TurnEnded")).toHaveLength(prompts.length);
+  expect(snapshot.usage).toBeDefined();
+  switch (scenario) {
+    case "streaming":
+      expect(events.some(event => event.type === "ItemDelta" && event.delta)).toBe(true);
+      expect(items.filter(item => item.type === "agentMessage")).toHaveLength(1);
+      expect(snapshot.usage?.contextLimitTokens).toBeGreaterThan(0);
+      break;
+    case "execute":
+      expect(items.find(item => item.type === "tool" && item.kind === "execute")).toMatchObject({
+        status: "completed", output: expect.stringContaining("tenon-output"),
+      });
+      if (provider === "claude") expect(items.some(item => item.type === "reasoning")).toBe(true);
+      break;
+    case "edit": {
+      const diffs = items.flatMap(item => item.type === "tool" ? item.content.filter(block => block.type === "diff") : []);
+      expect(diffs).toMatchObject([{ additions: 2, deletions: 2, truncated: false,
+        hunks: [{ oldStart: 1, oldText: "RED\n", newText: "BLUE\n" }, { oldStart: 23, newStart: 23 }] }]);
+      break;
+    }
+    case "approval":
+      expect(count).toBe(2);
+      expect(items.filter(item => item.type === "approval")).toMatchObject([
+        { decision: "allowOnce", status: "answered" }, { decision: provider === "claude" ? "deny" : "cancel", status: "answered" },
+      ]);
+      break;
+    case "question":
+      expect(items.find(item => item.type === "question")).toMatchObject({
+        status: "answered", answer: { selected: ["1"], text: "Green" },
+      });
+      break;
+    case "plan-mode":
+      expect(items.filter(item => item.type === "plan")).toMatchObject([{ status: "completed", text: expect.any(String) }]);
+      expect(events.some(event => event.type === "ItemDelta")).toBe(true);
+      break;
+    case "plan":
+      // 这两次录制的 CLI 没有提供旧版待办工具，普通消息或 shell 输出不能冒充结构化计划。
+      expect(items.some(item => item.type === "plan")).toBe(false);
+      break;
+    case "subagent": {
+      const card = items.find(item => item.type === "subagent")!;
+      expect(card.result).toBe("RED");
+      if (provider === "claude") expect(card).toMatchObject({ status: "completed", task: expect.stringContaining("sample.txt") });
+      else expect(card).toMatchObject({ status: "failed", task: "", reason: expect.stringContaining("原文") });
+      const child = store.snapshot(card.childSessionId);
+      expect(child.entities[0]).toMatchObject({ parentSessionId: sessionId, parentItemId: card.id, readOnly: true });
+      expect(child.items).toEqual(project(store.events(card.childSessionId, 0, child.cursor)));
+      expect(child.items.some(item => item.type === "tool")).toBe(true);
+      if (provider === "codex") expect(child.items.some(item => item.type === "reasoning")).toBe(true);
+      expect(items.some(item => item.type === "tool")).toBe(false);
+      break;
+    }
+    case "compaction":
+      expect(items.filter(item => item.type === "compaction")).toMatchObject([{ status: "completed" }]);
+      break;
+    default: throw new Error("Unknown scenario");
+  }
+});
