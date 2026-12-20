@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  getSessionInfo, getSubagentMessages, getSessionMessages, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
+  forkSession, getSessionInfo, getSubagentMessages, getSessionMessages, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
@@ -13,7 +13,7 @@ import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from ".
 import { testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract } from "./adapter-contract.js";
 
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), forkSession: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllEnvs();
@@ -719,4 +719,37 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
   expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(secret);
   const { readFileSync } = await import("node:fs");
   for (const path of [file, file + "-wal"]) expect(readFileSync(path).includes(secret)).toBe(false);
+});
+
+it("Claude 只在精确消息 UUID 仍可读时分叉，原生新 ID 用 resume 打开", async () => {
+  const boundaryId = randomUUID();
+  const f = await open(async function* (prompts) {
+    for await (const _ of prompts) {
+      yield { ...answer, uuid: boundaryId };
+      yield result;
+    }
+  });
+  const point = vi.fn();
+  await run(f.session, { forkPoint: point });
+  expect(point).toHaveBeenCalledWith(expect.any(String), "input");
+  expect(point).toHaveBeenCalledWith(boundaryId, { id: expect.any(String) });
+  expect(point).toHaveBeenCalledWith(boundaryId);
+  const { nativeSessionId } = f.session;
+  const native = { nativeSessionId, boundaryId, latest: false };
+  const getMessages = vi.mocked(getSessionMessages);
+  getMessages.mockResolvedValueOnce([]);
+  expect(await f.driver.forkSession!(f.input, native)).toBeUndefined();
+  expect(forkSession).not.toHaveBeenCalled();
+  getMessages.mockResolvedValue([{ type: "assistant", message: answer.message, uuid: boundaryId,
+    session_id: nativeSessionId, parent_tool_use_id: null, parent_agent_id: null }]);
+  const sessionId = randomUUID();
+  vi.mocked(getSessionInfo).mockResolvedValue({ sessionId } as SDKSessionInfo);
+  vi.mocked(forkSession).mockResolvedValueOnce({ sessionId });
+  const copy = await f.driver.forkSession!(f.input, native);
+  expect(forkSession).toHaveBeenCalledWith(nativeSessionId, { dir: f.input.project.path, upToMessageId: boundaryId });
+  expect(copy?.nativeSessionId).toBe(sessionId);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options?.resume).toBe(sessionId);
+  await copy!.close();
+  vi.mocked(forkSession).mockResolvedValueOnce({ sessionId: nativeSessionId });
+  await expect(f.driver.forkSession!(f.input, native)).rejects.toThrow(/Invalid Claude fork ID/);
 });

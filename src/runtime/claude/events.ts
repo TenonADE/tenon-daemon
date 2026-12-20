@@ -3,7 +3,7 @@ import {
   getSessionMessages, getSubagentMessages, type Query, type SDKMessage, type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { EndStatus } from "@tenonade/protocol";
-import type { RuntimeEvent } from "../driver.js";
+import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
 import { claudeTool, exitPlan, finishTool, object, textContent, todoSteps } from "./tools.js";
@@ -97,7 +97,8 @@ export class TurnOutput {
   private readonly owners = new Map<string, Lane>();
   private readonly seen = new Set<string>();
 
-  constructor(private readonly sessionId: string, private readonly cwd: string) {}
+  constructor(private readonly sessionId: string, private readonly cwd: string,
+    private readonly forkPoint?: TurnCallbacks["forkPoint"]) {}
 
   routeFor(toolId: string, agentId?: string) {
     const owner = this.owners.get(toolId);
@@ -190,6 +191,8 @@ export class TurnOutput {
           lane.hasReply = true;
           lane.final = block.text;
           yield lane.put({ type: "agentMessage", id, status: "completed", text: block.text });
+          // 一条原生消息可能包含多个块。只有最后一块能用这个 UUID 精确截断。
+          if (lane === this.root && frame.uuid && block === frame.message.content.at(-1)) this.forkPoint?.(frame.uuid, { id });
         } else if (block.type === "thinking" && block.thinking) {
           yield lane.put({ type: "reasoning", id, status: "completed", text: block.thinking });
         } else if (block.type === "tool_use") {

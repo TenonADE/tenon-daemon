@@ -52,6 +52,10 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS session_tools (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), enabled INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS native_points (
+    turn_id TEXT NOT NULL REFERENCES turns(id), item_id TEXT NOT NULL, native_id TEXT NOT NULL,
+    PRIMARY KEY (turn_id, item_id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS fork_messages (
     session_id TEXT NOT NULL REFERENCES sessions(id), position INTEGER NOT NULL,
     item_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,

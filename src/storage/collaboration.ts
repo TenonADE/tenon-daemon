@@ -75,9 +75,31 @@ export class CollaborationStore {
       ) ORDER BY t.rowid`).all(childSessionId, parentSessionId, id).map(row => JSON.parse(String(row.payload)));
   }
 
+  savePoint(turnId: string, nativeId: string, item?: "input" | { id: string }) {
+    const id = item === "input" ? this.db.prepare(`SELECT id FROM items WHERE turn_id = ?
+      AND json_extract(payload, '$.type') = 'userMessage' ORDER BY rowid LIMIT 1`).get(turnId)?.id : item?.id ?? "";
+    if (id === undefined || !nativeId) return;
+    // 同一条目只取首次落定的版本。原生 ID 不进入客户端日志或快照。
+    this.db.prepare("INSERT OR IGNORE INTO native_points(turn_id, item_id, native_id) VALUES (?, ?, ?)")
+      .run(turnId, id, nativeId);
+  }
+
+  nativePoint(runId: string, turnId: string, itemId = "") {
+    const row = this.db.prepare(`SELECT p.native_id, NOT EXISTS (
+        SELECT 1 FROM turns t2 JOIN runs r2 ON t2.run_id = r2.id
+        WHERE r2.session_id = r.session_id AND t2.rowid > t.rowid
+      ) AS latest FROM native_points p JOIN turns t ON p.turn_id = t.id JOIN runs r ON r.id = t.run_id
+      WHERE r.id = ? AND p.turn_id = ? AND p.item_id = ? AND t.status IS NOT NULL`).get(runId, turnId, itemId);
+    if (row) return { boundaryId: String(row.native_id), latest: !!row.latest };
+  }
+
   hasHistory(sessionId: string, nativeSessionId: string) {
-    return !!this.db.prepare(`SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
-      WHERE r.session_id = ? AND json_extract(r.payload,'$.nativeSessionId') = ? LIMIT 1`).get(sessionId, nativeSessionId);
+    return !!this.db.prepare(`SELECT 1 FROM runs r JOIN sessions s ON s.id = r.session_id
+      WHERE r.session_id = ? AND json_extract(r.payload,'$.nativeSessionId') = ? AND (
+        EXISTS (SELECT 1 FROM turns t WHERE t.run_id = r.id) OR
+        (json_extract(s.payload, '$.forkedFrom.method') = 'native' AND
+         r.rowid = (SELECT min(rowid) FROM runs WHERE session_id = s.id))
+      ) LIMIT 1`).get(sessionId, nativeSessionId);
   }
 
   finalReply(turnId: string) {

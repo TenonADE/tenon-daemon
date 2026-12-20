@@ -5,7 +5,7 @@ import { codexQuota } from "../quota.js";
 import { localDriver } from "../discovery.js";
 import type { SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { receivers } from "./children.js";
@@ -40,7 +40,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
-      reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: false,
       permissionModes,
     },
     discover(signal) {
@@ -57,6 +57,8 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
         await server.close();
       }
     },
+    // 独立进程读取落盘的源记录，避免把分叉的 thread/started 归到源线程的子任务。
+    forkSession: (input, point) => new CodexRuntime(options, () => {}).open(input, undefined, point),
     startSession: input => open(input),
     async resumeSession(input, threadId) {
       try {
@@ -134,7 +136,10 @@ class CodexRuntime {
     return this.sessions.has(threadId);
   }
 
-  async open({ signal, project, mcpServers, reportQuota, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
+  open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
+  open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
+  async open({ signal, project, mcpServers, reportQuota, session: { config, runtimeId } }: OpenSession,
+    resumeId?: string, fork?: NativeFork) {
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
@@ -144,7 +149,19 @@ class CodexRuntime {
         ...(mcpServers ? { config: { mcp_servers: mcpServers } } : {}),
         ...threadOptions(config),
       };
-      const request = resumeId === undefined
+      if (fork) {
+        const source = await untilAbort(this.server.request("thread/read", {
+          threadId: fork.nativeSessionId, includeTurns: true,
+        }), signal).catch(() => undefined);
+        signal.throwIfAborted();
+        if (!source?.thread) return;
+        const thread = fields(source.thread);
+        if (thread.id !== fork.nativeSessionId || !Array.isArray(thread.turns) ||
+          !thread.turns.some(t => t.id === fork.boundaryId && t.status !== "inProgress")) return;
+      }
+      const request = fork ? this.server.request("thread/fork", {
+        ...params, threadId: fork.nativeSessionId, lastTurnId: fork.boundaryId, deferGoalContinuation: true,
+      }) : resumeId === undefined
         ? this.server.request("thread/start", params)
         : this.server.request("thread/resume", { ...params, threadId: resumeId, excludeTurns: true });
       const loaded = request.then(async result => {
@@ -156,6 +173,13 @@ class CodexRuntime {
       });
       const { id, result } = await untilAbort(loaded, signal);
       if (this.sessions.has(id)) throw new Error("Codex thread already open");
+      if (fork) {
+        const { turns } = fields(result.thread);
+        if (id === fork.nativeSessionId || !Array.isArray(turns) || turns.at(-1)?.id !== fork.boundaryId) {
+          await this.unsubscribe(id);
+          throw new Error("Codex fork did not confirm the requested boundary");
+        }
+      }
       if (resumeId !== undefined && id !== resumeId) {
         await this.unsubscribe(id);
         throw new Error("Codex thread/resume returned a different thread ID");

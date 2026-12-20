@@ -6,7 +6,7 @@ import {
 import type { Store } from "../storage/store.js";
 import { checkCancelled, fail } from "./errors.js";
 import { estimate, selectReplay } from "./history.js";
-import type { Runs } from "./runs.js";
+import type { LiveRun, Runs } from "./runs.js";
 
 function settled(item: SessionItem) {
   return item.status !== "pending" && item.status !== "running" && !(item.type === "delegation" && item.receipt?.partial);
@@ -51,22 +51,32 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
     const role: HistoryMessage["role"] = item.type === "userMessage" ? "user" : "assistant";
     prefix.push({ itemId: item.id, role, text: item.text });
   }
-  return { throughSeq, prefix, run };
+  const turnId = at.kind === "turn" ? at.id : target?.turnId;
+  const point = turnId && store.work.nativePoint(run.id, turnId, target?.id);
+  return { throughSeq, prefix, run, point };
 }
 
 export async function forkSession(runs: Runs, request: Request, command: ForkSession, signal: AbortSignal) {
   const { sessionId, at, title, replayBudgetTokens = 16_000 } = command;
   const { store } = runs;
   const source = store.session(sessionId);
-  const { throughSeq, prefix } = capture(store, sessionId, at);
+  const { throughSeq, prefix, run, point } = capture(store, sessionId, at);
   const preference = runs.preference(sessionId);
-  const replay = selectReplay(prefix.map((message, index) => ({ index: index + 1, message })).reverse(), replayBudgetTokens);
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
     config: source.config, title, canDelegate: source.canDelegate, unattended: false,
-    forkedFrom: { sessionId, at, throughSeq, method: "replay", replayBudgetTokens, replayedTokens: estimate(replay.prompt) },
+    forkedFrom: { sessionId, at, throughSeq, method: "native", replayedTokens: 0 },
   };
-  const live = await runs.open(session, signal, { preference, replay });
+  let native: LiveRun | undefined;
+  if (point && run.runtimeId === source.runtimeId) {
+    native = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
+  }
+  const replay = native ? undefined :
+    selectReplay(prefix.map((message, index) => ({ index: index + 1, message })).reverse(), replayBudgetTokens);
+  if (replay) {
+    session.forkedFrom = { sessionId, at, throughSeq, method: "replay", replayBudgetTokens, replayedTokens: estimate(replay.prompt) };
+  }
+  const live = native ?? await runs.open(session, signal, { preference, replay });
   try {
     checkCancelled(signal);
     store.commitBatch([{ sessionId: session.id, drafts: [
@@ -74,7 +84,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
     ] }], { request, result: session }, () => {
       store.work.setTools(session.id, preference);
       store.work.savePrefix(session.id, prefix);
-      store.work.saveReplay(session.id, { ...replay, runId: live.run.id });
+      if (replay) store.work.saveReplay(session.id, { ...replay, runId: live.run.id });
     });
     runs.live.set(session.id, live);
     return session;

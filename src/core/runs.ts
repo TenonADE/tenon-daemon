@@ -5,7 +5,7 @@ import { delegationToolsEnabled } from "@tenonade/protocol";
 import type { Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
 import { injections } from "../mcp/tools.js";
 import { checkScratch, readDelegation, setDelegation } from "../paths.js";
-import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
+import type { NativeFork, OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
@@ -29,6 +29,10 @@ export interface LiveRun {
   tools: boolean;
   active?: ActiveTurn;
 }
+
+type OpenOptions = {
+  runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
+};
 
 export class Runs {
   readonly live = new Map<string, LiveRun>();
@@ -85,10 +89,10 @@ export class Runs {
     return { tenon: { command: process.execPath, args: [entry, "mcp", "--session", sessionId, "--run", runId], env } };
   }
 
-  async open(session: Session, signal: AbortSignal, options: {
-    runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
-  } = {}): Promise<LiveRun> {
-    const { previous, preference = this.preference(session.id), replay } = options;
+  open(session: Session, signal: AbortSignal, options?: OpenOptions): Promise<LiveRun>;
+  open(session: Session, signal: AbortSignal, options: OpenOptions & { fork: NativeFork }): Promise<LiveRun | undefined>;
+  async open(session: Session, signal: AbortSignal, options: OpenOptions & { fork?: NativeFork } = {}) {
+    const { previous, fork, preference = this.preference(session.id), replay } = options;
     const tools = this.enabled(session, preference);
     const { driver } = this.registry.get(session.runtimeId);
     const project = options.project ?? this.projects().find(item => item.id === session.projectId);
@@ -112,7 +116,15 @@ export class Runs {
     });
     let native: RuntimeSession | undefined;
     try {
-      native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
+      if (fork) {
+        if (!runtime.capabilities.fork) return;
+        native = await driver.forkSession?.(input, fork);
+        checkCancelled(signal);
+        if (!native) return;
+        if (native.nativeSessionId === fork.nativeSessionId) throw new Error("Fork returned the source session");
+      } else {
+        native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
+      }
       checkCancelled(signal);
       if (!native.nativeSessionId || (previous && previous.nativeSessionId !== native.nativeSessionId)) {
         fail("InvalidRuntime", "Missing or changed native session ID");
@@ -133,6 +145,10 @@ export class Runs {
       return { run, runtime, native, tools };
     } catch (error) {
       await native?.close();
+      if (fork) {
+        checkCancelled(signal);
+        fail("ForkFailed", error instanceof Error ? error.message : "Runtime fork failed");
+      }
       throw error;
     } finally {
       this.preparing.delete(id);

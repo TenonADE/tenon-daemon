@@ -185,6 +185,9 @@ function receive(frame) {
     case "thread/read":
       return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
         items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
+    case "thread/fork":
+      if (p.threadId === "failed") return fail("fork unavailable");
+      return reply({ thread: { id: randomUUID(), turns: [{ id: p.threadId === "wrong" ? "later" : p.lastTurnId }] }, ...settings });
     case "thread/resume":
       if (p.threadId === "missing") return fail("Unknown native thread");
       if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, ...settings, approvalsReviewer: "auto_review" });

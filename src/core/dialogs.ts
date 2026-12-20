@@ -33,6 +33,11 @@ export class Dialogs {
   ) {
     this.callbacks = {
       signal: this.controller.signal,
+      forkPoint: (nativeId, item) => {
+        this.controller.signal.throwIfAborted();
+        this.store.work.savePoint(this.timeline.target().turnId, nativeId,
+          item && item !== "input" ? { id: this.timeline.itemId(undefined, item.id) } : item);
+      },
       requestPermission: async input => {
         requireCapability(runtime, "permissionRequest", native);
         return this.ask(input) as Promise<ApprovalDecision>;

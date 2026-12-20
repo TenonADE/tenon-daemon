@@ -170,9 +170,13 @@ tenon mcp --session "$ROOT"
 
 `injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。无注入时为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
 
+`TENON_SMOKE_V4=1 node test/smoke/v4.mjs` 使用隔离的临时工作区，以五轮真实输入验证两级 MCP 委派、无人值守、无项目会话和 Claude、Codex 原生分叉。运行前先构建并隔离原生配置目录，会消耗模型额度。脚本只报告模型返回的额度窗口。
+
 ## 会话分叉
 
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
+
+Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
 新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 

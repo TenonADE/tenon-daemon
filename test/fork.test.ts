@@ -162,3 +162,71 @@ it("无项目委派分叉保持目录，断开父链，MCP 只能回读新会话
   await expect(next.request({ ...read, cursor: page.nextCursor })).rejects.toMatchObject({ detail: { code: "InvalidHistoryCursor" } });
   expect((await next.request(read)).messages).toEqual(page.messages);
 }, 12000);
+
+it("精确标识绑定原 Run，重启后优先原生，不带回放预算", async () => {
+  const { store, source, driver, send, core, project, file } = await fixture();
+  const t = await send(source.id, "first");
+  store.work.savePoint(t.id, "native-turn");
+  const input = store.snapshot(source.id).items[0]!.id;
+  store.work.savePoint(t.id, "native-input", "input");
+  await send(source.id, "excluded");
+  const previous = store.lastRun(source.id);
+  await core.close();
+  driver.capabilities.fork = true;
+  const forkSession = vi.fn(driver.startSession.bind(driver));
+  const next = testCore(Object.assign(driver, { forkSession }), project, file);
+  const command = { type: "ForkSession", sessionId: source.id, at: { kind: "turn", id: t.id }, replayBudgetTokens: 1 } as const;
+  const copy = await next.call(command, "same");
+  if (copy.type !== "Session") throw new Error();
+  expect(await next.call(command, "same")).toEqual(copy);
+  expect(forkSession).toHaveBeenCalledTimes(1);
+  expect(forkSession).toHaveBeenCalledWith(expect.anything(), {
+    nativeSessionId: previous.nativeSessionId, boundaryId: "native-turn", latest: false,
+  });
+  expect(copy.forkedFrom).toMatchObject({ method: "native", replayedTokens: 0 });
+  expect(copy.forkedFrom).not.toHaveProperty("replayBudgetTokens");
+  expect(next.store.work.replay(copy.id)).toBeUndefined();
+  const byItem = await next.call({ ...command, at: { kind: "item", id: input } });
+  expect(byItem).toMatchObject({ forkedFrom: { method: "native" } });
+  expect(forkSession).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ boundaryId: "native-input" }));
+  await next.call({ type: "SendTurn", sessionId: copy.id, text: "continue" });
+  await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toBe("continue"));
+});
+
+it("原生分叉在首次输入前已有上下文，切换工具不能重开空会话", async () => {
+  const driver = new FakeRuntime();
+  driver.capabilities.fork = true;
+  const f = testCore(Object.assign(driver, { forkSession: driver.startSession.bind(driver) }));
+  const { id: sessionId } = await f.create();
+  const t = await f.call({ type: "SendTurn", sessionId, text: "test" });
+  if (t.type !== "Turn") throw new Error();
+  await vi.waitFor(() => expect(f.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  f.store.work.savePoint(t.id, "native");
+  const copy = await f.call({ type: "ForkSession", sessionId, at: { kind: "turn", id: t.id } });
+  if (copy.type !== "Session") throw new Error();
+  const id = f.store.lastRun(copy.id).nativeSessionId;
+  await f.call({ type: "SetDelegationTools", sessionId: copy.id, enabled: true });
+  expect(driver.resumed).toEqual([id]);
+  expect(driver.started).toHaveLength(2);
+});
+
+it("原生已发出后失败、结果不明和复用旧 ID 都报 ForkFailed，只有预检缺历史可以回放", async () => {
+  const { store, driver, runtime, registry, send, sessionId, fork } = await fixture();
+  const turn = await send(sessionId, "history");
+  store.work.savePoint(turn.id, "native");
+  const at = { kind: "turn", id: turn.id } as const;
+  runtime.capabilities.fork = true;
+  const method = registry.get(runtime.id).driver.forkSession = vi.fn()
+    .mockRejectedValueOnce(new Error("native timeout"))
+    .mockResolvedValueOnce({ nativeSessionId: store.lastRun(sessionId).nativeSessionId, close: vi.fn() })
+    .mockResolvedValueOnce({ nativeSessionId: "", close: vi.fn() })
+    .mockResolvedValueOnce(undefined);
+  for (let i = 0; i < 3; i++) {
+    await expect(fork(at)).rejects.toMatchObject({ detail: { code: "ForkFailed" } });
+  }
+  expect(driver.started).toHaveLength(1);
+  expect(store.listSessions()).toHaveLength(1);
+  expect((await fork(at)).forkedFrom?.method).toBe("replay");
+  expect(method).toHaveBeenCalledTimes(4);
+  expect(driver.started).toHaveLength(2);
+});

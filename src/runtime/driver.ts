@@ -27,6 +27,13 @@ export interface Discovery {
   accountKey?: string;
 }
 
+export interface NativeFork {
+  nativeSessionId: string;
+  /** 驱动在原轮次内登记的原生消息或轮次标识。 */
+  boundaryId: string;
+  latest: boolean;
+}
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
@@ -34,6 +41,8 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
+  /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
+  forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }
@@ -62,6 +71,8 @@ export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multi
 
 export interface TurnCallbacks {
   readonly signal: AbortSignal;
+  /** 未传 item 表示整轮，input 表示本轮的首条输入，其他条目使用驱动内的 ID。 */
+  forkPoint?(nativeId: string, item?: "input" | { id: string }): void;
   requestPermission(input: Approval): Promise<ApprovalDecision>;
   /** 用户批准后，原生端已经恢复原来的权限。只更新当前会话，不改轮次历史。 */
   planModeExited?(permissionMode?: PermissionMode): void;

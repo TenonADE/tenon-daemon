@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
-  getSessionInfo, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
+  forkSession, getSessionInfo, getSessionMessages, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
@@ -92,7 +92,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       quotaReport: true, refreshQuota: false,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
-      reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: false,
       permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
     },
     async discover(signal) {
@@ -119,6 +119,17 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (signal.aborted) await sdk.return();
         else void drainDiscovery(sdk, signal);
       }
+    },
+    async forkSession(input, { nativeSessionId, boundaryId }) {
+      const { project: { path: dir }, signal } = input;
+      const messages = await withSignal(signal, () => getSessionMessages(nativeSessionId, { dir })).catch(() => []);
+      signal.throwIfAborted();
+      if (!messages.some(m => m.uuid === boundaryId && m.session_id === nativeSessionId)) return;
+      const fork = await withSignal(signal, () => forkSession(nativeSessionId, {
+        dir, upToMessageId: boundaryId, title: input.session.title,
+      }));
+      if (!fork.sessionId || fork.sessionId === nativeSessionId) throw new Error("Invalid Claude fork ID");
+      return open(input, fork.sessionId);
     },
     startSession: input => open(input),
     resumeSession: open,
@@ -343,7 +354,7 @@ class ClaudeSession implements RuntimeSession {
 
   async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive || this.active) throw new Error("Claude session unavailable");
-    const output = new TurnOutput(this.nativeSessionId, this.cwd);
+    const output = new TurnOutput(this.nativeSessionId, this.cwd, callbacks.forkPoint);
     const active: ActiveTurn = {
       id: turn.id, promptId: randomUUID(), callbacks, output, done: new AbortController(), steers: new Map(),
       deadline: new CancelDeadline(),
@@ -351,10 +362,12 @@ class ClaudeSession implements RuntimeSession {
     this.active = active;
     this.hasHistory = true;
     let end: Extract<RuntimeEvent, { type: "TurnEnded" }> | undefined;
+    let lastMessage: string | undefined;
     let code: string | undefined;
     let reset: number | undefined;
     try {
       this.send(turn.text, active.promptId);
+      callbacks.forkPoint?.(active.promptId, "input");
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
         const { done, value: frame } = await withSignal(active.deadline.signal, () => this.sdk.next());
@@ -372,7 +385,10 @@ class ClaudeSession implements RuntimeSession {
           this.reportQuota?.(claudeQuota(frame.rate_limit_info));
           continue;
         }
-        if (frame.type === "assistant") code = frame.error;
+        if (frame.type === "assistant") {
+          code = frame.error;
+          lastMessage = frame.uuid;
+        }
         if (frame.type === "system" && frame.subtype === "api_retry" && frame.usage_limit) {
           code = "quota_exhausted";
           reset = unixMillis(frame.usage_limit.resets_at);
@@ -410,6 +426,7 @@ class ClaudeSession implements RuntimeSession {
     if (active.interrupt) end = { type: "TurnEnded", status: "cancelled" };
     if (end.status === "failed") end.error ??= turnError(end.reason ?? "");
     yield* output.finish(end);
+    if (end.status === "completed" && lastMessage) callbacks.forkPoint?.(lastMessage);
     yield end;
   }
 

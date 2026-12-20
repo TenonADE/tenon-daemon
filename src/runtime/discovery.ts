@@ -33,6 +33,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
       return driver.discover!(signal);
     },
     refreshQuota: driver.refreshQuota && (signal => driver.refreshQuota!(signal)),
+    forkSession: driver.forkSession && ((input, point) => driver.forkSession!(input, point)),
     startSession: input => driver.startSession(input),
     resumeSession: (input, id) => driver.resumeSession!(input, id),
   };

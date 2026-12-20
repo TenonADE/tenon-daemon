@@ -578,3 +578,23 @@ it("无法表示的必填类型报告 UnsupportedElicitation 并拒绝，不自�
     message: expect.stringContaining("UnsupportedElicitation"),
   });
 });
+
+it("Codex 预读轮次并按 lastTurnId 包含式截断，拒绝新线程越过指定轮次", async () => {
+  const f = fixture();
+  const fork = (nativeSessionId: string, boundaryId = "same") =>
+    f.driver.forkSession!(f.input, { nativeSessionId, boundaryId, latest: false });
+  expect(await fork("old", "missing")).toBeUndefined();
+  expect(f.requests("thread/fork")).toHaveLength(0);
+  const copy = await fork("old");
+  expect(copy?.nativeSessionId).toBeTruthy();
+  expect(copy?.nativeSessionId).not.toBe("old");
+  expect(f.requests("thread/fork")).toMatchObject([{ params: { cwd: f.input.project.path, threadId: "old",
+    lastTurnId: "same", deferGoalContinuation: true } }]);
+  const forkPoint = vi.fn();
+  await run(copy!, "go", { forkPoint }).events;
+  expect(forkPoint).toHaveBeenCalledWith(expect.any(String));
+  await copy!.close();
+  await expect(fork("wrong")).rejects.toThrow(/boundary/);
+  await expect(fork("failed")).rejects.toThrow(/fork unavailable/);
+  expect(f.requests("thread/start")).toHaveLength(0);
+});

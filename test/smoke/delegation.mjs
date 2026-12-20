@@ -88,7 +88,7 @@ try {
   assert.equal(card(started).delegation.canDelegate, true);
   assert.equal(card(worker).delegation.canDelegate, false);
   await assert.rejects(client.request({ type: "Delegate", sessionId: leafId, targetRuntimeId: codex.id,
-    task: "should not run", canDelegate: false, delegationId: "three" }), { detail: { code: "DelegationNotAllowed" } });
+    task: "should not run", canDelegate: false, delegationId: "three" }), error => error.detail?.code === "DelegationNotAllowed");
   const tree = () => cli("delegation", "tree", root.id);
   assert.deepEqual((await tree()).delegations.map(d => d.depth), [1, 2]);
   const ids = [root.id, childId, leafId];

@@ -193,6 +193,7 @@ export class CodexTurn {
           }
           if (turn.id !== turnId) continue;
           end = turnEnded(turn);
+          if (end.status === "completed") this.callbacks.forkPoint?.(turnId);
           break;
         }
         if (child && !child.turnId && typeof params.turnId === "string") child.turnId = params.turnId;
