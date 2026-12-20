@@ -4,7 +4,7 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，编译、测试和运行都在 MacBook 完成。在验证机上并排检出 daemon 和 protocol 的 `feat/delegation`，先构建 protocol（`fbf4309` 或更新版本）。业务协议仅协商 v3，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
+使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，在 MacBook 编译、测试和运行。验证机上并排检出 daemon 的待测分支和 protocol 的 main，先构建 protocol。业务协议仅协商 v3，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
@@ -94,7 +94,8 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2，在现有条目库上按需建委派、通知、回放和工具开关表。启动时拒绝 v1 库，不转换、不删除。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
-- 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
+- 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
+- 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后终止该会话的独立进程组，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
 
 ## 本机委派与回执
 
@@ -203,7 +204,7 @@ tenon clients revoke <clientId>
 
 | 选择 | Claude Code | Codex 的 approvalPolicy / sandbox / approvalsReviewer |
 | --- | --- | --- |
-| 不指定 | 不传 `permissionMode` | 三项都不覆盖 |
+| 不指定 | 不传 `permissionMode` | 打开时使用本机设置，每轮沿用原生端确认的三项权限 |
 | `approval-required` | `default` | `untrusted` / `read-only` / `user` |
 | `auto-accept-edits` | `acceptEdits` | `on-request` / `workspace-write` / `user` |
 | `auto` | `auto` | `on-request` / `workspace-write` / `auto_review` |
@@ -212,12 +213,16 @@ tenon clients revoke <clientId>
 
 ### Claude Code
 
+- 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。本轮 `TurnStarted` 保留提交时的配置。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
+- 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
 - 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
 - 引导等待原生用户消息 UUID 确认。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
 
 ### Codex
 
+- 每次 `turn/start` 都显式发送 `approvalPolicy`、`approvalsReviewer` 和 `sandboxPolicy`。更新配置失败时废弃当前连接，下次提交前重新打开并核对权限。取消时按原生轮次跟踪命令，调用 `thread/backgroundTerminals/terminate` 定向结束仍可能运行的进程，限时等待，不清理整个线程。
+- 只对 `model/list` 声明了 `serviceTiers` 的模型提供 `serviceTier` 选项。省略选项沿用本机速度。显式选择时每轮用 `serviceTierForTurn` 传递，`default` 表示标准速度。Fast、Flex 的可用性和 ID 以模型目录为准，例如支持 Fast 的模型可用 `--model "$MODEL_ID" --option serviceTier=priority`。快速档可能增加用量。
 - 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。原生会话共享 `codex app-server --stdio`，按线程分流。启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
 - `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
@@ -258,6 +263,17 @@ Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagen
 缺原文时先回读原生历史。启动回执、通知摘要和父用户的输入均不能当作子任务原文。原生线程可能仅提供加密载荷。仍无法恢复时卡片写 `failed` 和 `reason`，不改变父轮次结果。缺任务时 `task` 为空。原生任务缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，避免伪造用户消息。
 
 ### 离线回放与真实验证
+
+检查本机驱动依赖的握手字段时，先构建 daemon。脚本默认查找 PATH 中的五个命令，也可以只指定部分。使用当前环境提供的登录态，建议在隔离的原生配置目录运行。每个进程使用独立临时项目，脚本不发 prompt，不添加 MCP 服务，不调用模型。原生端可能需要联网或保留空会话记录。
+
+```sh
+pnpm build
+node test/harness-checks.mjs
+node test/harness-checks.mjs claude codex grok pi
+node test/harness-checks.mjs agy
+```
+
+Claude 读取 SDK 初始化结果，Codex 初始化后分页读取 `model/list`，agy 和 Grok 只发 ACP `initialize` 与 `session/new`，Pi 只发 `get_state`。每行输出一个 JSON 对象。未安装时为 `skipped`，字段符合预期时为 `ok`，缺失或类型不符时为 `diff` 并列出路径，握手失败为 `error`。出现 `diff` 或 `error` 时退出码为 1。运行时也区分探测失败和正常的空列表，失败保留上次有效值并允许下次使用时重试。
 
 `pnpm test` 不访问模型。`test/contract/replay.test.ts` 回放同级 `protocol/fixtures/events/` 和 `test/fixtures/<场景>/<provider>.ndjson`，校验条目顺序、终态、子会话、快照和使用量。首行 `transcript_start` 记录 provider、原生版本和场景。`emit_inbound` 与 `expect_outbound` 区分方向。录制保留适配器消费的帧，省略签名、环境信息、无关本机工具及输入 JSON 碎片，替换临时路径。
 
