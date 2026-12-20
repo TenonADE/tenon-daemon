@@ -201,7 +201,7 @@ function receive(frame) {
       if (p.threadId === "missing") return fail("Unknown native thread");
       if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, ...settings, approvalsReviewer: "auto_review" });
       if (p.threadId === "delayed") {
-        process.once("message", () => reply({ thread: { id: p.threadId } }));
+        process.once("message", () => reply({ thread: { id: p.threadId }, ...settings }));
         return;
       }
       return reply({ thread: { id: p.threadId === "changed" ? "another" : p.threadId }, ...settings });

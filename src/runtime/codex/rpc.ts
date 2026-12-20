@@ -18,7 +18,7 @@ export function idOf(value: unknown) {
 export class AppServer extends Stdio {
   readonly ready: Promise<void>;
   cliVersion?: string;
-  platformOs?: string;
+  slowSkillsWatcher = false;
 
   constructor(child: ChildProcessWithoutNullStreams, incoming: (message: Incoming) => void, disconnected: (error: Error) => void) {
     super(child, "Codex");
@@ -32,9 +32,18 @@ export class AppServer extends Stdio {
       capabilities: { experimentalApi: true, requiredHumanApproval: true, requestAttestation: false },
     }).then(result => {
       this.cliVersion = /^[^/]+\/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/.exec(String(result.userAgent))?.[1];
-      if (typeof result.platformOs === "string") this.platformOs = result.platformOs;
+      this.slowSkillsWatcher = result.platformOs === "macos" && this.cliVersion === "0.177.4";
       this.write({ method: "initialized" });
     });
+  }
+
+  resume(params: Fields & { threadId: string }) {
+    // thread/resume 没有 environments 参数。线程已载入时，回执仍可能在等 macOS 注册 FSEvents。
+    const loaded = async () => {
+      const { data } = await this.request("thread/loaded/list", {}, 2_000);
+      return Array.isArray(data) && data.includes(params.threadId);
+    };
+    return this.request("thread/resume", params, 30_000, this.slowSkillsWatcher ? loaded : undefined);
   }
 
   reply(id: RequestId, result: Fields) {

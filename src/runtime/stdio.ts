@@ -157,14 +157,19 @@ export class Stdio {
     this.child.stdin.write(JSON.stringify(message) + "\n");
   }
 
-  async request(method: string, params: Fields = {}, timeout = 30_000) {
+  async request(method: string, params: Fields = {}, timeout = 30_000, confirmProgress?: () => Promise<boolean>) {
     if (this.failure) throw this.failure;
     const pi = this.protocol === "Pi";
     const id = pi ? String(this.nextId++) : this.nextId++;
     const response = Promise.withResolvers<Fields>();
     this.pending.set(id, response);
     // session/prompt 可能在等待人工批准，不对整轮设置 RPC 超时。
-    const timer = timeout ? setTimeout(() => response.reject(new Error("timed out")), timeout) : undefined;
+    const expire = () => response.reject(new Error("timed out"));
+    // 只有原生端确认本次请求已有进展才续等一次，始终使用原请求和回执。
+    let timer = timeout ? setTimeout(async () => {
+      if (!confirmProgress || !await confirmProgress().catch(() => false)) return expire();
+      if (this.pending.has(id)) timer = setTimeout(expire, timeout);
+    }, timeout) : undefined;
     try {
       this.write(pi ? { id, type: method, ...params } : { id, method, params });
       return await response.promise;

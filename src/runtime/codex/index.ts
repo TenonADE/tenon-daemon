@@ -174,13 +174,12 @@ class CodexRuntime {
       }
       // 0.177.4 的 start_listener 在 macOS 上同步注册技能目录监听，可能卡住 thread/start 十几秒。
       // 仅新建时延后选择环境。ThreadSettingsUpdateParams 只给 cwd 会选回该目录的默认环境。
-      const deferEnvironment = !fork && resumeId === undefined &&
-        this.server.platformOs === "macos" && this.server.cliVersion === "0.177.4";
+      const deferEnvironment = !fork && resumeId === undefined && this.server.slowSkillsWatcher;
       const request = fork ? this.server.request("thread/fork", {
         ...params, threadId: fork.nativeSessionId, lastTurnId: fork.boundaryId, deferGoalContinuation: true,
       }) : resumeId === undefined
         ? this.server.request("thread/start", deferEnvironment ? { ...params, environments: [] } : params)
-        : this.server.request("thread/resume", { ...params, threadId: resumeId, excludeTurns: true });
+        : this.server.resume({ ...params, threadId: resumeId, excludeTurns: true });
       const loaded = request.then(async result => {
         const id = idOf(fields(result.thread).id);
         // 取消时别的会话仍可能在用此进程，迟到的 thread 也要释放。

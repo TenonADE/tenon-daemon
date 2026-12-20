@@ -324,6 +324,41 @@ it("取消一次打开后清理迟到的原生 thread，保留其他会话", asy
   expect((await run(session, "still alive").events).at(-1)).toMatchObject({ status: "completed" });
 });
 
+it.each(["loaded", "other", "unresponsive", "stuck"])("macOS 续接只为已载入的目标线程多等一次原回执 %s", async scenario => {
+  const f = fixture(testProject(), "macos");
+  const active = await f.driver.startSession(f.input);
+  onTestFinished(() => active.close());
+  const request = AppServer.prototype.request;
+  const progress = vi.fn(() => {
+    if (scenario === "unresponsive") throw new Error("thread/loaded/list: timed out");
+    return { data: [scenario === "other" ? active.nativeSessionId : "delayed"] };
+  });
+  const spy = vi.spyOn(AppServer.prototype, "request").mockImplementation(async function (this: AppServer, ...args) {
+    if (args[0] === "thread/loaded/list") return progress();
+    return request.apply(this, args);
+  });
+  onTestFinished(() => { spy.mockRestore(); vi.useRealTimers(); });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pending = f.driver.resumeSession!(f.input, "delayed").catch((error: Error) => error);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(progress).toHaveBeenCalledOnce();
+  if (scenario === "stuck") await vi.advanceTimersByTimeAsync(30_000);
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
+  if (scenario === "loaded") {
+    f.children[0]!.send("release");
+    const resumed = await pending;
+    if (resumed instanceof Error) throw resumed;
+    expect(resumed.nativeSessionId).toBe("delayed");
+    await resumed.close();
+  } else {
+    expect(await pending).toMatchObject({ detail: { code: "CodexResumeFailed", message: expect.stringContaining("timed out") } });
+  }
+  expect(progress).toHaveBeenCalledOnce();
+  expect(f.requests("turn/start")).toHaveLength(0);
+  expect((await run(active, "next").events).at(-1)).toMatchObject({ status: "completed" });
+});
+
 it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可以缓存", async () => {
   const f = fixture();
   const { registry, runtime } = testCore(f.driver, f.input.project);
