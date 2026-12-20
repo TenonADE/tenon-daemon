@@ -91,6 +91,10 @@ export function program() {
   project.command("list").action(() => print({ type: "ListProjectsResult", projects: readProjects(paths().config) }));
 
   const session = cli.command("session");
+  session.command("unattended <sessionId> <state>").action((sessionId, state) => {
+    if (state !== "on" && state !== "off") throw new Error("Expected on or off");
+    return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));
+  });
   session.command("cancel <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "CancelSession", sessionId })));
   session.command("list").option("--project <id>").action(({ project }) =>
@@ -98,10 +102,11 @@ export function program() {
   cli.command("runtime").command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
   configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
+    .option("--unattended", "自动批准本次或本会话许可，子会话继承")
     .option("--no-delegation-tools", "不注入委派工具"))
     .action(args => withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args),
-      canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
+      unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     })));
   configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
     withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));

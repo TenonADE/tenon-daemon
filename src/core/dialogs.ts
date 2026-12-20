@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  canRespondToItem, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
+  canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
   type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
 import type { Approval, Question, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
@@ -75,21 +75,37 @@ export class Dialogs {
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
     this.pending.set(id, { ...pending, sessionId, item, dispose: () => signal?.removeEventListener("abort", expire) });
-    if (this.pending.size === 1) this.waiting?.(true);
+    // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
+    if (item.type === "approval" && this.store.session(this.timeline.target().sessionId).unattended) {
+      this.approve(sessionId, item);
+    }
+    if (this.pending.size === 1 && this.pending.has(id)) this.waiting?.(true);
     return pending.promise;
   }
 
-  answer(request: Request, command: DecideApproval | AnswerQuestion) {
+  private approve(sessionId: string, item: ApprovalItem) {
+    const decision = unattendedDecision(item.options);
+    if (decision) this.answer({ type: "DecideApproval", sessionId, approvalId: item.id, decision });
+  }
+
+  approvePending() {
+    for (const { sessionId, item } of this.pending.values()) {
+      if (item.type === "approval") this.approve(sessionId, item);
+    }
+  }
+
+  answer(command: DecideApproval | AnswerQuestion, request?: Request) {
     const id = command.type === "DecideApproval" ? command.approvalId : command.questionId;
     const pending = this.pending.get(id);
     const { sessionId } = command;
     if (!pending || pending.sessionId !== sessionId) fail("NotPending", "Request is not pending");
     const { item } = pending;
     if (!canRespondToItem(item, command)) fail("InvalidAnswer", "Answer is not offered by this request");
-    const receipt = { request, result: { type: "Ok" } as const };
+    const result = { type: "Ok" } as const;
     const drafts: NewEvent[] = [];
     if (command.type === "DecideApproval" && item.type === "approval") {
-      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision } });
+      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision,
+        decidedBy: request ? "user" : "unattended" } });
     } else if (command.type === "AnswerQuestion" && item.type === "question") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered",
         ...(item.secret ? {} : { answer: command.answer }) } });
@@ -99,7 +115,7 @@ export class Dialogs {
         (command.type === "AnswerQuestion" || command.decision.startsWith("allow"))) {
       drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
     }
-    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), receipt);
+    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), request && { request, result });
     if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
       this.timeline.protect(item, command.answer);
     }
@@ -107,7 +123,7 @@ export class Dialogs {
     this.pending.delete(id);
     if (!this.pending.size) this.waiting?.(false);
     pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
-    return receipt.result;
+    return result;
   }
 
   private expire(id: string) {

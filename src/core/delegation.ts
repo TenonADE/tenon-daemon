@@ -73,11 +73,11 @@ export class Delegations {
     const id = randomUUID();
     const problem = delegationPathError(path, parent.canDelegate, id);
     if (problem) throw new RequestError(problem);
-    const { projectId, config, notification, task, delegationId, canDelegate } = resolveDelegate(command, parent, target);
+    const { projectId, config, notification, task, delegationId, canDelegate, unattended } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
     const title = task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "委派任务";
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
-      readOnly: false, canDelegate, delegatedFrom: { sessionId: parent.id, delegationId } };
+      readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId } };
     const item: DelegationItem = {
       type: "delegation", id: randomUUID(), turnId, task, notification, status: "pending",
       delegation: {

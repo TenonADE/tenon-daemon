@@ -269,6 +269,10 @@ export class Store {
         db.prepare("INSERT INTO sessions(id, project_id, payload) VALUES (?, ?, ?)")
           .run(sessionId, event.session.projectId, JSON.stringify(event.session));
         break;
+      case "UnattendedChanged":
+        db.prepare("UPDATE sessions SET payload = json_set(payload, '$.unattended', json(?)) WHERE id = ?")
+          .run(JSON.stringify(event.enabled), sessionId);
+        break;
       case "RunStarted":
         db.prepare("UPDATE sessions SET payload = json_set(payload, '$.runtimeId', ?) WHERE id = ?")
           .run(event.run.runtimeId, sessionId);

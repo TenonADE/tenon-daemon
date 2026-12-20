@@ -383,3 +383,17 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   expect(await cli("delegation", "tools", "off", "--session", id)).toMatchObject({ delegationToolsEnabled: false });
   expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
 });
+
+it("CLI 可创建无人值守会话，关闭后新审批等待人工回答", async () => {
+  const { home, runtime, client, driver } = await launch();
+  const cli = useCli(home);
+  const session = await cli("session", "create", "--project", "work", "--runtime", runtime.id, "--unattended",
+    "--can-delegate", "false");
+  expect(session).toMatchObject({ unattended: true, canDelegate: false });
+  expect(await cli("session", "unattended", session.id, "off")).toMatchObject({ unattended: false });
+  await cli("send", session.id, "approve");
+  const snapshot = () => client.request({ type: "GetSnapshot", sessionId: session.id });
+  expect((await snapshot()).items.find(i => i.type === "approval")).toMatchObject({ status: "pending" });
+  await cli("session", "unattended", session.id, "on");
+  expect(driver.replies).toEqual(["allowOnce"]);
+});

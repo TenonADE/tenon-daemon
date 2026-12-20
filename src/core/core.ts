@@ -108,6 +108,15 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "SetUnattended": {
+        const { sessionId, enabled } = command;
+        const session = this.store.session(sessionId);
+        const result = { ...session, unattended: enabled };
+        this.store.commit(sessionId, (session.unattended ?? false) === enabled ? [] :
+          [{ type: "UnattendedChanged", enabled }], { request, result });
+        if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
+        return result;
+      }
       case "SetGlobalDelegationTools": {
         const result = this.runs.global(command.enabled);
         this.store.commitBatch([], { request, result });
@@ -131,7 +140,7 @@ export class Core {
         const live = this.runs.live.get(session.id);
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
-        return live.active.dialogs.answer(request, command);
+        return live.active.dialogs.answer(command, request);
       }
       case "SteerTurn":
       case "CancelTurn": {
@@ -163,7 +172,7 @@ export class Core {
     if (!projectId) fail("ProjectNotFound", "Missing project");
     const session: Session = {
       type: "Session", id: randomUUID(), projectId, runtimeId, title,
-      kind: "main", readOnly: false, canDelegate, config: command.config ?? {},
+      kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
     const live = await this.runs.open(session, signal, { preference: delegationTools });
     try {
