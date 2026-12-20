@@ -20,6 +20,7 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
   let run: Run | undefined;
   let target: SessionItem | undefined;
   let started = false;
+  let interleaved = false;
   for (let cursor = 0; cursor < high && !throughSeq;) {
     const page = store.events(sessionId, cursor, high, 128);
     if (!page.length) break;
@@ -32,6 +33,8 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
       }
       if (event.type === "ItemAdded" || event.type === "ItemUpdated") {
         const { item } = event;
+        // 从条目插入到终稿之间已经收到其他条目时，原生消息 UUID 可能连它们一起复制。
+        if (target && event.type === "ItemAdded") interleaved = true;
         if ((!target || messages.has(item.id)) && !item.parentItemId &&
             (item.type === "userMessage" || item.type === "agentMessage")) messages.set(item.id, item);
         if (at.kind === "item" && item.id === at.id) target = item;
@@ -52,7 +55,7 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
     prefix.push({ itemId: item.id, role, text: item.text });
   }
   const turnId = at.kind === "turn" ? at.id : target?.turnId;
-  const point = turnId && store.work.nativePoint(run.id, turnId, target?.id);
+  const point = !interleaved && turnId && store.work.nativePoint(run.id, turnId, target?.id);
   return { throughSeq, prefix, run, point };
 }
 

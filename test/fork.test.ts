@@ -63,7 +63,7 @@ it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算
 });
 
 it("条目按首个终态截断，保留终段增量，排除稍后插入和更正的正文", async () => {
-  const { store, sessionId, fork, call } = await fixture();
+  const { store, sessionId, fork, call, runtime, registry } = await fixture();
   const turn: Turn = { type: "Turn", id: "t", runId: store.lastRun(sessionId).id, text: "input", config: {}, status: "running" };
   const item = { type: "agentMessage", turnId: turn.id, id: "a", text: "one", status: "running" } as const;
   store.commit(sessionId, [
@@ -75,7 +75,11 @@ it("条目按首个终态截断，保留终段增量，排除稍后插入和更�
     { type: "ItemUpdated", item: { ...item, text: "revised", status: "completed" } },
     { type: "TurnEnded", turnId: turn.id, status: "completed" },
   ]);
+  runtime.capabilities.fork = true;
+  const native = registry.get(runtime.id).driver.forkSession = vi.fn();
+  store.work.savePoint(turn.id, "ambiguous", { id: item.id });
   const copy = await fork({ kind: "item", id: item.id }, { replayBudgetTokens: 1 });
+  expect(native).not.toHaveBeenCalled();
   expect(copy.forkedFrom).toMatchObject({ throughSeq: 7, replayedTokens: 0, replayBudgetTokens: 1 });
   const page = await call({ type: "ReadHistory", sessionId: copy.id });
   expect(page).toEqual({ type: "HistoryPage", sessionId: copy.id, messages: [

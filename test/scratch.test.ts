@@ -89,3 +89,21 @@ it("原生只读子任务沿用同一个临时项目，启动失败不登记项�
   await expect(client.request(create)).rejects.toMatchObject({ detail: { code: "InternalError" } });
   expect((await client.request({ type: "ListProjects" })).projects.filter(p => p.kind === "scratch")).toHaveLength(1);
 });
+
+it("无项目空会话在首次输入前重启，没有原生历史时沿用原工作区重新打开", async () => {
+  const { client, driver, runtime, daemon, connect, home } = await launch();
+  const child = await client.request({ type: "CreateSession", runtimeId: runtime.id });
+  const project = (await client.request({ type: "ListProjects" })).projects.find(p => p.id === child.projectId);
+  await daemon.close();
+  const fresh = new FakeRuntime();
+  const start = vi.spyOn(fresh, "startSession");
+  const restarted = await startDaemon({ home, drivers: [fresh] });
+  onTestFinished(() => restarted.close());
+  const next = await connect();
+  const turn = await next.request({ type: "SendTurn", sessionId: child.id, text: "first" });
+  expect(turn.text).toBe("first");
+  expect(start.mock.calls[0]![0].project).toEqual(project);
+  expect(driver.turns).toHaveLength(0);
+  expect(fresh.resumed).toHaveLength(0);
+  expect(fresh.turns).toHaveLength(1);
+});

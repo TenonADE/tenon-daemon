@@ -339,7 +339,8 @@ export class Core {
           const saved = this.store.work.replay(sessionId);
           // 首次输入前退出的空会话可能还没有原生历史文件。
           const untouched = (saved?.runId === previous.id && !saved.sent) ||
-            (current && !this.store.work.hasHistory(sessionId, previous.nativeSessionId));
+            ((current || this.registry.get(session.runtimeId).runtime.capabilities.resume) &&
+              !this.store.work.hasHistory(sessionId, previous.nativeSessionId));
           if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
           const context = saved?.runId === previous.id && (current || !saved.sent) ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
