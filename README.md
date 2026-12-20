@@ -289,6 +289,8 @@ agy 1.6.0 实测 `initialize` 只声明 `_meta.antigravity.autoReview` 等能力
 
 1.6.0 和 1.6.1 均拒绝 `agy acp --mode auto`。1.6.0 把参数放到子命令前面仍以 `default` 打开会话。1.6.1 的认证失败样本只覆盖 `session/new` 返回 `Authentication required`，不能据此判断登录后的可选档位。
 
+agy 从实测的 1.6.1 起支持同轮插话。并发 `session/prompt` 可能让旧请求先返回 `end_turn`，驱动等所有已接收请求结算后才结束该轮。插话必须匹配 ACP 用户回显，或当前会话原生记录中本轮新增的 `USER_INPUT / USER_EXPLICIT / DONE` 原文。等待审批或问答时返回 `SessionBusy`。
+
 Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` 指定权限，用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知切换两个权限位。`session/set_mode` 只切换 `plan` 和 `default`。通知没有独立回执，未指定权限且原生端未给出权限位时不猜测默认档位。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
 
 `session/update` 的回复和思考分开追加。按 `toolCallId` 合并工具更新，整文件 diff 计算变更行和分段，原生终端输出填入执行条目。只有终端引用时不在本机重跑命令。`plan` 替换步骤，`usage_update` 只描述当前窗口，原生 `session/prompt` 回执给出的用量按运行累计。未知更新只记类型名，轮次内写 `notice`，轮次外写日志。

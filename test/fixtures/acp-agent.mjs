@@ -70,7 +70,7 @@ for await (const frame of frames(process.stdin)) {
   const { method, params, id } = frame;
   const reply = result => send({ id, result });
   if (method === "initialize") {
-    reply({ protocolVersion: 1, agentInfo: { version: "1.6.1" }, _meta: { agentVersion: "1.0.116" },
+    reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
       agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
   } else if (method === "session/new") reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
@@ -90,8 +90,24 @@ for await (const frame of frames(process.stdin)) {
     if (flavor !== "hung") end("cancelled");
   }
   else if (method === "session/prompt") {
-    prompt = id;
     const input = params.prompt[0].text;
+    if (prompt !== undefined) {
+      if (input === "reject-steer") {
+        send({ id, error: { code: -32000, message: "Busy waiting for input" } });
+        continue;
+      }
+      end();
+      if (input !== "no-ack" && input !== "log-only" && input !== "waiting-no-ack") update("user_message_chunk", { content: text(input) });
+      if (input === "waiting-no-ack") {
+        prompt = id;
+        continue;
+      }
+      if (input === "still-running") {
+        prompt = id;
+        continue;
+      }
+    }
+    prompt = id;
     if (input === "wait") {
       if (flavor === "hung") {
         // 工具可能为自己的 shell 另建进程组。

@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionConfig } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -534,4 +534,98 @@ it("agy 仅在支持 session/fork 的最新轮末、原生记录没变且新 ID 
   symlinkSync(join(root, "brain/native"), join(root, "brain/link"));
   expect(await agyLog("link")).toBeUndefined();
   expect(await agyLog("../native")).toBeUndefined();
+});
+
+it("agy 同轮合并三次 prompt，先收到的 end_turn 不能提前结束，按实际用量合计", async () => {
+  const f = fixture("agy");
+  const c = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await c.create();
+  expect(c.runtime.capabilities.steer).toBe(true);
+  const turn = await c.call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error();
+  await f.whenRunning();
+  const steer = (text: string) => c.call({ type: "SteerTurn", sessionId, turnId: turn.id, text });
+  await steer("still-running");
+  const events = () => c.store.events(sessionId, 0, 200).filter(e => e.type === "TurnEnded");
+  expect(events()).toHaveLength(0);
+  await steer("last");
+  await vi.waitFor(() => expect(events()).toMatchObject([{ status: "completed", turnId: turn.id }]));
+  const snap = c.store.snapshot(sessionId);
+  expect(snap.items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["wait", "still-running", "last"]);
+  expect(snap.usage).toMatchObject({ inputTokens: 12, outputTokens: 6 });
+  await expect(steer("late")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
+});
+
+it("agy 缺回显时 RPC 成功不写用户消息，原生拒绝不结束首条 prompt，取消能释放等待", async () => {
+  const f = fixture("agy");
+  const c = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await c.create();
+  async function send() {
+    const t = await c.call({ type: "SendTurn", sessionId, text: "wait" });
+    if (t.type !== "Turn") throw new Error();
+    return (text: string) => c.call({ type: "SteerTurn", sessionId, turnId: t.id, text });
+  }
+  const steer = await send();
+  await f.whenRunning();
+  await expect(steer("reject-steer")).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await expect(steer("no-ack")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
+  await vi.waitFor(() => expect(c.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const next = await send();
+  await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(4));
+  const result = expect(next("waiting-no-ack")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
+  await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(5));
+  await c.call({ type: "CancelSession", sessionId });
+  await result;
+  expect(c.store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["wait", "wait"]);
+});
+
+it.each(["approval", "question"])("agy 等待 %s 时插话报 SessionBusy，不发送原生请求", async text => {
+  const f = fixture("agy");
+  const c = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await c.create();
+  const t = await c.call({ type: "SendTurn", sessionId, text });
+  if (t.type !== "Turn") throw new Error();
+  await vi.waitFor(() => expect(c.store.snapshot(sessionId).items).toContainEqual(expect.objectContaining({ type: text, status: "pending" })));
+  await expect(c.call({ type: "SteerTurn", sessionId, turnId: t.id, text: "more" })).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect(f.sent("session/prompt")).toHaveLength(1);
+  await c.call({ type: "CancelSession", sessionId });
+});
+
+it("agy 只有已验证版本声明插话，原生记录要匹配本轮、完整行和独立的输入步骤", async () => {
+  const old = fixture("agy", testProject(), "pre-steer");
+  expect((await old.driver.discover!(old.input.signal)).capabilities?.steer).toBe(false);
+  const f = fixture("agy", testProject(), "agy-v4");
+  const root = f.input.project.path;
+  vi.stubEnv("ANTIGRAVITY_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const dir = join(root, "brain/native/.system_generated/logs");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "transcript.jsonl");
+  const row = (step_index: number, text: string) => JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT",
+    status: "DONE", step_index, content: "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>" }) + "\n";
+  writeFileSync(path, row(0, "wait") + row(1, "waiting-no-ack"));
+  const native = await f.open();
+  const point = vi.fn();
+  const { id, signal, finished } = run(native, "wait", point);
+  await f.whenRunning();
+  const ack = vi.fn();
+  const steer = () => native.steerTurn!(id, "waiting-no-ack", signal).then(ack);
+  const first = steer();
+  await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(2));
+  const input = row(3, "waiting-no-ack");
+  appendFileSync(path, row(2, "wait") + input.slice(0, -1));
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(ack).not.toHaveBeenCalled();
+  appendFileSync(path, "\n");
+  await first;
+  const second = steer();
+  appendFileSync(path, input);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  expect(ack).toHaveBeenCalledTimes(1);
+  appendFileSync(path, row(4, "waiting-no-ack"));
+  await second;
+  await native.steerTurn!(id, "done", signal);
+  expect((await finished).at(-1)?.type).toBe("TurnEnded");
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(point).toHaveBeenCalledWith((await agyLog("native"))!.stamp);
 });
