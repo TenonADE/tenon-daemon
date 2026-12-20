@@ -1,0 +1,364 @@
+import type { DatabaseSync } from "node:sqlite";
+import {
+  appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, remoteReceiptOrder,
+  type AcceptRemoteDelegation, type AckRemoteReceipt, type AttentionRef, type CancelRemoteDelegation,
+  type Delegate, type Delegation, type DelegationItem, type DelegationPermissionMode, type PeerAccess,
+  type PeerEvent, type PeerId, type RemoteDelegationChanged, type RemoteDelegationKey, type RemoteReceipt,
+  type SessionConfig, type TurnEnded, type WatchRemoteDelegation,
+} from "@tenonade/protocol";
+import { fail } from "../core/errors.js";
+import { checkRequest } from "./collaboration.js";
+import { transaction } from "./database.js";
+import type { Store } from "./store.js";
+
+type Key = RemoteDelegationKey;
+type Fragment = ReturnType<typeof appendRemoteReceipt>;
+export type RemoteResult = { text?: string; permissionMode?: DelegationPermissionMode };
+export type RemoteBinding = {
+  childSessionId: string;
+  workspaceId?: string;
+  deviceId: string;
+  config: SessionConfig;
+  permissionMode: DelegationPermissionMode;
+  effectiveAccess: PeerAccess;
+};
+export type Inbound = {
+  sourcePeerId: PeerId;
+  request: AcceptRemoteDelegation;
+  workspaceId?: string;
+  config: SessionConfig;
+  delegation: Delegation & { childSessionId: string };
+  changeSeq: number;
+  pending: AttentionRef[];
+  reason?: string;
+};
+export type Outbound = {
+  peerId: PeerId;
+  request: AcceptRemoteDelegation;
+  item: DelegationItem;
+  revision: number;
+  changeSeq: number;
+  partial?: Fragment;
+  pendingCancels: string[];
+};
+export type RemoteUpdate = Partial<Pick<RemoteDelegationChanged, "state" | "permissionMode" | "reason" | "pending">
+  & Pick<Delegation, "runtimeId" | "effectiveAccess">>;
+
+function applyUpdate(record: Inbound | DelegationItem, patch: RemoteUpdate) {
+  const { state, permissionMode, runtimeId, effectiveAccess, pending, reason } = patch;
+  const d = record.delegation;
+  if (state) d.state = state;
+  if (permissionMode) d.permissionMode = permissionMode;
+  if (runtimeId) d.runtimeId = runtimeId;
+  if (effectiveAccess) d.effectiveAccess = effectiveAccess;
+  if (pending) record.pending = pending;
+  if ("reason" in patch || state) record.reason = reason;
+}
+
+function changed(record: Inbound): RemoteDelegationChanged {
+  const { state, revision, childSessionId, permissionMode } = record.delegation;
+  return { type: "RemoteDelegationChanged", key: record.request.key, changeSeq: record.changeSeq,
+    state, revision, childSessionId, permissionMode, pending: record.pending, reason: record.reason };
+}
+
+export class RemoteStore {
+  constructor(private readonly db: DatabaseSync, private readonly store: Store) {}
+
+  // A 保留 Delegate 用于解析目标前的查重，另存实际发出的请求，重试不重新解析分支和继承值。
+  queue(command: Delegate, request: AcceptRemoteDelegation, item: DelegationItem) {
+    const { parentSessionId, delegationId } = request.key;
+    const previous = this.store.work.find(command.sessionId, command.delegationId, command);
+    if (previous) return { created: false, item: previous };
+    const { targetPeerId, parentSessionId: parent, id, revision } = item.delegation;
+    if (!targetPeerId || parent !== parentSessionId || id !== delegationId || revision !== 0
+      || parent !== command.sessionId || id !== command.delegationId || item.notification !== request.notification
+      || (command.targetPeerId && command.targetPeerId !== targetPeerId)) fail("InvalidItem", "Invalid remote delegation");
+    if (!decodeCommand(request)) fail("InvalidCommand", "Unknown remote request");
+    this.store.commitBatch([{ sessionId: parent, drafts: [{ type: "ItemAdded", item }] }], undefined, () => {
+      this.store.work.register(command, item);
+      this.db.prepare("INSERT INTO remote_links(session_id,id,peer_id,request) VALUES (?,?,?,?)")
+        .run(parent, id, targetPeerId, JSON.stringify(request));
+    });
+    return { created: true, item };
+  }
+
+  outbound({ parentSessionId, delegationId }: Key): Outbound | undefined {
+    const row = this.db.prepare("SELECT * FROM remote_links WHERE session_id = ? AND id = ?")
+      .get(parentSessionId, delegationId);
+    if (!row) return;
+    const pending = this.db.prepare(`SELECT cancel_id FROM remote_cancel_requests
+      WHERE session_id = ? AND id = ? AND pending = 1 ORDER BY rowid`).all(parentSessionId, delegationId);
+    return {
+      peerId: String(row.peer_id), request: JSON.parse(String(row.request)),
+      item: this.store.work.get(parentSessionId, delegationId),
+      revision: Number(row.revision), changeSeq: Number(row.change_seq),
+      partial: row.partial ? JSON.parse(String(row.partial)) : undefined,
+      pendingCancels: pending.map(entry => String(entry.cancel_id)),
+    };
+  }
+
+  // 完成后仍可续聊，重连不能只查未结束的委派。
+  outboundKeys(peerId?: PeerId): Key[] {
+    return this.db.prepare("SELECT session_id, id FROM remote_links WHERE ? IS NULL OR peer_id = ? ORDER BY rowid")
+      .all(peerId ?? null, peerId ?? null).map(row => ({ parentSessionId: String(row.session_id), delegationId: String(row.id) }));
+  }
+
+  private link(key: Key, peerId?: PeerId) {
+    const link = this.outbound(key);
+    if (!link || (peerId !== undefined && peerId !== link.peerId)) fail("NotFound", "Unknown remote delegation");
+    return link;
+  }
+
+  private saveCard(item: DelegationItem, persist?: () => void) {
+    item.status = delegationItemStatus(item.delegation.state);
+    this.store.commitBatch([{ sessionId: item.delegation.parentSessionId, drafts: [{ type: "ItemUpdated", item }] }],
+      undefined, persist);
+  }
+
+  // 本机失联和核对结果可不携带变化游标。远端快照的 revision 不能代替已完整接收的回执数。
+  updateOutbound(key: Key, patch: RemoteUpdate & { childSessionId?: string }, changeSeq?: number) {
+    const { item, changeSeq: last, partial } = this.link(key);
+    if (changeSeq !== undefined && changeSeq <= last) return false;
+    if (partial && changeSeq !== undefined && changeSeq >= partial.changeSeq) {
+      fail("ReceiptGap", "Incomplete remote receipt");
+    }
+    const { childSessionId } = patch;
+    const d = item.delegation;
+    if (childSessionId && d.childSessionId && childSessionId !== d.childSessionId) fail("DelegationConflict", "Child changed");
+    if (childSessionId) d.childSessionId = childSessionId;
+    applyUpdate(item, patch);
+    this.saveCard(item, () => {
+      if (changeSeq !== undefined) this.db.prepare("UPDATE remote_links SET change_seq = ? WHERE session_id = ? AND id = ?")
+        .run(changeSeq, key.parentSessionId, key.delegationId);
+    });
+    return true;
+  }
+
+  requestCancel({ key, cancelId }: CancelRemoteDelegation) {
+    const { item } = this.link(key);
+    const args = [key.parentSessionId, key.delegationId, cancelId];
+    if (this.db.prepare(`SELECT 1 FROM remote_cancel_requests WHERE session_id = ? AND id = ? AND cancel_id = ?`)
+      .get(...args)) return false;
+    item.delegation.cancelPending = true;
+    this.saveCard(item, () => {
+      this.db.prepare("INSERT INTO remote_cancel_requests(session_id,id,cancel_id,pending) VALUES (?,?,?,1)").run(...args);
+    });
+    return true;
+  }
+
+  confirmCancel({ key, cancelId }: CancelRemoteDelegation) {
+    const { item, pendingCancels } = this.link(key);
+    if (!pendingCancels.includes(cancelId)) return false;
+    item.delegation.cancelPending = pendingCancels.length > 1;
+    this.saveCard(item, () => {
+      this.db.prepare("UPDATE remote_cancel_requests SET pending = 0 WHERE session_id = ? AND id = ? AND cancel_id = ?")
+        .run(key.parentSessionId, key.delegationId, cancelId);
+    });
+    return true;
+  }
+
+  delivery({ parentSessionId, delegationId }: Key, revision: number) {
+    const row = this.db.prepare(`SELECT turn_id, delivered_to, acked, change_seq FROM remote_received
+      JOIN reports USING(session_id,id,revision) WHERE session_id = ? AND id = ? AND revision = ?`)
+      .get(parentSessionId, delegationId, revision);
+    if (row) return { turnId: String(row.turn_id), changeSeq: Number(row.change_seq), acked: Boolean(row.acked),
+      deliveredToTurnId: row.delivered_to === null ? undefined : String(row.delivered_to) };
+  }
+
+  markAcked({ key, revision, turnId }: AckRemoteReceipt) {
+    if (this.delivery(key, revision)?.turnId !== turnId) fail("DelegationConflict", "Unknown receipt");
+    this.db.prepare("UPDATE remote_received SET acked = 1 WHERE session_id = ? AND id = ? AND revision = ?")
+      .run(key.parentSessionId, key.delegationId, revision);
+  }
+
+  // 返回值只在事务提交后可发给 B。丢 ACK 时允许重发，不排第二次通知。
+  receive(peerId: PeerId, frame: RemoteReceipt, muted = false): AckRemoteReceipt | undefined {
+    const { key, revision, turnId, changeSeq } = frame;
+    const { parentSessionId, delegationId } = key;
+    const link = this.link(key, peerId);
+    const { item, partial } = link;
+    const { notification, delegation } = item;
+    checkRemoteReceipt(frame, notification);
+    const ack: AckRemoteReceipt = { type: "AckRemoteReceipt", key, revision, turnId };
+    const order = remoteReceiptOrder(link.revision, revision);
+    if (order === "gap") fail("ReceiptGap", "Missing remote receipt");
+    if (order === "duplicate") {
+      const saved = this.delivery(key, revision);
+      if (saved?.turnId !== turnId || saved.changeSeq !== changeSeq) fail("DelegationConflict", "Receipt changed");
+      return frame.receipt?.partial || (frame.delta && !frame.delta.endStatus) ? undefined : ack;
+    }
+    if (partial && (partial.turnId !== turnId || partial.changeSeq !== changeSeq)) fail("DelegationConflict", "Receipt changed");
+    if (frame.delta && !partial) fail("ReceiptGap", "Missing receipt header");
+    // 重连从首帧重传，新的首帧替换同一版未完成的拼接。
+    const full = frame.delta ? appendRemoteReceipt(partial!, frame) : frame;
+    const { receipt } = full;
+    if (receipt?.partial) {
+      this.db.prepare("UPDATE remote_links SET partial = ? WHERE session_id = ? AND id = ?")
+        .run(JSON.stringify(full), parentSessionId, delegationId);
+      return;
+    }
+    delegation.revision = revision;
+    if (changeSeq >= link.changeSeq) {
+      delegation.state = receipt?.status ?? "reported";
+      delegation.permissionMode = receipt?.permissionMode ?? delegation.permissionMode;
+      item.reason = receipt?.reason;
+    }
+    item.receipt = receipt;
+    const pending = receipt && !muted && !delegation.cancelPending && notification !== "none"
+      ? { id: delegationId, notification, receipt } : undefined;
+    this.saveCard(item, () => {
+      this.store.work.report(delegation, turnId, pending);
+      this.db.prepare("INSERT INTO remote_received(session_id,id,revision,change_seq) VALUES (?,?,?,?)")
+        .run(parentSessionId, delegationId, revision, changeSeq);
+      this.db.prepare(`UPDATE remote_links SET partial = NULL, revision = ?, change_seq = max(change_seq, ?)
+        WHERE session_id = ? AND id = ?`).run(revision, changeSeq, parentSessionId, delegationId);
+    });
+    return ack;
+  }
+
+  // B 的来源只能取自认证连接。受理后，后台执行用唯一的本机 childId 定位。
+  inbound(sourcePeerId: PeerId, key: Key, request?: AcceptRemoteDelegation): Inbound | undefined {
+    const row = this.db.prepare("SELECT payload FROM remote_delegations WHERE source_peer_id = ? AND parent_id = ? AND id = ?")
+      .get(sourcePeerId, key.parentSessionId, key.delegationId);
+    if (!row) return;
+    const record: Inbound = JSON.parse(String(row.payload));
+    if (request) checkRequest(record.request, request);
+    return record;
+  }
+
+  byChild(childId: string): Inbound | undefined {
+    const row = this.db.prepare("SELECT payload FROM remote_delegations WHERE child_id = ?").get(childId);
+    return row && JSON.parse(String(row.payload));
+  }
+
+  accept(sourcePeerId: PeerId, request: AcceptRemoteDelegation, binding: RemoteBinding) {
+    return transaction(this.db, () => {
+      const { key, parentContext, canDelegate, targetRuntimeId, projectId, base } = request;
+      const previous = this.inbound(sourcePeerId, key, request);
+      if (previous) return { created: false, record: previous };
+      if (!decodeCommand(request)) fail("InvalidCommand", "Unknown remote request");
+      const { workspaceId, config, childSessionId, deviceId, effectiveAccess, permissionMode } = binding;
+      if (this.db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(childSessionId)) {
+        fail("DelegationConflict", "Cannot delegate to an existing session");
+      }
+      const { rootSessionId, rootDeviceId, path } = parentContext;
+      const record: Inbound = {
+        sourcePeerId, request, workspaceId, config, pending: [], changeSeq: 1,
+        delegation: {
+          type: "Delegation", id: key.delegationId, parentSessionId: key.parentSessionId, parentDeviceId: rootDeviceId,
+          rootDeviceId, rootSessionId, childSessionId, deviceId, depth: path.length, canDelegate, projectId,
+          runtimeId: targetRuntimeId, permissionMode, effectiveAccess, base, state: "accepted", revision: 0,
+        },
+      };
+      this.db.prepare(`INSERT INTO remote_delegations(source_peer_id,parent_id,id,child_id,payload)
+        VALUES (?,?,?,?,?)`).run(sourcePeerId, key.parentSessionId, key.delegationId, childSessionId, JSON.stringify(record));
+      this.log(childSessionId, changed(record));
+      return { created: true, record };
+    });
+  }
+
+  // 工作区管理器可能在建立 worktree 后才分配 ID。按首次受理的项目和提交绑定一次。
+  bindWorkspace(childId: string, workspaceId: string) {
+    return transaction(this.db, () => {
+      const record = this.byChild(childId) ?? fail("NotFound", "Unknown remote child");
+      if (record.workspaceId === workspaceId) return;
+      if (record.workspaceId) fail("DelegationConflict", "Workspace already bound");
+      const workspace = this.store.getWorkspace(workspaceId);
+      const { projectId, base } = record.request;
+      if (!workspace || workspace.projectId !== projectId || workspace.baseCommit !== (base.resolvedCommit ?? base.value)) {
+        fail("WorkspaceUnavailable", "Workspace does not match the delegation");
+      }
+      this.db.prepare("UPDATE remote_delegations SET payload = json_set(payload, '$.workspaceId', ?) WHERE child_id = ?")
+        .run(workspaceId, childId);
+    });
+  }
+
+  private log(childId: string, event: PeerEvent) {
+    const receipt = event.type === "RemoteReceipt" ? event : undefined;
+    this.db.prepare(`INSERT INTO remote_changes(child_id,change_seq,payload,revision,turn_id) VALUES (?,?,?,?,?)`)
+      .run(childId, event.changeSeq, JSON.stringify(event), receipt?.revision ?? null, receipt?.turnId ?? null);
+  }
+
+  private append(record: Inbound, event: PeerEvent) {
+    const { childSessionId } = record.delegation;
+    this.db.prepare("UPDATE remote_delegations SET payload = ? WHERE child_id = ?").run(JSON.stringify(record), childSessionId);
+    this.log(childSessionId, event);
+  }
+
+  change(childId: string, patch: RemoteUpdate) {
+    return transaction(this.db, () => {
+      const record = this.byChild(childId) ?? fail("NotFound", "Unknown remote child");
+      applyUpdate(record, patch);
+      record.changeSeq++;
+      const event = changed(record);
+      this.append(record, event);
+      return event;
+    });
+  }
+
+  treeChanged(childId: string) {
+    return transaction(this.db, () => {
+      const record = this.byChild(childId) ?? fail("NotFound", "Unknown remote child");
+      const event = { type: "RemoteTreeChanged", key: record.request.key, changeSeq: ++record.changeSeq } as const;
+      this.append(record, event);
+      return event;
+    });
+  }
+
+  // 仅由 Store 在写 TurnEnded 的事务中调用，重复结束由 turns.status 和唯一索引拒绝。
+  recordTurn({ sessionId, turnId, status, reason }: TurnEnded, result?: RemoteResult) {
+    if (!this.db.isTransaction) throw new Error("TurnEnded requires a transaction");
+    const record = this.byChild(sessionId);
+    if (!record) return;
+    const d = record.delegation;
+    const revision = ++d.revision;
+    const permissionMode = result?.permissionMode ?? d.permissionMode;
+    d.permissionMode = permissionMode;
+    d.state = "reported";
+    record.reason = reason;
+    const receipt = record.request.notification === "none" ? undefined : {
+      revision, turnId, status, reason, permissionMode,
+      text: result?.text ?? this.store.work.finalReply(turnId),
+    };
+    this.append(record, { type: "RemoteReceipt", key: record.request.key,
+      changeSeq: ++record.changeSeq, revision, turnId, receipt });
+  }
+
+  // 同一快照取状态和两种游标。缺失的 revision 独立补齐，ACK 丢失也允许重放。
+  replay(sourcePeerId: PeerId, { key, afterChangeSeq, afterRevision }: WatchRemoteDelegation) {
+    return transaction(this.db, () => {
+      const record = this.inbound(sourcePeerId, key) ?? fail("NotFound", "Unknown remote delegation");
+      const events: PeerEvent[] = this.db.prepare(`SELECT payload FROM remote_changes WHERE child_id = ?
+        AND (change_seq > ? OR revision > ? OR (revision IS NOT NULL AND acked = 0)) ORDER BY change_seq`)
+        .all(record.delegation.childSessionId, afterChangeSeq ?? record.changeSeq, afterRevision)
+        .map(row => JSON.parse(String(row.payload)));
+      if (afterChangeSeq === undefined) events.push(changed(record));
+      return { record, events };
+    });
+  }
+
+  acknowledge(sourcePeerId: PeerId, { key, turnId, revision }: AckRemoteReceipt) {
+    return transaction(this.db, () => {
+      const record = this.inbound(sourcePeerId, key) ?? fail("NotFound", "Unknown remote delegation");
+      const d = record.delegation;
+      const row = this.db.prepare(`SELECT c.acked, t.status FROM remote_changes c JOIN turns t ON t.id = c.turn_id
+        WHERE c.child_id = ? AND c.revision = ? AND c.turn_id = ?`).get(d.childSessionId, revision, turnId);
+      if (!row) fail("DelegationConflict", "Unknown receipt");
+      if (row.acked) return false;
+      this.db.prepare("UPDATE remote_changes SET acked = 1 WHERE child_id = ? AND revision = ?")
+        .run(d.childSessionId, revision);
+      if (revision === d.revision && d.state === "reported") {
+        d.state = row.status as TurnEnded["status"];
+        record.changeSeq++;
+        this.append(record, changed(record));
+      }
+      return true;
+    });
+  }
+
+  cancel(sourcePeerId: PeerId, { key, cancelId }: CancelRemoteDelegation) {
+    const record = this.inbound(sourcePeerId, key) ?? fail("NotFound", "Unknown remote delegation");
+    return !!this.db.prepare("INSERT INTO remote_cancels(child_id,cancel_id) VALUES (?,?) ON CONFLICT DO NOTHING")
+      .run(record.delegation.childSessionId, cancelId).changes;
+  }
+}

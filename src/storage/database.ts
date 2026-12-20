@@ -65,6 +65,44 @@ const collaboration = `
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), run_id TEXT NOT NULL REFERENCES runs(id),
     omitted_through INTEGER NOT NULL, prompt TEXT NOT NULL, sent INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
+
+  -- A 的卡片、原请求和通知继续与本机委派共用。两个游标只计完整落库的内容。
+  CREATE TABLE IF NOT EXISTS remote_links (
+    session_id TEXT NOT NULL, id TEXT NOT NULL, peer_id TEXT NOT NULL, request TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0, change_seq INTEGER NOT NULL DEFAULT 0, partial TEXT,
+    PRIMARY KEY (session_id, id),
+    FOREIGN KEY (session_id, id) REFERENCES delegation_keys(session_id, id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_received (
+    session_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
+    change_seq INTEGER NOT NULL, acked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, id, revision), UNIQUE (session_id, id, change_seq),
+    FOREIGN KEY (session_id, id, revision) REFERENCES reports(session_id, id, revision)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_cancel_requests (
+    session_id TEXT NOT NULL, id TEXT NOT NULL, cancel_id TEXT NOT NULL, pending INTEGER NOT NULL,
+    PRIMARY KEY (session_id, id, cancel_id),
+    FOREIGN KEY (session_id, id) REFERENCES remote_links(session_id, id)
+  ) STRICT;
+
+  -- B 先占用受理键和本机子会话 ID，随后才会创建工作区和会话。
+  CREATE TABLE IF NOT EXISTS remote_delegations (
+    source_peer_id TEXT NOT NULL, parent_id TEXT NOT NULL, id TEXT NOT NULL,
+    child_id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+    PRIMARY KEY (source_peer_id, parent_id, id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_changes (
+    child_id TEXT NOT NULL REFERENCES remote_delegations(child_id),
+    change_seq INTEGER NOT NULL, payload TEXT NOT NULL,
+    revision INTEGER, turn_id TEXT REFERENCES turns(id), acked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (child_id, change_seq), UNIQUE (child_id, revision), UNIQUE (child_id, turn_id),
+    CHECK ((revision IS NULL) = (turn_id IS NULL))
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_cancels (
+    child_id TEXT NOT NULL REFERENCES remote_delegations(child_id), cancel_id TEXT NOT NULL,
+    PRIMARY KEY (child_id, cancel_id)
+  ) STRICT;
 `;
 
 export function transaction<T>(db: DatabaseSync, work: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T {
@@ -87,7 +125,7 @@ export function openDatabase(path: string): DatabaseSync {
         if (existsSync(file)) chmodSync(file, 0o600);
       }
     }
-    db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
     transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
       if (version === 0) {

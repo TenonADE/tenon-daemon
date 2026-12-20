@@ -187,3 +187,29 @@ it("父轮已完成时异常退出，重启把未取得终稿的原生后台卡�
   expect(store.events(session.id, cursor, cursor + 5)).toMatchObject([{ type: "ItemUpdated", item: { id, status: "failed" } }]);
   expect(store.snapshot(child.id).entities.at(-1)).toMatchObject({ status: "failed" });
 });
+
+it("工作区 ID 唯一，远端来源和工作区随会话投影、日志和快照持久化", () => {
+  const path = join(tempHome(), "workspace.db");
+  const first = new Store(path);
+  const workspace = { id: "w", projectId: session.projectId, path: "/work tree", baseCommit: "a".repeat(40),
+    createdAt: "2026-12-21T00:00:00Z" };
+  const child: Session = { ...session, workspaceId: workspace.id, delegatedFrom: {
+    sessionId: session.id, delegationId: "d", deviceId: "source", peerId: "B".repeat(42) + "A",
+  } };
+  expect(first.getWorkspace("w")).toBeUndefined();
+  first.createWorkspace(workspace);
+  expect(() => first.createWorkspace({ ...workspace, path: "/other" })).toThrow();
+  first.commit(child.id, [
+    { type: "SessionCreated", session: child }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
+    { type: "UnattendedChanged", enabled: true },
+  ]);
+  first.close();
+  const next = new Store(path);
+  onTestFinished(() => next.close());
+  expect(next.getWorkspace("w")).toEqual(workspace);
+  expect(next.events(child.id, 0, 1)[0]).toMatchObject({ session: child });
+  const saved = { ...child, unattended: true };
+  expect(next.session(child.id)).toEqual(saved);
+  expect(next.listSessions()).toEqual([saved]);
+  expect(next.snapshot(child.id).entities[0]).toEqual(saved);
+});

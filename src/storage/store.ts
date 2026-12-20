@@ -10,6 +10,9 @@ import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
+import { RemoteStore, type RemoteResult } from "./remote.js";
+
+export type WorkspaceRecord = { id: string; projectId: string; path: string; baseCommit: string; createdAt: string };
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
@@ -27,15 +30,26 @@ function storedEvent(row: { payload?: unknown }) {
 export class Store {
   private readonly db;
   readonly work: CollaborationStore;
+  readonly remote: RemoteStore;
   private readonly listeners = new Map<string, Set<Listener>>();
 
   constructor(path: string) {
     this.db = openDatabase(path);
     this.work = new CollaborationStore(this.db);
+    this.remote = new RemoteStore(this.db, this);
   }
 
   close() {
     this.db.close();
+  }
+
+  createWorkspace(record: WorkspaceRecord): void {
+    this.db.prepare("INSERT INTO workspaces(id, payload) VALUES (?, ?)").run(record.id, JSON.stringify(record));
+  }
+
+  getWorkspace(id: string): WorkspaceRecord | undefined {
+    const row = this.db.prepare("SELECT payload FROM workspaces WHERE id = ?").get(id);
+    return row && JSON.parse(String(row.payload));
   }
 
   scratchProjects(): Project[] {
@@ -177,14 +191,14 @@ export class Store {
   }
 
   // 父卡片和子会话的正反向链接必须一起可见。
-  commitBatch(groups: { sessionId: string; drafts: NewEvent[] }[], receipt?: Receipt, persist?: () => void) {
+  commitBatch(groups: { sessionId: string; drafts: NewEvent[]; remoteResult?: RemoteResult }[], receipt?: Receipt, persist?: () => void) {
     const committed = new Map<string, number>();
     const result = transaction(this.db, () => {
       if (receipt) {
         const previous = this.receipt(receipt.request);
         if (previous) return previous;
       }
-      for (const { sessionId, drafts } of groups) {
+      for (const { sessionId, drafts, remoteResult } of groups) {
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
           for (const part of segments(sessionId, draft, id => this.item(sessionId, id))) {
@@ -194,6 +208,8 @@ export class Store {
             checkEventSize(payload);
             this.project(event);
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
+            // 正常结束和 recover 补写的中断轮次走同一条事务路径。
+            if (event.type === "TurnEnded") this.remote.recordTurn(event, remoteResult);
             committed.set(sessionId, seq);
           }
         };

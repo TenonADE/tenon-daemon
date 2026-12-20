@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  decodeItem, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt, type HistoryMessage,
+  decodeItem, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt, type HistoryMessage,
   type Turn,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
@@ -28,6 +28,13 @@ function card(row: { payload?: unknown }) {
   return item;
 }
 
+export function checkRequest(saved: Delegate | AcceptRemoteDelegation, command: Delegate | AcceptRemoteDelegation) {
+  // JSON 往返去掉未提供的可选项，比较不依赖嵌套对象的键顺序。
+  if (!isDeepStrictEqual({ fetch: false, ...saved }, JSON.parse(JSON.stringify({ ...command, fetch: command.fetch ?? false })))) {
+    fail("DelegationConflict", "Delegation ID already used with different parameters");
+  }
+}
+
 // 这里的写入由 Store.commitBatch 和对应事件在同一事务内完成。
 export class CollaborationStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -40,9 +47,7 @@ export class CollaborationStore {
   find(sessionId: string, id: string, command?: Delegate) {
     const row = this.db.prepare(cards + " WHERE k.session_id = ? AND k.id = ?").get(sessionId, id);
     if (!row) return;
-    if (command && !isDeepStrictEqual(JSON.parse(String(row.command)), JSON.parse(JSON.stringify(command)))) {
-      fail("DelegationConflict", "Delegation ID already used with different parameters");
-    }
+    if (command) checkRequest(JSON.parse(String(row.command)), command);
     return card(row);
   }
 
@@ -58,7 +63,8 @@ export class CollaborationStore {
 
   unfinished() {
     return this.db.prepare(cards + ` WHERE json_extract(i.payload, '$.delegation.state')
-      NOT IN ('completed', 'failed', 'cancelled')`).all().map(card);
+      NOT IN ('completed', 'failed', 'cancelled')
+      AND NOT EXISTS (SELECT 1 FROM remote_links l WHERE l.session_id = k.session_id AND l.id = k.id)`).all().map(card);
   }
 
   hasActiveSteer(sessionId: string) {
