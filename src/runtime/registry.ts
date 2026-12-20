@@ -22,6 +22,7 @@ export class RuntimeRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(runtime: Runtime) => void>();
   private readonly busy = new Set<string>();
+  private readonly manual = new Set<string>();
   private readonly shutdown = new AbortController();
 
   constructor(private readonly deviceId: string) {}
@@ -87,10 +88,12 @@ export class RuntimeRegistry {
       const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, runtime.harness, signal) : undefined);
       const changed = entry.accountKey !== accountKey;
       const quota = status || changed ? undefined : runtime.quota;
+      const installed = installation(binary);
       const next = decodeEntity({ ...runtime, discoveryStatus: status ?? "ready", models: status ? [] : models,
         cliVersion: status === "not-installed" ? undefined : version,
         quota,
-        capabilities: { ...driver.capabilities, ...capabilities } });
+        capabilities: { ...driver.capabilities, ...capabilities,
+          ...(installed && this.manual.has(installed) ? { updateCli: false } : {}) } });
       if (next?.type !== "Runtime") throw new Error("Invalid runtime catalog");
       if (changed || status) entry.accountRevision++;
       entry.accountKey = accountKey;
@@ -183,10 +186,15 @@ export class RuntimeRegistry {
     for (const path of locks) this.busy.add(path);
     try {
       if (!update) {
-        const info = await checkUpdate(runtime, binary, signal);
-        if (info.method === "manual" && runtime.capabilities.updateCli) {
-          runtime.capabilities = { ...runtime.capabilities, updateCli: false };
-          this.publish(runtime);
+        // 安装方式属于实际程序，重新探测账号不能把已确认的手动更新恢复成可执行。
+        const info = await checkUpdate({ ...runtime, capabilities: driver.capabilities }, binary, signal);
+        if (info.method === "manual") this.manual.add(key);
+        else this.manual.delete(key);
+        for (const other of affected) {
+          const updateCli = info.method === "native" && !!other.driver.capabilities.updateCli;
+          if (other.runtime.capabilities.updateCli === updateCli) continue;
+          other.runtime.capabilities = { ...other.runtime.capabilities, updateCli };
+          this.publish(other.runtime);
         }
         return info;
       }

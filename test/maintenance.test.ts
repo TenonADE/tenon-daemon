@@ -76,6 +76,9 @@ it("Grok 原生检查只带 --check 和 --json，外部安装返回手动说明"
     canUpdate: false, method: "manual", instructions: expect.stringContaining("手动"),
   });
   await expect(call({ type: "UpdateRuntime", runtimeId: runtime.id })).rejects.toMatchObject({ detail: { capability: "updateCli" } });
+  await call({ type: "RefreshRuntime", runtimeId: runtime.id });
+  expect(runtime.capabilities.updateCli).toBe(false);
+  await expect(call({ type: "UpdateRuntime", runtimeId: runtime.id })).rejects.toMatchObject({ detail: { capability: "updateCli" } });
   expect(calls()).toEqual([["update", "--check", "--json"]]);
 });
 
@@ -116,4 +119,22 @@ it.each(["x", "\n"])("错误消息原文或编码后超帧时返回 FrameTooLarg
     detail: { code: "FrameTooLarge" },
   });
   expect((await client.request({ type: "ListRuntimes" })).runtimes).toHaveLength(1);
+});
+
+it("Grok 只有显式复查安装方式才能为同一程序的账号重新开放原生更新", async () => {
+  const { driver, binary, calls } = fixture("grok",
+    'console.log(JSON.stringify({currentVersion:"1.2.3",latestVersion:"1.3.0",installer:"brew"}))');
+  const { call, runtime, registry } = testCore(driver);
+  const other = Object.assign(new FakeRuntime(), { harness: "grok", accountId: "other", cli: () => binary });
+  Object.assign(other.capabilities, { updateCli: true, checkCliUpdate: true });
+  const alias = registry.register(other);
+  const check = { type: "CheckRuntimeUpdate", runtimeId: runtime.id } as const;
+  await call(check);
+  await call({ type: "RefreshRuntime", runtimeId: alias.id });
+  expect(alias.capabilities.updateCli).toBe(false);
+  const code = readFileSync(binary, "utf8");
+  writeFileSync(binary, code.replace('"brew"', '"internal"'));
+  expect(await call(check)).toMatchObject({ method: "native", canUpdate: true });
+  expect([runtime, alias].every(r => r.capabilities.updateCli)).toBe(true);
+  expect(calls().filter(args => args[0] === "update")).toEqual([["update", "--check", "--json"], ["update", "--check", "--json"]]);
 });
