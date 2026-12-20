@@ -2,7 +2,6 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { localDriver } from "../discovery.js";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
@@ -12,6 +11,8 @@ import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import { localDriver, probeEnv } from "../discovery.js";
+import { claudeQuota } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
 
@@ -57,7 +58,7 @@ async function drainDiscovery(sdk: Query, signal: AbortSignal) {
 }
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal, session: requested, mcpServers, permissionBeforePlan }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -68,7 +69,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers);
+      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers, reportQuota);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -85,6 +86,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
   return {
     harness: "claude", accountId: "default",
     capabilities: {
+      quotaReport: true, refreshQuota: false,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
@@ -93,7 +95,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     async discover(signal) {
       const prompt = new PassThrough({ objectMode: true });
       const sdk = query({ prompt, options: {
-        pathToClaudeCodeExecutable, persistSession: false, settingSources: ["user"],
+        pathToClaudeCodeExecutable, env: probeEnv("claude"), persistSession: false, settingSources: ["user"],
         systemPrompt: { type: "preset", preset: "claude_code" },
       } });
       try {
@@ -177,6 +179,7 @@ class ClaudeSession implements RuntimeSession {
   constructor(
     readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
     private readonly binary: string, private hasHistory: boolean, private readonly servers?: OpenSession["mcpServers"],
+    private readonly reportQuota?: OpenSession["reportQuota"],
   ) {}
 
   get alive() {
@@ -194,7 +197,7 @@ class ClaudeSession implements RuntimeSession {
     const input = new PassThrough({ objectMode: true });
     let child: ChildProcess | undefined;
     const options: Options = {
-      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
+      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd, env: probeEnv("claude"),
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
         return child = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
       },
@@ -351,6 +354,10 @@ class ClaudeSession implements RuntimeSession {
         }
         if ("session_id" in frame && frame.session_id && frame.session_id !== this.nativeSessionId) {
           throw new Error("Claude changed the native session ID");
+        }
+        if (frame.type === "rate_limit_event") {
+          this.reportQuota?.(claudeQuota(frame.rate_limit_info));
+          continue;
         }
         const dropped = acknowledge(active, frame);
         if (dropped) {

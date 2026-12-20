@@ -100,6 +100,7 @@ export function program() {
   session.command("list").option("--project <id>").action(({ project }) =>
     withClient(client => client.request({ type: "ListSessions", projectId: project })));
   const runtime = cli.command("runtime");
+  runtime.command("quota <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshQuota", runtimeId })));
   runtime.command("refresh <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshRuntime", runtimeId })));
   runtime.command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
   configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")

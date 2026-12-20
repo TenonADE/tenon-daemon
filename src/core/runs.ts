@@ -95,7 +95,7 @@ export class Runs {
     if (mcp) requireCapability(runtime, "sessionMcp");
     const id = randomUUID();
     const prior = previous ?? this.live.get(session.id)?.run;
-    const input: OpenSession = { session, project, signal, ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}),
+    const input: OpenSession = { session, project, signal, reportQuota: this.registry.quotaReporter(runtime.id), ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}),
       ...(prior?.runtimeId === session.runtimeId && session.config.planMode && !session.config.permissionMode
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = mcp && Promise.withResolvers<void>();

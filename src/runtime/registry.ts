@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { setImmediate } from "node:timers/promises";
 import {
-  decodeEntity, sessionConfigError, type Capability, type Runtime, type SessionConfig,
+  decodeEntity, sessionConfigError, type Capability, type QuotaWindow, type Runtime, type SessionConfig,
 } from "@tenonade/protocol";
 import { fail, RequestError } from "../core/errors.js";
 import { cliVersion } from "./discovery.js";
@@ -13,6 +13,8 @@ interface Entry {
   driver: RuntimeDriver;
   discovery?: Promise<Runtime>;
   accountKey?: string;
+  accountRevision: number;
+  query?: Promise<Runtime>;
 }
 
 export class RuntimeRegistry {
@@ -31,7 +33,7 @@ export class RuntimeRegistry {
     const runtime = decodeEntity({ type: "Runtime", id, deviceId, harness, accountId, capabilities, models: [],
       discoveryStatus: driver.cli && !driver.cli() ? "not-installed" : driver.discover ? "discovering" : "ready" });
     if (runtime?.type !== "Runtime") throw new Error("Invalid runtime");
-    this.entries.set(id, { runtime, driver });
+    this.entries.set(id, { runtime, driver, accountRevision: 0 });
     return runtime;
   }
 
@@ -49,7 +51,7 @@ export class RuntimeRegistry {
 
   async close() {
     this.shutdown.abort();
-    await Promise.all(Array.from(this.entries.values(), entry => entry.discovery));
+    await Promise.allSettled([...this.entries.values()].flatMap(entry => [entry.discovery, entry.query]));
   }
 
   async discover(id: string, refresh = false): Promise<Runtime> {
@@ -80,21 +82,23 @@ export class RuntimeRegistry {
       const result = await driver.discover!(signal);
       const { status, models, capabilities, accountKey } = result;
       const binary = driver.cli?.();
-      const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, signal) : undefined);
+      const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, runtime.harness, signal) : undefined);
       const changed = entry.accountKey !== accountKey;
+      const quota = status || changed ? undefined : runtime.quota;
       const next = decodeEntity({ ...runtime, discoveryStatus: status ?? "ready", models: status ? [] : models,
         cliVersion: status === "not-installed" ? undefined : version,
-        quota: status || changed ? undefined : runtime.quota,
+        quota,
         capabilities: { ...driver.capabilities, ...capabilities } });
       if (next?.type !== "Runtime") throw new Error("Invalid runtime catalog");
+      if (changed || status) entry.accountRevision++;
       entry.accountKey = accountKey;
-      Object.assign(runtime, next);
+      Object.assign(runtime, next, { quota });
       if (next.cliVersion === undefined) delete runtime.cliVersion;
-      if (next.quota === undefined) delete runtime.quota;
+      if (quota === undefined) delete runtime.quota;
     } catch (error) {
       const binary = driver.cli?.();
       if (binary && !signal.aborted) {
-        const version = await cliVersion(binary, signal).catch(() => undefined);
+        const version = await cliVersion(binary, runtime.harness, signal).catch(() => undefined);
         if (version) runtime.cliVersion = version;
       }
       runtime.discoveryStatus = "failed";
@@ -107,17 +111,70 @@ export class RuntimeRegistry {
     return runtime;
   }
 
+  // 回调绑定打开 Run 时的账号，旧进程的迟到通知不能写到新账号。
+  quotaReporter(id: string) {
+    const entry = this.get(id);
+    const { runtime, accountRevision } = entry;
+    return (windows: QuotaWindow[]) => {
+      if (!windows.length || !runtime.capabilities.quotaReport || entry.accountRevision !== accountRevision ||
+          this.shutdown.signal.aborted || runtime.discoveryStatus === "not-logged-in" || runtime.discoveryStatus === "not-installed") return;
+      const merged = new Map(runtime.quota?.windows.map(w => [w.id, w]));
+      for (const w of windows) {
+        if (w.source === "response" && (merged.get(w.id)?.updatedAt ?? -1) <= w.updatedAt) merged.set(w.id, w);
+      }
+      this.setQuota(runtime, [...merged.values()]);
+    };
+  }
+
+  private setQuota(runtime: Runtime, windows: QuotaWindow[]) {
+    const quota = { windows };
+    decodeEntity({ ...runtime, quota });
+    runtime.quota = quota;
+    this.publish(runtime);
+  }
+
+  async refreshQuota(id: string) {
+    const entry = this.get(id);
+    const { driver, runtime } = entry;
+    requireCapability(runtime, "refreshQuota");
+    if (entry.query) return entry.query;
+    const query = async () => {
+      await this.discover(id);
+      requireAvailable(runtime);
+      const { accountRevision } = entry;
+      const before = new Set(runtime.quota?.windows);
+      try {
+        const result = await driver.refreshQuota!(this.shutdown.signal);
+        if (accountRevision !== entry.accountRevision || result.some(w => w.source !== "query")) throw new Error();
+        // 同一毫秒也可能先收到回报。逐窗口比较引用，保留查询开始后才替换或新增的值。
+        const merged = new Map(result.map(w => [w.id, w]));
+        if (merged.size !== result.length) throw new Error();
+        for (const window of runtime.quota?.windows ?? []) {
+          if (!before.has(window)) merged.set(window.id, window);
+        }
+        this.setQuota(runtime, [...merged.values()]);
+        return runtime;
+      } catch {
+        fail("QuotaRefreshFailed", "Runtime quota query failed");
+      }
+    };
+    entry.query = query().finally(() => { entry.query = undefined; });
+    return entry.query;
+  }
+
   get(id: string) {
     return this.entries.get(id) ?? fail("RuntimeNotFound", `Unknown runtime: ${id}`);
   }
 }
 
+export function requireAvailable(runtime: Runtime) {
+  if (runtime.discoveryStatus === "not-installed") fail("RuntimeNotInstalled", "Runtime CLI is not installed");
+  if (runtime.discoveryStatus === "not-logged-in") fail("RuntimeNotLoggedIn", "Runtime authentication required");
+  if (runtime.discoveryStatus === "failed") fail("RuntimeDiscoveryFailed", runtime.discoveryError!);
+}
+
 export function requireConfig(runtime: Runtime, config: SessionConfig, session?: RuntimeSession) {
-  if (!session) {
-    if (runtime.discoveryStatus === "not-installed") fail("RuntimeNotInstalled", "Runtime CLI is not installed");
-    if (runtime.discoveryStatus === "not-logged-in") fail("RuntimeNotLoggedIn", "Runtime authentication required");
-    if (runtime.discoveryStatus === "failed") fail("RuntimeDiscoveryFailed", runtime.discoveryError!);
-  }
+  if (!session) requireAvailable(runtime);
   const error = sessionConfigError(runtime, config);
   if (error) throw new RequestError(error);
   if (session?.capabilities || session?.models) {

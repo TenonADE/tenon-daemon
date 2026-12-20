@@ -1,6 +1,7 @@
 // 共享 app-server 和 thread 路由参考 t3code CodexAdapter.ts，按 Tenon 契约重写。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { codexQuota } from "../quota.js";
 import { localDriver } from "../discovery.js";
 import type { SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
@@ -36,6 +37,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   return {
     harness: "codex", accountId: "default",
     capabilities: {
+      quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
@@ -44,6 +46,16 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     discover(signal) {
       runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
       return runtime.discover(signal);
+    },
+    async refreshQuota(signal) {
+      const server = new AppServer((options.launch ?? launchCodex)(), () => {}, () => {});
+      try {
+        await untilAbort(server.ready, signal);
+        const result = await untilAbort(server.request("account/rateLimits/read", {}), signal);
+        return codexQuota(result, "query");
+      } finally {
+        await server.close();
+      }
     },
     startSession: input => open(input),
     async resumeSession(input, threadId) {
@@ -69,6 +81,11 @@ class CodexRuntime {
   constructor(options: Options, release: () => void) {
     this.server = new AppServer((options.launch ?? launchCodex)(), message => {
       const { params, method } = message;
+      // 额度回报属于整个 app-server，原生通知没有 threadId。共享进程只上报一次。
+      if (method === "account/rateLimits/updated") {
+        this.sessions.values().next().value?.reportQuota?.(codexQuota(params, "response"));
+        return;
+      }
       let id = String(params.threadId);
       if (method === "thread/started") {
         const thread = fields(params.thread);
@@ -117,7 +134,7 @@ class CodexRuntime {
     return this.sessions.has(threadId);
   }
 
-  async open({ signal, project, mcpServers, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
+  async open({ signal, project, mcpServers, reportQuota, session: { config, runtimeId } }: OpenSession, resumeId?: string) {
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
@@ -152,7 +169,7 @@ class CodexRuntime {
         await this.unsubscribe(id);
         throw error;
       }
-      const session = new CodexSession(this.server, id, settings, async () => {
+      const session = new CodexSession(this.server, id, settings, reportQuota, async () => {
         try {
           await this.unsubscribe(id);
         } finally {
@@ -180,6 +197,7 @@ class CodexSession implements RuntimeSession {
     private server: AppServer,
     readonly nativeSessionId: string,
     private settings: ThreadConfig,
+    readonly reportQuota: OpenSession["reportQuota"],
     private release: () => Promise<void>,
   ) {
     this.commands = new Commands(server, nativeSessionId);

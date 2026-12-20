@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
-import { localDriver } from "../discovery.js";
+import { agyQuota } from "../quota.js";
+import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AcpConfig } from "./config.js";
 import { approve, cancelled, elicit } from "./dialogs.js";
@@ -68,7 +69,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
   const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
-  const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd, detached: true }), "ACP");
+  const env = probeEnv(harness);
+  const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP");
   // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
   rpc.incoming = frame => idle(frame, rpc);
   try {
@@ -128,6 +130,7 @@ async function disconnect(connection: Connection) {
 export function createAcpDriver(options: Options): RuntimeDriver {
   const { harness } = options;
   const capabilities: RuntimeCapabilities = {
+    quotaReport: false, refreshQuota: harness === "agy",
     resume: harness === "agy" || harness === "grok", steer: false, permissionRequest: true, usageReport: true,
     reasoning: true, plan: harness !== "agy" && harness !== "grok", planMode: false, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
@@ -158,6 +161,10 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         await rm(cwd, { recursive: true, force: true });
       }
     },
+    refreshQuota: harness === "agy" ? async signal => {
+      const { stdout } = await runCli(options.command, ["usage", "--json"], { signal, env: probeEnv(harness), timeout: 30_000 });
+      return agyQuota(JSON.parse(stdout));
+    } : undefined,
     startSession: input => open(input), resumeSession: open,
   };
 }

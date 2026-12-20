@@ -1,13 +1,14 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, PermissionMode, Project, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, UsageUpdated,
 } from "@tenonade/protocol";
 
 export interface OpenSession {
   readonly session: Readonly<Session>;
+  readonly reportQuota?: (windows: QuotaWindow[]) => void;
   readonly project: Readonly<Project>;
   /** 在计划期间重启时，原生默认值可能与进入计划前的选择不同。 */
   readonly permissionBeforePlan?: PermissionMode;
@@ -32,6 +33,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   readonly waitForMcpTools?: boolean;
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
+  refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }

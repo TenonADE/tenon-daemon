@@ -7,7 +7,7 @@ import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { choices, tool } from "../items.js";
-import { localDriver, runCli } from "../discovery.js";
+import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { catalog, PiConfig } from "./config.js";
 import { PiItems, PiUsage } from "./events.js";
@@ -19,10 +19,10 @@ function dialog(frame: Fields) {
 export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   function start(cwd: string, args: string[], mcpServers?: OpenSession["mcpServers"]) {
     const argv = ["--mode", "rpc", ...args];
-    let env: NodeJS.ProcessEnv | undefined;
+    const env = probeEnv("pi");
     if (mcpServers) {
       argv.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
-      env = { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) };
+      env.TENON_PI_MCP_SERVERS = JSON.stringify(mcpServers);
     }
     const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "Pi");
     rpc.incoming = frame => {
@@ -54,6 +54,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   return {
     harness: "pi", accountId: "default", waitForMcpTools: true,
     capabilities: {
+      quotaReport: false, refreshQuota: false,
       resume: true, steer: true, permissionRequest: false, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
       reasoning: true, plan: false, planMode: false, subagents: false, fork: false, contextCompaction: true,
@@ -88,7 +89,7 @@ export function localPiDrivers(path?: string) {
 // 空模型目录本身不说明认证状态。只查原生就绪信息，不取凭据或刷新令牌。
 async function missingLogin(binary: string, provider: string, signal: AbortSignal) {
   try {
-    await runCli(binary, ["auth", "check", "--provider", provider, "--json", "--no-refresh"], { signal, timeout: 10_000 });
+    await runCli(binary, ["auth", "check", "--provider", provider, "--json", "--no-refresh"], { signal, env: probeEnv("pi"), timeout: 10_000 });
     return false;
   } catch (error) {
     const { code, stdout } = error as { code?: number; stdout?: string };

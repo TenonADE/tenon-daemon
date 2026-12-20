@@ -157,7 +157,7 @@ it("缺少 claude 时也登记，安装后，使用原生设置和提示，不�
   const session = await driver!.startSession(input);
   onTestFinished(() => session.close());
   expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
-    pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
+    env: expect.objectContaining({ DISABLE_AUTOUPDATER: "1" }), pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
     canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
@@ -647,4 +647,19 @@ it("Claude 只在原生明确缺少认证时判为未登录，保留版本，账
     expect(next).toMatchObject({ discoveryStatus: "ready", models: [{ id: "a" }] });
     expect(JSON.stringify(next)).not.toContain("private");
   }
+});
+
+it("Claude 在轮内接收 rate_limit_event，不把额度当作 token 用量或会话条目", async () => {
+  const sdk = mockSdk(async function* () {
+    yield { type: "rate_limit_event", rate_limit_info: { rateLimitType: "five_hour", utilization: 0.25, resetsAt: 10 } };
+    yield answer;
+    yield result;
+  });
+  const reportQuota = vi.fn();
+  const session = await sdk.driver.startSession({ ...opening(), reportQuota });
+  onTestFinished(() => session.close());
+  const events = await run(session);
+  expect(reportQuota).toHaveBeenCalledWith([expect.objectContaining({ id: "five_hour", usedRatio: 0.25, resetsAt: 10000 })]);
+  expect(events.filter(e => e.type === "UsageUpdated")).toHaveLength(1);
+  expect(JSON.stringify(events)).not.toContain("five_hour");
 });

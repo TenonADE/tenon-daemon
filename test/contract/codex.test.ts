@@ -474,3 +474,15 @@ it("Codex 用 account/read 核实未登录，不刷新凭据，不从空模型�
   expect(f.requests("model/list")).toHaveLength(0);
   expect(spy.mock.calls.find(args => args[0] === "account/read")?.[1]).toEqual({ refreshToken: false });
 });
+
+it("Codex 账号级稀疏通知不需要 threadId，原生查询独立返回窗口", async () => {
+  const f = fixture();
+  const reportQuota = vi.fn();
+  const session = await f.driver.startSession({ ...f.input, reportQuota });
+  onTestFinished(() => session.close());
+  await run(session, "quota").events;
+  expect(reportQuota).toHaveBeenCalledWith([expect.objectContaining({ source: "response", id: "codex:primary", usedRatio: 0 })]);
+  expect(await f.driver.refreshQuota!(new AbortController().signal)).toMatchObject([
+    { source: "query", id: "codex:secondary", usedRatio: 0.5 },
+  ]);
+});

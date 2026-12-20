@@ -103,13 +103,13 @@ export function checkFields(name, { init, auth, models, session, state, loginReq
   return diff;
 }
 
-async function probe(name, binary, cwd, { Stdio, untilAbort }) {
+async function probe(name, binary, cwd, { Stdio, untilAbort }, env) {
   const signal = AbortSignal.timeout(60_000);
   if (name === "claude") {
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const prompt = new PassThrough({ objectMode: true });
     const sdk = query({ prompt, options: {
-      cwd, pathToClaudeCodeExecutable: binary, persistSession: false, settingSources: ["user"],
+      cwd, env, pathToClaudeCodeExecutable: binary, persistSession: false, settingSources: ["user"],
       systemPrompt: { type: "preset", preset: "claude_code" },
     } });
     try {
@@ -125,7 +125,7 @@ async function probe(name, binary, cwd, { Stdio, untilAbort }) {
     }
   }
   const protocol = name === "codex" ? "Codex" : name === "pi" ? "Pi" : "ACP";
-  const rpc = new Stdio(spawn(binary, commands[name], { cwd }), protocol);
+  const rpc = new Stdio(spawn(binary, commands[name], { cwd, env }), protocol);
   try {
     return await handshake(name, (method, params) => {
       signal.throwIfAborted();
@@ -139,6 +139,7 @@ async function probe(name, binary, cwd, { Stdio, untilAbort }) {
 
 if (import.meta.main) {
   const stdio = await import("../dist/runtime/stdio.js");
+  const { probeEnv } = await import("../dist/runtime/discovery.js");
   const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(commands);
   for (const name of names) {
     if (!Object.hasOwn(commands, name)) throw new Error("Expected claude, codex, agy, grok or pi");
@@ -149,7 +150,7 @@ if (import.meta.main) {
     }
     const cwd = await mkdtemp(join(tmpdir(), "tenon-check-"));
     try {
-      const response = await probe(name, binary, cwd, stdio);
+      const response = await probe(name, binary, cwd, stdio, probeEnv(name));
       const diff = checkFields(name, response);
       const count = response.models?.length ?? response.init?.models?.length;
       console.log(JSON.stringify({ name, status: diff.length ? "diff" : response.loginRequired ? "not-logged-in" : "ok", count, diff }));

@@ -207,6 +207,12 @@ tenon clients revoke <clientId>
 - 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
 
+## 额度
+
+`tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。探测、对话和只读查询给支持的 CLI 传入进程级禁用自动更新选项。
+
+`Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。
+
 ## 原生会话与权限
 
 启动 daemon 时登记 `claude`、`codex`、`agy`、`grok` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。

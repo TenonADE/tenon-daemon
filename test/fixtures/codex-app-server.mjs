@@ -38,6 +38,10 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "quota":
+      send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 0 } } } });
+      finish("ok");
+      break;
     case "commands": {
       const command = { type: "commandExecution", status: "inProgress", command: "sleep 60" };
       for (const id of ["live", "exited", "unknown"]) item("started", { ...command, id, processId: id });
@@ -129,6 +133,7 @@ function receive(frame) {
   }
   if (!initialized) return fail("Missing initialized");
   switch (method) {
+    case "account/rateLimits/read": return reply({ rateLimits: { secondary: { usedPercent: 50 } } });
     case "account/read": return reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
     case "configRequirements/read":
       return reply({ requirements: null });

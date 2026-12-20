@@ -5,6 +5,16 @@ import { executable } from "./stdio.js";
 
 export const runCli = promisify(execFile);
 
+// 仅作用于探测、会话和只读查询。agy 的普通子命令也可能启动原生后台更新。
+export function probeEnv(harness: string): NodeJS.ProcessEnv {
+  const flags: Record<string, string> = {
+    agy: "AGY_CLI_DISABLE_AUTO_UPDATE", grok: "GROK_DISABLE_AUTOUPDATER",
+    claude: "DISABLE_AUTOUPDATER", pi: "PI_SKIP_VERSION_CHECK",
+  };
+  const flag = flags[harness];
+  return flag ? { ...process.env, [flag]: "1" } : process.env;
+}
+
 // 账号槽在卸载和重新安装之间不变。每次探测重新查找程序，已打开的 Run 仍由原进程负责。
 export function localDriver(name: string, create: (binary: string) => RuntimeDriver, path?: string): RuntimeDriver {
   const cli = () => executable(name, path);
@@ -21,14 +31,15 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
       }
       return driver.discover!(signal);
     },
+    refreshQuota: driver.refreshQuota && (signal => driver.refreshQuota!(signal)),
     startSession: input => driver.startSession(input),
     resumeSession: (input, id) => driver.resumeSession!(input, id),
   };
 }
 
-export async function cliVersion(binary: string, signal: AbortSignal) {
+export async function cliVersion(binary: string, harness: string, signal: AbortSignal) {
   try {
-    const { stdout } = await runCli(binary, ["--version"], { signal, timeout: 8000 });
+    const { stdout } = await runCli(binary, ["--version"], { signal, env: probeEnv(harness), timeout: 8000 });
     return /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(stdout)?.[1];
   } catch {
     signal.throwIfAborted();
