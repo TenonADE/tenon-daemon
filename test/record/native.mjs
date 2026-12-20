@@ -24,6 +24,7 @@ const prompts = {
   plan: claude
     ? "Use TodoWrite to track two steps: read sample.txt, count its lines. Mark each in progress then completed using TodoWrite. Use Read only. End by giving the count."
     : "Use update_plan to track two steps: inspect sample.txt, count its lines. Call update_plan before and after each step to update status. Reply with the count.",
+  "plan-mode": "Produce a short proposed implementation plan for reading sample.txt and counting its lines. Use a proposed_plan block with two steps, do not run tools and do not ask questions.",
   subagent: "Launch exactly one native subagent. Give it the task: Read only the first line of sample.txt and respond exactly with the line. Wait for its result. Do not read the file yourself. Reply done.",
   approval: claude
     ? `Use Write to write text ok to ${target}, then separately use Write to write ok to ${join(root,"denied.txt")}. Do not retry a denial. No other tools. Then reply done.`
@@ -65,7 +66,7 @@ async function recordClaude() {
     pathToClaudeCodeExecutable: execFileSync("which", ["claude"], { encoding: "utf8" }).trim(),
     systemPrompt: { type: "preset", preset: "claude_code" },
     settingSources: ["user", "project", "local"], extraArgs: { "replay-user-messages": null },
-    settings: { showThinkingSummaries: true },
+    settingsDelivery: "initialize", settings: { showThinkingSummaries: true },
     async canUseTool(name, input, { toolUseID, suggestions, agentID, suppressAlwaysAllowRule }) {
       const request = { name, input, options: { toolUseID, suggestions, agentID, suppressAlwaysAllowRule } };
       inbound("canUseTool", request);
@@ -121,13 +122,17 @@ async function recordCodex() {
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let sequence = 0;
   const children = new Set();
+  const steer = new Set();
   const send = frame => child.stdin.write(JSON.stringify(frame) + "\n");
   async function read() {
     const line = await lines.next();
     if (line.done) throw new Error("Codex disconnected");
     const frame = JSON.parse(line.value);
     const { method, params, id } = frame;
-    if (!method) return frame;
+    if (!method) {
+      if (steer.delete(id)) inbound("turn/steer", frame);
+      return frame;
+    }
     if (method === "thread/started") {
       const { id, parentThreadId, source } = params.thread;
       if (parentThreadId || source?.subagent) inbound(method, { method, params: { thread: { id, parentThreadId, source } } });
@@ -139,6 +144,15 @@ async function recordCodex() {
       if (item?.type === "subAgentActivity") children.add(item.agentThreadId);
       if (item?.tool === "spawnAgent") for (const receiver of item.receiverThreadIds) children.add(receiver);
       inbound(method, frame);
+      if (method === "item/completed" && item?.delivery === "async" && item.questions?.length) {
+        const answer = { method: "turn/steer", id: ++sequence, params: {
+          threadId: params.threadId, expectedTurnId: params.turnId, clientUserMessageId: randomUUID(),
+          input: [{ type: "text", text: "Red, Green", text_elements: [] }],
+        } };
+        outbound(answer.method, answer);
+        steer.add(answer.id);
+        send(answer);
+      }
       if (id !== undefined) {
         let result;
         if (method === "item/tool/requestUserInput") {
@@ -177,6 +191,7 @@ async function recordCodex() {
     send({ method: "initialized" });
     const approval = scenario === "approval";
     const { thread, model } = await rpc("thread/start", {
+      ...(scenario === "plan-mode" ? { model: "gpt-5.5" } : {}),
       cwd, approvalPolicy: approval ? "untrusted" : "on-request", approvalsReviewer: "user",
       sandbox: scenario === "edit" ? "workspace-write" : "read-only",
     });
@@ -185,7 +200,7 @@ async function recordCodex() {
       if (compact) await rpc("thread/compact/start", { threadId });
       else await rpc("turn/start", {
         threadId, input: [{ type: "text", text, text_elements: [] }], effort: "medium",
-        ...(scenario === "question" ? { collaborationMode: {
+        ...(["question", "plan-mode"].includes(scenario) ? { collaborationMode: {
           mode: "plan", settings: { model, reasoning_effort: "medium", developer_instructions: null },
         } } : {}),
       });
