@@ -35,6 +35,10 @@ export class Dialogs {
         requireCapability(runtime, "permissionRequest", native);
         return this.ask(input) as Promise<ApprovalDecision>;
       },
+      planModeExited: () => {
+        this.controller.signal.throwIfAborted();
+        this.store.exitPlanMode(this.timeline.target().sessionId);
+      },
       askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
     };
   }
@@ -58,6 +62,12 @@ export class Dialogs {
       drafts.push({ type: "ItemAdded", item: { ...tool, id: parentItemId, turnId, status: "pending" } });
     } else if (existing.type !== "tool" || !["pending", "running"].includes(existing.status)) {
       fail("NotPending", "Tool is not active");
+    }
+    if ("plan" in input && input.plan) {
+      const id = this.timeline.itemId(route, input.plan.id);
+      if (!this.store.item(sessionId, id)) {
+        drafts.push({ type: "ItemAdded", item: { ...input.plan, id, parentItemId, turnId } });
+      }
     }
     drafts.push({ type: "ItemAdded", item });
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)));

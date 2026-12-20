@@ -5,7 +5,7 @@ import {
 import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { Items } from "../items.js";
-import { claudeTool, finishTool, object, textContent, todoSteps } from "./tools.js";
+import { claudeTool, exitPlan, finishTool, object, textContent, todoSteps } from "./tools.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 
@@ -198,7 +198,10 @@ export class TurnOutput {
             const status = steps.length && steps.every(step => step.status === "completed") ? "completed" : "running";
             yield lane.put({ type: "plan", id: "todos", steps, status });
           } else {
-            yield lane.put(claudeTool(toolId, name, input, this.cwd));
+            const call = claudeTool(toolId, name, input, this.cwd);
+            yield lane.put(call);
+            const plan = exitPlan(call);
+            if (plan) yield lane.put(plan);
           }
         }
       }

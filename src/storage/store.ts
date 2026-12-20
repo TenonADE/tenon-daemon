@@ -52,6 +52,11 @@ export class Store {
     return session;
   }
 
+  exitPlanMode(sessionId: string) {
+    this.db.prepare(`UPDATE sessions SET payload = json_set(payload, '$.config.planMode', json('false'))
+      WHERE id = ? AND json_extract(payload, '$.config.planMode') = 1`).run(sessionId);
+  }
+
   lastRun(id: string): Run {
     const row = this.db.prepare(
       "SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",

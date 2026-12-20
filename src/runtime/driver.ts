@@ -39,12 +39,16 @@ export type RuntimeEvent =
 
 // 原生回调可以早于工具通知。随请求带上真实工具和子会话路由，内核统一分配 ID。
 type Dialog = Route & { tool: RuntimeTool; signal?: AbortSignal };
-export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options">;
+export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options"> & {
+  plan?: Extract<RuntimeItem, { type: "plan" }>;
+};
 export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret">;
 
 export interface TurnCallbacks {
   readonly signal: AbortSignal;
   requestPermission(input: Approval): Promise<ApprovalDecision>;
+  /** 用户批准后，原生端已经恢复原来的权限。只更新当前会话，不改轮次历史。 */
+  planModeExited?(): void;
   askQuestion(input: Question): Promise<QuestionAnswer>;
 }
 

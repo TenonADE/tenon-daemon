@@ -1,6 +1,6 @@
 import type { JsonValue, PlanStep, ToolContent } from "@tenonade/protocol";
 import { fileDiff, patchDiff, type Patch } from "../diff.js";
-import type { RuntimeTool } from "../driver.js";
+import type { Approval, RuntimeTool } from "../driver.js";
 import { blocks, resource, tool, toolKind } from "../items.js";
 
 export function object(value: unknown): Record<string, unknown> {
@@ -20,6 +20,12 @@ export function claudeTool(id: string, name: string, input: unknown, cwd: string
   }
   if (name === "AskUserQuestion") item.rawInput = { questions: args.questions as JsonValue };
   return item;
+}
+
+export function exitPlan(tool: RuntimeTool): Approval["plan"] {
+  const { plan } = object(tool.rawInput);
+  if (tool.title !== "ExitPlanMode" || typeof plan !== "string" || !plan) return;
+  return { type: "plan", id: tool.id + ":plan", parentItemId: tool.id, text: plan, steps: [], status: "completed" };
 }
 
 export function todoSteps(input: unknown): PlanStep[] {

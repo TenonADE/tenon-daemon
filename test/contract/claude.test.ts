@@ -411,6 +411,66 @@ it("Claude 在 success 中标记错误时仍然报告 failed", async () => {
   expect((await run(session)).at(-1)).toEqual({ type: "TurnEnded", status: "failed", reason: "api_error" });
 });
 
+it.each(["allowOnce", "deny"] as const)("Claude ExitPlanMode %s 保留计划正文和原权限，下一轮沿用结果", async decision => {
+  const reply = vi.fn();
+  const input = { plan: "1. 先读文件\n2. 核对结果" };
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "plan") {
+        // 原生端只在 canUseTool 补全计划，且建议顺带放开编辑权限。
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: "call", name: "ExitPlanMode", input: {} }] } };
+        reply(await options.canUseTool!("ExitPlanMode", input, { ...tool, suggestions: [
+          { type: "setMode", mode: "acceptEdits", destination: "session" },
+        ] }));
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call", is_error: decision === "deny" }] } };
+      }
+      yield result;
+    }
+  });
+  const { create, call, store } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  const config = { permissionMode: "approval-required", planMode: true } as const;
+  const first = await call({ type: "SendTurn", sessionId, text: "plan", config });
+  const approval = await vi.waitFor(() => {
+    const item = store.snapshot(sessionId).items.find(i => i.type === "approval");
+    if (!item) throw new Error("Waiting for ExitPlanMode");
+    return item;
+  });
+  const before = store.snapshot(sessionId);
+  await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const allowed = decision === "allowOnce";
+  expect(sdk.setPermissionMode.mock.calls.map(args => args[0])).toEqual(allowed ? ["plan", "default"] : ["plan"]);
+  expect(approval.options).toEqual(["allowOnce", "deny", "cancel"]);
+  expect(before.items.filter(i => i.type === "plan")).toMatchObject([{ text: input.plan, parentItemId: approval.parentItemId }]);
+  expect(reply).toHaveBeenCalledWith(expect.objectContaining({ behavior: allowed ? "allow" : "deny" }));
+  expect(reply.mock.calls[0]![0]).not.toHaveProperty("updatedPermissions");
+  expect(first).toMatchObject({ config });
+  const next = { ...config, planMode: !allowed };
+  expect(store.session(sessionId).config).toEqual(next);
+  expect(await call({ type: "SendTurn", sessionId, text: "next" })).toMatchObject({ config: next });
+  expect(sdk.setPermissionMode).toHaveBeenCalledTimes(allowed ? 2 : 1);
+});
+
+it("Claude 开场即计划时还原本机原权限，tool_use 带计划时也生成条目", async () => {
+  const input = { plan: "保留原始计划" };
+  const sdk = mockSdk(async function* (_prompts, options) {
+    yield { type: "assistant", message: { content: [{ type: "tool_use", id: "call", name: "ExitPlanMode", input }] } };
+    await options.canUseTool!("ExitPlanMode", input, tool);
+    yield result;
+  });
+  sdk.init.mockResolvedValue({ models: [], current_permission_mode: "auto" });
+  const session = opening();
+  session.session.config.planMode = true;
+  const native = await sdk.driver.startSession(session);
+  onTestFinished(() => native.close());
+  const events = await run(native, { requestPermission: async () => "allowOnce" });
+  expect(events.filter(e => e.type === "ItemAdded" && e.item.type === "plan"))
+    .toMatchObject([{ item: { text: input.plan, parentItemId: "call" } }]);
+  expect(sdk.setPermissionMode.mock.calls.map(args => args[0])).toEqual(["plan", "auto"]);
+  expect(native.permissionMode).toBe("auto");
+});
+
 it("读取模型的真实选项并使用原生控制请求调整权限和计划模式", async () => {
   const sdk = mockSdk(async function* () { yield result; });
   sdk.init.mockResolvedValue({ models: [

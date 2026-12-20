@@ -194,7 +194,8 @@ class ClaudeSession implements RuntimeSession {
   }
 
   async initialize(config: SessionConfig, signal: AbortSignal) {
-    const mode = permission(config);
+    // 开场即计划也要先取得原生默认档位。设置完成前不会发送输入。
+    const mode = config.permissionMode && modes[config.permissionMode];
     const input = new PassThrough({ objectMode: true });
     let child: ChildProcess | undefined;
     const options: Options = {
@@ -224,7 +225,11 @@ class ClaudeSession implements RuntimeSession {
         const { callbacks, done, output } = active;
         const signal = AbortSignal.any([callbacks.signal, done.signal, args[2].signal]);
         const route = output.routeFor(args[2].toolUseID, args[2].agentID);
-        return requestTool(callbacks, signal, args, this.cwd, route);
+        const result = await requestTool(callbacks, signal, args, this.cwd, route);
+        if (args[0] === "ExitPlanMode" && !route && result.behavior === "allow") {
+          await this.exitPlanMode(callbacks, signal);
+        }
+        return result;
       },
     };
     const sdk: ClaudeQuery = query({ prompt: input, options });
@@ -238,9 +243,13 @@ class ClaudeSession implements RuntimeSession {
         rejectMode(this.runtimeId, config);
       }
       this.checkModel(config, init.models);
+      if (config.planMode) {
+        const result = await withSignal(signal, () => sdk.setPermissionMode("plan"));
+        if (result?.mode && result.mode !== "plan") rejectMode(this.runtimeId, config);
+      }
       this.nativeModels = init.models;
       if (init.models) this.models = catalog(init.models, !init.fast_mode_disabled_reason);
-      if (!mode && "current_permission_mode" in init) this.originalMode = init.current_permission_mode as Options["permissionMode"];
+      this.originalMode = "current_permission_mode" in init ? init.current_permission_mode as Options["permissionMode"] : undefined;
     } catch (error) {
       input.end();
       await sdk.return();
@@ -253,6 +262,22 @@ class ClaudeSession implements RuntimeSession {
     this.sdk = sdk;
     this.config = config;
     await previous?.return();
+  }
+
+  private async exitPlanMode(callbacks: TurnCallbacks, signal: AbortSignal) {
+    const mode = this.config.permissionMode ? modes[this.config.permissionMode] : this.originalMode;
+    if (!mode || mode === "plan") throw new Error("Unknown Claude permission mode before plan");
+    try {
+      const result = await withSignal(signal, () => this.sdk.setPermissionMode(mode));
+      if (result?.mode !== mode) throw new Error("Claude did not restore permission mode");
+      if (this.config.planMode) {
+        this.config = { ...this.config, planMode: false };
+        callbacks.planModeExited?.();
+      }
+    } catch (error) {
+      this.retired = true;
+      throw error;
+    }
   }
 
   private checkModel(config: SessionConfig, models?: ModelInfo[]) {

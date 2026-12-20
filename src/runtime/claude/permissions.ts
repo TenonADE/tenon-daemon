@@ -2,7 +2,7 @@ import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-
 import type { ApprovalDecision } from "@tenonade/protocol";
 import type { TurnCallbacks } from "../driver.js";
 import { choices, response } from "../items.js";
-import { claudeTool } from "./tools.js";
+import { claudeTool, exitPlan } from "./tools.js";
 
 export async function withSignal<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
@@ -55,7 +55,8 @@ export async function requestTool(
     return { behavior: "allow", toolUseID, updatedInput: { ...input, answers: Object.fromEntries(answers) } };
   }
 
-  const updates = grant(options);
+  // 批准计划不表示接受 CLI 建议的编辑权限或其他持久授权。
+  const updates = name === "ExitPlanMode" ? undefined : grant(options);
   const scope = updates?.[0]?.destination;
   const extended = scope === "session" ? "allowSession" : "allowAlways";
   const decisions: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
@@ -64,7 +65,7 @@ export async function requestTool(
   const prompt = [options.title, options.description, name, JSON.stringify(input),
     updates && `${extended} (${scope}): ${JSON.stringify(updates)}`].filter(Boolean).join("\n");
   const decision = await withSignal(signal, () => callbacks.requestPermission({
-    tool, route, signal, prompt, options: decisions,
+    tool, route, signal, prompt, options: decisions, plan: exitPlan(tool),
   }));
   if (decision === "allowOnce") return { behavior: "allow", toolUseID, updatedInput: input };
   if (updates && decision === extended) {
