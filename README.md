@@ -305,6 +305,8 @@ Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve`
 
 ### 只读子会话
 
+agy 1.6.1 结合 ACP 的 `invoke_subagent`、当前轮次内的原生创建记录及子任务记录里的父 ID 关联任务。只读本地 `ANTIGRAVITY_HOME`（默认 `~/.gemini/antigravity-cli`）下对应会话的记录，不按工具输出的 URI 读文件。创建回执和管理消息不能当作子任务终稿。
+
 Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
 
 缺原文时先回读原生历史。启动回执、通知摘要和父用户的输入均不能当作子任务原文。原生线程可能仅提供加密载荷。仍无法恢复时卡片写 `failed` 和 `reason`，不改变父轮次结果。缺任务时 `task` 为空。原生任务缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，避免伪造用户消息。

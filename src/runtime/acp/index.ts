@@ -9,6 +9,7 @@ import { turnError } from "../failure.js";
 import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { AgyChildren } from "./children.js";
 import { AcpPrompts } from "./prompts.js";
 import { agyLog } from "./agy-log.js";
 import { AcpConfig } from "./config.js";
@@ -85,8 +86,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
-    const steer = harness === "agy" && atLeast(object(info.agentInfo).version, 6, 1);
-    const canFork = steer && !!sessions.fork;
+    const agyNative = harness === "agy" && atLeast(object(info.agentInfo).version, 6, 1);
+    const canFork = agyNative && !!sessions.fork;
     const method = catalog ? "session/options" : fork ? "session/fork" : resume ? load! : "session/new";
     const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
     const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
@@ -116,7 +117,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, full, version, mcpServers, steer, fork: canFork, resume: Boolean(load), close: Boolean(sessions.close) };
+    return { rpc, id: id ?? "", settings, full, version, mcpServers, close: Boolean(sessions.close),
+      capabilities: { fork: canFork, resume: Boolean(load), steer: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
@@ -161,7 +163,7 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
           return { cliVersion: connection.version, models: connection.settings.models, capabilities: {
-            resume: connection.resume, steer: connection.steer, fork: connection.fork, ...connection.settings.capabilities,
+            ...connection.capabilities, ...connection.settings.capabilities,
           } };
         } finally {
           await disconnect(connection);
@@ -218,7 +220,7 @@ class AcpSession implements RuntimeSession {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
   }
   get models() { return this.connection.settings.models; }
-  get capabilities() { return { steer: this.connection.steer, fork: this.connection.fork, resume: this.connection.resume, ...this.connection.settings.capabilities }; }
+  get capabilities() { return { ...this.connection.capabilities, ...this.connection.settings.capabilities }; }
 
   private listen() {
     const { rpc, settings, id } = this.connection;
@@ -255,16 +257,22 @@ class AcpSession implements RuntimeSession {
     const active = this.active = new TurnInbox(turn.id);
     const { rpc, id: sessionId } = this.connection;
     const items = new AcpItems();
-    const initial = this.connection.steer ? await agyLog(sessionId) : undefined;
+    const initial = this.connection.capabilities.steer ? await agyLog(sessionId) : undefined;
     const signal = AbortSignal.any([callbacks.signal, active.done.signal, active.interrupt.signal]);
     const pending = this.pending;
+    const children = this.connection.capabilities.subagents && new AgyChildren(sessionId, initial?.size ?? 0);
+    let monitor: NodeJS.Timeout | undefined;
     let end: End = { type: "TurnEnded", status: "failed", reason: "ACP disconnected" };
     try {
       signal.throwIfAborted();
-      const prompts = this.prompts = new AcpPrompts(rpc, sessionId, active, turn.text, this.connection.steer ? initial?.size ?? 0 : undefined);
+      const prompts = this.prompts = new AcpPrompts(rpc, sessionId, active, turn.text, this.connection.capabilities.steer ? initial?.size ?? 0 : undefined);
       let terminal: End | undefined;
       for await (const frame of active.events) {
         if (frame instanceof Error) throw frame;
+        if (frame.checkChildren && children) {
+          yield* children.read();
+          continue;
+        }
         if (frame.checkDelivery) {
           await prompts.checkDelivery();
           continue;
@@ -320,7 +328,13 @@ class AcpSession implements RuntimeSession {
         } else if (method === "session/update") {
           if (update.sessionUpdate === "usage_update") this.usage.window(update);
           else if (update.sessionUpdate === "user_message_chunk") prompts.echoInput(update);
-          else yield* items.read(update);
+          else {
+            if (children && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
+              children.observe(update);
+              if (children.watching) monitor ??= setInterval(() => active.push({ checkChildren: true }), 250);
+            }
+            yield* items.read(update);
+          }
         } else if (method === "_x.ai/session_notification") {
           if (!grokUpdates.has(String(update.sessionUpdate))) {
             yield* items.unrecognized(`${method}/${update.sessionUpdate}`);
@@ -332,13 +346,15 @@ class AcpSession implements RuntimeSession {
       end = { type: "TurnEnded", status: "failed", reason, error: turnError(reason, (error as Error).cause) };
     } finally {
       active.stop();
+      clearInterval(monitor);
       this.prompts?.close();
       this.prompts = undefined;
       this.active = undefined;
     }
     if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
+    if (children) yield* children.finish(end.status);
     yield* items.finish(end.status);
-    if (end.status === "completed" && this.connection.fork) {
+    if (end.status === "completed" && this.connection.capabilities.fork) {
       const log = await agyLog(sessionId);
       if (log?.size && log.stamp !== initial?.stamp) callbacks.forkPoint?.(log.stamp);
     }
@@ -346,7 +362,7 @@ class AcpSession implements RuntimeSession {
   }
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal) {
-    if (!this.connection.steer) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "steer" });
+    if (!this.connection.capabilities.steer) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "steer" });
     if (this.active?.id !== turnId) fail("TurnNotActive", "No matching ACP turn");
     if (!this.prompts || this.pending.size) fail("SessionBusy", "ACP is waiting for input");
     await this.prompts.steer(text, signal);
