@@ -17,6 +17,7 @@
     "@tenonade/protocol": "link:../protocol/ts",
     "bonjour-service": "1.4.4",
     "commander": "15.1.0",
+    "diff": "9.0.0",
     "pino": "10.4.0",
     "ws": "8.23.4"
   },

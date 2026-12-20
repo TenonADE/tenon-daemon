@@ -1,0 +1,218 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
+import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import { choices, tool } from "../items.js";
+import { executable, object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { catalog, PiConfig } from "./config.js";
+import { PiItems, PiUsage } from "./events.js";
+
+function dialog(frame: Fields) {
+  return frame.type === "extension_ui_request" && ["select", "input", "editor", "confirm"].includes(String(frame.method));
+}
+
+export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
+  function start(cwd: string, args: string[]) {
+    const argv = ["--mode", "rpc", ...args];
+    const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd }), "Pi");
+    rpc.incoming = frame => {
+      if (dialog(frame)) rpc.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
+    };
+    return rpc;
+  }
+
+  async function open({ project, session, signal }: OpenSession, resume?: string) {
+    signal.throwIfAborted();
+    // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
+    const rpc = start(project.path, resume ? ["--session", resume] : []);
+    try {
+      const state = await untilAbort(rpc.request("get_state"), signal);
+      const id = string(state.sessionId);
+      if (!id || resume && id !== resume) throw new Error("Missing or changed Pi session ID");
+      const settings = new PiConfig(rpc, session.runtimeId, state);
+      const models = catalog(await untilAbort(rpc.request("get_available_models"), signal));
+      await settings.apply(session.config, signal);
+      return new PiSession(rpc, id, project.path, settings, models);
+    } catch (error) {
+      await rpc.close();
+      signal.throwIfAborted();
+      if (error instanceof RequestError) throw error;
+      fail(resume ? "PiResumeFailed" : "PiStartFailed", (error as Error).message);
+    }
+  }
+
+  return {
+    harness: "pi", accountId: "default",
+    capabilities: {
+      resume: true, steer: true, permissionRequest: false, usageReport: true,
+      sessionMcp: false, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
+      reasoning: true, plan: false, planMode: false, subagents: false, fork: false, contextCompaction: true,
+      imageInput: false, permissionModes: ["full-access"],
+    },
+    async discover() {
+      const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
+      const rpc = start(cwd, ["--no-session"]);
+      try {
+        return { models: catalog(await rpc.request("get_available_models", {}, 10000)) };
+      } finally {
+        await rpc.close();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    startSession: input => open(input), resumeSession: open,
+  };
+}
+
+export function localPiDrivers(path?: string) {
+  const pi = executable("pi", path);
+  return pi ? [createPiDriver(pi)] : [];
+}
+
+interface Steering {
+  text: string;
+  receipt: PromiseWithResolvers<void>;
+}
+
+class PiSession implements RuntimeSession {
+  private active?: TurnInbox;
+  private readonly usage = new PiUsage();
+  private readonly pending = new Set<Steering>();
+  private closed = false;
+
+  constructor(private rpc: Stdio, readonly nativeSessionId: string, private cwd: string,
+    private settings: PiConfig, readonly models: RuntimeModel[]) {
+    const idle = rpc.incoming;
+    rpc.incoming = frame => this.active ? this.active.push(frame) : idle(frame);
+    rpc.disconnected = error => this.active?.push(error);
+  }
+
+  configure(config: SessionConfig, signal: AbortSignal) {
+    return this.settings.apply(config, signal);
+  }
+
+  // 只转交用户已安装的扩展主动发来的 UI 表单，不加载扩展或把问答模拟成权限拦截。
+  private *ask(frame: Fields, active: TurnInbox, items: PiItems, callbacks: TurnCallbacks) {
+    const { method, id, timeout } = frame;
+    const options = method === "confirm" ? choices(["Yes", "No"]) : choices(frame.options);
+    const prompt = [string(frame.title), string(frame.message)].filter(Boolean).join("\n") || String(method);
+    const parent = tool("ui:" + id, "other", String(method), null, "pending");
+    yield items.put(parent);
+    const signals = [active.done.signal, active.interrupt.signal, callbacks.signal];
+    if (typeof timeout === "number" && timeout > 0) signals.push(AbortSignal.timeout(timeout));
+    const signal = AbortSignal.any(signals);
+    if (signal.aborted) {
+      this.rpc.write({ type: "extension_ui_response", id, cancelled: true });
+      return;
+    }
+    const result = callbacks.askQuestion({
+      tool: parent, signal, prompt, options, multiSelect: false,
+      allowFreeText: method === "input" || method === "editor", secret: frame.secret === true,
+    });
+    void untilAbort(result, signal).then(answer => {
+      const selected = options.find(option => option.id === answer.selected[0]);
+      return method === "confirm" ? { confirmed: selected === options[0] } : { value: selected?.label ?? answer.text };
+    }, () => ({ cancelled: true })).then(reply => {
+      if (active.done.signal.aborted) return;
+      this.rpc.write({ type: "extension_ui_response", id, ...reply });
+      active.push({ type: "ui_answer", id: parent.id, cancelled: "cancelled" in reply });
+    });
+  }
+
+  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
+    if (this.active || this.closed) throw new Error("Pi session closed or busy");
+    const active = this.active = new TurnInbox(turn.id);
+    const items = new PiItems(this.cwd, this.usage, this.settings.limit);
+    let initial = true;
+    let failure: string | undefined;
+    try {
+      void this.rpc.request("prompt", { message: turn.text }, 0).then(result => {
+        if (result.disposition === "handled") active.push({ type: "agent_settled" });
+      }, active.push);
+      for await (const frame of active.events) {
+        if (frame instanceof Error) throw frame;
+        if (frame.type === "agent_settled") {
+          if (frame.aborted || items.aborted) active.interrupt.abort();
+          failure = items.failure;
+          break;
+        }
+        if (dialog(frame)) {
+          yield* this.ask(frame, active, items, callbacks);
+          continue;
+        }
+        if (frame.type === "ui_answer") {
+          const parent = items.items.get(String(frame.id));
+          if (parent?.type === "tool") yield items.put({ ...parent, status: frame.cancelled ? "cancelled" : "completed" });
+          continue;
+        }
+        const message = object(frame.message);
+        if (frame.type === "message_end" && message.role === "user") {
+          const text = Array.isArray(message.content) ? message.content.map(block => block.text).join("") : message.content;
+          if (!initial) {
+            const match = [...this.pending].find(row => row.text === text);
+            match?.receipt.resolve();
+            if (match) this.pending.delete(match);
+          }
+          initial = false;
+        }
+        yield* items.read(frame);
+      }
+    } catch (error) {
+      failure = (error as Error).message || "Pi disconnected";
+    } finally {
+      active.stop();
+      this.active = undefined;
+      for (const message of this.pending) message.receipt.reject(new Error("Pi steer was not delivered"));
+      this.pending.clear();
+    }
+    const status = active.cancelled ? "cancelled" : failure ? "failed" : "completed";
+    yield* items.finish(status);
+    yield { type: "TurnEnded", status, ...(status === "failed" ? { reason: failure!.slice(0, 65536) } : {}) };
+  }
+
+  private current(turnId: string) {
+    if (this.closed || !this.active || turnId !== this.active.id) throw new Error("No matching Pi turn");
+    return this.active;
+  }
+
+  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.current(turnId).cancelled) throw new Error("Pi turn is stopping");
+    const message = { text, receipt: Promise.withResolvers<void>() };
+    this.pending.add(message);
+    try {
+      const queued = this.rpc.request("steer", { message: text }).then(result => {
+        if (result.disposition === "handled") throw new Error("Pi steer consumed by input handler");
+      });
+      await untilAbort(Promise.all([queued, message.receipt.promise]), signal);
+    } finally {
+      this.pending.delete(message);
+    }
+  }
+
+  async cancelTurn(turnId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const active = this.current(turnId);
+    if (active.cancelled) return;
+    active.interrupt.abort();
+    // 单独 abort 会让 Pi 继续处理仍在队列里的引导。
+    const cancel = this.rpc.request("clear_queue").then(async () => {
+      if (this.active === active) await this.rpc.request("abort");
+    });
+    await untilAbort(cancel, signal);
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.active) {
+      this.active.interrupt.abort();
+      this.active.push(new Error("Pi closed"));
+      this.rpc.write({ type: "clear_queue" });
+      this.rpc.write({ type: "abort" });
+    }
+    await this.rpc.close();
+  }
+}

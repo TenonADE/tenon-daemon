@@ -9,7 +9,11 @@ export async function startForeground() {
   const { startDaemon } = await import("../api/server.js");
   const { localClaudeDrivers } = await import("../runtime/claude/index.js");
   const { localCodexDrivers } = await import("../runtime/codex/index.js");
-  const daemon = await startDaemon({ drivers: [...localClaudeDrivers(), ...localCodexDrivers()] });
+  const { localAcpDrivers } = await import("../runtime/acp/index.js");
+  const { localPiDrivers } = await import("../runtime/pi/index.js");
+  const daemon = await startDaemon({ drivers: [
+    ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
+  ] });
   const stop = () => {
     void daemon.close().catch(error => {
       console.error(error);

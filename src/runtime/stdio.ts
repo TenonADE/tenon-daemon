@@ -1,0 +1,183 @@
+// 双向 RPC 和按字节限长的读取参考 Paseo app-server-transport.ts、provider-line-reader.ts。
+// Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, resolve } from "node:path";
+import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+
+export type Fields = Record<string, unknown>;
+type RequestId = number | string;
+export type Launch = (cwd: string, args: string[]) => ChildProcessWithoutNullStreams;
+
+export function executable(name: string, path = process.env.PATH ?? "") {
+  for (const directory of path.split(delimiter)) {
+    if (!directory) continue;
+    const binary = resolve(directory, name);
+    try {
+      accessSync(binary, constants.X_OK);
+      if (statSync(binary).isFile()) return binary;
+    } catch { /* 继续搜索 PATH。 */ }
+  }
+}
+
+// 先排入原生帧，再逐个交给内核。等用户回答时仍可接收撤回、中断和断开。
+export class TurnInbox {
+  private controller!: ReadableStreamDefaultController<Fields | Error>;
+  readonly events = new ReadableStream<Fields | Error>({ start: c => { this.controller = c; } });
+  readonly done = new AbortController();
+  readonly interrupt = new AbortController();
+
+  constructor(readonly id: string) {}
+
+  get cancelled() { return this.interrupt.signal.aborted; }
+
+  push = (frame: Fields | Error) => {
+    if (!this.done.signal.aborted) this.controller.enqueue(frame);
+  };
+
+  stop() {
+    this.done.abort();
+  }
+}
+
+export function fields(value: unknown): Fields {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
+  return value as Fields;
+}
+
+// 仅停止当前调用方等待。共享的初始化和其他 thread 的 RPC 仍要接收响应。
+export async function untilAbort<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([result, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+// 原生输出可能包含完整补丁或 MCP 结果。只在 LF 处分帧，收齐一行后再解码 UTF-8。
+function readLines(receive: (value: Fields) => void) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let parts: Buffer[] = [];
+  return (data: Buffer) => {
+    let offset = 0;
+    while (offset < data.length) {
+      const lf = data.indexOf(10, offset);
+      const part = data.subarray(offset, lf < 0 ? data.length : lf);
+      bytes += part.length;
+      if (bytes > 64 * 1024 * 1024) throw new Error("stdio line exceeds 64 MiB");
+      parts.push(part);
+      if (lf < 0) break;
+      const line = decoder.decode(Buffer.concat(parts, bytes));
+      parts = [];
+      bytes = 0;
+      if (line.trim()) receive(fields(JSON.parse(line)));
+      offset = lf + 1;
+    }
+  };
+}
+
+export function object(value: unknown): Fields {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
+}
+
+export function string(value: unknown) {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+// ACP 和 Codex 使用双向 RPC，Pi 则以 type 区分事件与回复。每个进程各自分配请求 ID。
+export class Stdio {
+  private nextId = 1;
+  private readonly pending = new Map<RequestId, PromiseWithResolvers<Fields>>();
+  private readonly exited = Promise.withResolvers<void>();
+  private failure?: Error;
+  incoming: (message: Fields) => void = () => {};
+  disconnected: (error: Error) => void = () => {};
+
+  constructor(private child: ChildProcessWithoutNullStreams, private protocol: "ACP" | "Pi" | "Codex") {
+    const read = readLines(value => this.receive(value));
+    child.stdout.on("data", (data: Buffer) => {
+      if (this.failure) return;
+      try {
+        read(data);
+      } catch (error) {
+        this.stop(new Error(`Invalid ${protocol} stream`, { cause: error }));
+      }
+    });
+    // 不记录可能含凭据的原始协议和 stderr。
+    child.stderr.resume();
+    child.once("error", error => this.stop(error));
+    child.stdin.on("error", error => this.stop(error));
+    child.stdout.on("error", error => this.stop(error));
+    child.stderr.on("error", error => this.stop(error));
+    const exited = (code: number | null, signal: NodeJS.Signals | null) => {
+      this.exited.resolve();
+      this.stop(new Error(`${protocol} exited (${signal ?? code})`));
+    };
+    // 子进程继承了管道时 close 可能晚于 exit。启动失败时只有 close。
+    child.once("exit", exited);
+    child.once("close", exited);
+  }
+
+  private receive(frame: Fields) {
+    const { id } = frame;
+    const pi = this.protocol === "Pi";
+    // 先识别对端发来的请求，即使其 ID 和本端的待答请求相同。
+    if (pi ? frame.type !== "response" : typeof frame.method === "string") return this.incoming(frame);
+    if (typeof id !== "number" && typeof id !== "string") return;
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    if (pi && frame.success !== true) pending.reject(new Error(string(frame.error) ?? "Pi request failed"));
+    else if (frame.error) pending.reject(new Error(string(object(frame.error).message) ?? "RPC error"));
+    else if (!pi && frame.result === undefined) pending.reject(new Error("Missing RPC result"));
+    else pending.resolve(fields((pi ? frame.data : frame.result) ?? {}));
+  }
+
+  write(frame: Fields) {
+    if (this.failure) return;
+    const message = this.protocol === "ACP" ? { jsonrpc: "2.0", ...frame } : frame;
+    this.child.stdin.write(JSON.stringify(message) + "\n");
+  }
+
+  async request(method: string, params: Fields = {}, timeout = 30_000) {
+    if (this.failure) throw this.failure;
+    const pi = this.protocol === "Pi";
+    const id = pi ? String(this.nextId++) : this.nextId++;
+    const response = Promise.withResolvers<Fields>();
+    this.pending.set(id, response);
+    // session/prompt 可能在等待人工批准，不对整轮设置 RPC 超时。
+    const timer = timeout ? setTimeout(() => response.reject(new Error("timed out")), timeout) : undefined;
+    try {
+      this.write(pi ? { id, type: method, ...params } : { id, method, params });
+      return await response.promise;
+    } catch (error) {
+      throw new Error(`${this.protocol} ${method}: ${(error as Error).message}`, { cause: error });
+    } finally {
+      this.pending.delete(id);
+      clearTimeout(timer);
+    }
+  }
+
+  private stop(error: Error) {
+    if (this.failure) return;
+    this.failure = error;
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.disconnected(error);
+    this.child.stdin.end();
+    const terminate = setTimeout(() => this.child.kill(), 1000);
+    const kill = setTimeout(() => this.child.kill("SIGKILL"), 2000);
+    void this.exited.promise.then(() => {
+      clearTimeout(terminate);
+      clearTimeout(kill);
+    });
+  }
+
+  close() {
+    this.stop(new Error(`${this.protocol} closed`));
+    return this.exited.promise;
+  }
+}

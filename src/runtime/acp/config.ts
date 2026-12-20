@@ -1,0 +1,197 @@
+import type {
+  ModelOptionChoice, ModelOptionDescriptor, PermissionMode, RuntimeModel, SessionConfig,
+} from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
+import { object, string, type Fields, type Stdio } from "../stdio.js";
+
+type Value = string | boolean;
+type Option = { id: string; label: string; category: string; value?: Value; choices: ModelOptionChoice[] };
+
+function choices(list: unknown): ModelOptionChoice[] {
+  const result = new Map<string, ModelOptionChoice>();
+  if (Array.isArray(list)) for (const row of list) {
+    if (Array.isArray(row?.options)) {
+      for (const choice of choices(row.options)) result.set(choice.id, choice);
+      continue;
+    }
+    const id = string(row?.value ?? row?.modelId ?? row?.id);
+    if (id) result.set(id, { id, label: string(row.name ?? row.label) ?? id });
+  }
+  return [...result.values()];
+}
+
+function options(rows: unknown) {
+  const options = new Map<string, Option>();
+  if (Array.isArray(rows)) for (const row of rows) {
+    const id = string(row?.id);
+    if (!id || !["select", "boolean"].includes(row.type)) continue;
+    options.set(id, { id, label: string(row.name) ?? id, category: string(row.category) ?? id,
+      value: row.currentValue, choices: choices(row.options) });
+  }
+  return options;
+}
+
+function descriptor(option: Option, model: Fields): ModelOptionDescriptor[] {
+  const { id, label, value } = option;
+  if (typeof value === "boolean") return [{ type: "boolean", id, label, defaultValue: value }];
+  const efforts = id === "reasoning_effort" ? choices(object(model._meta).reasoningEfforts) : [];
+  const [first, ...rest] = efforts.length ? efforts : option.choices;
+  if (!first) return [];
+  return [{ type: "select", id, label, options: [first, ...rest],
+    ...([first, ...rest].some(choice => choice.id === value) ? { defaultValue: value } : {}) }];
+}
+
+export class AcpConfig {
+  private options: Map<string, Option>;
+  private readonly defaults = new Map<string, Value>();
+  private readonly legacyModels: Fields;
+  private readonly legacyModes: Fields;
+  private readonly originalModel?: string;
+  private readonly originalMode?: string;
+  private current: SessionConfig = {};
+
+  constructor(
+    private rpc: Stdio, private runtimeId: string, private sessionId: string, private harness: string,
+    state: Fields, private grokAccess: boolean, private agyFlag: boolean,
+  ) {
+    this.options = options(state.configOptions);
+    this.legacyModels = object(state.models);
+    this.legacyModes = object(state.modes);
+    this.originalModel = this.modelId;
+    this.originalMode = this.modeId;
+    for (const option of this.options.values()) {
+      if (option.value !== undefined) this.defaults.set(option.id, option.value);
+    }
+  }
+
+  private category(category: string) {
+    return [...this.options.values()].find(o => o.category === category);
+  }
+
+  private get modelId() {
+    return string(this.category("model")?.value ?? this.legacyModels.currentModelId);
+  }
+
+  private get modeId() {
+    return string(this.category("mode")?.value ?? this.legacyModes.currentModeId);
+  }
+
+  get models(): RuntimeModel[] {
+    const list = this.legacyModels.availableModels;
+    const catalog = this.category("model")?.choices ?? choices(list);
+    const settings = [...this.options.values()].filter(o =>
+      ["model_config", "thought_level", "speed", "reasoning_effort"].includes(o.category));
+    return catalog.map(({ id, label }) => {
+      const model = Array.isArray(list) ? object(list.find(row => row?.modelId === id)) : {};
+      return { id, label, optionDescriptors: settings.flatMap(o => descriptor(o, model)) };
+    });
+  }
+
+  private get modes() {
+    return (this.category("mode")?.choices ?? choices(this.legacyModes.availableModes)).map(o => o.id);
+  }
+
+  private get permissions() {
+    const ids = this.modes;
+    const modes = new Map<PermissionMode, string>();
+    if (this.grokAccess) {
+      modes.set("approval-required", "default");
+      modes.set("auto", "auto");
+      modes.set("full-access", "bypassPermissions");
+    }
+    for (const id of ids) {
+      if (id === "approval-required" || id === "auto" || id === "auto-accept-edits" || id === "full-access") modes.set(id, id);
+      if (this.harness === "agy" && id === "default") modes.set("approval-required", id);
+      if (id === "accept-edits" || id === "acceptEdits") modes.set("auto-accept-edits", id);
+      if (id === "bypassPermissions") modes.set("full-access", id);
+    }
+    if (this.agyFlag) modes.set("full-access", "default");
+    return modes;
+  }
+
+  get capabilities() {
+    return { permissionModes: [...this.permissions.keys()], planMode: this.grokAccess || this.modes.includes("plan") };
+  }
+
+  update(update: Fields) {
+    if (Array.isArray(update.configOptions)) this.options = options(update.configOptions);
+    const id = string(update.currentModeId);
+    if (id) {
+      this.legacyModes.currentModeId = id;
+      const mode = this.category("mode");
+      if (mode) mode.value = id;
+    }
+  }
+
+  private async select(option: Option, value: Value) {
+    if (value === option.value) return;
+    const result = await this.rpc.request("session/set_config_option", {
+      sessionId: this.sessionId, configId: option.id, value, ...(typeof value === "boolean" ? { type: "boolean" } : {}),
+    });
+    this.update(result);
+    if (this.options.get(option.id)?.value !== value) throw new Error(`ACP did not select ${option.id}`);
+  }
+
+  private unsupported(permissionMode?: PermissionMode): never {
+    throw new RequestError(permissionMode
+      ? { type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "permissionModes", permissionMode }
+      : { type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "planMode" });
+  }
+
+  private async mode(config: SessionConfig) {
+    const { permissionMode, planMode } = config;
+    const selected = permissionMode && this.permissions.get(permissionMode);
+    if (permissionMode && !selected) this.unsupported(permissionMode);
+    if (planMode && !this.capabilities.planMode) this.unsupported();
+    const reset = this.current.permissionMode || this.current.planMode;
+    if (!selected && !planMode && !reset && !(planMode === false && this.modeId === "plan")) return;
+    const modeId = planMode ? "plan" : this.grokAccess ? "default" :
+      selected ?? (planMode === false && this.originalMode === "plan" ? "default" : this.originalMode);
+    if (!modeId) fail("InvalidSessionConfig", "ACP did not report its default mode");
+    const sessionId = this.sessionId;
+    try {
+      const mode = this.category("mode");
+      if (mode && !this.grokAccess) await this.select(mode, modeId);
+      else if (modeId !== this.modeId) {
+        const reply = await this.rpc.request("session/set_mode", { sessionId, modeId });
+        if (reply.currentModeId && reply.currentModeId !== modeId) throw new Error("Unexpected ACP mode");
+        this.update({ currentModeId: modeId });
+      }
+      // Grok 1.0.116 只有 plan/default 是 ACP mode，另外两位由同一会话的原生通知控制。
+      if (this.grokAccess) this.rpc.write({ method: "_x.ai/yolo_mode_changed", params: {
+        sessionId, yolo_mode: !planMode && permissionMode === "full-access", auto_mode: !planMode && permissionMode === "auto",
+      } });
+    } catch {
+      this.unsupported(planMode ? undefined : permissionMode ?? this.current.permissionMode);
+    }
+  }
+
+  async apply(config: SessionConfig, signal: AbortSignal) {
+    signal.throwIfAborted();
+    // 多次 RPC 才能应用一份配置。若只改成了模型就失败，下一轮也要把改过的字段恢复到已提交的值。
+    this.current = { ...this.current, ...config, options: { ...this.current.options, ...config.options } };
+    const modelId = config.modelId ?? (this.current.modelId ? this.originalModel : undefined);
+    try {
+      if (modelId && modelId !== this.modelId) {
+        const option = this.category("model");
+        if (option) await this.select(option, modelId);
+        else {
+          await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId });
+          this.legacyModels.currentModelId = modelId;
+        }
+      }
+      for (const id of Object.keys(this.current.options ?? {})) {
+        const option = this.options.get(id);
+        const value = config.options?.[id] ?? this.defaults.get(id);
+        if (!option && !Object.hasOwn(config.options ?? {}, id)) continue;
+        if (!option || value === undefined) throw new Error(`Unsupported ACP option ${id}`);
+        await this.select(option, value);
+      }
+    } catch (error) {
+      fail("InvalidSessionConfig", (error as Error).message);
+    }
+    signal.throwIfAborted();
+    await this.mode(config);
+    this.current = config;
+  }
+}

@@ -1,0 +1,291 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
+import { fail, RequestError } from "../../core/errors.js";
+import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import { executable, object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { AcpConfig } from "./config.js";
+import { approve, cancelled, elicit } from "./dialogs.js";
+import { AcpItems, AcpUsage, endOfPrompt, type End } from "./events.js";
+
+interface Options {
+  harness: string;
+  command: string;
+  args: string[];
+  launch?: Launch;
+}
+
+const initialize = {
+  protocolVersion: 1,
+  clientInfo: { name: "tenon-daemon", version: "0.1.0" },
+  clientCapabilities: {
+    elicitation: { form: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
+  },
+};
+
+function fullAccess(options: Options, config: SessionConfig) {
+  return options.harness === "agy" && config.permissionMode === "full-access" && !config.planMode;
+}
+
+function atLeast(version: unknown, minor: number, patch: number) {
+  const [a, b = 0, c = 0] = String(version).split(".").map(Number);
+  return a === 1 && (b > minor || b === minor && c >= patch);
+}
+
+// Grok 同时发送协议事件和宿主状态。初始化清单、队列长度及重复的结算信号都不属于会话正文。
+const grokStatus = new Set([
+  "_x.ai/session/setup", "_x.ai/queue/changed", "_x.ai/mcp/server_status", "_x.ai/mcp/init_progress",
+  "_x.ai/mcp_initialized", "_x.ai/session/prompt_complete", "_x.ai/mcp/servers_updated",
+  "_x.ai/models/update", "_x.ai/settings/update", "_x.ai/announcements/update",
+]);
+const grokUpdates = new Set([
+  "hook_execution", "hook_run_started", "response_completed", "tool_call_delta_chunk", "turn_completed",
+  "session_summary_generated", "pending_interaction", "interaction_resolved", "model_changed",
+]);
+
+function idle(frame: Fields, rpc: Stdio) {
+  if (frame.id !== undefined) {
+    rpc.write({ id: frame.id, error: { code: -32601, message: "No matching ACP turn" } });
+    return;
+  }
+  const method = String(frame.method);
+  const update = String(object(object(frame.params).update).sessionUpdate);
+  if (grokStatus.has(method) || method === "_x.ai/session_notification" && grokUpdates.has(update)) return;
+  if (method === "session/update" && ["available_commands_update", "session_info_update", "config_option_update",
+    "current_mode_update", "usage_update", "user_message_chunk", "agent_message_chunk", "agent_thought_chunk",
+    "tool_call", "tool_call_update", "plan", "plan_update", "plan_removed", "compaction_update", "compaction_summary_chunk",
+    "notice"].includes(update)) return;
+  // 未交付会话时没有可写 notice 的轮次，日志只保留方法名和更新类型。
+  console.warn("ACP notification outside turn", method.slice(0, 128), update.slice(0, 128));
+}
+
+async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig,
+  signal: AbortSignal, resume?: string, discover = false) {
+  signal.throwIfAborted();
+  const { harness, command, args, launch } = options;
+  const full = fullAccess(options, config);
+  const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
+  const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd }), "ACP");
+  // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
+  rpc.incoming = frame => idle(frame, rpc);
+  try {
+    const info = await untilAbort(rpc.request("initialize", initialize, 60_000), signal);
+    if (info.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
+    const agent = object(info.agentCapabilities);
+    const sessions = object(agent.sessionCapabilities);
+    const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
+    if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
+    const catalog = discover && sessions.options;
+    const method = catalog ? "session/options" : resume ? load! : "session/new";
+    const params = catalog ? { cwd } : { cwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}) };
+    const result = await untilAbort(rpc.request(method, params, 60_000), signal);
+    const id = string(result.sessionId) ?? resume;
+    if (!catalog && (!id || resume && resume !== id)) throw new Error("Missing or changed ACP session ID");
+    const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
+    const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
+    const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
+    await settings.apply(config, signal);
+    signal.throwIfAborted();
+    return { rpc, id: id ?? "", settings, full, resume: Boolean(load), close: Boolean(sessions.close) };
+  } catch (error) {
+    await rpc.close();
+    signal.throwIfAborted();
+    if (error instanceof RequestError) throw error;
+    fail(resume ? "AcpResumeFailed" : "AcpStartFailed", `${harness}: ${(error as Error).message}`);
+  }
+}
+
+type Connection = Awaited<ReturnType<typeof connect>>;
+
+async function disconnect(connection: Connection) {
+  const { rpc, id, close } = connection;
+  if (id && close) await rpc.request("session/close", { sessionId: id }, 1500).catch(() => {});
+  await rpc.close();
+}
+
+export function createAcpDriver(options: Options): RuntimeDriver {
+  const { harness } = options;
+  const capabilities: RuntimeCapabilities = {
+    resume: harness === "agy" || harness === "grok", steer: false, permissionRequest: true, usageReport: true,
+    reasoning: true, plan: harness !== "agy" && harness !== "grok", planMode: false, sessionMcp: false, disableBuiltinTools: false,
+    nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
+    imageInput: false, permissionModes: [],
+  };
+  async function open({ project, session, signal }: OpenSession, resume?: string) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, resume);
+    return new AcpSession(connection, options, project.path, session.runtimeId);
+  }
+  return {
+    harness, accountId: "default", capabilities,
+    async discover() {
+      const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
+      try {
+        const connection = await connect(options, cwd, harness, {}, AbortSignal.timeout(60_000), undefined, true);
+        try {
+          return { models: connection.settings.models, capabilities: {
+            resume: connection.resume, ...connection.settings.capabilities,
+          } };
+        } finally {
+          await disconnect(connection);
+        }
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    startSession: input => open(input), resumeSession: open,
+  };
+}
+
+export function createAgyDriver(command = "agy", launch?: Launch) {
+  return createAcpDriver({ harness: "agy", command, args: ["acp"], launch });
+}
+
+export function createGrokDriver(command = "grok", launch?: Launch) {
+  return createAcpDriver({ harness: "grok", command, args: ["agent", "stdio"], launch });
+}
+
+export function localAcpDrivers(path?: string) {
+  const agy = executable("agy", path);
+  const grok = executable("grok", path);
+  return [...(agy ? [createAgyDriver(agy)] : []), ...(grok ? [createGrokDriver(grok)] : [])];
+}
+
+class AcpSession implements RuntimeSession {
+  private active?: TurnInbox;
+  private readonly usage = new AcpUsage();
+  private closing?: Promise<void>;
+
+  constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string) {
+    this.listen();
+  }
+
+  get nativeSessionId() { return this.connection.id; }
+  get models() { return this.connection.settings.models; }
+  get capabilities() { return { resume: this.connection.resume, ...this.connection.settings.capabilities }; }
+
+  private listen() {
+    const { rpc, settings, id } = this.connection;
+    rpc.disconnected = error => this.active?.push(error);
+    rpc.incoming = frame => {
+      const params = object(frame.params);
+      if (frame.method === "$/cancel_request" && this.active) return this.active.push(frame);
+      if (params.sessionId === id) {
+        const update = object(params.update);
+        if (frame.method === "session/update" &&
+            (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update")) {
+          settings.update(update);
+          return;
+        }
+        if (this.active) return this.active.push(frame);
+      }
+      idle(frame, rpc);
+    };
+  }
+
+  async configure(config: SessionConfig, signal: AbortSignal) {
+    if (fullAccess(this.options, config) === this.connection.full) return this.connection.settings.apply(config, signal);
+    // agy 只在启动时读取完全访问标志。先核对续接结果，失败时保留原进程。
+    const previous = this.connection;
+    this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, previous.id);
+    this.listen();
+    await disconnect(previous);
+  }
+
+  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
+    if (this.closing || this.active) throw new Error("ACP session closed or busy");
+    const active = this.active = new TurnInbox(turn.id);
+    const { rpc, id: sessionId } = this.connection;
+    const items = new AcpItems();
+    const signal = AbortSignal.any([callbacks.signal, active.done.signal, active.interrupt.signal]);
+    const pending = new Map<string | number, AbortController>();
+    let end: End = { type: "TurnEnded", status: "failed", reason: "ACP disconnected" };
+    try {
+      void rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text: turn.text }] }, 0)
+        .then(result => active.push({ result }), active.push);
+      for await (const frame of active.events) {
+        if (frame instanceof Error) throw frame;
+        if (frame.result) {
+          const result = object(frame.result);
+          yield* this.usage.prompt(result);
+          end = endOfPrompt(result);
+          break;
+        }
+        const { method, id } = frame;
+        const params = object(frame.params);
+        const update = object(params.update);
+        if (method === "$/cancel_request") {
+          const key = params.requestId;
+          if (typeof key === "number" || typeof key === "string") pending.get(key)?.abort();
+        } else if (id !== undefined) {
+          if (typeof id !== "string" && typeof id !== "number" || pending.has(id)) {
+            throw new Error("Invalid ACP request ID");
+          }
+          const permission = method === "session/request_permission";
+          if (!permission && method !== "elicitation/create") {
+            rpc.write({ id, error: { code: -32601, message: "Unsupported ACP method" } });
+            yield* items.unrecognized(String(method));
+            continue;
+          }
+          const call = items.call(permission ? object(params.toolCall) : {
+            toolCallId: params.toolCallId ?? "question:" + id, name: "elicitation",
+          });
+          yield items.put(call);
+          const controller = new AbortController();
+          pending.set(id, controller);
+          const request = AbortSignal.any([signal, controller.signal]);
+          const reply = (result: Fields) => {
+            if (pending.get(id) !== controller) return;
+            pending.delete(id);
+            request.removeEventListener("abort", cancel);
+            if (controller.signal.aborted) rpc.write({ id, error: { code: -32800, message: "Request cancelled" } });
+            else rpc.write({ id, result });
+          };
+          const cancel = () => reply(permission ? cancelled : { action: "cancel" });
+          if (request.aborted) cancel();
+          else {
+            request.addEventListener("abort", cancel, { once: true });
+            const work = permission ? approve(params, call, callbacks, request) : elicit(params, call, callbacks, request);
+            void work.then(reply, cancel);
+          }
+        } else if (method === "session/update") {
+          if (update.sessionUpdate === "usage_update") this.usage.window(update);
+          else yield* items.read(update);
+        } else if (method === "_x.ai/session_notification") {
+          if (!grokUpdates.has(String(update.sessionUpdate))) {
+            yield* items.unrecognized(`${method}/${update.sessionUpdate}`);
+          }
+        } else if (!grokStatus.has(String(method))) yield* items.unrecognized(String(method));
+      }
+    } catch (error) {
+      end = { type: "TurnEnded", status: "failed", reason: (error as Error).message.slice(0, 65536) || "ACP failed" };
+    } finally {
+      active.stop();
+      this.active = undefined;
+    }
+    if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
+    yield* items.finish(end.status);
+    yield end;
+  }
+
+  async cancelTurn(turnId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!this.active || this.active.id !== turnId) throw new Error("No matching ACP turn");
+    if (this.active.cancelled) return;
+    this.connection.rpc.write({ method: "session/cancel", params: { sessionId: this.nativeSessionId } });
+    this.active.interrupt.abort();
+  }
+
+  close() {
+    return this.closing ??= this.shutdown();
+  }
+
+  private async shutdown() {
+    if (this.active) {
+      await this.cancelTurn(this.active.id, new AbortController().signal);
+      this.active?.push(new Error("ACP closed"));
+    }
+    await disconnect(this.connection);
+  }
+}
