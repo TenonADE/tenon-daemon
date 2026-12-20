@@ -81,11 +81,26 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 v2 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
-- `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
+- 非服务模式下，`daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。`user_version` 为 2。启动时拒绝旧库，不转换、不删除。请为 v2 指定新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。进程异常退出后，再次启动会把未结束的轮次和运行标为 failed，不自动重发。下一次 SendTurn 用已记录的原生 ID resume 并新建 Run。
+
+## 当前用户常驻服务
+
+仅在普通用户主动执行安装命令后注册。不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
+
+```sh
+tenon service install
+tenon service status
+tenon service uninstall
+```
+
+- Linux：写入 ~/.config/systemd/user/，通过 systemd 用户服务启动，失败时重启。若需开机即运行、注销后继续运行，按提示自行执行 `loginctl enable-linger $USER`。没有 systemd 用户服务时用 `tenon daemon start` 前台运行。
+- macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。标准输出和错误写入 TENON_HOME 下的 daemon.log。
+- 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志路径或 journalctl 命令）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
+- 安装后 `tenon daemon stop` 只提示管理方式。uninstall 停止服务并移除服务配置，保留日志和数据。
 
 ## 局域网直连
 

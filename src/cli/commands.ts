@@ -5,6 +5,7 @@ import { Client } from "../api/client.js";
 import { isFrameTooLarge } from "../core/errors.js";
 import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
 import { answerInput, configurable, repeat, selection } from "./input.js";
+import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
 function print(value: unknown) {
@@ -59,6 +60,11 @@ export function program() {
   });
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").action(async () => print(await stop()));
+
+  const services = cli.command("service");
+  for (const action of ["install", "status", "uninstall"] as const) {
+    services.command(action).action(async () => print(await service(action)));
+  }
 
   const lan = cli.command("lan");
   const configure = (enabled: boolean, port?: string) => {

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
 import { paths } from "../paths.js";
+import { serviceInstalled } from "./service.js";
 
 export async function startForeground() {
   const { startDaemon } = await import("../api/server.js");
@@ -73,6 +74,7 @@ export async function status() {
 }
 
 export async function stop() {
+  if (serviceInstalled()) throw new Error("已由系统服务管理，请用 tenon service status 查看或 tenon service uninstall 停止并移除");
   const current = await status();
   if (!current.running) return current;
   process.kill(current.pid, "SIGTERM");
