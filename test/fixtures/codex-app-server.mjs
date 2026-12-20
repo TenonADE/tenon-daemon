@@ -5,6 +5,8 @@ import { frames } from "./ndjson.mjs";
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const turns = new Map();
 const requests = new Map();
+const workspaces = new Map();
+const [, , platformOs, version = "0.177.4"] = process.argv;
 let initialized = false;
 
 function turn(threadId, text, id) {
@@ -163,7 +165,7 @@ function receive(frame) {
       "danger-full-access": "dangerFullAccess" })[p?.sandbox] ?? "readOnly", networkAccess: false },
   };
   const fail = message => send({ id, error: { code: -32000, message } });
-  if (method === "initialize") return reply({ userAgent: "tenon-daemon/0.177.4 (test)" });
+  if (method === "initialize") return reply({ userAgent: `tenon-daemon/${version} (test)`, platformOs });
   if (method === "initialized") {
     initialized = true;
     return;
@@ -183,10 +185,13 @@ function receive(frame) {
     case "collaborationMode/list":
       return reply({ data: [{ mode: "default" }, { mode: "plan" }] });
     case "thread/settings/update":
+      if (p.cwd && p.environments === undefined) workspaces.set(p.threadId, p.cwd);
       return reply({});
     case "thread/start":
       return reply({ thread: { id: randomUUID() }, ...settings });
     case "thread/read":
+      if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)
+        ? [{ environmentId: "local", cwd: workspaces.get(p.threadId) }] : [] } });
       return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
         items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
     case "thread/fork":

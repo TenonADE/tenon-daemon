@@ -18,6 +18,7 @@ export function idOf(value: unknown) {
 export class AppServer extends Stdio {
   readonly ready: Promise<void>;
   cliVersion?: string;
+  platformOs?: string;
 
   constructor(child: ChildProcessWithoutNullStreams, incoming: (message: Incoming) => void, disconnected: (error: Error) => void) {
     super(child, "Codex");
@@ -31,6 +32,7 @@ export class AppServer extends Stdio {
       capabilities: { experimentalApi: true, requiredHumanApproval: true, requestAttestation: false },
     }).then(result => {
       this.cliVersion = /^[^/]+\/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/.exec(String(result.userAgent))?.[1];
+      if (typeof result.platformOs === "string") this.platformOs = result.platformOs;
       this.write({ method: "initialized" });
     });
   }

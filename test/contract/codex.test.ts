@@ -16,14 +16,14 @@ interface Frame {
   result?: unknown;
 }
 
-function fixture(project = testProject()) {
+function fixture(project = testProject(), ...host: string[]) {
   const frames: Frame[] = [];
   const probes: boolean[] = [];
   const children: ChildProcessWithoutNullStreams[] = [];
   const driver = createCodexDriver({
     launch(env) {
       probes.push(env?.TENON_TEST_PROBE === "1");
-      const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), {
+      const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), host, {
         silent: true,
       }) as ChildProcessWithoutNullStreams;
       child.on("message", (frame: Frame) => frames.push(frame));
@@ -98,6 +98,53 @@ it("Codex 空闲退出后首条输入直接续接，只发送一次", async () =
   await idleExit(f.driver, f.input.project, () => f.children.at(-1)!);
   expect(f.requests("thread/resume")).toHaveLength(1);
   expect(f.requests("turn/start")).toHaveLength(2);
+});
+
+it("macOS 上的 Codex 0.177.4 新建时延后选择环境，发消息前确认项目并保留 MCP 和权限", async () => {
+  const f = fixture(testProject(), "macos");
+  const cwd = f.input.project.path;
+  const tenon = { command: "/node", args: ["tenon", "mcp"], env: { TENON_HOME: cwd } };
+  const config = { permissionMode: "auto-accept-edits" } as const;
+  const session = await f.driver.startSession({ ...f.input, session: { ...f.input.session, config }, mcpServers: { tenon } });
+  const threadId = session.nativeSessionId;
+  await vi.waitFor(() => expect(f.requests("thread/read")).toMatchObject([{ params: { threadId, includeTurns: false } }]));
+  expect(f.requests("thread/start")).toMatchObject([{ params: {
+    cwd, environments: [], config: { mcp_servers: { tenon } }, approvalPolicy: "on-request", sandbox: "workspace-write",
+  } }]);
+  expect(f.requests("thread/settings/update").map(f => f.params)).toEqual([{ threadId, cwd }]);
+  expect((await run(session, "first").events).at(-1)).toMatchObject({ status: "completed" });
+  await session.close();
+  expect(f.requests("turn/start")).toMatchObject([{ params: {
+    threadId, approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "workspaceWrite" },
+  } }]);
+  const resumed = await f.driver.resumeSession!(f.input, threadId);
+  await resumed.close();
+  expect(f.requests("thread/resume")[0]?.params).not.toHaveProperty("environments");
+  expect(f.requests("thread/settings/update")).toHaveLength(1);
+});
+
+it("Codex 未恢复正确的项目环境就释放新线程，不发送也不重建", async () => {
+  const f = fixture(testProject(), "macos");
+  const request = AppServer.prototype.request;
+  const spy = vi.spyOn(AppServer.prototype, "request").mockImplementation(async function (this: AppServer, ...args) {
+    if (args[0] === "thread/read") return { thread: { id: args[1]?.threadId, environments: [{ cwd: "/other" }] } };
+    return request.apply(this, args);
+  });
+  onTestFinished(() => spy.mockRestore());
+  await expect(f.driver.startSession(f.input)).rejects.toThrow("project environment");
+  expect(f.requests("thread/start")).toHaveLength(1);
+  const threadId = f.requests("thread/settings/update")[0]?.params?.threadId;
+  expect(f.requests("thread/unsubscribe")).toMatchObject([{ params: { threadId } }]);
+  expect(f.requests("turn/start")).toHaveLength(0);
+});
+
+it.each([["linux", "0.177.4"], ["macos", "0.177.5"]])("Codex %s %s 保留原生默认环境", async (os, version) => {
+  const f = fixture(testProject(), os, version);
+  const session = await f.driver.startSession(f.input);
+  await session.close();
+  expect(f.requests("thread/start").map(f => f.params)).toEqual([{ cwd: f.input.project.path }]);
+  expect(f.requests("thread/settings/update")).toHaveLength(0);
+  expect(f.requests("thread/read")).toHaveLength(0);
 });
 
 it("Codex 收到输入后断线不自动重发，只有显式新输入才续接", async () => {

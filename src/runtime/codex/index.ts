@@ -172,10 +172,14 @@ class CodexRuntime {
         if (thread.id !== fork.nativeSessionId || !Array.isArray(thread.turns) ||
           !thread.turns.some(t => t.id === fork.boundaryId && t.status !== "inProgress")) return;
       }
+      // 0.177.4 的 start_listener 在 macOS 上同步注册技能目录监听，可能卡住 thread/start 十几秒。
+      // 仅新建时延后选择环境。ThreadSettingsUpdateParams 只给 cwd 会选回该目录的默认环境。
+      const deferEnvironment = !fork && resumeId === undefined &&
+        this.server.platformOs === "macos" && this.server.cliVersion === "0.177.4";
       const request = fork ? this.server.request("thread/fork", {
         ...params, threadId: fork.nativeSessionId, lastTurnId: fork.boundaryId, deferGoalContinuation: true,
       }) : resumeId === undefined
-        ? this.server.request("thread/start", params)
+        ? this.server.request("thread/start", deferEnvironment ? { ...params, environments: [] } : params)
         : this.server.request("thread/resume", { ...params, threadId: resumeId, excludeTurns: true });
       const loaded = request.then(async result => {
         const id = idOf(fields(result.thread).id);
@@ -200,6 +204,14 @@ class CodexRuntime {
       const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config);
       try {
         checkSettings(runtimeId, config, result);
+        if (deferEnvironment) {
+          await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);
+          const snapshot = await untilAbort(this.server.request("thread/read", { threadId: id, includeTurns: false }), signal);
+          const { id: actual, environments } = fields(snapshot.thread);
+          if (actual !== id || !Array.isArray(environments) || environments.length !== 1 || environments[0]?.cwd !== project.path) {
+            throw new Error("Codex did not restore the project environment");
+          }
+        }
         await settings.apply(config, signal);
         signal.throwIfAborted();
       } catch (error) {
