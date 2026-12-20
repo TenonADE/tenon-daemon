@@ -3,7 +3,7 @@ import type { RuntimeEvent } from "../driver.js";
 import { CodexItems } from "./events.js";
 import { fields, type AppServer, type Fields } from "./rpc.js";
 
-export interface Child {
+interface Child {
   lane: CodexItems;
   parent?: string;
   task?: string;
@@ -25,18 +25,26 @@ export class Children {
   readonly threads = new Map<string, Child>();
   constructor(private server: AppServer, private root: string) {}
 
-  *register(id: string, parent?: string, task?: string): Generator<RuntimeEvent> {
+  async *register(id: string, parent?: string, task?: string): AsyncGenerator<RuntimeEvent> {
     if (id === this.root) return;
     const existing = this.threads.get(id);
     if (existing) {
       existing.task ||= task;
       return;
     }
+    // 新版只有 subAgentActivity 时没有 prompt。先查子线程首条用户输入，再处理子线程的回调。
+    if (!task) {
+      const [first] = await this.history(id).catch(() => []);
+      if (Array.isArray(first?.items)) {
+        const input = first.items.find(item => item.type === "userMessage")?.content;
+        if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
+      }
+    }
     this.threads.set(id, { lane: new CodexItems(id), task, parent });
     yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id };
   }
 
-  *activity(item: Fields, parent?: string): Generator<RuntimeEvent> {
+  async *activity(item: Fields, parent?: string): AsyncGenerator<RuntimeEvent> {
     for (const id of receivers(item)) {
       yield* this.register(id, parent, typeof item.prompt === "string" ? item.prompt : undefined);
       const child = this.threads.get(id);
@@ -67,6 +75,7 @@ export class Children {
   private async *recover(id: string, child: Child): AsyncGenerator<RuntimeEvent> {
     const history = await this.history(id).catch(() => []);
     for (const turn of history) {
+      if (child.turnId && child.turnId !== turn.id) continue;
       if (turn.status === "completed") child.status ??= "completed";
       if (turn.status === "failed") child.status = "failed";
       if (!Array.isArray(turn.items)) continue;

@@ -54,6 +54,10 @@ export class Timeline {
   redact<T>(value: T): T {
     if (!this.secrets.size || value === undefined) return value;
     return JSON.parse(JSON.stringify(value, (key, field) => {
+      if (key === "rawInput") {
+        const raw = JSON.stringify(field) ?? "";
+        for (const secret of this.secrets) if (raw.includes(secret)) return null;
+      }
       if (typeof field !== "string" || /^(type|status|kind|id|turnId|parentItemId|childSessionId|decision|runId)$/.test(key)) {
         return field;
       }
@@ -142,6 +146,11 @@ export class Timeline {
     const status = missing ? "failed" : event.status;
     const reason = this.redact(missing ?? event.reason);
     const item = this.redact({ ...card, task, status, reason, result: event.result });
+    // 空任务只可出现在带原因的失败条目中，不能开启 running 增量流。
+    if (!task && !fits(parent.sessionId, { type: "ItemAdded", item })) {
+      item.reason += "，超长结果原文见子会话";
+      delete item.result;
+    }
     this.store.commitBatch([
       { sessionId, drafts: [{ type: "TurnEnded", turnId, status, reason },
         { type: "RunEnded", runId: run.id, status, reason }] },

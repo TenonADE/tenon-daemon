@@ -266,7 +266,7 @@ export class TurnOutput {
 
   async *finish(end: End): AsyncGenerator<RuntimeEvent> {
     // 只收到带父 ID 的明细也要尝试回读，不能把孤立子帧静默丢弃。
-    for (const id of [...this.pending.keys()]) yield* this.startChild(this.root, id, undefined, false);
+    for (const id of this.pending.keys()) yield* this.startChild(this.root, id, undefined, false);
     for (const [id, child] of [...this.children].reverse()) {
       const status = child.status ?? end.status;
       child.status = status;

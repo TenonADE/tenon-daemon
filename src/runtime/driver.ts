@@ -47,6 +47,7 @@ export interface TurnCallbacks {
 export interface RuntimeSession {
   readonly nativeSessionId: string;
   readonly capabilities?: Partial<RuntimeCapabilities>;
+  readonly models?: RuntimeModel[];
   /** 配置由原生端接受后内核才提交新一轮，失败不消耗输入。 */
   configure?(config: SessionConfig, signal: AbortSignal): Promise<void>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */

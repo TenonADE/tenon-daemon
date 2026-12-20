@@ -134,3 +134,34 @@ it("运行中的快照可直接接后续增量，不接受跨条目或跨轮更�
   expect(() => store.commit(session.id, [{ type: "ItemDelta", itemId: "m", field: "output", delta: "wrong" }])).toThrow();
   expect(store.highWater(session.id)).toBe(snapshot.cursor);
 });
+
+it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子会话的双向链接", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  const child: Session = {
+    ...session, id: "child", kind: "subagent", readOnly: true, parentSessionId: session.id, parentItemId: turn.id + ":child:native",
+  };
+  store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn }]);
+  store.commit(child.id, [
+    { type: "SessionCreated", session: child },
+    { type: "RunStarted", run: { ...run, id: "cr", sessionId: child.id } },
+    { type: "TurnStarted", turn: { ...turn, id: "ct", runId: "cr" } },
+  ]);
+  store.recover();
+  store.recover();
+  expect(store.snapshot(session.id).items.filter(item => item.type === "subagent")).toMatchObject([{
+    id: child.parentItemId, status: "failed", task: "", childSessionId: child.id, reason: expect.stringContaining("原文"),
+  }]);
+  expect(store.snapshot(child.id).entities.at(-1)).toMatchObject({ status: "failed" });
+});
+
+it("拒绝旧数据库且保留文件，不在原地迁移会话", () => {
+  const path = join(tempHome(), "v1.db");
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA user_version = 1; CREATE TABLE proof (name TEXT); INSERT INTO proof VALUES ('preserved')");
+  db.close();
+  expect(() => new Store(path)).toThrow("fresh TENON_HOME");
+  const previous = new DatabaseSync(path, { readOnly: true });
+  expect(previous.prepare("SELECT name FROM proof").get()?.name).toBe("preserved");
+  previous.close();
+});

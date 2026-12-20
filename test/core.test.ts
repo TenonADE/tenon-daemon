@@ -103,3 +103,26 @@ it.each(["early-exit", "throw", "spoof", "duplicate", "invalid-end", "oversize"]
   expect(events().find(e => e.type === "TurnEnded")?.status).toBe(mode === "duplicate" ? "completed" : "failed");
   expect(events().some(e => "item" in e && e.item.type === "approval")).toBe(false);
 });
+
+it("原生会话可以收窄权限、模型和计划模式，拒绝配置时不启动新轮次", async () => {
+  const driver = new FakeRuntime();
+  const open = driver.startSession.bind(driver);
+  vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
+    capabilities: { permissionModes: ["approval-required"] as ["approval-required"], planMode: false },
+    models: [],
+  }));
+  const { create, call, store } = testCore(driver);
+  const { id: sessionId } = await create();
+  const input = { type: "SendTurn", text: "must not send", sessionId } as const;
+  await expect(call({ ...input, config: { modelId: "demo" } })).rejects.toMatchObject({
+    detail: { type: "CommandError", code: "InvalidSessionConfig" },
+  });
+  await expect(call({ ...input, config: { permissionMode: "auto" } })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", capability: "permissionModes", permissionMode: "auto" },
+  });
+  await expect(call({ ...input, config: { planMode: true } })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", capability: "planMode" },
+  });
+  expect(store.highWater(sessionId)).toBe(2);
+  expect(driver.turns).toHaveLength(0);
+});

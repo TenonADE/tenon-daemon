@@ -71,19 +71,19 @@ export async function approve(
 }
 
 export async function ask(
-  questions: unknown, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string, async = false,
+  questions: unknown, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string, nonBlocking = false,
 ) {
   if (!Array.isArray(questions) || !questions.length) throw new Error("Missing Codex questions");
   const answers: Record<string, { answers: string[] }> = Object.create(null);
   for (const [index, value] of questions.entries()) {
     signal.throwIfAborted();
     const q = fields(value);
-    const id = async ? String(index) : idOf(q.id);
+    const id = nonBlocking ? String(index) : idOf(q.id);
     if (answers[id]) throw new Error("Duplicate Codex question");
     const options = choices(q.options);
     const reply = await callbacks.askQuestion({
-      route, signal, tool, prompt: idOf(async ? q.title : q.question), options,
-      multiSelect: q.multiSelect === true, allowFreeText: async || q.isOther === true || !options.length, secret: q.isSecret === true,
+      route, signal, tool, prompt: idOf(nonBlocking ? q.title : q.question), options,
+      multiSelect: q.multiSelect === true, allowFreeText: nonBlocking || q.isOther === true || !options.length, secret: q.isSecret === true,
     });
     answers[id] = { answers: response(options, reply) };
   }

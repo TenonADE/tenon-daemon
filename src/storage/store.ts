@@ -210,7 +210,22 @@ export class Store {
     for (const row of open) {
       const reason = "Daemon interrupted";
       const events: NewEvent[] = [];
-      if (row.turn_id) events.push({ type: "TurnEnded", turnId: String(row.turn_id), status: "failed", reason });
+      if (row.turn_id) {
+        const turnId = String(row.turn_id);
+        // 原生任务尚未取得 prompt 时，父卡片不能用占位文本提前发布。
+        const pending = this.db.prepare(`
+          SELECT id, json_extract(payload, '$.parentItemId') AS card FROM sessions
+          WHERE json_extract(payload, '$.parentSessionId') = ?
+        `).all(String(row.session_id));
+        for (const child of pending) {
+          const id = String(child.card);
+          if (id.startsWith(turnId + ":child:") && !this.item(String(row.session_id), id)) {
+            events.push({ type: "ItemAdded", item: { type: "subagent", id, childSessionId: String(child.id),
+              status: "failed", task: "", turnId, reason: "进程中断，未取得原生子任务原文" } });
+          }
+        }
+        events.push({ type: "TurnEnded", turnId, status: "failed", reason });
+      }
       events.push({ type: "RunEnded", runId: String(row.run_id), status: "failed", reason });
       this.commit(String(row.session_id), events);
     }

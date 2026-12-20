@@ -56,8 +56,8 @@ export class RuntimeRegistry {
 export function requireConfig(runtime: Runtime, config: SessionConfig, session?: RuntimeSession) {
   const error = sessionConfigError(runtime, config);
   if (error) throw new RequestError(error);
-  if (session?.capabilities) {
-    const unsupported = sessionConfigError({ ...runtime, capabilities: {
+  if (session?.capabilities || session?.models) {
+    const unsupported = sessionConfigError({ ...runtime, models: session.models ?? runtime.models, capabilities: {
       ...runtime.capabilities, ...session.capabilities,
     } }, config);
     if (unsupported) throw new RequestError(unsupported);

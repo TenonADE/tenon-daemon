@@ -156,7 +156,8 @@ class ClaudeSession implements RuntimeSession {
   private readonly usage = new ClaudeUsage();
   private active?: ActiveTurn;
   private config: SessionConfig = {};
-  private models?: ModelInfo[];
+  models?: RuntimeModel[];
+  private nativeModels?: ModelInfo[];
   private originalMode?: Options["permissionMode"];
   private closed = false;
 
@@ -198,7 +199,8 @@ class ClaudeSession implements RuntimeSession {
         rejectMode(this.runtimeId, config);
       }
       this.checkModel(config, init.models);
-      this.models = init.models;
+      this.nativeModels = init.models;
+      if (init.models) this.models = catalog(init.models, !init.fast_mode_disabled_reason);
       if (!mode && "current_permission_mode" in init) this.originalMode = init.current_permission_mode as Options["permissionMode"];
     } catch (error) {
       input.end();
@@ -221,7 +223,7 @@ class ClaudeSession implements RuntimeSession {
 
   async configure(config: SessionConfig, signal: AbortSignal) {
     if (isDeepStrictEqual(config, this.config)) return;
-    this.checkModel(config, this.models);
+    this.checkModel(config, this.nativeModels);
     const mode = permission(config);
     const previous = permission(this.config);
     // 清空设置时重新装载项目原生默认值。未授予 bypass 的进程不能在原地提升权限。

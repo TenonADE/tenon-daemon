@@ -181,8 +181,8 @@ export class CodexItems extends Items {
     const state = status(item, done);
     switch (item.type) {
       case "userMessage":
-        if (!this.task && Array.isArray(item.content)) {
-          this.task = item.content.filter(block => block.type === "text").map(block => block.text).join("");
+        if (!this.task && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
+          this.task = item.content.map(block => block.text).join("");
         }
         break;
       case "agentMessage":
