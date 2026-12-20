@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { frames } from "../fixtures/ndjson.mjs";
 import { test } from "node:test";
 import { promisify } from "node:util";
 
@@ -15,7 +15,7 @@ test("Claude CLI 流式对话、原生续接与一次性审批", {
   assert.equal(auth.status, 0);
 
   const { Client } = await import("../../dist/api/client.js");
-  const home = mkdtempSync(join(process.cwd(), ".tenon-"));
+  const home = mkdtempSync(join(process.cwd(), "..", ".tenon-"));
   const project = join(home, "work");
   // 在项目外的本次临时目录写入，避免 Claude 把项目内操作视为已授权。
   const target = join(home, "proof.txt");
@@ -39,7 +39,9 @@ test("Claude CLI 流式对话、原生续接与一次性审批", {
   const { runtimes } = await client.request({ type: "ListRuntimes" }).finally(() => client.close());
   const runtime = runtimes.find(item => item.harness === "claude" && item.accountId === "default");
   assert.ok(runtime, "Missing Claude runtime");
-  const session = await tenon("session", "create", "--project", "work", "--runtime", runtime.id);
+  t.diagnostic(`Claude models ${runtime.models.length}, permission modes ${runtime.capabilities.permissionModes.join(", ")}`);
+  const session = await tenon("session", "create", "--project", "work", "--runtime", runtime.id, "--permission-mode", "approval-required");
+  assert.equal(session.config.permissionMode, "approval-required");
 
   let cursor = 0;
   async function send(text, write = false) {
@@ -50,35 +52,35 @@ test("Claude CLI 流式对话、原生续接与一次性审批", {
     const events = [];
     let approval;
     try {
-      for await (const line of createInterface({ input: watch.stdout })) {
-        const event = JSON.parse(line);
+      for await (const event of frames(watch.stdout)) {
         events.push(event);
         cursor = event.seq;
-        if (event.type === "ApprovalRequested") {
+        if (event.type === "TurnStarted") assert.deepEqual(event.turn.config, session.config);
+        if (event.type === "ItemAdded" && event.item.type === "approval") {
           assert.ok(write && !approval, "Unexpected permission request");
-          const lines = event.prompt.split("\n");
-          assert.equal(lines.at(-2), "Write");
-          const input = JSON.parse(lines.at(-1));
-          assert.equal(input.file_path, target);
-          assert.equal(input.content.trim(), "ok");
-          approval = event;
-          assert.equal((await tenon("approve", approval.approvalId, "allow")).type, "Ok");
+          approval = event.item;
+          const tool = events.findLast(e => e.item?.id === approval.parentItemId)?.item;
+          assert.equal(tool.title, "Write");
+          assert.equal(tool.rawInput.file_path, target);
+          assert.equal(tool.rawInput.content.trim(), "ok");
+          assert.ok(approval.options.includes("allowOnce"));
+          assert.equal((await tenon("approve", approval.id, "allowOnce")).type, "Ok");
         }
         if (event.type === "TurnEnded" && event.turnId === turn.id) {
           assert.equal(event.status, "completed", event.reason);
           t.diagnostic(events.map(e => e.type === "TurnEnded" ? `TurnEnded(${e.status})` : e.type).join(" → "));
           if (write) {
             assert.ok(approval, "Claude did not ask permission for Write");
-            assert.ok(events.some(e => e.type === "ApprovalDecided" && e.approvalId === approval.approvalId && e.decision === "allow"));
-            assert.ok(events.some(e => e.type === "ToolFinished" && e.toolCallId === approval.toolCallId && e.success));
+            assert.ok(events.some(e => e.type === "ItemUpdated" && e.item.id === approval.id && e.item.decision === "allowOnce"));
+            assert.ok(events.some(e => e.type === "ItemUpdated" && e.item.id === approval.parentItemId && e.item.status === "completed"));
             assert.equal(readFileSync(target, "utf8").trim(), "ok");
           } else {
-            const final = events.find(e => e.type === "MessageFinal" && e.role === "assistant");
+            const final = events.find(e => e.item?.type === "agentMessage" && e.item.status === "completed")?.item;
             assert.match(final?.text, /ok/i);
-            const streamed = events.filter(e => e.type === "TextDelta" && e.messageId === final.messageId);
+            const streamed = events.filter(e => e.type === "ItemDelta" && e.itemId === final.id);
             assert.equal(streamed.map(e => e.delta).join(""), final.text);
           }
-          assert.ok(events.some(e => e.type === "UsageUpdated" && e.outputTokens > 0));
+          assert.ok(events.some(e => e.type === "UsageUpdated" && e.outputTokens > 0 && e.contextLimitTokens > 0));
           return events.find(e => e.type === "RunStarted").run.nativeSessionId;
         }
       }

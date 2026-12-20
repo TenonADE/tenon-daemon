@@ -46,6 +46,38 @@ function turn(threadId, text, id) {
       notify("item/fileChange/patchUpdated", { itemId: "tool", changes: [{ path: "a.txt", diff: "+test" }] });
       ask("item/fileChange/requestApproval", { grantRoot: "/project" });
       break;
+    case "secret":
+      ask("item/tool/requestUserInput", { questions: [
+        { id: "file", question: "Which?", options: [{ label: "One", description: "old" }], isOther: true },
+        { id: "password", question: "Password?", options: null, isSecret: true },
+      ] });
+      break;
+    case "expired":
+      ask("item/commandExecution/requestApproval", { command: "touch marker", availableDecisions: ["accept", "cancel"] });
+      notify("serverRequest/resolved", { requestId: id });
+      finish("expired");
+      break;
+    case "subagents": {
+      const children = ["first", "second"];
+      const spawn = { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: children,
+        prompt: "Check all lines\nwithout summarizing", agentsStates: {} };
+      item("started", spawn);
+      item("completed", spawn);
+      for (const child of children) {
+        const sendChild = (method, extra) => notify(method, { threadId: child, turnId: "same", ...extra });
+        sendChild("item/started", { item: { type: "commandExecution", id: "same", command: "pwd", cwd: "/" } });
+        sendChild("item/commandExecution/outputDelta", { itemId: "same", delta: child + "\n" });
+        sendChild("item/completed", { item: { type: "commandExecution", id: "same", command: "pwd", exitCode: 0 } });
+        if (child === "first") sendChild("item/completed", { item: {
+          type: "agentMessage", id: "msg", text: "first result\nraw", phase: "final_answer",
+        } });
+        sendChild("turn/completed", { turn: { id: "same", status: "completed" } });
+      }
+      item("completed", { ...spawn, tool: "wait", id: "wait", prompt: null,
+        agentsStates: { first: { status: "completed", message: "summary" }, second: { status: "completed" } } });
+      finish("parent");
+      break;
+    }
     case "question":
       ask("item/tool/requestUserInput", { questions: [
         { id: "file", question: "Which file?", options: [{ label: "a" }, { label: "b" }] },
@@ -80,8 +112,25 @@ function receive(frame) {
   }
   if (!initialized) return fail("Missing initialized");
   switch (method) {
+    case "configRequirements/read":
+      return reply({ requirements: null });
+    case "model/list":
+      return reply(p.cursor ? { data: [{ id: "m2", model: "second", displayName: "Two" }] } : {
+        data: [{ model: "first", displayName: "One", defaultReasoningEffort: "high",
+          supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: "more",
+      });
+    case "collaborationMode/list":
+      return reply({ data: [{ mode: "default" }, { mode: "plan" }] });
+    case "thread/settings/update":
+      return reply({});
     case "thread/start":
-      return reply({ thread: { id: randomUUID() }, approvalsReviewer: "user" });
+      return reply({ thread: { id: randomUUID() }, model: p.model ?? "first", reasoningEffort: "high",
+        approvalPolicy: p.approvalPolicy ?? "on-request", approvalsReviewer: p.approvalsReviewer ?? "user",
+        sandbox: { type: ({ "read-only": "readOnly", "workspace-write": "workspaceWrite",
+          "danger-full-access": "dangerFullAccess" })[p.sandbox] ?? "readOnly" } });
+    case "thread/read":
+      return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
+        items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
     case "thread/resume":
       if (p.threadId === "missing") return fail("Unknown native thread");
       if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, approvalsReviewer: "auto_review" });

@@ -219,3 +219,83 @@ it("取消一次打开后清理迟到的原生 thread，保留其他会话", asy
   await vi.waitFor(() => expect(f.requests("thread/unsubscribe")).toMatchObject([{ params: { threadId: "delayed" } }]));
   expect((await run(session, "still alive").events).at(-1)).toMatchObject({ status: "completed" });
 });
+
+it("原生模型分页、选项和模式更新在发送前完成，清空时恢复本机默认值", async () => {
+  const f = fixture();
+  const { registry, create, call, store } = testCore(f.driver, f.input.project);
+  const [runtime] = await registry.list();
+  expect(runtime!.models).toMatchObject([
+    { id: "first", optionDescriptors: [{ id: "effort", defaultValue: "high" }] },
+    { id: "second", optionDescriptors: [] },
+  ]);
+  expect(runtime!.capabilities.planMode).toBe(true);
+  const { id: sessionId } = await create();
+  const config = { modelId: "first", options: { effort: "high" }, planMode: true, permissionMode: "auto" } as const;
+  const first = await call({ type: "SendTurn", sessionId, text: "one", config });
+  expect(first).toMatchObject({ config });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  await call({ type: "SendTurn", sessionId, text: "two", config: {} });
+  await vi.waitFor(() => expect(f.requests("thread/settings/update")).toMatchObject([
+    { params: { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" },
+      collaborationMode: { mode: "plan", settings: { model: "first", reasoning_effort: "high", developer_instructions: null } } } },
+    { params: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" },
+      collaborationMode: { mode: "default" } } },
+  ]));
+});
+
+it("两个原生子线程独立消费同名事件，wait 不重复建卡，回读缺失的终稿", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "subagents" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const cards = store.snapshot(sessionId).items.filter(item => item.type === "subagent");
+  expect(cards).toMatchObject([
+    { status: "completed", task: "Check all lines\nwithout summarizing", result: "first result\nraw" },
+    { status: "completed", result: "second result from history" },
+  ]);
+  expect(f.requests("thread/read")).toMatchObject([{ params: { threadId: "second", includeTurns: true } }]);
+  for (const [index, card] of cards.entries()) {
+    const child = store.snapshot(card.childSessionId);
+    const id = index === 0 ? "first" : "second";
+    expect(child.entities[1]).toMatchObject({ nativeSessionId: id, status: "completed" });
+    expect(child.items.find(item => item.type === "tool")).toMatchObject({ output: id + "\n", exitCode: 0 });
+    for (const command of [
+      { type: "SendTurn", text: "forbidden" }, { type: "SteerTurn", text: "forbidden", turnId: "id" },
+      { type: "CancelTurn", turnId: "id" }, { type: "Handoff", toRuntimeId: "other" },
+    ] as const) {
+      await expect(call({ ...command, sessionId: child.sessionId })).rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
+    }
+  }
+});
+
+it("一次请求包含选项、自填与密文，原生端收到原文，回显不写入日志", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "secret" });
+  const pending = () => store.snapshot(sessionId).items.find(item => item.type === "question" && item.status === "pending");
+  const answer = async (text: string, selected: string[]) => {
+    const question = await vi.waitFor(() => {
+      expect(pending()).toBeDefined();
+      return pending()!;
+    });
+    await call({ type: "AnswerQuestion", sessionId, questionId: question.id, answer: { text, selected } });
+  };
+  await answer("more", ["1"]);
+  const value = "sentinel-" + randomUUID();
+  await answer(value, []);
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(f.replies()).toEqual([{ answers: { file: { answers: ["One", "more"] }, password: { answers: [value] } } }]);
+  expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(value);
+});
+
+it("serverRequest/resolved 使待审批原子失效，不代答", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "expired" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items.find(item => item.type === "approval"))
+    .toMatchObject({ status: "expired", options: ["allowOnce", "cancel"] }));
+  expect(f.replies()).toEqual([]);
+});

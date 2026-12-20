@@ -4,15 +4,15 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  getSessionInfo, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
+  getSessionInfo, getSubagentMessages, getSessionMessages, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
-import { testProject } from "../helpers.js";
+import { testCore, testProject } from "../helpers.js";
 import { runtimeContract } from "./adapter-contract.js";
 
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), getSessionInfo: vi.fn() }));
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllEnvs();
@@ -32,6 +32,8 @@ type Script = (prompts: AsyncIterable<SDKUserMessage>, options: Options) => Asyn
 
 function mockSdk(script: Script) {
   const init = vi.fn(async () => ({}));
+  const setPermissionMode = vi.fn(async (mode: string) => ({ mode }));
+  const applyFlagSettings = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
   const closed = vi.fn();
   const sessions = new Set<string>();
@@ -43,11 +45,11 @@ function mockSdk(script: Script) {
     const stream = script(prompt, options);
     // 只模拟驱动使用的控制请求和流，不启动 CLI 或请求 API。
     return {
-      next: () => stream.next(), initializationResult: init, interrupt,
+      next: () => stream.next(), initializationResult: init, interrupt, setPermissionMode, applyFlagSettings,
       return: async () => { closed(); return stream.return(); },
     } as unknown as Query;
   });
-  return { driver: createClaudeDriver(), init, interrupt, closed };
+  return { driver: createClaudeDriver(), init, interrupt, closed, setPermissionMode, applyFlagSettings };
 }
 
 runtimeContract("Claude", scenario => {
@@ -323,4 +325,107 @@ it("Claude 在 success 中标记错误时仍然报告 failed", async () => {
     yield { ...result, result: "", is_error: true, terminal_reason: "api_error" };
   });
   expect((await run(session)).at(-1)).toEqual({ type: "TurnEnded", status: "failed", reason: "api_error" });
+});
+
+it("读取模型的真实选项并使用原生控制请求调整权限和计划模式", async () => {
+  const sdk = mockSdk(async function* () { yield result; });
+  sdk.init.mockResolvedValue({ models: [
+    { value: "demo", displayName: "Demo", supportedEffortLevels: ["high"], supportsAutoMode: true },
+  ] });
+  const { create, registry } = testCore(sdk.driver);
+  expect((await registry.list())[0]!.models).toEqual([{ id: "demo", label: "Demo",
+    optionDescriptors: [{ type: "select", id: "effort", label: "推理强度", options: [{ id: "high", label: "high" }] }],
+  }]);
+  const session = await sdk.driver.startSession(opening());
+  onTestFinished(() => session.close());
+  const signal = new AbortController().signal;
+  await session.configure!({ permissionMode: "auto" }, signal);
+  await session.configure!({ permissionMode: "auto-accept-edits" }, signal);
+  await session.configure!({ permissionMode: "auto-accept-edits", planMode: true }, signal);
+  await session.configure!({ permissionMode: "approval-required", modelId: "demo", options: { effort: "high" } }, signal);
+  expect(sdk.setPermissionMode.mock.calls.map(call => call[0])).toEqual(["auto", "acceptEdits", "plan", "default"]);
+  expect(sdk.applyFlagSettings).toHaveBeenCalledWith(expect.objectContaining({ model: "demo", effortLevel: "high" }));
+  await session.configure!({ permissionMode: "full-access" }, signal);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({
+    permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
+  });
+  await session.configure!({}, signal);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options).not.toHaveProperty("permissionMode");
+  expect((await create()).config).toEqual({});
+});
+
+it("同一消息的思考与正文分别校正，待办只投影一个条目，忽略遮蔽块和签名", async () => {
+  const { session } = await open(async function* () {
+    const assistant = (content: unknown[]) => ({ type: "assistant", message: { id: "m", content } });
+    yield { type: "stream_event", event: { type: "message_start", message: { id: "m" } } };
+    yield { type: "stream_event", event: {
+      type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "start" },
+    } };
+    yield assistant([{ type: "thinking", thinking: "corrected", signature: "hidden" }]);
+    yield assistant([{ type: "redacted_thinking", data: "hidden" }]);
+    yield { ...delta, event: { ...delta.event, index: 2 } };
+    yield assistant([{ type: "text", text: "answer" }]);
+    for (const status of ["in_progress", "completed"]) {
+      yield assistant([{ id: status, type: "tool_use", name: "TodoWrite", input: { todos: [{ content: "Read", status }] } }]);
+      yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: status, content: "done" }] } };
+    }
+    yield result;
+  });
+  const events = await run(session);
+  expect(JSON.stringify(events)).not.toContain("hidden");
+  expect(events.filter(e => e.type === "ItemUpdated")).toMatchObject([
+    { item: { type: "reasoning", id: "m:0", text: "corrected" } },
+    { item: { type: "agentMessage", id: "m:2", text: "answer" } },
+    { item: { type: "plan", id: "todos", steps: [{ text: "Read", status: "completed" }] } },
+  ]);
+  expect(events.filter(e => e.type === "ItemAdded" && e.item.type === "plan")).toMatchObject([
+    { item: { id: "todos", steps: [{ status: "running" }] } },
+  ]);
+});
+
+it("异步子任务先于任务声明发帧，启动回执和通知摘要不充当结果，按子 ID 取原文", async () => {
+  const sdk = mockSdk(async function* () {
+    yield { type: "assistant", parent_tool_use_id: "spawn", message: { id: "c", content: [
+      { type: "tool_use", id: "read", name: "Read", input: file },
+    ] } };
+    yield { type: "assistant", message: { id: "parent", content: [
+      { type: "tool_use", id: "spawn", name: "Task", input: { prompt: "all\nlines", run_in_background: true } },
+    ] } };
+    yield { type: "system", subtype: "task_started", task_type: "local_agent", task_id: "agent", tool_use_id: "spawn", is_backgrounded: true };
+    yield { type: "user", tool_use_result: { status: "async_launched", agentId: "agent" },
+      message: { content: [{ type: "tool_result", tool_use_id: "spawn", content: "launch receipt" }] } };
+    yield result;
+    yield { type: "system", subtype: "task_notification", status: "completed", summary: "summary", task_id: "agent" };
+  });
+  vi.mocked(getSubagentMessages).mockResolvedValue([{
+    type: "assistant", uuid: randomUUID(), session_id: "native", parent_tool_use_id: "spawn", parent_agent_id: null,
+    message: { content: [{ type: "text", text: " full\nresult " }] },
+  }]);
+  const { store, create, call } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const items = store.snapshot(sessionId).items;
+  const card = items.find(item => item.type === "subagent")!;
+  expect(card).toMatchObject({ task: "all\nlines", status: "completed", result: " full\nresult " });
+  expect(items.some(item => item.type === "tool")).toBe(false);
+  expect(store.snapshot(card.childSessionId).items.some(item => item.type === "tool")).toBe(true);
+  expect(getSubagentMessages).toHaveBeenCalledOnce();
+});
+
+it("原文不可取只标记子任务失败，主轮次继续成功", async () => {
+  const sdk = mockSdk(async function* () {
+    yield { type: "assistant", message: { id: "p", content: [
+      { type: "tool_use", id: "spawn", name: "Agent", input: { description: "summary" } },
+    ] } };
+    yield result;
+  });
+  vi.mocked(getSessionMessages).mockResolvedValue([]);
+  const { create, call, store } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(getSessionMessages).toHaveBeenCalledOnce();
+  expect(store.snapshot(sessionId).items.find(item => item.type === "subagent"))
+    .toMatchObject({ task: "", status: "failed", reason: expect.stringContaining("原文") });
 });

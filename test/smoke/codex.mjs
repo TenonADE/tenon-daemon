@@ -24,7 +24,7 @@ try {
   process.exit(0);
 }
 
-const home = mkdtempSync(join(process.cwd(), ".smoke-"));
+const home = mkdtempSync(join(process.cwd(), "..", ".smoke-"));
 const project = join(home, "project");
 const marker = "tenon-smoke-ok";
 const env = { ...process.env, TENON_HOME: home };
@@ -43,16 +43,17 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
   try {
     for await (const event of frames(watch.stdout)) {
       seen.push(event);
-      if (event.type === "ApprovalRequested") {
+      if (event.type === "TurnStarted") assert.equal(event.turn.config.permissionMode, "approval-required");
+      if (event.type === "ItemAdded" && event.item.type === "approval") {
         assert(approval && !approved, "Unexpected approval");
-        assert.equal(event.turnId, turn.id);
-        const [kind, command, cwd] = event.prompt.split("\n");
+        assert.equal(event.item.turnId, turn.id);
+        const [kind, command, cwd] = event.item.prompt.split("\n");
         assert.match(kind, /^(command|humanCommand)$/);
         assert.equal(cwd, "cwd: " + project);
         // 绝不把模型返回的任意命令交给 allow。
         assert.match(command, /^(?:touch tenon-smoke-ok|(?:\/opt\/homebrew)?\/bin\/(?:zsh|bash|sh) -l?c 'touch tenon-smoke-ok')$/);
         assert(!existsSync(join(project, marker)));
-        assert.deepEqual(await cli("approve", event.approvalId, "allow"), { type: "Ok" });
+        assert.deepEqual(await cli("approve", event.item.id, "allowOnce"), { type: "Ok" });
         approved = true;
       }
       if (event.type !== "TurnEnded") continue;
@@ -61,15 +62,16 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
       assert.equal(event.status, "completed", event.reason);
       assert.equal(approved, approval);
       if (approval) {
-        const requested = seen.find(item => item.type === "ApprovalRequested");
-        assert(seen.some(item => item.type === "ApprovalDecided" && item.decision === "allow"));
-        assert(seen.some(item => item.type === "ToolFinished" && item.toolCallId === requested.toolCallId && item.success));
+        const requested = seen.find(e => e.item?.type === "approval")?.item;
+        assert(seen.some(e => e.item?.id === requested.id && e.item.decision === "allowOnce"));
+        assert(seen.some(e => e.item?.id === requested.parentItemId && e.item.status === "completed"));
         assert(existsSync(join(project, marker)));
-        console.log("tenon approve allow → touch confirmed");
+        console.log("tenon approve allowOnce → touch confirmed");
       } else {
-        assert(seen.some(item => item.type === "TextDelta" && item.delta));
-        assert(seen.some(item => item.type === "MessageFinal" && /ok/i.test(item.text)));
+        assert(seen.some(item => item.type === "ItemDelta" && item.field === "text" && item.delta));
+        assert(seen.some(item => item.item?.type === "agentMessage" && item.item.status === "completed" && /ok/i.test(item.item.text)));
       }
+      assert(seen.some(e => e.type === "UsageUpdated" && e.contextLimitTokens > 0 && e.contextUsedTokens > 0));
       const started = seen.find(item => item.type === "RunStarted");
       assert(started?.run.nativeSessionId);
       return { cursor: event.seq, threadId: started.run.nativeSessionId };
@@ -83,7 +85,7 @@ async function checkTurn(sessionId, cursor, prompt, approval) {
 let daemon;
 let client;
 const start = () => startDaemon({ home, drivers: [
-  createCodexDriver({ approvalPolicy: "untrusted", sandbox: "read-only" }),
+  createCodexDriver(),
 ] });
 try {
   mkdirSync(project);
@@ -91,7 +93,9 @@ try {
   daemon = await start();
   client = await Client.connect(paths(home).socket);
   const { runtimes } = await client.request({ type: "ListRuntimes" });
-  const { id } = await cli("session", "create", "--project", project, "--runtime", runtimes[0].id);
+  console.log("Codex models", runtimes[0].models.length, "permission modes", runtimes[0].capabilities.permissionModes.join(", "));
+  const { id } = await cli("session", "create", "--project", project, "--runtime", runtimes[0].id,
+    "--permission-mode", "approval-required");
   const first = await checkTurn(id, 0, "只回复 ok，不要调用工具。", false);
   client.close();
   await daemon.close();
