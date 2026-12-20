@@ -30,6 +30,7 @@ export interface LiveRun {
   // 同一 Run 已确认不可用时，不随每次发送重新等待清单。
   tools: "on" | "off" | "unavailable";
   active?: ActiveTurn;
+  remoteDelegations: Set<string>;
 }
 
 type OpenOptions = {
@@ -48,6 +49,7 @@ export class Runs {
     readonly registry: RuntimeRegistry,
     readonly config: string,
     public resolveWorkspace?: WorkspaceResolver,
+    private readonly remoteEnabled = () => false,
   ) {}
 
   private workspacePath(session: Session) {
@@ -92,7 +94,7 @@ export class Runs {
   private catalog(session: Session, preference: boolean, loaded: boolean, replay?: Omit<Replay, "runId">): SessionInjections {
     const global = this.global().enabled;
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
-    return { ...injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt),
+    return { ...injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt, enabled && this.remoteEnabled()),
       sessionDelegationTools: preference, globalDelegationTools: global };
   }
 
@@ -175,7 +177,7 @@ export class Runs {
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         nativeSessionId: native.nativeSessionId, status: "running" };
       const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
-      return { run, runtime, native, tools };
+      return { run, runtime, native, tools, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
       if (fork) {

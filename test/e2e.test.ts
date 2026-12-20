@@ -9,6 +9,7 @@ import { startDaemon } from "../src/api/server.js";
 import { program } from "../src/cli/commands.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
+import { remotePair } from "./remote-pair.js";
 import { launch, subscribe } from "./socket.js";
 
 it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async () => {
@@ -420,3 +421,62 @@ it("CLI 省略项目创建独立工作区并在在线项目列表显示", async 
   expect((await cli("project", "list")).projects.at(-1)).toMatchObject({ id: session.projectId, kind: "scratch" });
   expect((await cli("injections", session.id)).sessionDelegationTools).toBe(false);
 });
+
+it("CLI 只从 stdin 配对，双向开关独立，跨机派发默认不拉取、不继续委派", async () => {
+  const { a, targetHome, driver, invitation, peerId, head, sessionId, runtimeId, online } = await remotePair();
+  const cli = useCli(a.home);
+  const source = (await cli("peer", "identity")).peerId;
+  expect(source).toBe(a.identity.peerId);
+  const input = Readable.from([JSON.stringify({ link: invitation }) + "\n"]);
+  const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(input as typeof process.stdin);
+  try {
+    const paired = await cli("peer", "pair", "--stdin");
+    expect(paired).toMatchObject({ peerId, outboundEnabled: false, state: "disabled" });
+    expect(JSON.stringify(paired)).not.toContain(invitation);
+  } finally {
+    stdin.mockRestore();
+  }
+  const targets = () => cli("delegation", "targets", "--from", sessionId, "--peer", peerId);
+  expect((await targets()).targets).toEqual([]);
+  vi.stubEnv("TENON_HOME", targetHome);
+  const grant = (...args: string[]) => cli("peer", "grant", ...args, "--", source);
+  expect(await grant()).toMatchObject({ enabled: false, access: "full" });
+  await grant("--project", "other", "--access", "read-only");
+  expect(await grant("--project", "match", "--access", "collaborate")).toMatchObject({ enabled: false });
+  expect(await grant("--access", "full")).toMatchObject({ enabled: true, projectOverrides: [
+    { projectId: "other", access: "read-only" }, { projectId: "match", access: "collaborate" },
+  ] });
+  vi.stubEnv("TENON_HOME", a.home);
+  await cli("peer", "enable", "--", peerId);
+  await online();
+  expect((await cli("peer", "list")).peers).toMatchObject([{ peerId, state: "online" }]);
+  const requests = vi.spyOn(a.daemon.peers, "request");
+  expect((await targets()).targets).toMatchObject([
+    { projectId: "match", access: "collaborate", runtime: { id: runtimeId } },
+    { projectId: "other", access: "read-only" },
+  ]);
+  expect(requests.mock.calls[0]![1]).not.toHaveProperty("base");
+  await expect(cli("delegate", "--from", sessionId, "--runtime", runtimeId, "--peer", peerId, "--branch", "missing",
+    "--task", "test")).rejects.toMatchObject({ detail: { code: "RemoteBranchMissing", message: expect.stringContaining("--fetch") } });
+  const args = ["delegate", "--from", sessionId, "--runtime", runtimeId, "--peer", peerId, "--id", "cli",
+    "--commit", head, "--task", "wait", "--notify", "none"];
+  const first = await cli(...args);
+  expect(first).toMatchObject({ canDelegate: false, base: { type: "Commit", value: head }, projectId: "match" });
+  expect(requests.mock.calls.find(([, c]) => c.type === "AcceptRemoteDelegation")![1])
+    .toMatchObject({ fetch: false, canDelegate: false });
+  expect(await cli(...args)).toEqual(first);
+  expect(driver.turns).toHaveLength(1);
+  expect((await cli("delegation", "tree", sessionId)).delegations).toMatchObject([{ id: "cli", state: "running" }]);
+  await cli("delegation", "cancel", sessionId, "cli");
+  await vi.waitFor(async () => expect((await cli("delegation", "tree", sessionId)).delegations[0].state).toBe("cancelled"));
+  const branch = await cli("delegate", "--from", sessionId, "--runtime", runtimeId, "--peer", peerId, "--id", "branch",
+    "--branch", "main", "--task", "test", "--notify", "none", "--fetch", "--can-delegate", "true");
+  expect(branch).toMatchObject({ canDelegate: true, base: { type: "Branch", value: "main", resolvedCommit: head } });
+  expect(requests.mock.calls.findLast(([, c]) => c.type === "AcceptRemoteDelegation")![1]).toMatchObject({ fetch: true });
+  await cli("peer", "disable", "--", peerId);
+  expect((await targets()).targets).toEqual([]);
+  await cli("peer", "forget", "--", peerId);
+  expect((await cli("peer", "list")).peers).toEqual([]);
+  vi.stubEnv("TENON_HOME", targetHome);
+  expect(await grant("--enabled", "false")).toMatchObject({ enabled: false });
+}, 10000);

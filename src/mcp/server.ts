@@ -6,7 +6,7 @@ import {
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
-import { definitions } from "./tools.js";
+import { definitions, remoteSource } from "./tools.js";
 
 function mainline(item: SessionItem) {
   return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
@@ -50,7 +50,8 @@ async function readSession(client: Client, sessionId: string) {
 
 async function list(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
-  return definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"));
+  return definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
+    items.some(item => item.source === remoteSource));
 }
 
 async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
@@ -66,8 +67,18 @@ async function call(client: Client, sessionId: string, name: string, args: Recor
     return client.request(command);
   };
   switch (name) {
-    case "delegate": return send({ type: "Delegate", sessionId, ...args });
-    case "list_runtimes": return send({ type: "ListRuntimes" });
+    case "delegate": {
+      const { baseRef, ...fields } = args;
+      const remote = args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
+      const command = { type: "Delegate", sessionId, ...fields, ...(remote && { fetch: false }) };
+      if (baseRef === undefined) return send(command);
+      const match = typeof baseRef === "string" && /^(branch|commit):(.+)$/.exec(baseRef);
+      if (!match || !remote) fail("InvalidArguments", "Expected remote target and branch:… or commit:…");
+      return send({ ...command, base: { type: match[1] === "branch" ? "Branch" : "Commit", value: match[2] } });
+    }
+    case "list_runtimes":
+      if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
+      return args.includeRemote ? send({ type: "ListDelegationTargets", sessionId }) : send({ type: "ListRuntimes" });
     case "list_sessions": return send({ type: "ListSessions", ...args });
     case "read_session":
       if (typeof args.sessionId !== "string" || !args.sessionId) fail("InvalidArguments", "Expected sessionId");

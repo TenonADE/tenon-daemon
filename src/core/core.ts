@@ -9,6 +9,7 @@ import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
 import { workspaceResolver } from "../workspaces/index.js";
+import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
@@ -31,7 +32,7 @@ export class Core {
   readonly runs: Runs;
   readonly links: Delegations;
   readonly remote?: RemoteDelegations;
-  private readonly deviceId = device.id;
+  readonly deviceId = device.id;
   private readonly opening = new Map<string, AbortController>();
   private readonly launching = new Map<string, Launch>();
   private readonly notifying = new Map<string, Promise<void>>();
@@ -48,7 +49,8 @@ export class Core {
     config: string,
     peers?: PeerManager,
   ) {
-    this.runs = new Runs(store, getProjects, registry, config, workspaceResolver(store));
+    this.runs = new Runs(store, getProjects, registry, config, workspaceResolver(store),
+      () => !!peers?.list().some(peer => peer.outboundEnabled));
     this.links = new Delegations(store);
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
@@ -67,7 +69,7 @@ export class Core {
       // 协作和 v4 新增命令统一返回 NotFound。
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
-          ["Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
+          ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
             "SetDelegationTools", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime"].includes(request.command.type)) {
         fail("NotFound", error.message);
@@ -80,6 +82,7 @@ export class Core {
     const { command, requestId } = request;
     checkCancelled(signal);
     switch (command.type) {
+      case "ListDelegationTargets": return remoteTargets(this, command, signal);
       case "ListProjects": return { type: "ListProjectsResult", projects: this.runs.projects() };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
@@ -256,6 +259,10 @@ export class Core {
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request);
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
+  }
+
+  pendingDelegation(sessionId: string, delegationId: string) {
+    return this.launching.get(JSON.stringify([sessionId, delegationId]))?.command;
   }
 
   private async delegate(command: Delegate, signal: AbortSignal) {

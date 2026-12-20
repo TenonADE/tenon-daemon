@@ -1,6 +1,6 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在委派工具有效或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在委派工具有效或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
@@ -134,10 +134,45 @@ tenon session cancel "$ROOT"
 ```
 
 - `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
-- `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，标题取任务首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。只允许本机目标。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
+- `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，标题取任务首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
 - 缺省优先 `auto`。目标不支持时使用该 Runtime 的原生默认权限，委派记录和每轮回执的 `permissionMode` 写入实际档位。**Pi 只支持 `full-access`，委派给 Pi 会完全放开权限。** 原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
+
+## 跨机配对与委派
+
+A 发起委派，B 执行。B 先按下文[局域网直连](#局域网直连)的步骤开启监听、重启 daemon，登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
+
+```sh
+# A 查看本机身份，运行 pair 后粘贴链接或完整邀请 JSON，按回车。终端不回显。
+tenon peer identity
+tenon peer pair --stdin
+tenon peer list
+
+# B 核对 A 的固定公钥，查看授权，先按项目设限，再允许 A 发起委派
+tenon peer list
+tenon peer grant -- "$A_PEER"
+tenon peer grant --project "$B_PROJECT" --access read-only -- "$A_PEER"
+tenon peer grant --access collaborate -- "$A_PEER"
+
+# A 开启出站，等 B 状态变为 online，列出 B 授权的项目和 Runtime
+tenon peer enable -- "$B_PEER"
+tenon peer list
+tenon delegation targets --from "$ROOT" --peer "$B_PEER"
+tenon runtimes --include-remote --from "$ROOT"
+
+# A 选择可执行的目标项目，按分支派发。也可以用 --commit 指定完整提交 ID
+tenon delegate --from "$ROOT" --id verify --peer "$B_PEER" --runtime "$B_RUNTIME" \
+  --project "$WRITABLE_PROJECT" --branch feature/m2 --task "运行测试并报告结果"
+tenon delegation tree "$ROOT"
+tenon delegation cancel "$ROOT" verify
+```
+
+- 配对后两端默认关闭。`peer grant` 只带来源公钥时查看授权。机器级 `--access` 同时开启入站授权，可加 `--enabled false` 保持关闭。只用 `--enabled true` 会沿用已保存档位，首次为 **full**。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
+- `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍受发起会话权限约束。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
+- `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。没有项目时须先用 remote hand 同步并登记。
+- 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
+- A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
 
 ## MCP 与注入量
 
@@ -161,6 +196,10 @@ tenon mcp --session "$ROOT"
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 仅交接或分叉且有省略历史时提供，独立于委派开关 |
+
+有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
+
+七个工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 537 token，开启时 598 token。关闭委派工具注入时为 0。目录和回执内容不计入工具定义。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -226,7 +265,7 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。启用和关闭只改配置，`lan status` 读配置。执行 `tenon lan disable` 后同样需要重启 daemon。关闭监听保留信任列表。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。
 - `tenon pair` 输出含 `link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以在本机项目上聊天、运行工具和审批。
-- 首次启用时生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
+- 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 失败和原生重试

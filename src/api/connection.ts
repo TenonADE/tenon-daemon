@@ -68,14 +68,13 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
       return peers.handleRequest({ sourcePeerId, access }, request, signal, sink, streams);
     }
+    if (peerCommand(command)) fail("PermissionDenied", "Requires an authenticated daemon");
+    requireFeatures(command, features, core.deviceId);
     if (mcp) {
-      const result = authorizeMcp(core, mcp, command);
+      const result = authorizeMcp(core, mcp, request, signal);
       if (result) return result;
     }
-    if (peerCommand(command)) fail("PermissionDenied", "Requires an authenticated daemon");
-    requireFeatures(command, features, device.id);
     switch (command.type) {
-      case "ListDelegationTargets": fail("PeerUnsupported", "Target discovery unavailable");
       case "BindDelegationPeer":
         if (!caller) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);

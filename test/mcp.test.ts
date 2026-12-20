@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -7,6 +8,7 @@ import { startDaemon } from "../src/api/server.js";
 import { RequestError } from "../src/core/errors.js";
 import { serveMcp } from "../src/mcp/server.js";
 import { FakeRuntime } from "./fake-runtime.js";
+import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
 
 async function stdio(socket: string, sessionId: string, runId?: string) {
@@ -321,3 +323,77 @@ it("创建时显式拒绝委派，工具始终为空，不能用开关提权", a
   await expect(client.request({ type: "Delegate", sessionId, delegationId: "d", task: "wait",
     targetRuntimeId: runtime.id, canDelegate: true })).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
 });
+
+it("跨机 tools/list 与实际注入量一致，配对和关闭出站不改变原七个工具", async () => {
+  const { a, invitation, peerId, sessionId } = await remotePair();
+  const mcp = await stdio(a.files.socket, sessionId);
+  const measure = async (expected: number) => {
+    const tools = await mcp.list();
+    const counts = tools.map(tool => Math.ceil([...JSON.stringify(tool)].length / 4));
+    const catalog = await a.client.request({ type: "GetSessionInjections", sessionId });
+    expect(catalog.items.map(item => item.estimatedTokens)).toEqual(counts);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(expected);
+    expect(catalog.totalEstimatedTokens).toBe(expected);
+    return JSON.stringify(tools);
+  };
+  const original = await measure(537);
+  // 620b8d1 七个工具的原始 JSON，包括属性顺序。
+  expect(createHash("sha256").update(original).digest("hex")).toBe("4ab51281d82efdcdbf68aa4a75ca77685be94c047f8bf170a8fc2e230e1b6901");
+  await a.client.request({ type: "PairPeer", link: invitation });
+  expect(await measure(537)).toBe(original);
+  expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
+  await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"));
+  await measure(598);
+  expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  expect(await measure(537)).toBe(original);
+});
+
+it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
+  const { a, b, driver, invitation, peerId, sessionId, deviceId, runtimeId, online } = await remotePair();
+  await a.client.request({ type: "PairPeer", link: invitation });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "collaborate" });
+  const scoped = await Client.connect(a.files.socket, { sessionId });
+  onTestFinished(() => scoped.close());
+  const raw = { type: "Delegate", sessionId, delegationId: "d", canDelegate: false,
+    targetPeerId: peerId, targetRuntimeId: runtimeId, task: "wait" } as const;
+  const denied = { detail: { code: "PermissionDenied" } };
+  await expect(scoped.request(raw)).rejects.toMatchObject({ detail: { code: "RemoteDelegationDisabled" } });
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
+  await online();
+  const mcp = await stdio(a.files.socket, sessionId);
+  expect((await mcp.call("list_runtimes")).runtimes).toMatchObject([{ id: a.runtime.id }]);
+  expect((await mcp.call("list_runtimes", { includeRemote: true })).targets)
+    .toMatchObject([{ peerId, projectId: "match", runtime: { id: runtimeId }, match: "repository" }]);
+  await expect(scoped.request({ type: "ListDelegationTargets", sessionId: "forged" })).rejects.toMatchObject(denied);
+  await expect(scoped.request({ ...raw, projectId: "other" })).rejects.toMatchObject(denied);
+  await expect(scoped.request({ ...raw, fetch: true })).rejects.toMatchObject(denied);
+  const send = { delegationId: "d", targetDeviceId: deviceId, targetRuntimeId: runtimeId, projectId: "match",
+    baseRef: "branch:main", task: "wait", canDelegate: false };
+  expect(await mcp.call("delegate", { ...send, projectId: "other" }, true)).toMatchObject({ code: "PermissionDenied" });
+  expect(driver.turns).toHaveLength(0);
+  const first = await mcp.call("delegate", send);
+  expect(first).toMatchObject({ targetPeerId: peerId, base: { type: "Branch", value: "main" } });
+  expect(await mcp.call("delegate", send)).toEqual(first);
+  expect(driver.turns).toHaveLength(1);
+  expect(await mcp.call("delegate", { ...send, task: "changed" }, true)).toMatchObject({ code: "DelegationConflict" });
+  const child = { sessionId: first.childSessionId };
+  await mcp.call("read_session", child, true);
+  await mcp.call("send_message", { ...child, text: "forged" }, true);
+  await mcp.call("read_history", child, true);
+  expect((await mcp.call("get_delegation_tree")).delegations).toMatchObject([{ id: "d", state: "running" }]);
+  await mcp.call("cancel", { delegationId: "d" });
+  await vi.waitFor(async () => expect((await mcp.call("get_delegation_tree")).delegations[0].state).toBe("cancelled"));
+  await mcp.call("delegate", { ...send, delegationId: "reply", task: "remote reply" });
+  await vi.waitFor(() => expect(a.driver.turns.some(t => t.text.includes("remote reply"))).toBe(true));
+  for (const enabled of [false, true]) {
+    await a.client.request({ type: "SetDelegationTools", sessionId, enabled });
+  }
+  expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "PermissionDenied" });
+  await expect(scoped.request({ type: "CancelDelegation", sessionId, delegationId: "d" })).rejects.toMatchObject(denied);
+  const next = await stdio(a.files.socket, sessionId);
+  expect(await next.call("cancel", { delegationId: "d" }, true)).toMatchObject({ code: "PermissionDenied" });
+  expect(await next.call("delegate", send, true)).toMatchObject({ code: "PermissionDenied" });
+  expect((await next.call("get_delegation_tree")).delegations).toEqual([]);
+}, 10000);

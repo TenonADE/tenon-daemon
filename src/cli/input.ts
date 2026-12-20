@@ -42,6 +42,23 @@ export async function answerInput(questionId: string, args: { select?: string[];
   if (secret && selected.length) throw new Error("密文选项请从标准输入提交 JSON");
   if (!secret && !args.stdin && !args.stdinJson && (selected.length || args.text)) return { selected, text: args.text ?? "" };
 
+  const text = await privateInput();
+  if (!text) throw new Error("答案不能为空");
+  if (args.stdinJson) {
+    try {
+      const answer = JSON.parse(text);
+      if (Array.isArray(answer.selected) && answer.selected.every((id: unknown) => typeof id === "string") &&
+          typeof answer.text === "string") return { selected: answer.selected as string[], text: answer.text as string,
+            ...(Object.hasOwn(answer, "mcpContent") ? { mcpContent: answer.mcpContent } : {}) };
+    } catch {
+      // JSON.parse 的错误会摘录输入。
+    }
+    throw new Error("标准输入需要包含 selected 和 text 的 JSON");
+  }
+  return { selected, text };
+}
+
+async function privateInput() {
   let text = "";
   if (process.stdin.isTTY) {
     // readline 以 raw mode 读取终端，编辑与回显输出全部丢弃。
@@ -59,17 +76,17 @@ export async function answerInput(questionId: string, args: { select?: string[];
     for await (const chunk of process.stdin) text += chunk;
     text = text.replace(/\r?\n$/, "");
   }
-  if (!text) throw new Error("答案不能为空");
-  if (args.stdinJson) {
-    try {
-      const answer = JSON.parse(text);
-      if (Array.isArray(answer.selected) && answer.selected.every((id: unknown) => typeof id === "string") &&
-          typeof answer.text === "string") return { selected: answer.selected as string[], text: answer.text as string,
-            ...(Object.hasOwn(answer, "mcpContent") ? { mcpContent: answer.mcpContent } : {}) };
-    } catch {
-      // JSON.parse 的错误会摘录输入。
-    }
-    throw new Error("标准输入需要包含 selected 和 text 的 JSON");
+  return text;
+}
+
+export async function pairingInput(): Promise<string> {
+  const input = (await privateInput()).trim();
+  if (input.startsWith("tenon://pair?")) return input;
+  try {
+    const { link } = JSON.parse(input);
+    if (typeof link === "string") return link;
+  } catch {
+    // 解析错误可能含有一次性邀请。
   }
-  return { selected, text };
+  throw new Error("请从标准输入提供配对链接或 tenon pair 输出");
 }
