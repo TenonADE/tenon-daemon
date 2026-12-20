@@ -226,6 +226,7 @@ export class Store {
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired" } });
       } else if (item.type === "subagent") {
+        if (status === "completed") continue; // 同步任务由 Timeline 收尾，原生后台任务可跨轮返回。
         append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",
           reason: reason ?? "子任务未返回完整结果" } });
       } else if (item.type !== "userMessage" && item.type !== "notice" && item.type !== "error") {
@@ -251,6 +252,13 @@ export class Store {
       const events: NewEvent[] = [];
       if (row.turn_id) {
         const turnId = String(row.turn_id);
+        const source = this.session(String(row.session_id));
+        if (source.parentSessionId && source.parentItemId) {
+          const card = this.item(source.parentSessionId, source.parentItemId);
+          if (card?.type === "subagent" && card.status === "running") {
+            this.commit(source.parentSessionId, [{ type: "ItemUpdated", item: { ...card, status: "failed", reason } }]);
+          }
+        }
         // 原生任务尚未取得 prompt 时，父卡片不能用占位文本提前发布。
         const pending = this.db.prepare(`
           SELECT id, json_extract(payload, '$.parentItemId') AS card FROM sessions

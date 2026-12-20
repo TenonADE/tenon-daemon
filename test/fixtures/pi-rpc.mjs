@@ -3,7 +3,7 @@ import { frames } from "./ndjson.mjs";
 const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
 const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
 const state = { sessionId: "native", model, thinkingLevel: "medium" };
-if (process.argv[2] === "pi-fork" || process.argv[2] === "pi-children") state.sessionFile = "/work/session.jsonl";
+if (process.argv[2] === "pi-fork" || process.argv[2] === "pi-children") state.sessionFile = process.cwd() + "/session.jsonl";
 const send = event => process.stdout.write(JSON.stringify(event) + "\n");
 const start = () => send({ type: "message_start", message: { role: "assistant" } });
 const user = text => send({ type: "message_end", message: { role: "user", content: [{ type: "text", text }] } });
@@ -71,7 +71,16 @@ for await (const frame of frames(process.stdin)) {
   } else if (type === "prompt") {
     reply({ disposition: "started" });
     user(message);
-    if (message === "child" || message === "no-report") {
+    if (message === "background") {
+      const runId = "00001111-2026-0000-0000-000000000002";
+      const base = { toolName: "subagent", toolCallId: "background-tool" };
+      const details = { runId, asyncId: runId, toolCallId: base.toolCallId, mode: "single", results: [] };
+      send({ ...base, type: "tool_execution_start", args: { action: "resume", id: "parent-task", message: "resume original" } });
+      send({ ...base, type: "tool_execution_end", result: { details, content: content("launched") } });
+      send({ ...base, type: "tool_execution_start", args: { action: "status", id: runId } });
+      send({ ...base, type: "tool_execution_end", result: { details, content: content("running") } });
+      finish("parent");
+    } else if (message === "child" || message === "no-report") {
       const runId = "00001111-2026-0000-0000-000000000001";
       const tool = { toolName: "subagent", toolCallId: "tool" };
       const row = { index: 0, task: "[prompt redacted]", exitCode: 0 };

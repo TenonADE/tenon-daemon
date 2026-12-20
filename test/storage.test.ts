@@ -163,3 +163,27 @@ it.each([1, 2, 3])("拒绝 v%i 旧数据库且保留文件，不在原地迁移�
   expect(previous.prepare("SELECT name FROM proof").get()?.name).toBe("preserved");
   previous.close();
 });
+
+it("父轮已完成时异常退出，重启把未取得终稿的原生后台卡片收尾一次", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  const id = turn.id + ":child:background";
+  const child: Session = { ...session, id: "child", kind: "subagent", readOnly: true,
+    canDelegate: false, parentSessionId: session.id, parentItemId: id };
+  store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn }]);
+  store.commit(child.id, [
+    { type: "SessionCreated", session: child },
+    { type: "RunStarted", run: { ...run, id: "cr", sessionId: child.id } },
+    { type: "TurnStarted", turn: { ...turn, id: "ct", runId: "cr" } },
+  ]);
+  store.commit(session.id, [
+    { type: "ItemAdded", item: { type: "subagent", id, turnId: turn.id, task: "task", childSessionId: child.id, status: "running" } },
+    { type: "TurnEnded", turnId: turn.id, status: "completed" }, { type: "RunEnded", runId: run.id, status: "completed" },
+  ]);
+  expect(store.item(session.id, id)?.status).toBe("running");
+  const cursor = store.highWater(session.id);
+  store.recover();
+  store.recover();
+  expect(store.events(session.id, cursor, cursor + 5)).toMatchObject([{ type: "ItemUpdated", item: { id, status: "failed" } }]);
+  expect(store.snapshot(child.id).entities.at(-1)).toMatchObject({ status: "failed" });
+});

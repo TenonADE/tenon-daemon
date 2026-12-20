@@ -28,6 +28,7 @@ export class Core {
   private readonly opening = new Map<string, AbortController>();
   private readonly launching = new Map<string, Launch>();
   private readonly notifying = new Map<string, Promise<void>>();
+  private readonly watching = new Set<Promise<void>>();
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
@@ -378,7 +379,7 @@ export class Core {
   private begin(live: LiveRun, turn: Turn) {
     const { sessionId } = live.run;
     this.runs.live.set(sessionId, live);
-    const timeline = new Timeline(this.store, live.run, turn);
+    const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, waiting => this.links.waiting(sessionId, waiting));
     live.active = { turn, dialogs, timeline };
     void this.consume(live, live.active).catch(() => this.logger.error({ sessionId }, "Turn failed"));
@@ -539,6 +540,6 @@ export class Core {
       closing.push(native.close());
     }
     this.runs.live.clear();
-    await Promise.all(closing);
+    await Promise.all([...closing, ...this.watching]);
   }
 }

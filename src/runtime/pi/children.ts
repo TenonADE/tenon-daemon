@@ -1,6 +1,8 @@
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { blocks, Items, tool, toolKind } from "../items.js";
@@ -57,11 +59,13 @@ function* details(child: Child, messages: Fields[]): Generator<RuntimeEvent> {
     if (message.role === "assistant" && Array.isArray(message.content)) {
       for (const block of message.content) {
         if (block?.type !== "toolCall" || !string(block.id) || !string(block.name)) continue;
-        yield child.lane.put(tool("tool:" + block.id, toolKind(block.name), block.name, block.arguments));
+        if (!child.lane.items.has("tool:" + block.id)) {
+          yield child.lane.put(tool("tool:" + block.id, toolKind(block.name), block.name, block.arguments));
+        }
       }
     } else if (message.role === "toolResult") {
       const call = child.lane.items.get("tool:" + message.toolCallId);
-      if (call?.type === "tool") yield child.lane.put({ ...call, status: message.isError ? "failed" : "completed",
+      if (call?.type === "tool" && call.status === "running") yield child.lane.put({ ...call, status: message.isError ? "failed" : "completed",
         content: blocks(message.content) });
     }
   }
@@ -75,9 +79,50 @@ function* finish(child: Child, status: EndStatus, result?: string, reason?: stri
   yield { type: "ChildEnded", id: child.id, task: child.task, status, result, reason };
 }
 
+function asyncRoot() {
+  const root = process.env.PI_SUBAGENTS_TEMP_ROOT?.trim();
+  return root ? resolve(root) : join(tmpdir(), "pi-subagents-uid-" + process.getuid?.());
+}
+
+// 0.90.0 的异步回执不含报告。status 绑定来源，output-0.log 仅供预览，终稿取原生输出文件。
+async function* observe(child: Child, run: string, call: string, parent: string, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
+  let previous = -1;
+  let missing = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const raw = await localFile(asyncRoot(), "async-subagent-runs", run, "status.json");
+    if (!raw) return;
+    const state = JSON.parse(raw);
+    if (state.runId !== run || state.sessionId !== parent || state.toolCallId !== call || state.mode !== "single") return;
+    const step = state.steps?.[0];
+    const active = ["starting", "running", "pending", "queued", "stopping"].includes(state.state);
+    if (!active || step?.toolCount !== previous) {
+      const record = await history(parent, run, 0);
+      if (record) yield* details(child, record.messages);
+      previous = step?.toolCount;
+    }
+    if (!active) {
+      const status = state.state === "complete" ? "completed" : state.state === "stopped" ? "cancelled" : "failed";
+      const agent = string(step?.agent);
+      const result = agent && /^[\w.-]+$/.test(agent) ? string(await localFile(dirname(parent),
+        "subagent-artifacts", [run, agent, "output.md"].join("_"))) : undefined;
+      // 最后一份状态和输出文件由两个写入步骤发布，先看到终态时短暂等候正文。
+      if (status === "completed" && !result && missing++ < 5) {
+        await delay(200, undefined, { signal });
+        continue;
+      }
+      yield* finish(child, status, result, status === "failed" ? "Pi 后台子任务执行失败" : undefined);
+      return;
+    }
+    if (Number.isSafeInteger(state.deadlineAt) && Date.now() > state.deadlineAt) return;
+    await delay(400, undefined, { signal });
+  }
+}
+
 export class PiChildren {
   private readonly calls = new Map<string, Fields>();
   private readonly children = new Map<string, Child>();
+  private readonly seen = new Set<string>();
 
   constructor(private readonly parent: string) {}
 
@@ -96,21 +141,36 @@ export class PiChildren {
     if (done) this.calls.delete(call);
     const data = object(object(done ? event.result : event.partialResult).details);
     const run = string(data.runId);
-    if (!run || !uuid.test(run) || data.asyncId || input.id === run || !Array.isArray(data.results)) return;
+    if (!run || !uuid.test(run) || input.id === run) return;
+    if (data.asyncId) {
+      if (!done || event.isError || data.asyncId !== run || data.mode !== "single" || data.toolCallId !== call) return;
+      const id = run + ":0";
+      if (this.seen.has(id)) return;
+      this.seen.add(id);
+      const task = original(input.action === "resume" ? input.message : input.task);
+      const child: Child = { id, task, lane: new Items(id) };
+      const record = await history(this.parent, run, 0);
+      yield { type: "ChildStarted", id, task, nativeSessionId: record?.id,
+        watch: signal => observe(child, run, call, this.parent, signal) };
+      return;
+    }
+    if (!Array.isArray(data.results)) return;
     for (const [i, row] of data.results.entries()) {
       const index = Number.isSafeInteger(row?.index) && row.index >= 0 ? row.index : i;
       const id = run + ":" + index;
       let child = this.children.get(id);
-      if (child?.ended) continue;
+      if (!child && this.seen.has(id)) continue;
       const record = !child || done ? await history(this.parent, run, index) : undefined;
       if (!child) {
         const args = Array.isArray(input.tasks) ? object(input.tasks[index]) : input;
         const task = original(args.action === "resume" ? args.message : args.task) ?? original(row?.task);
         child = { id, task, lane: new Items(id) };
         this.children.set(id, child);
+        this.seen.add(id);
         yield { type: "ChildStarted", id, task, nativeSessionId: record?.id };
       }
       if (!done) continue;
+      this.children.delete(id);
       if (record) yield* details(child, record.messages);
       const failed = event.isError || row.exitCode !== 0;
       let result = string(row.finalOutput);

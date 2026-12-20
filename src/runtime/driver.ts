@@ -56,7 +56,9 @@ export type RuntimeEvent =
   | (Route & (
     | { type: "ItemAdded" | "ItemUpdated"; item: RuntimeItem }
     | Payload<ItemDelta | UsageUpdated>
-    | { type: "ChildStarted"; id: string; task?: string; nativeSessionId?: string }
+    | { type: "ChildStarted"; id: string; task?: string; nativeSessionId?: string;
+        /** 原生后台任务在父轮结束后仍会返回只读明细和终稿。 */
+        watch?: (signal: AbortSignal) => AsyncIterable<RuntimeEvent> }
     | { type: "ChildEnded"; id: string; status: EndStatus; task?: string; result?: string; reason?: string }
   ));
 

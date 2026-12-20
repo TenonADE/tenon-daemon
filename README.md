@@ -309,6 +309,8 @@ agy 1.6.1 结合 ACP 的 `invoke_subagent`、当前轮次内的原生创建记�
 
 Pi 1.10.0 在 `get_commands` 确认当前进程已加载 `npm:pi-subagents` 时声明子任务和只读子会话，实测扩展 0.90.0。仅装 Pi 时不声明。前台按 `runId` 和子任务序号关联，启动参数保留任务原文，结果取 `finalOutput` 或对应原生输出文件。管理命令和进度摘要不产生新卡片。
 
+Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件、工具调用 ID 和运行 ID 核对 `status.json`，终态后读取原文文件。父会话可先继续对话。原生记录缺失、来源不符或 daemon 关停中断观察时，卡片和子轮次标为失败，不重发任务或宣称已停止原生进程。
+
 Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
 
 缺原文时先回读原生历史。启动回执、通知摘要和父用户的输入均不能当作子任务原文。原生线程可能仅提供加密载荷。仍无法恢复时卡片写 `failed` 和 `reason`，不改变父轮次结果。缺任务时 `task` 为空。原生任务缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，避免伪造用户消息。

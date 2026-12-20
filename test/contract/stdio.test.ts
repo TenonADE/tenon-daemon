@@ -654,3 +654,68 @@ it.each(["child", "no-report"])("Pi 只为已加载的扩展声明子任务，�
     expect(reports).toHaveLength(0);
   }
 });
+
+async function background() {
+  const f = fixture("pi", undefined, "pi-children");
+  const root = f.input.project.path;
+  const runId = "00001111-2026-0000-0000-000000000002";
+  vi.stubEnv("PI_SUBAGENTS_TEMP_ROOT", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const run = join(root, "async-subagent-runs", runId);
+  const artifacts = join(root, "subagent-artifacts");
+  const session = join(root, "session", runId, "run-0");
+  for (const dir of [run, artifacts, session]) mkdirSync(dir, { recursive: true });
+  const status = (state: string, toolCallId = "background-tool") => writeFileSync(join(run, "status.json"), JSON.stringify({
+    runId, toolCallId, sessionId: join(root, "session.jsonl"), mode: "single", state,
+    steps: [{ agent: "worker", toolCount: state === "running" ? 1 : 2 }],
+  }));
+  const output = join(artifacts, runId + "_worker_output.md");
+  const file = join(session, "session.jsonl");
+  writeFileSync(file, [
+    { type: "session", id: "underlying", parentSession: join(root, "session.jsonl") },
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "read", name: "read", arguments: { path: "p" } }] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "read", content: "ok" } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  status("running");
+  const c = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await c.create();
+  const send = async (text: string) => {
+    await c.call({ type: "SendTurn", sessionId, text });
+    await vi.waitFor(() => expect(c.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  };
+  await send("background");
+  const cards = () => c.store.snapshot(sessionId).items.filter(i => i.type === "subagent");
+  expect(cards()).toMatchObject([{ status: "running", task: "resume original" }]);
+  const child = cards()[0]!.childSessionId;
+  expect(c.store.lastRun(child).nativeSessionId).toBe("underlying");
+  return { ...c, file, status, cards, output, send, child, sessionId };
+}
+
+it("Pi 后台任务在父轮结束后继续，跨轮进度和原生终稿各一份，原文文件晚到也能读回", async () => {
+  const { store, child, cards, send, status, output, sessionId } = await background();
+  await send("continue");
+  expect(cards()[0]?.status).toBe("running");
+  expect(store.snapshot(child).items.filter(i => i.type === "tool")).toMatchObject([{ status: "completed" }]);
+  status("complete");
+  await new Promise(resolve => setTimeout(resolve, 470));
+  writeFileSync(output, "  actual output\n");
+  await vi.waitFor(() => expect(cards()).toMatchObject([{ result: "  actual output\n", status: "completed" }]));
+  expect(store.snapshot(child).items.map(i => i.type)).toEqual(["userMessage", "tool", "agentMessage"]);
+  expect(store.snapshot(child).entities.at(-1)).toMatchObject({ status: "completed" });
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "agentMessage").map(i => i.text)).toEqual(["parent", "continue"]);
+});
+
+it("Pi 后台回读必须匹配原始工具请求，错误的任务记录不写入子会话", async () => {
+  const { cards, child, store, output, status } = await background();
+  writeFileSync(output, "foreign");
+  status("complete", "foreign");
+  await vi.waitFor(() => expect(cards()).toMatchObject([{ status: "failed", reason: expect.any(String) }]));
+  expect(JSON.stringify(store.snapshot(child))).not.toContain("foreign");
+});
+
+it("daemon 关停中止 Pi 观察，后台卡片与只读轮次一同结束", async () => {
+  const { core, cards, child, store } = await background();
+  await core.close();
+  expect(cards()).toMatchObject([{ status: "failed", reason: expect.any(String) }]);
+  expect(store.snapshot(child).entities.at(-1)).toMatchObject({ status: "failed" });
+});

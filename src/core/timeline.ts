@@ -12,6 +12,7 @@ interface Child extends Target {
   parent: Target;
   card: SubagentItem;
   ended?: boolean;
+  watch?: AbortController;
 }
 
 export function startTurn(turn: Turn): NewEvent[] {
@@ -27,7 +28,8 @@ export class Timeline {
   private readonly protectedTools = new Set<string>();
   private readonly secrets = new Set<string>();
 
-  constructor(private readonly store: Store, run: Run, private readonly turn: Turn) {
+  constructor(private readonly store: Store, run: Run, private readonly turn: Turn, private readonly shutdown: AbortSignal,
+    private readonly watching: Set<Promise<void>>) {
     this.root = { sessionId: run.sessionId, turnId: turn.id, run };
   }
 
@@ -142,7 +144,29 @@ export class Timeline {
       { sessionId: id, drafts },
       { sessionId: parent.sessionId, drafts: task ? [{ type: "ItemAdded", item: card }] : [] },
     ]);
-    this.children.set(event.id, { sessionId: id, turnId: turn.id, run, parent, card });
+    const child: Child = { sessionId: id, turnId: turn.id, run, parent, card };
+    this.children.set(event.id, child);
+    if (event.watch) {
+      child.watch = new AbortController();
+      const signal = AbortSignal.any([this.shutdown, child.watch.signal]);
+      const job = this.observe(event.id, event.watch(signal), signal).finally(() => this.watching.delete(job));
+      this.watching.add(job);
+    }
+  }
+
+  // 后台观察只接受本人路由的只读事件。原生任务结束和父轮结束可以先后任意到达。
+  private async observe(id: string, stream: AsyncIterable<RuntimeEvent>, signal: AbortSignal) {
+    try {
+      for await (const event of stream) {
+        if (signal.aborted) break;
+        if (event.type === "ChildEnded" && event.id === id) return this.endChild(event);
+        if (event.type === "TurnEnded" || event.type === "ChildStarted" || event.type === "ChildEnded" || event.route !== id) {
+          throw new Error("Invalid background child event");
+        }
+        this.accept(event, () => {});
+      }
+    } catch { /* 原生记录缺失或观察中断，只结束这张卡片。 */ }
+    this.endChild({ type: "ChildEnded", id, status: "failed", reason: "未能从后台子任务取得完整结果" });
   }
 
   private endChild(event: Extract<RuntimeEvent, { type: "ChildEnded" }>) {
@@ -166,10 +190,12 @@ export class Timeline {
       { sessionId: parent.sessionId, drafts: [{ type: card.task ? "ItemUpdated" : "ItemAdded", item }] },
     ]);
     child.ended = true;
+    child.watch?.abort();
   }
 
   close(status: EndStatus) {
     for (const [id, child] of [...this.children].reverse()) {
+      if (status === "completed" && child.watch) continue;
       if (!child.ended) this.endChild({
         type: "ChildEnded", id, status: status === "cancelled" ? status : "failed", reason: "原生子任务未返回完整结果",
       });
