@@ -141,6 +141,8 @@ tenon session cancel "$ROOT"
 
 ## 跨机配对与委派
 
+[双机验收脚本](test/cross-machine/README.md) 覆盖 E01–E15，E16 真实驱动需单独开启。
+
 A 发起委派，B 执行。B 先按下文[局域网直连](#局域网直连)的步骤开启监听、重启 daemon，登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
 
 ```sh
