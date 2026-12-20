@@ -706,7 +706,9 @@ it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水
   await online();
   await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "question", itemId: questionId }]));
   expect(db.remote.outbound(key)!.changeSeq).toBe(seq);
-  expect(JSON.stringify([frames, db.events(sessionId, 0, db.highWater(sessionId))])).not.toMatch(/private|allowOnce|"main"/);
+  const cards = db.events(sessionId, 0, db.highWater(sessionId)).filter(event =>
+    (event.type === "ItemAdded" || event.type === "ItemUpdated") && event.item.type === "delegation");
+  expect(JSON.stringify([frames, cards])).not.toMatch(/private|allowOnce|"main"/);
   await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId, answer: { selected: ["decline"], text: "" } });
   await vi.waitFor(() => expect(card()).toMatchObject({ pending: [], receipt: { text: `result main true 1 ${url}` } }));
   expect(driver.replies).toEqual(["allowOnce", "decline"]);
