@@ -10,6 +10,7 @@ import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
+import { Commands } from "./commands.js";
 
 interface Options {
   launch?: () => ChildProcessWithoutNullStreams;
@@ -181,6 +182,8 @@ class CodexRuntime {
 }
 
 class CodexSession implements RuntimeSession {
+  private readonly commands: Commands;
+  private retired = false;
   private active?: CodexTurn;
   private closing?: Promise<void>;
 
@@ -189,7 +192,11 @@ class CodexSession implements RuntimeSession {
     readonly nativeSessionId: string,
     private settings: ThreadConfig,
     private release: () => Promise<void>,
-  ) {}
+  ) {
+    this.commands = new Commands(server, nativeSessionId);
+  }
+
+  get alive() { return !this.closing && !this.retired && this.server.alive && this.settings.valid; }
 
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);
@@ -200,13 +207,18 @@ class CodexSession implements RuntimeSession {
   }
 
   receive(message: Incoming | Error) {
+    if (!(message instanceof Error)) {
+      if (message.method === "thread/closed" && message.params.threadId === this.nativeSessionId) this.retired = true;
+      this.commands.receive(message);
+    }
     if (this.active && !this.closing) this.active.receive(message);
     else if (!(message instanceof Error) && message.id !== undefined) this.server.reject(message.id, "No active turn");
   }
 
   async *sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks) {
-    if (this.closing || this.active) throw new Error("Codex session closed or busy");
-    this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks);
+    if (!this.alive || this.active) throw new Error("Codex session closed or busy");
+    this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnPermissions,
+      this.commands, () => { this.retired = true; });
     try {
       yield* this.active.events();
     } finally {

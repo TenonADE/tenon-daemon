@@ -25,6 +25,13 @@ function policy(mode: PermissionMode) {
   return { approvalPolicy, approvalsReviewer, sandboxPolicy };
 }
 
+function nativePolicy(actual: Fields) {
+  const { approvalPolicy, approvalsReviewer } = actual;
+  const sandboxPolicy = actual.sandbox ?? actual.sandboxPolicy;
+  if (!approvalPolicy || !approvalsReviewer || !sandboxPolicy) throw new Error("Missing Codex permission settings");
+  return { approvalPolicy, approvalsReviewer, sandboxPolicy };
+}
+
 export function threadOptions(config: SessionConfig) {
   return {
     ...(config.permissionMode ? modes[config.permissionMode] : {}),
@@ -43,7 +50,7 @@ export function checkSettings(runtimeId: string, config: SessionConfig, result: 
     const sandbox = result.sandbox ?? result.sandboxPolicy;
     if (result.approvalPolicy !== expected.approvalPolicy || result.approvalsReviewer !== expected.approvalsReviewer ||
         !sandbox || fields(sandbox).type !== expected.sandboxPolicy.type) unsupported(runtimeId, mode);
-  }
+  } else nativePolicy(result);
   if (config.modelId && result.model !== config.modelId) fail("InvalidSessionConfig", "Codex did not select the requested model");
 }
 
@@ -98,6 +105,7 @@ export async function discover(server: AppServer) {
 export class ThreadConfig {
   private current: SessionConfig;
   private defaults?: Fields;
+  valid = true;
 
   constructor(
     private server: AppServer, private runtimeId: string, private threadId: string,
@@ -113,6 +121,11 @@ export class ThreadConfig {
     const defaults = await this.server.request("thread/start", { cwd: this.cwd, ephemeral: true });
     await this.server.request("thread/unsubscribe", { threadId: idOf(fields(defaults.thread).id) });
     return this.defaults = defaults;
+  }
+
+  get turnPermissions() {
+    if (this.current.permissionMode) return policy(this.current.permissionMode);
+    return nativePolicy(this.defaults ?? this.original);
   }
 
   get permissionMode() {
@@ -133,9 +146,7 @@ export class ThreadConfig {
     if (config.permissionMode !== previous.permissionMode) {
       if (config.permissionMode) Object.assign(change, policy(config.permissionMode));
       else {
-        const defaults = await this.readDefaults();
-        Object.assign(change, { approvalPolicy: defaults.approvalPolicy, approvalsReviewer: defaults.approvalsReviewer,
-          sandboxPolicy: defaults.sandbox });
+        Object.assign(change, nativePolicy(await this.readDefaults()));
       }
     }
     if (config.modelId !== previous.modelId || config.planMode !== previous.planMode ||
@@ -152,6 +163,8 @@ export class ThreadConfig {
       try {
         await this.server.request("thread/settings/update", { threadId: this.threadId, ...change });
       } catch (error) {
+        // 超时并不代表未生效。禁用这个线程的连接，其他线程仍可继续使用同一进程。
+        this.valid = false;
         if (change.sandboxPolicy && config.permissionMode) unsupported(this.runtimeId, config.permissionMode);
         if (config.planMode) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "planMode" });
         fail("InvalidSessionConfig", (error as Error).message);

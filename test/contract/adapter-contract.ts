@@ -1,6 +1,8 @@
 // 场景与断言思路参考 t3code adapterContract.ts，使用 Vitest 和 Tenon 协议重新实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { decodeEvent, type Capability, type Project, type Runtime, type Session, type Turn } from "@tenonade/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
@@ -22,6 +24,28 @@ export interface ContractFixture {
 }
 
 type Setup = (scenario: Scenario, project: Project) => ContractFixture | Promise<ContractFixture>;
+
+export async function idleExit(driver: RuntimeDriver, project: Project, process: () => ChildProcess) {
+  const { create, call, store } = testCore(driver, project);
+  const { id: sessionId } = await create();
+  const first = store.lastRun(sessionId);
+  const send = async (text: string) => {
+    const turn = await call({ type: "SendTurn", sessionId, text });
+    if (turn.type !== "Turn") throw new Error("Expected turn");
+    await vi.waitFor(() => expect(store.snapshot(sessionId).entities.find(e => e.id === turn.id))
+      .toMatchObject({ status: "completed" }));
+  };
+  await send("first");
+  const child = process();
+  const exit = once(child, "exit");
+  child.kill("SIGKILL");
+  await exit;
+  await send("next");
+  expect(store.snapshot(sessionId).entities.filter(e => e.type === "Run")).toMatchObject([
+    { id: first.id, status: "failed" }, { nativeSessionId: first.nativeSessionId, status: "running" },
+  ]);
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["first", "next"]);
+}
 
 function expectUnsupported(runtime: Runtime, capability: Capability, native?: RuntimeSession) {
   expect(() => requireCapability(runtime, capability, native)).toThrow(expect.objectContaining({

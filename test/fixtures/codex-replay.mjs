@@ -36,7 +36,8 @@ for await (const request of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") reply({});
   else if (method === "initialized") continue;
-  else if (method === "thread/start") reply({ thread: { id: root } });
+  else if (method === "thread/start") reply({ thread: { id: root }, approvalPolicy: "on-request",
+    approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false } });
   else if (method === "thread/unsubscribe") reply({ status: "unsubscribed" });
   else if (method === "thread/read") {
     reply(history?.thread.id === params.threadId ? history : { thread: { id: params.threadId, turns: [] } });

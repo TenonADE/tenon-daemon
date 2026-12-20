@@ -288,21 +288,26 @@ export class Core {
       let replay = this.runs.replay(sessionId);
       try {
         const events: NewEvent[] = [];
-        if (!live) {
-          const previous = this.store.lastRun(sessionId);
-          const saved = this.store.work.replay(sessionId);
-          // 交接成功但首次输入前重启，空的原生会话可能没有历史文件。只在显式输入时重建这次待回放上下文。
-          const untouched = saved?.runId === previous.id && !saved.sent;
-          live = await this.runs.open({ ...session, config }, operation, {
-            previous: untouched ? undefined : previous, replay: untouched ? saved : undefined,
-          });
-          if (untouched) replay = { ...saved, runId: live.run.id };
-          events.push({ type: "RunStarted", run: live.run });
-        } else {
-          if (command.config || Object.keys(config).length) await this.registry.discover(live.runtime.id);
+        if (live && (command.config || Object.keys(config).length)) await this.registry.discover(live.runtime.id);
+        if (live && live.native.alive !== false) {
           requireConfig(live.runtime, config, live.native);
           checkCancelled(operation);
           await live.native.configure?.(config, operation);
+        }
+        // 只在提交 TurnStarted 之前处理断线。输入一旦交给驱动，哪怕没有回执也不重发。
+        if (!live || live.native.alive === false) {
+          const previous = this.store.lastRun(sessionId);
+          const saved = this.store.work.replay(sessionId);
+          // 首次输入前退出的空会话可能还没有原生历史文件。
+          const untouched = (saved?.runId === previous.id && !saved.sent) ||
+            (current && !this.store.work.hasHistory(sessionId, previous.nativeSessionId));
+          if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
+          const context = saved?.runId === previous.id && (current || !saved.sent) ? saved : undefined;
+          live = await this.runs.open({ ...session, config }, operation, {
+            previous: untouched ? undefined : previous, replay: context,
+          });
+          if (context) replay = { ...context, runId: live.run.id };
+          events.push({ type: "RunStarted", run: live.run });
         }
         checkCancelled(operation);
         const turn = this.turn(live.run, text, config);
@@ -318,12 +323,15 @@ export class Core {
         const prompt = replay && !replay.sent ? replay.prompt : "";
         this.store.commitBatch(groups, request && { request, result: turn }, () => {
           if (notice) this.store.work.acknowledge(sessionId, notice, turn.id);
-          if (replay && !replay.sent) this.store.work.saveReplay(sessionId, { ...replay, sent: true });
+          if (replay && (!replay.sent || live !== current)) this.store.work.saveReplay(sessionId, { ...replay, sent: true });
         });
         this.begin(live, prompt ? { ...turn, text: prompt + text } : turn);
+        if (current && live !== current) {
+          await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
+        }
         return turn;
       } catch (error) {
-        if (live && !current) await live.native.close();
+        if (live && live !== current) await live.native.close();
         throw error;
       }
     });
@@ -373,7 +381,7 @@ export class Core {
     live.active = undefined;
     dialogs.close();
     if (parent) this.notify(parent);
-    if (end.status === "failed") {
+    if (end.status === "failed" || native.alive === false) {
       this.runs.live.delete(run.sessionId);
       await native.close();
     }
@@ -384,8 +392,8 @@ export class Core {
     const { status, reason, finalText } = end;
     const turnId = active.turn.id;
     const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason }];
-    if (closing || status === "failed") {
-      events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : "failed", reason });
+    if (closing || status === "failed" || native.alive === false) {
+      events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : status, reason });
     }
     return this.links.finish(run.sessionId, turnId, status, reason, events,
       !!active.mute || this.shutdown.signal.aborted, finalText, native.permissionMode);

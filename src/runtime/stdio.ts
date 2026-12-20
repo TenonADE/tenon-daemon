@@ -4,6 +4,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { CancelDeadline, killGroup } from "./cancel.js";
 
 export type Fields = Record<string, unknown>;
 type RequestId = number | string;
@@ -26,6 +27,7 @@ export class TurnInbox {
   readonly events = new ReadableStream<Fields | Error>({ start: c => { this.controller = c; } });
   readonly done = new AbortController();
   readonly interrupt = new AbortController();
+  private readonly deadline = new CancelDeadline();
 
   constructor(readonly id: string) {}
 
@@ -35,7 +37,13 @@ export class TurnInbox {
     if (!this.done.signal.aborted) this.controller.enqueue(frame);
   };
 
+  cancel(rpc: Stdio) {
+    this.deadline.start(() => rpc.terminate());
+    this.interrupt.abort();
+  }
+
   stop() {
+    this.deadline.stop();
     this.done.abort();
   }
 }
@@ -97,6 +105,8 @@ export class Stdio {
   private failure?: Error;
   incoming: (message: Fields) => void = () => {};
   disconnected: (error: Error) => void = () => {};
+
+  get alive() { return !this.failure; }
 
   constructor(private child: ChildProcessWithoutNullStreams, private protocol: "ACP" | "Pi" | "Codex") {
     const read = readLines(value => this.receive(value));
@@ -174,6 +184,11 @@ export class Stdio {
       clearTimeout(terminate);
       clearTimeout(kill);
     });
+  }
+
+  terminate() {
+    killGroup(this.child);
+    this.stop(new Error(`${this.protocol} cancelled`));
   }
 
   close() {

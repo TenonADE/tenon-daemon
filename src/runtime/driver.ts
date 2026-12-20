@@ -50,6 +50,8 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
+  /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
+  readonly alive?: boolean;
   /** 原生端确认的当前实际权限，尤其用于未指定配置的受托会话。 */
   readonly permissionMode?: PermissionMode;
   readonly capabilities?: Partial<RuntimeCapabilities>;

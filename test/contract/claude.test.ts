@@ -1,5 +1,6 @@
 // SDK query 夹具参考 t3code ClaudeAgentSdkQueryRunner.test.ts。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testCore, testProject } from "../helpers.js";
-import { runtimeContract } from "./adapter-contract.js";
+import { idleExit, runtimeContract } from "./adapter-contract.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
 afterEach(() => {
@@ -116,6 +117,33 @@ async function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = 
   return events;
 }
 
+it("Claude 空闲退出后首条输入直接续接，只发送一次", async () => {
+  const sent: unknown[] = [];
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const prompt of prompts) {
+      if (options.sessionId && child.signalCode) throw new Error("Claude exited");
+      sent.push(prompt.message.content);
+      yield result;
+    }
+  });
+  const project = testProject();
+  let child: ChildProcess;
+  sdk.init.mockImplementation(async () => {
+    const options = vi.mocked(query).mock.calls.at(-1)![0].options!;
+    if (options.sessionId) {
+      const args = ["-e", "process.stdin.resume()"];
+      child = options.spawnClaudeCodeProcess!({
+        command: process.execPath, args, cwd: project.path, env: process.env, signal: new AbortController().signal,
+      }) as ChildProcess;
+      onTestFinished(() => { if (!child.killed) child.kill(); });
+    }
+    return { models: [] };
+  });
+  await idleExit(sdk.driver, project, () => child);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options?.resume).toBeTruthy();
+  expect(sent).toEqual(["first", "next"]);
+});
+
 it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注入或预批准工具", async () => {
   const input = opening();
   const path = join(input.project.path, "claude");
@@ -131,7 +159,7 @@ it("只注册 PATH 上可执行的 claude，使用原生设置和提示，不注
   expect(vi.mocked(query).mock.calls[0]![0].options).toEqual({
     pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
-    canUseTool: expect.any(Function), includePartialMessages: true,
+    canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
   });
 });
@@ -284,6 +312,25 @@ it("取消也撤回尚未消费的引导，原生端丢弃队列后不再等待�
   await steer;
   expect(interrupt).toHaveBeenCalledWith({ cancelQueued: true });
   expect((await finished).at(-1)).toEqual({ type: "TurnEnded", status: "cancelled" });
+});
+
+it("Claude 接受中断但没有结果时，结束本轮并废弃原生连接", async () => {
+  const running = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* () {
+    running.resolve();
+    await gate.promise;
+    yield result;
+  });
+  const finished = run(session);
+  await running.promise;
+  try {
+    await session.cancelTurn("turn", input.signal);
+    await vi.waitFor(() => expect(session.alive).toBe(false), { timeout: 3500 });
+    expect((await finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "cancelled" });
+  } finally {
+    gate.resolve();
+  }
 });
 
 it("中断在 SDK 接受后立即返回，不等待审批和最终结果", async () => {

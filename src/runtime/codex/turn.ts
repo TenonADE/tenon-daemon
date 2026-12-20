@@ -4,11 +4,13 @@ import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import type { Turn } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
+import { CancelDeadline } from "../cancel.js";
 import { tool } from "../items.js";
 import { Children } from "./children.js";
+import type { Commands } from "./commands.js";
 import { CodexItems, turnEnded } from "./events.js";
 import { approve, ask } from "./permissions.js";
-import { fields, idOf, untilAbort, type AppServer, type Incoming } from "./rpc.js";
+import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
 function input(text: string) {
   return [{ type: "text", text, text_elements: [] }];
@@ -25,17 +27,29 @@ export class CodexTurn {
     start: controller => { this.controller = controller; },
   });
   private ended = false;
+  private readonly deadline = new CancelDeadline();
+  private cancelling?: Promise<void>;
 
   constructor(
     private server: AppServer,
     private threadId: string,
     readonly turn: Readonly<Turn>,
     private callbacks: TurnCallbacks,
+    permissions: Fields,
+    private commands: Commands,
+    private retire: () => void,
   ) {
     this.children = new Children(server, threadId);
-    this.started = server.request("turn/start", {
-      threadId, clientUserMessageId: turn.id, input: input(turn.text),
-    }).then(result => idOf(fields(result.turn).id));
+    this.started = untilAbort(this.start(permissions), this.deadline.signal);
+  }
+
+  private async start(permissions: Fields) {
+    await this.commands.drain();
+    if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
+    const result = await this.server.request("turn/start", {
+      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text), ...permissions,
+    });
+    return idOf(fields(result.turn).id);
   }
 
   receive(message: Incoming | Error) {
@@ -44,7 +58,7 @@ export class CodexTurn {
 
   async steer(text: string, signal: AbortSignal) {
     const expectedTurnId = await untilAbort(this.started, signal);
-    if (this.ended) throw new Error("Codex turn ended");
+    if (this.ended || this.deadline.requested) throw new Error("Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
     const receipt = Promise.withResolvers<void>();
@@ -62,9 +76,20 @@ export class CodexTurn {
   }
 
   async interrupt(signal: AbortSignal) {
-    const turnId = await untilAbort(this.started, signal);
-    if (this.ended) throw new Error("Codex turn ended");
-    await untilAbort(this.server.request("turn/interrupt", { threadId: this.threadId, turnId }), signal);
+    signal.throwIfAborted();
+    if (this.ended) return;
+    this.deadline.start(() => {
+      this.retire();
+      this.receive(new Error("Codex interrupt timed out"));
+    });
+    this.cancelling ??= this.started.then(async turnId => {
+      const interrupted = this.server.request("turn/interrupt", { threadId: this.threadId, turnId }, 1500);
+      this.commands.interrupt(turnId);
+      await interrupted;
+    }).catch(() => {
+      // 超时前仍以原生 turn/completed 为准，不能因取消 RPC 失败而放弃收尾。
+    });
+    await untilAbort(this.cancelling, signal);
   }
 
   private *handleRequest(message: Incoming, lane: CodexItems): Generator<RuntimeEvent> {
@@ -196,9 +221,14 @@ export class CodexTurn {
     } catch (error) {
       end = { type: "TurnEnded", status: "failed", reason: (error as Error).message.slice(0, 65_536) };
     } finally {
+      this.deadline.stop();
       this.ended = true;
       for (const pending of this.requests.values()) pending.abort();
       for (const receipt of this.receipts.values()) receipt.reject(new Error("Codex steer was not delivered"));
+    }
+    if (this.cancelling) {
+      await this.commands.drain();
+      end = { type: "TurnEnded", status: "cancelled" };
     }
     yield* this.children.finish(end.status);
     yield* this.root.finish(end.status);

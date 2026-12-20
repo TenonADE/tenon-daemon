@@ -1,5 +1,6 @@
 // 会话绑定、流式输入与引导确认参考 t3code ClaudeAdapter.ts，改写为普通 TypeScript。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
@@ -10,6 +11,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
+import { CancelDeadline, killGroup } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
@@ -116,6 +118,7 @@ interface ActiveTurn {
   promptId: ReturnType<typeof randomUUID>;
   callbacks: TurnCallbacks;
   done: AbortController;
+  deadline: CancelDeadline;
   output: TurnOutput;
   steers: Map<string, PromiseWithResolvers<void>>;
   interrupt?: Promise<void>;
@@ -152,6 +155,7 @@ interface ClaudeQuery extends Query {
 }
 
 class ClaudeSession implements RuntimeSession {
+  private child?: ChildProcess;
   private input!: PassThrough;
   private sdk!: ClaudeQuery;
   private readonly usage = new ClaudeUsage();
@@ -161,11 +165,16 @@ class ClaudeSession implements RuntimeSession {
   private nativeModels?: ModelInfo[];
   private originalMode?: Options["permissionMode"];
   private closed = false;
+  private retired = false;
 
   constructor(
     readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
     private readonly binary: string, private hasHistory: boolean, private readonly servers?: OpenSession["mcpServers"],
   ) {}
+
+  get alive() {
+    return !this.closed && !this.retired && (!this.child || this.child.exitCode === null && this.child.signalCode === null);
+  }
 
   get permissionMode() {
     if (this.config.permissionMode) return this.config.permissionMode;
@@ -175,8 +184,12 @@ class ClaudeSession implements RuntimeSession {
   async initialize(config: SessionConfig, signal: AbortSignal) {
     const mode = permission(config);
     const input = new PassThrough({ objectMode: true });
+    let child: ChildProcess | undefined;
     const options: Options = {
       pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
+      spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
+        return child = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+      },
       ...(this.servers ? {
         mcpServers: Object.fromEntries(Object.entries(this.servers).map(([name, server]) =>
           [name, { ...server, alwaysLoad: false }])),
@@ -224,6 +237,7 @@ class ClaudeSession implements RuntimeSession {
     const previous = this.sdk;
     this.input?.end();
     this.input = input;
+    this.child = child;
     this.sdk = sdk;
     this.config = config;
     await previous?.return();
@@ -279,10 +293,11 @@ class ClaudeSession implements RuntimeSession {
   }
 
   async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
-    if (this.closed || this.active) throw new Error("Claude session unavailable");
+    if (!this.alive || this.active) throw new Error("Claude session unavailable");
     const output = new TurnOutput(this.nativeSessionId, this.cwd);
     const active: ActiveTurn = {
       id: turn.id, promptId: randomUUID(), callbacks, output, done: new AbortController(), steers: new Map(),
+      deadline: new CancelDeadline(),
     };
     this.active = active;
     this.hasHistory = true;
@@ -291,7 +306,7 @@ class ClaudeSession implements RuntimeSession {
       this.send(turn.text, active.promptId);
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
-        const { done, value: frame } = await this.sdk.next();
+        const { done, value: frame } = await withSignal(active.deadline.signal, () => this.sdk.next());
         if (done && end && output.waiting) break;
         if (done) throw new Error("Claude exited before returning a result");
         if ("parent_tool_use_id" in frame && frame.parent_tool_use_id) {
@@ -318,21 +333,20 @@ class ClaudeSession implements RuntimeSession {
         const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
         if (!queued) this.active = undefined;
         yield* output.read(frame);
-        const usage = await this.usage.read(frame, this.sdk);
+        const usage = await withSignal(active.deadline.signal, () => this.usage.read(frame, this.sdk));
         if (usage) yield usage;
         if (!queued) break;
       }
-      if (active.interrupt) {
-        await active.interrupt;
-        end = { type: "TurnEnded", status: "cancelled" };
-      }
+      if (active.interrupt) await active.interrupt;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       end = { type: "TurnEnded", status: "failed", reason: reason.slice(0, 65_536) || "Claude query failed" };
     } finally {
+      active.deadline.stop();
       this.active = undefined;
       active.done.abort(new Error("Claude turn ended"));
     }
+    if (active.interrupt) end = { type: "TurnEnded", status: "cancelled" };
     yield* output.finish(end);
     yield end;
   }
@@ -358,12 +372,14 @@ class ClaudeSession implements RuntimeSession {
     const active = this.current(turnId);
     await withSignal(signal, () => {
       if (active.interrupt) return active.interrupt;
-      const request = active.steers.size ? this.sdk.interrupt({ cancelQueued: true }) : this.sdk.interrupt();
-      active.interrupt = request.then(() => {
+      active.deadline.start(() => {
+        this.retired = true;
+        if (this.child) killGroup(this.child);
+      });
+      active.interrupt = withSignal(active.deadline.signal, () =>
+        active.steers.size ? this.sdk.interrupt({ cancelQueued: true }) : this.sdk.interrupt()
+      ).catch(() => {}).then(() => {
         active.done.abort(new Error("Claude turn cancelled"));
-      }, error => {
-        active.interrupt = undefined;
-        throw error;
       });
       return active.interrupt;
     });

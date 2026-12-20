@@ -12,7 +12,7 @@ import registerMcp from "../../src/runtime/pi/mcp.js";
 import type { Fields, Launch } from "../../src/runtime/stdio.js";
 import { FakeRuntime } from "../fake-runtime.js";
 import { testCore, testProject } from "../helpers.js";
-import { runtimeContract, type Scenario } from "./adapter-contract.js";
+import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
 const prompts = {
   multi: ["one", "two"], interrupt: ["wait"], crash: ["wait"], resume: ["first", "next"],
@@ -26,7 +26,9 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
   const pi = harness === "pi";
   const launch: Launch = (cwd, args, env) => {
     const file = pi ? "pi-rpc.mjs" : "acp-agent.mjs";
-    const child = fork(new URL("../fixtures/" + file, import.meta.url), [flavor], { silent: true, cwd }) as ChildProcessWithoutNullStreams;
+    const child = fork(new URL("../fixtures/" + file, import.meta.url), [flavor], {
+      silent: true, cwd, detached: true,
+    }) as ChildProcessWithoutNullStreams;
     children.push(child);
     launches.push({ cwd, args, servers: env?.TENON_PI_MCP_SERVERS });
     child.on("message", (frame: Fields) => frames.push(frame));
@@ -89,6 +91,14 @@ function run(native: RuntimeSession, text: string) {
 const mcpServers = {
   tenon: { command: "/node", args: ["cli.js", "mcp", "--run", "one"], env: { TENON_HOME: "/a b", ELECTRON_RUN_AS_NODE: "1" } },
 };
+
+it.each(["agy", "grok", "pi"])("%s 空闲退出后首条输入直接续接，只发送一次", async harness => {
+  const f = fixture(harness);
+  await idleExit(f.driver, f.input.project, () => f.children.at(-1)!);
+  if (harness === "pi") expect(f.launches.at(-1)?.args).toContain("--session");
+  else expect(f.sent("session/resume")).toHaveLength(1);
+  expect(f.sent(harness === "pi" ? "prompt" : "session/prompt")).toHaveLength(2);
+});
 
 it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，权限重开沿用同一份", async harness => {
   const f = fixture(harness);
@@ -352,6 +362,39 @@ it.each(["pi", "grok"])("%s 通过注册表拒绝不支持的权限档位，不�
     detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionModes", permissionMode: "auto-accept-edits" },
   });
   expect(f.sent(harness === "pi" ? "prompt" : "session/prompt")).toHaveLength(0);
+});
+
+it.each(["agy", "pi"])("%s 忽略取消时终止进程树，收口为 cancelled 后续接", async harness => {
+  const f = fixture(harness, testProject(), "hung");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const first = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (first.type !== "Turn") throw new Error("Expected turn");
+  await f.whenRunning();
+  const child = f.children.at(-1)!;
+  const descendant = f.sent("descendant")[0]?.pid as number | undefined;
+  if (harness === "agy") expect(descendant).toBeGreaterThan(0);
+  const cancel = call({ type: "CancelTurn", sessionId, turnId: first.id });
+  const ends = () => store.events(sessionId, 0, store.highWater(sessionId)).filter(e => e.type === "TurnEnded");
+  await vi.waitFor(() => expect(ends()).toMatchObject([{ turnId: first.id, status: "cancelled" }]), { timeout: 3500 });
+  await cancel;
+  await vi.waitFor(() => expect(child.signalCode).toBeTruthy());
+  expect(store.lastRun(sessionId).status).toBe("cancelled");
+  if (descendant) await vi.waitFor(() => expect(() => process.kill(descendant, 0)).toThrow());
+  if (harness === "pi") expect(f.sent("abort")).toHaveLength(1);
+  await call({ type: "SendTurn", sessionId, text: "next" });
+  await vi.waitFor(() => expect(ends()).toMatchObject([{ status: "cancelled" }, { status: "completed" }]));
+  expect(store.lastRun(sessionId)).toMatchObject({ id: expect.not.stringMatching(first.runId), nativeSessionId: "native" });
+});
+
+it("Pi 清队列失败仍发送 abort，只结束一次", async () => {
+  const f = fixture("pi", testProject(), "queue-error");
+  const native = await f.open();
+  const pending = run(native, "wait");
+  await f.whenRunning();
+  await native.cancelTurn(pending.id, pending.signal);
+  expect(f.frames.slice(-2).map(m => m.type)).toEqual(["clear_queue", "abort"]);
+  expect((await pending.finished).filter(e => e.type === "TurnEnded")).toMatchObject([{ status: "cancelled" }]);
 });
 
 it("取消待审批的轮次立即撤回请求，不自动选择拒绝或批准", async () => {

@@ -4,9 +4,10 @@ import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
+import { AppServer } from "../../src/runtime/codex/rpc.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testCore, testProject } from "../helpers.js";
-import { runtimeContract, type Scenario } from "./adapter-contract.js";
+import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
 interface Frame {
   method?: string;
@@ -89,6 +90,29 @@ it("仅在 PATH 包含可执行的 codex 时注册，注册不启动进程", () 
   }]);
 });
 
+it("Codex 空闲退出后首条输入直接续接，只发送一次", async () => {
+  const f = fixture();
+  await idleExit(f.driver, f.input.project, () => f.children.at(-1)!);
+  expect(f.requests("thread/resume")).toHaveLength(1);
+  expect(f.requests("turn/start")).toHaveLength(2);
+});
+
+it("Codex 收到输入后断线不自动重发，只有显式新输入才续接", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const command = { type: "SendTurn", sessionId, text: "wait" } as const;
+  const turn = await call(command, "single");
+  await f.whenRunning();
+  f.children.at(-1)!.kill("SIGKILL");
+  await vi.waitFor(() => expect(store.lastRun(sessionId).status).toBe("failed"));
+  expect(await call(command, "single")).toEqual(turn);
+  expect(f.requests("thread/resume")).toHaveLength(0);
+  await call({ ...command, text: "next" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(f.requests("turn/start")).toMatchObject(["wait", "next"].map(text => ({ params: { input: [{ text }] } })));
+});
+
 it("同一进程并行开两个 thread，消息不串线，最后一次 close 才退出", async () => {
   const f = fixture();
   const [one, two] = await Promise.all([f.driver.startSession(f.input), f.driver.startSession(f.input)]);
@@ -153,6 +177,36 @@ it.each(["allowOnce", "deny"] as const)("补丁审批仅按用户的 %s 决定�
   decision.resolve(choice);
   expect((await events).at(-1)).toMatchObject({ status: "completed" });
   await vi.waitFor(() => expect(f.replies()).toEqual([{ decision: choice === "allowOnce" ? "accept" : "decline" }]));
+});
+
+it("Codex 取消只终止本轮启动且没有退出凭据的命令，迟到和重复通知只处理一次，限时等待", async () => {
+  const f = fixture();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const pending = run(session, "commands");
+  await f.whenRunning();
+  await session.cancelTurn(pending.turn.id, f.input.signal);
+  expect((await pending.events).at(-1)).toMatchObject({ status: "cancelled" });
+  const stopped = f.requests("thread/backgroundTerminals/terminate").map(frame => frame.params);
+  expect(stopped).toEqual(["live", "unknown", "late"].map(processId => ({ threadId: session.nativeSessionId, processId })));
+  expect(f.requests("thread/backgroundTerminals/clean")).toEqual([]);
+  expect(warn).toHaveBeenCalledWith("Codex command termination unconfirmed", "unknown");
+  expect((await run(session, "next").events).at(-1)).toMatchObject({ status: "completed" });
+});
+
+it("Codex 忽略中断时废弃单个连接，其他共享线程仍能发送", async () => {
+  const f = fixture();
+  const one = await f.driver.startSession(f.input);
+  const two = await f.driver.startSession(f.input);
+  onTestFinished(async () => { await one.close(); await two.close(); });
+  const pending = run(one, "unresponsive");
+  await f.whenRunning();
+  await one.cancelTurn(pending.turn.id, AbortSignal.timeout(3500));
+  expect((await pending.events).at(-1)).toMatchObject({ status: "cancelled" });
+  expect(one.alive).toBe(false);
+  expect((await run(two, "next").events).at(-1)).toMatchObject({ status: "completed" });
 });
 
 it("中断等待审批的轮次无需等待回调，也不会自动作决定", async () => {
@@ -241,6 +295,43 @@ it("原生模型分页、选项和模式更新在发送前完成，清空时恢�
     { params: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" },
       collaborationMode: { mode: "default" } } },
   ]));
+  await vi.waitFor(() => expect(f.requests("turn/start")).toMatchObject([
+    { params: { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" } } },
+    { params: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" } } },
+  ]));
+});
+
+it("完全放开已生效但更新回执丢失，下一轮先续接受限线程，每轮都带权限", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const config = { permissionMode: "approval-required" } as const;
+  await call({ type: "SendTurn", sessionId, text: "first", config });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const previous = store.lastRun(sessionId);
+  const request = AppServer.prototype.request;
+  const lost = vi.spyOn(AppServer.prototype, "request").mockImplementationOnce(async function (this: AppServer, ...args) {
+    await request.apply(this, args);
+    throw new Error("Codex thread/settings/update: timed out");
+  });
+  try {
+    await expect(call({ type: "SendTurn", sessionId, text: "never send", config: { permissionMode: "full-access" } }))
+      .rejects.toThrow();
+    expect(lost).toHaveBeenCalledWith("thread/settings/update", expect.objectContaining({ approvalPolicy: "never" }));
+  } finally {
+    lost.mockRestore();
+  }
+  expect(store.session(sessionId).config).toEqual(config);
+  await call({ type: "SendTurn", sessionId, text: "next" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(f.requests("thread/resume")).toMatchObject([{ params: {
+    threadId: previous.nativeSessionId, approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user",
+  } }]);
+  expect(f.requests("turn/start")).toMatchObject(["first", "next"].map(text => ({ params: {
+    input: [{ text }], approvalPolicy: "untrusted", approvalsReviewer: "user",
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+  } })));
+  expect(store.lastRun(sessionId).id).not.toBe(previous.id);
 });
 
 it("两个原生子线程独立消费同名事件，wait 不重复建卡，回读缺失的终稿", async () => {

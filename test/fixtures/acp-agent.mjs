@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { frames } from "./ndjson.mjs";
 
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -84,11 +85,19 @@ for await (const frame of frames(process.stdin)) {
     const option = configOptions.find(o => o.id === params.configId);
     if (flavor !== "ignored" && !(flavor === "partial" && params.configId === "effort")) option.currentValue = params.value;
     reply({ configOptions });
-  } else if (method === "session/cancel") end("cancelled");
+  } else if (method === "session/cancel") {
+    if (flavor !== "hung") end("cancelled");
+  }
   else if (method === "session/prompt") {
     prompt = id;
     const input = params.prompt[0].text;
-    if (input === "wait") continue;
+    if (input === "wait") {
+      if (flavor === "hung") {
+        const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore" });
+        process.send({ type: "descendant", pid: child.pid });
+      }
+      continue;
+    }
     if (input === "mapping") mapping();
     else if (input === "reply" || input === "tool-only") {
       update("agent_message_chunk", { messageId: "last", content: text("工具前的说明") });

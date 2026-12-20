@@ -67,7 +67,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
   const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
-  const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd }), "ACP");
+  const rpc = new Stdio(launch ? launch(cwd, argv) : spawn(command, argv, { cwd, detached: true }), "ACP");
   // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
   rpc.incoming = frame => idle(frame, rpc);
   try {
@@ -171,6 +171,7 @@ class AcpSession implements RuntimeSession {
   }
 
   get nativeSessionId() { return this.connection.id; }
+  get alive() { return !this.closing && this.connection.rpc.alive; }
   get permissionMode(): RuntimeSession["permissionMode"] {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
   }
@@ -288,7 +289,7 @@ class AcpSession implements RuntimeSession {
     if (!this.active || this.active.id !== turnId) throw new Error("No matching ACP turn");
     if (this.active.cancelled) return;
     this.connection.rpc.write({ method: "session/cancel", params: { sessionId: this.nativeSessionId } });
-    this.active.interrupt.abort();
+    this.active.cancel(this.connection.rpc);
   }
 
   close() {

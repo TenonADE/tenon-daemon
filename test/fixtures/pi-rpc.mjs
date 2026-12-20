@@ -79,8 +79,13 @@ for await (const frame of frames(process.stdin)) {
       setImmediate(() => finish("after steer"));
     }
   } else if (type === "extension_ui_response") finish(frame.value);
-  else if (type === "clear_queue") reply({ steering: [] });
+  else if (type === "clear_queue") {
+    if (process.argv[2] === "hung") continue;
+    if (process.argv[2] === "queue-error") send({ type: "response", id, success: false, error: "queue error" });
+    else reply({ steering: [] });
+  }
   else if (type === "abort") {
+    if (process.argv[2] === "hung") continue;
     finish("stopped", true);
     reply();
   }

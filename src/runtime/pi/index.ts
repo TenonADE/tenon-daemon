@@ -23,7 +23,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       argv.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
       env = { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) };
     }
-    const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env }), "Pi");
+    const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "Pi");
     rpc.incoming = frame => {
       if (dialog(frame)) rpc.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
     };
@@ -87,6 +87,7 @@ interface Steering {
 class PiSession implements RuntimeSession {
   readonly permissionMode = "full-access";
   private active?: TurnInbox;
+  private cancelling?: Promise<void>;
   private readonly usage = new PiUsage();
   private readonly pending = new Set<Steering>();
   private closed = false;
@@ -97,6 +98,8 @@ class PiSession implements RuntimeSession {
     rpc.incoming = frame => this.active ? this.active.push(frame) : idle(frame);
     rpc.disconnected = error => this.active?.push(error);
   }
+
+  get alive() { return !this.closed && this.rpc.alive; }
 
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);
@@ -172,6 +175,8 @@ class PiSession implements RuntimeSession {
       failure = (error as Error).message || "Pi disconnected";
     } finally {
       active.stop();
+      await this.cancelling;
+      this.cancelling = undefined;
       this.active = undefined;
       for (const message of this.pending) message.receipt.reject(new Error("Pi steer was not delivered"));
       this.pending.clear();
@@ -205,13 +210,16 @@ class PiSession implements RuntimeSession {
   async cancelTurn(turnId: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const active = this.current(turnId);
-    if (active.cancelled) return;
-    active.interrupt.abort();
-    // 单独 abort 会让 Pi 继续处理仍在队列里的引导。
-    const cancel = this.rpc.request("clear_queue").then(async () => {
-      if (this.active === active) await this.rpc.request("abort");
-    });
-    await untilAbort(cancel, signal);
+    this.cancelling ??= this.interrupt(active);
+    await untilAbort(this.cancelling, signal);
+  }
+
+  private async interrupt(active: TurnInbox) {
+    active.cancel(this.rpc);
+    // 清队列卡住也要留时间发 abort。清队列失败的进程可能继续执行旧引导，不能复用。
+    const cleared = await this.rpc.request("clear_queue", {}, 500).catch(() => undefined);
+    await this.rpc.request("abort", {}, 1000).catch(() => {});
+    if (!cleared) this.rpc.terminate();
   }
 
   async close() {

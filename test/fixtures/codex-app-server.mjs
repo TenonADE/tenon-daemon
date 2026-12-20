@@ -23,7 +23,7 @@ function turn(threadId, text, id) {
     });
     end();
   };
-  turns.set(threadId, { turnId, item, end, finish, delta });
+  turns.set(threadId, { turnId, item, end, finish, delta, text });
   const ask = (method, params) => {
     const requestId = method === "item/tool/requestUserInput" ? "question-" + id : id;
     requests.set(requestId, finish);
@@ -38,6 +38,17 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "commands": {
+      const command = { type: "commandExecution", status: "inProgress", command: "sleep 60" };
+      for (const id of ["live", "exited", "unknown"]) item("started", { ...command, id, processId: id });
+      item("completed", { ...command, id: "exited", processId: "exited", status: "completed", exitCode: 0 });
+      item("completed", { ...command, id: "unknown", processId: "unknown", status: "failed", exitCode: null });
+      item("started", { ...command, id: "old", processId: "old", source: "unifiedExecInteraction" });
+      notify("item/started", { turnId: "stale", item: { ...command, id: "stale", processId: "stale" } });
+      notify("item/started", { threadId: "other", item: { ...command, id: "other", processId: "other" } });
+      break;
+    }
+    case "unresponsive":
     case "wait":
     case "approval":
       break;
@@ -104,6 +115,12 @@ function receive(frame) {
   process.send(frame);
   const { id, method, params: p } = frame;
   const reply = result => send({ id, result });
+  const settings = {
+    model: p?.model ?? "first", reasoningEffort: "high",
+    approvalPolicy: p?.approvalPolicy ?? "on-request", approvalsReviewer: p?.approvalsReviewer ?? "user",
+    sandbox: { type: ({ "read-only": "readOnly", "workspace-write": "workspaceWrite",
+      "danger-full-access": "dangerFullAccess" })[p?.sandbox] ?? "readOnly", networkAccess: false },
+  };
   const fail = message => send({ id, error: { code: -32000, message } });
   if (method === "initialize") return reply({});
   if (method === "initialized") {
@@ -124,21 +141,18 @@ function receive(frame) {
     case "thread/settings/update":
       return reply({});
     case "thread/start":
-      return reply({ thread: { id: randomUUID() }, model: p.model ?? "first", reasoningEffort: "high",
-        approvalPolicy: p.approvalPolicy ?? "on-request", approvalsReviewer: p.approvalsReviewer ?? "user",
-        sandbox: { type: ({ "read-only": "readOnly", "workspace-write": "workspaceWrite",
-          "danger-full-access": "dangerFullAccess" })[p.sandbox] ?? "readOnly" } });
+      return reply({ thread: { id: randomUUID() }, ...settings });
     case "thread/read":
       return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
         items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
     case "thread/resume":
       if (p.threadId === "missing") return fail("Unknown native thread");
-      if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, approvalsReviewer: "auto_review" });
+      if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, ...settings, approvalsReviewer: "auto_review" });
       if (p.threadId === "delayed") {
         process.once("message", () => reply({ thread: { id: p.threadId } }));
         return;
       }
-      return reply({ thread: { id: p.threadId === "changed" ? "another" : p.threadId } });
+      return reply({ thread: { id: p.threadId === "changed" ? "another" : p.threadId }, ...settings });
     case "thread/unsubscribe":
       return reply({ status: "unsubscribed" });
     case "turn/start":
@@ -158,9 +172,20 @@ function receive(frame) {
     case "turn/interrupt": {
       const active = turns.get(p.threadId);
       if (!active || p.turnId !== active.turnId) return fail("Wrong interrupt");
+      if (active.text === "unresponsive") return;
+      if (active.text === "commands") {
+        const late = { type: "commandExecution", id: "late", processId: "late", command: "sleep 60", status: "inProgress" };
+        active.item("started", late);
+        active.item("started", late);
+        active.end("interrupted");
+        return reply({});
+      }
       reply({});
       return active.end("interrupted");
     }
+    case "thread/backgroundTerminals/terminate":
+      if (p.processId === "unknown") return;
+      return reply({ terminated: true });
     case undefined: {
       const finish = requests.get(id);
       requests.delete(id);
