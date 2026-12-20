@@ -3,9 +3,10 @@ import { frames } from "./ndjson.mjs";
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const sessionId = "native";
 const flavor = process.argv[2];
+const modeIds = flavor === "review-only" ? ["default", "accept-edits", "plan"] : ["default", "accept-edits", "auto", "plan"];
 const mode = flavor === "grok" ? [] : [{
   type: "select", id: "access", category: "mode", name: "Mode", currentValue: "default",
-  options: ["default", "accept-edits", "auto", "plan"].map(value => ({ value, name: value })),
+  options: modeIds.map(value => ({ value, name: value })),
 }];
 const configOptions = [...mode,
   { type: "select", id: "model", name: "Model", category: "model", currentValue: "basic",
@@ -69,7 +70,8 @@ for await (const frame of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: "1.6.1" }, _meta: { agentVersion: "1.0.116" },
-      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {} } } });
+      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {} },
+        _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
   } else if (method === "session/new") reply({ sessionId, ...state });
   else if (method === "session/resume" || method === "session/load") {
     update("agent_message_chunk", { content: text("history") });

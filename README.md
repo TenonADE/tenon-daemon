@@ -159,11 +159,15 @@ tenon clients revoke <clientId>
 | 省略 | 不设置权限 | 不发送权限通知 |
 | `approval-required` | `default` | `default`，两个权限位均关闭 |
 | `auto-accept-edits` | `accept-edits` 或 `acceptEdits` | 1.0.116 未提供 |
-| `auto` | 只使用原生选项 `auto` | `auto_mode=true`、`yolo_mode=false` |
+| `auto` | `auto`，自动放行编辑和安全命令，高风险操作仍可能询问 | `auto_mode=true`、`yolo_mode=false` |
 | `full-access` | 启动时传 `--dangerously-skip-permissions`，切换时用原 ID 重开 | `auto_mode=false`、`yolo_mode=true` |
 | `--plan` | 原生 `plan`，优先于完全放开 | `session/set_mode` 选 `plan`，两个权限位均关闭 |
 
-agy 只使用会话实际提供的模式，优先 `session/set_config_option`，旧版用 `session/set_mode`。1.6.1 的 `agy acp` 不接受 `--mode auto`，未登录时 `session/new` 会返回 `Authentication required`。Grok 1.0.116 用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知设置两个权限位，`session/set_mode` 只切换 `plan` 和 `default`。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
+agy 1.6.0 实测 `initialize` 只声明 `_meta.antigravity.autoReview` 等能力。登录后，`session/new` 的 `modes.availableModes` 和 `configOptions` 都列出 `default`、`accept-edits`、`auto`、`plan`。驱动用 `session/set_config_option` 发送 `configId=mode, value=auto` 并核对返回的 `currentValue`。只有旧版模式接口时用 `session/set_mode`，1.6.0 也实测收到 `current_mode_update=auto`。未提供该档位时返回 `UnsupportedCapability`。
+
+1.6.0 和 1.6.1 均拒绝 `agy acp --mode auto`。1.6.0 把参数放到子命令前面仍以 `default` 打开会话。1.6.1 的认证失败样本只覆盖 `session/new` 返回 `Authentication required`，不能据此判断登录后的可选档位。
+
+Grok 1.0.116 用带 `sessionId` 的 `_x.ai/yolo_mode_changed` 通知设置两个权限位，`session/set_mode` 只切换 `plan` 和 `default`。两者均不在客户端模拟审批、引导、子会话或压缩。计划模式与结构化计划分开声明。
 
 `session/update` 的回复和思考分开追加。按 `toolCallId` 合并工具更新，整文件 diff 计算变更行和分段，原生终端输出填入执行条目。只有终端引用时不在本机重跑命令。`plan` 替换步骤，`usage_update` 只描述当前窗口，原生 `session/prompt` 回执给出的用量按运行累计。未知更新只记类型名，轮次内写 `notice`，轮次外写日志。
 
@@ -184,6 +188,8 @@ Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagen
 ### 离线回放与真实验证
 
 `pnpm test` 不访问模型。`test/contract/replay.test.ts` 回放同级 `protocol/fixtures/events/` 和 `test/fixtures/<场景>/<provider>.ndjson`，校验条目顺序、终态、子会话、快照和使用量。首行 `transcript_start` 记录 provider、原生版本和场景。`emit_inbound` 与 `expect_outbound` 区分方向。录制保留适配器消费的帧，省略签名、环境信息、无关本机工具及输入 JSON 碎片，替换临时路径。
+
+agy 1.6.0 回放覆盖多段正文、重启续接、本次允许和拒绝、待审批时取消、自动审批及权限和计划模式切换。带握手的录制用每次 `initialize` 标识新进程，同行的 `args` 校验启动参数。`session/prompt` 行可附 Tenon 的 `config` 来触发原生模式切换。两者都在 ACP 帧外。可单独运行 `pnpm exec vitest run test/contract/replay.test.ts -t agy`。
 
 以下命令会使用当前账号额度并留下原生记录。只在 MacBook 的隔离检出里手动执行。脚本使用临时项目与 `TENON_HOME`。冒烟测试验证真实流式回复、重启续接和一次受限文件操作的人工审批。录制脚本拒绝覆盖已有文件，新增场景需先定义录制输入并检查脱敏结果。
 

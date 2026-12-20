@@ -1,5 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { query, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { applyItemDelta, decodeEvent, type SessionEvent, type SessionItem } from "@tenonade/protocol";
@@ -9,7 +10,7 @@ import { createClaudeDriver } from "../../src/runtime/claude/index.js";
 import { createCodexDriver } from "../../src/runtime/codex/index.js";
 import { createPiDriver } from "../../src/runtime/pi/index.js";
 import { Store } from "../../src/storage/store.js";
-import { testCore } from "../helpers.js";
+import { testCore, testProject } from "../helpers.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: vi.fn(), getSessionMessages: async () => [], getSubagentMessages: async () => [],
@@ -94,10 +95,18 @@ function codex(file: string) {
   });
 }
 
-function stdio(provider: string, file: string) {
+function stdio(provider: string, file: string, projectPath: string, rows: ReturnType<typeof recording>) {
   const driver = provider === "pi" ? createPiDriver : provider === "agy" ? createAgyDriver : createGrokDriver;
-  return driver(provider, () => fork(new URL("../fixtures/stdio-replay.mjs", import.meta.url),
-    [fileURLToPath(new URL(file, fixtures))], { silent: true }) as ChildProcessWithoutNullStreams);
+  const starts = rows.flatMap((row, offset) => row.frame.method === "initialize" ? [{ offset, args: row.args }] : []);
+  let next = 0;
+  return driver(provider, (cwd, args) => {
+    // 发现能力的临时进程只读第一份目录，不消耗重启、切换权限时的握手。
+    const start = starts[cwd === projectPath ? next++ : 0];
+    if (starts.length) expect(start).toBeDefined();
+    if (start?.args) expect(args).toEqual(start.args);
+    return fork(new URL("../fixtures/stdio-replay.mjs", import.meta.url),
+      [fileURLToPath(new URL(file, fixtures)), String(start?.offset ?? 0)], { silent: true, cwd }) as ChildProcessWithoutNullStreams;
+  });
 }
 
 it.each(files)("离线回放原生事件 %s", async file => {
@@ -105,27 +114,40 @@ it.each(files)("离线回放原生事件 %s", async file => {
   const { provider, scenario, version } = header;
   expect(header.type).toBe("transcript_start");
   expect(version).toMatch(/^\d+\.\d+\.\d+/);
-  const { create, call, store } = testCore(provider === "claude" ? claude(file) :
-    provider === "codex" ? codex(file) : stdio(provider, file));
+  const work = testProject();
+  const driver = provider === "claude" ? claude(file) :
+    provider === "codex" ? codex(file) : stdio(provider, file, work.path, rows);
+  const db = scenario === "resume" ? join(work.path, "replay.db") : ":memory:";
+  let context = testCore(driver, work, db);
   if (scenario === "auth-required") {
-    await expect(create()).rejects.toMatchObject({ detail: { code: "AcpStartFailed", message: expect.stringContaining("Authentication required") } });
-    expect(store.listSessions()).toEqual([]);
+    await expect(context.create()).rejects.toMatchObject({ detail: { code: "AcpStartFailed", message: expect.stringContaining("Authentication required") } });
+    expect(context.store.listSessions()).toEqual([]);
     return;
   }
-  const { id: sessionId } = await create();
+  const { id: sessionId } = await context.create();
   const prompts = rows.filter(row => row.type === "expect_outbound" &&
     ["prompt.offer", "turn/start", "thread/compact/start", "session/prompt", "prompt"].includes(row.label));
   expect(prompts.length).toBeGreaterThan(0);
   let count = 0;
-  for (const prompt of prompts) {
+  for (const [index, prompt] of prompts.entries()) {
+    if (scenario === "resume" && index === 1) {
+      await context.core.close();
+      context = testCore(driver, work, db);
+    }
+    const { call, store } = context;
     const text = prompt.frame.message?.content ?? prompt.frame.params?.input?.[0].text ??
       prompt.frame.params?.prompt?.[0].text ?? prompt.frame.message ?? "/compact";
-    const turn = await call({ type: "SendTurn", text, sessionId });
+    const turn = await call({ type: "SendTurn", text, sessionId, config: prompt.config });
     if (turn.type !== "Turn") throw new Error("Expected Turn");
+    if (prompt.config) expect(turn.config).toEqual(prompt.config);
     await vi.waitFor(async () => {
       const state = store.snapshot(sessionId);
       for (const item of state.items.filter(item => item.status === "pending")) {
         if (item.type === "approval") {
+          if (scenario === "cancel") {
+            await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+            continue;
+          }
           const decision = count++ === 0 ? "allowOnce" : item.options.includes("deny") ? "deny" : "cancel";
           await call({ type: "DecideApproval", sessionId, approvalId: item.id, decision });
         }
@@ -135,9 +157,12 @@ it.each(files)("离线回放原生事件 %s", async file => {
           } });
         }
       }
-      expect(state.entities.find(entity => entity.id === turn.id)).toMatchObject({ status: "completed" });
+      expect(state.entities.find(entity => entity.id === turn.id)).toMatchObject({
+        status: scenario === "cancel" ? "cancelled" : "completed",
+      });
     }, { interval: 10, timeout: 3000 });
   }
+  const { store } = context;
   const snapshot = store.snapshot(sessionId);
   const events = store.events(sessionId, 0, snapshot.cursor);
   const items = project(events);
@@ -149,8 +174,37 @@ it.each(files)("离线回放原生事件 %s", async file => {
     case "streaming":
       expect(events.some(event => event.type === "ItemDelta" && event.delta)).toBe(true);
       expect(items.filter(item => item.type === "agentMessage")).toHaveLength(1);
-      if (["claude", "codex"].includes(provider)) expect(snapshot.usage?.contextLimitTokens).toBeGreaterThan(0);
+      if (provider === "agy") {
+        const message = items.find(item => item.type === "agentMessage")!;
+        expect(message.text).toBe(Array.from({ length: 80 }, (_, i) => i + 1).join(" "));
+        expect(events.filter(e => e.type === "ItemDelta" && e.itemId === message.id)).toHaveLength(10);
+        expect(snapshot.usage).toMatchObject({ inputTokens: 15096, outputTokens: 955, contextLimitTokens: 1048576 });
+      } else if (["claude", "codex"].includes(provider)) expect(snapshot.usage?.contextLimitTokens).toBeGreaterThan(0);
       else expect(items.find(item => item.type === "agentMessage")).toMatchObject({ text: "TENON_OK" });
+      break;
+    case "resume":
+      expect(events.filter(e => e.type === "RunStarted").map(e => e.run.nativeSessionId)).toEqual(["native-id", "native-id"]);
+      expect(items.filter(item => item.type === "agentMessage").map(item => item.text)).toEqual(["TENON_OK", "TENON_OK"]);
+      break;
+    case "auto":
+      expect(context.runtime.capabilities).toMatchObject({
+        permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"], planMode: true,
+      });
+      expect(items.some(item => item.type === "approval")).toBe(false);
+      expect(items.find(item => item.type === "tool")).toMatchObject({
+        kind: "execute", command: "printf 'TENON_SAFE'", output: expect.stringContaining("TENON_SAFE"), exitCode: 0,
+      });
+      break;
+    case "modes":
+      expect(items.some(item => item.type === "approval" || item.type === "plan")).toBe(false);
+      expect(items.filter(item => item.type === "tool")).toMatchObject([
+        { kind: "edit", status: "completed", content: [{ type: "diff", path: "/workspace/project/edit.txt", newText: "OK" }] },
+        { kind: "execute", status: "completed", exitCode: 0 },
+      ]);
+      break;
+    case "cancel":
+      expect(items.filter(item => item.type === "approval")).toMatchObject([{ status: "expired" }]);
+      expect(events.at(-1)).toMatchObject({ type: "TurnEnded", status: "cancelled" });
       break;
     case "execute":
       expect(items.find(item => item.type === "tool" && item.kind === "execute")).toMatchObject({
@@ -165,7 +219,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
       break;
     }
     case "approval":
-      if (header.protocol === "acp") {
+      if (provider === "grok") {
         expect(count).toBe(1);
         expect(items.filter(item => item.type === "approval")).toMatchObject([{ decision: "allowOnce", status: "answered" }]);
         expect(items.some(item => item.type === "tool" && item.kind === "execute" && item.status === "completed")).toBe(true);
@@ -173,7 +227,11 @@ it.each(files)("离线回放原生事件 %s", async file => {
       }
       expect(count).toBe(2);
       expect(items.filter(item => item.type === "approval")).toMatchObject([
-        { decision: "allowOnce", status: "answered" }, { decision: provider === "claude" ? "deny" : "cancel", status: "answered" },
+        { decision: "allowOnce", status: "answered" }, { decision: provider === "codex" ? "cancel" : "deny", status: "answered" },
+      ]);
+      if (provider === "agy") expect(items.filter(item => item.type === "tool")).toMatchObject([
+        { kind: "execute", status: "completed", exitCode: 0 },
+        { kind: "execute", status: "failed", output: expect.stringContaining("user denied permission") },
       ]);
       break;
     case "question":

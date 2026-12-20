@@ -166,6 +166,19 @@ it("agy 读取分组模型、按原生选项切换权限和计划，进出完全
   expect(JSON.stringify(events)).not.toContain("history");
 });
 
+it("agy 只声明 autoReview 但未提供 auto 时拒绝输入，不降级权限", async () => {
+  const f = fixture("agy", undefined, "review-only");
+  const { create, call, store, runtime } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await expect(call({ type: "SendTurn", sessionId, text: "not sent", config: { permissionMode: "auto" } }))
+    .rejects.toMatchObject({ detail: {
+      type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionModes", permissionMode: "auto",
+    } });
+  expect(runtime.capabilities.permissionModes).toEqual(["approval-required", "auto-accept-edits", "full-access"]);
+  expect(store.events(sessionId, 0, store.highWater(sessionId)).some(e => e.type === "TurnStarted")).toBe(false);
+  expect(f.sent("session/prompt")).toHaveLength(0);
+});
+
 it("Grok 不覆盖省略的权限，按会话发送 auto 和完全放开，拒绝未提供的自动编辑", async () => {
   const f = fixture("grok");
   const native = await f.open();
