@@ -476,7 +476,7 @@ export class Core {
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled([...Array.from(this.pending.values(), item => item.result),
+    await Promise.allSettled([this.registry.close(), ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);
     const closing: Promise<void>[] = [];
     for (const live of this.runs.live.values()) {

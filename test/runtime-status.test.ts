@@ -1,6 +1,10 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createGrokDriver } from "../src/runtime/acp/index.js";
+import { createCodexDriver } from "../src/runtime/codex/index.js";
+import { createPiDriver } from "../src/runtime/pi/index.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { testCore } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -16,6 +20,24 @@ function delayed(accountId = "slow") {
   });
   return { driver, probe, release: gate.resolve, fail: gate.reject };
 }
+
+it.each(["grok", "codex", "pi"])("关闭 daemon 时回收卡在探测阶段的 %s 子进程", async harness => {
+  const started = Promise.withResolvers<ChildProcessWithoutNullStreams>();
+  const spawnProbe = () => {
+    // 消费初始化请求但不回复，直到 daemon 关闭 stdin。
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    started.resolve(child);
+    return child;
+  };
+  const driver = harness === "grok" ? createGrokDriver("grok", spawnProbe) :
+    harness === "pi" ? createPiDriver("pi", spawnProbe) : createCodexDriver({ launch: spawnProbe });
+  const { core, call } = testCore(driver);
+  await call({ type: "ListRuntimes" });
+  const child = await started.promise;
+  onTestFinished(() => { if (child.exitCode === null && !child.signalCode) child.kill(); });
+  await core.close();
+  expect(child.exitCode).toBe(0);
+});
 
 it("慢驱动未返回时能列出目录、使用其他驱动，只有选中它的会话等待同一次探测", async () => {
   const slow = delayed();

@@ -88,14 +88,15 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
       permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
     },
-    async discover() {
+    async discover(signal) {
       const prompt = new PassThrough({ objectMode: true });
       const sdk = query({ prompt, options: {
         pathToClaudeCodeExecutable, persistSession: false, settingSources: ["user"],
         systemPrompt: { type: "preset", preset: "claude_code" },
       } });
       try {
-        const result = await withSignal(AbortSignal.timeout(10_000), () => sdk.initializationResult());
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+        const result = await withSignal(deadline, () => sdk.initializationResult());
         const models = result.models ?? [];
         const auto = models.some(model => model.supportsAutoMode);
         return { models: catalog(models, !result.fast_mode_disabled_reason),

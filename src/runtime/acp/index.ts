@@ -127,10 +127,11 @@ export function createAcpDriver(options: Options): RuntimeDriver {
   }
   return {
     harness, accountId: "default", capabilities, waitForMcpTools: true,
-    async discover() {
+    async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
       try {
-        const connection = await connect(options, cwd, harness, {}, AbortSignal.timeout(60_000), { discover: true });
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+        const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
           return { models: connection.settings.models, capabilities: {
             resume: connection.resume, ...connection.settings.capabilities,

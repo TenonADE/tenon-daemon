@@ -18,8 +18,8 @@ export interface OpenSession {
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
   readonly waitForMcpTools?: boolean;
-  /** 按需向原生接口询问，失败时保留原生默认选择。 */
-  discover?(): Promise<{ models: RuntimeModel[]; capabilities?: Partial<RuntimeCapabilities> }>;
+  /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
+  discover?(signal: AbortSignal): Promise<{ models: RuntimeModel[]; capabilities?: Partial<RuntimeCapabilities> }>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }

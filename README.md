@@ -291,6 +291,6 @@ node test/record/native.mjs codex plan-mode
 
 实现 [RuntimeDriver 和 RuntimeSession](src/runtime/driver.ts)，通过 `startDaemon({ drivers: [...] })` 注册。注册表按主机、harness、accountId 生成稳定 ID。启动和 resume 返回非空 `nativeSessionId`，续接不能替换它。
 
-- `discover` 读取初始模型和能力，`configure` 在新一轮提交前应用配置。`sendTurn` 交付条目、增量、用量和原生子会话的开始与结束信号，最后恰好一个 `TurnEnded`。内核负责分配条目、运行、会话、轮次和序号。
+- `discover(signal)` 读取初始模型和能力。探测由同一 Runtime 的调用方共享，daemon 关闭时按信号释放探测进程。`configure` 在新一轮提交前应用配置。`sendTurn` 交付条目、增量、用量和原生子会话的开始与结束信号，最后恰好一个 `TurnEnded`。内核负责分配条目、运行、会话、轮次和序号。
 - 审批和问答用 `requestPermission`、`askQuestion`，同时传递真实工具和子会话路由。引导在原生端确认送达后返回。取消、关闭会中止交互回调。
 - 参照 [FakeRuntime 示例](test/contract/fake.test.ts) 为驱动提供独立场景，运行 `pnpm test test/contract`。参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

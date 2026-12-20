@@ -51,9 +51,9 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       reasoning: true, plan: true, planMode: true, subagents: true, fork: false, contextCompaction: true, imageInput: false,
       permissionModes,
     },
-    discover() {
+    discover(signal) {
       runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
-      return runtime.discover();
+      return runtime.discover(signal);
     },
     startSession: input => open(input),
     async resumeSession(input, threadId) {
@@ -112,11 +112,11 @@ class CodexRuntime {
     if (!this.disconnected) await this.server.request("thread/unsubscribe", { threadId }, 3000);
   }
 
-  async discover() {
+  async discover(signal: AbortSignal) {
     this.opening++;
     try {
-      await this.server.ready;
-      return await discover(this.server);
+      await untilAbort(this.server.ready, signal);
+      return await untilAbort(discover(this.server), signal);
     } finally {
       this.opening--;
       await this.closeIfIdle();

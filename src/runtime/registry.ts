@@ -16,6 +16,7 @@ interface Entry {
 export class RuntimeRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(runtime: Runtime) => void>();
+  private readonly shutdown = new AbortController();
 
   constructor(private readonly deviceId: string) {}
 
@@ -44,6 +45,11 @@ export class RuntimeRegistry {
     return () => this.listeners.delete(listener);
   }
 
+  async close() {
+    this.shutdown.abort();
+    await Promise.all(Array.from(this.entries.values(), entry => entry.discovery));
+  }
+
   async discover(id: string): Promise<Runtime> {
     const entry = this.get(id);
     if (entry.runtime.discoveryStatus === "ready") return entry.runtime;
@@ -59,8 +65,10 @@ export class RuntimeRegistry {
     }
     // 先交付目录快照，再启动子进程。同步抛错和异步失败走同一条路径。
     await setImmediate();
+    const { signal } = this.shutdown;
+    if (signal.aborted) return runtime;
     try {
-      const { models, capabilities } = await driver.discover!();
+      const { models, capabilities } = await driver.discover!(signal);
       const value = decodeEntity({ ...runtime, discoveryStatus: "ready", models,
         capabilities: { ...runtime.capabilities, ...capabilities } });
       if (value?.type !== "Runtime") throw new Error("Invalid runtime catalog");

@@ -58,13 +58,15 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       reasoning: true, plan: false, planMode: false, subagents: false, fork: false, contextCompaction: true,
       imageInput: false, permissionModes: ["full-access"], defaultPermissionMode: "full-access",
     },
-    async discover() {
+    async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
-      const rpc = start(cwd, ["--no-session"]);
+      let rpc: Stdio | undefined;
       try {
-        return { models: catalog(await rpc.request("get_available_models", {}, 10000)) };
+        signal.throwIfAborted();
+        rpc = start(cwd, ["--no-session"]);
+        return { models: catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal)) };
       } finally {
-        await rpc.close();
+        await rpc?.close();
         await rm(cwd, { recursive: true, force: true });
       }
     },
