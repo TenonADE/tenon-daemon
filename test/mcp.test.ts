@@ -5,7 +5,6 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { serveMcp } from "../src/mcp/server.js";
-import { setDelegation } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { launch } from "./socket.js";
 
@@ -36,17 +35,17 @@ async function stdio(socket: string, sessionId: string, runId?: string) {
   };
 }
 
-async function fixture() {
+async function fixture(delegationTools = true) {
   const driver = new FakeRuntime();
   driver.capabilities.sessionMcp = true;
   const start = vi.spyOn(driver, "startSession");
   const daemon = await launch(driver);
-  const session = await daemon.create();
+  const session = await daemon.client.request({ type: "CreateSession", runtimeId: daemon.runtime.id, projectId: "work", delegationTools });
   return { ...daemon, sessionId: session.id, start };
 }
 
-it("MCP 默认关闭，显式开关优先，估算使用实际 tools/list JSON", async () => {
-  const { client, files, sessionId, start, create } = await fixture();
+it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => {
+  const { client, files, sessionId, start, create } = await fixture(false);
   const get = () => client.request({ type: "GetSessionInjections", sessionId });
   expect(await get()).toMatchObject({ estimated: true, items: [], delegationToolsEnabled: false, totalEstimatedTokens: 0 });
   expect(start.mock.calls[0]![0].mcpServers).toBeUndefined();
@@ -66,7 +65,6 @@ it("MCP 默认关闭，显式开关优先，估算使用实际 tools/list JSON",
   expect(enabled.totalEstimatedTokens).toBeGreaterThan(0);
   expect(await get()).toEqual(enabled);
   expect(await mcp.call("read_history", {}, true)).toMatchObject({ code: "PermissionDenied" });
-  setDelegation(files.config, { tools: true });
   const other = await create();
   expect((await client.request({ type: "GetSessionInjections", sessionId: other.id })).delegationToolsEnabled).toBe(true);
   await client.request({ type: "SetDelegationTools", sessionId, enabled: false });
@@ -77,15 +75,15 @@ it("MCP 默认关闭，显式开关优先，估算使用实际 tools/list JSON",
 it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开关", async () => {
   const { client, files, sessionId, runtime, create } = await fixture();
   const unrelated = await create();
-  setDelegation(files.config, { tools: true });
   await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
   const mcp = await stdio(files.socket, sessionId);
   expect((await mcp.call("list_runtimes")).runtimes).toMatchObject([
     { id: runtime.id, discoveryStatus: "ready", models: [{ id: "demo" }] },
   ]);
-  const send = { targetRuntimeId: runtime.id, delegationId: "d", task: "wait", notification: "none" };
+  const send = { canDelegate: true, targetRuntimeId: runtime.id, delegationId: "d", task: "wait", notification: "none" };
   expect(await mcp.call("delegate", { ...send, sessionId: unrelated.id }, true)).toMatchObject({ code: "InvalidArguments" });
   expect(await mcp.call("delegate", { ...send, projectId: "private" }, true)).toMatchObject({ code: "PermissionDenied" });
+  await expect(mcp.call("delegate", { ...send, canDelegate: undefined }, true)).resolves.toMatchObject({ code: "InvalidArguments" });
   const result = await mcp.call("delegate", send);
   expect(await mcp.call("delegate", send)).toEqual(result);
   const child = result.childSessionId;
@@ -98,6 +96,11 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   onTestFinished(() => scoped.close());
   for (const command of [
     { type: "SetDelegationTools", sessionId: child, enabled: true },
+    { type: "SetGlobalDelegationTools", enabled: false }, { type: "GetGlobalDelegationTools" },
+    { type: "SetUnattended", sessionId: child, enabled: true },
+    { type: "RefreshRuntime", runtimeId: runtime.id }, { type: "CheckRuntimeUpdate", runtimeId: runtime.id },
+    { type: "UpdateRuntime", runtimeId: runtime.id }, { type: "RefreshQuota", runtimeId: runtime.id },
+    { type: "ForkSession", sessionId: child, at: { kind: "turn", id: "any" } },
     { type: "CreatePairingOffer" }, { type: "Subscribe", sessionId, cursor: 0 },
     { type: "Delegate", sessionId, ...send, notification: "none" },
   ] as const) await expect(scoped.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
@@ -129,8 +132,11 @@ it("超大快照走有界订阅，读到当前水位后释放流，输出仅含�
 }, 10_000);
 
 it("不支持会话 MCP 时拒绝打开，不报虚假注入量", async () => {
-  const { client, create } = await launch();
-  const { id: sessionId } = await create();
+  const driver = new FakeRuntime();
+  driver.capabilities.sessionMcp = false;
+  const { client, runtime, create } = await launch(driver);
+  await expect(create()).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
+  const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, delegationTools: false });
   await expect(client.request({ type: "SetDelegationTools", sessionId, enabled: true })).rejects.toMatchObject({
     detail: { type: "UnsupportedCapability", capability: "sessionMcp" },
   });
@@ -138,7 +144,7 @@ it("不支持会话 MCP 时拒绝打开，不报虚假注入量", async () => {
 });
 
 it("要求启动时列出工具的驱动忽略注入时保留旧 Run，只有新 Run 请求清单才生效", async () => {
-  const { driver, client, start, files, sessionId } = await fixture();
+  const { driver, client, start, files, sessionId } = await fixture(false);
   Object.assign(driver, { waitForMcpTools: true });
   const enable = () => client.request({ type: "SetDelegationTools", sessionId, enabled: true });
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
@@ -161,6 +167,7 @@ it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入�
   Object.assign(target, { accountId: "other" });
   const { client, create, files, daemon, home, connect } = await launch(driver, target);
   const { id: sessionId } = await create();
+  await client.request({ type: "SetDelegationTools", sessionId, enabled: false });
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
   const old = await stdio(files.socket, sessionId);
   await client.request({ type: "SendTurn", sessionId, text: "original" });
@@ -186,4 +193,52 @@ it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入�
   expect((await fresh.call("read_history")).messages).toHaveLength(2);
   await next.request({ type: "SetDelegationTools", sessionId, enabled: true });
   expect((await (await stdio(files.socket, sessionId)).list())).toHaveLength(8);
+});
+
+it("默认随授权注入，全局关闭立刻拒绝旧连接，只在轮间换 Run，重启后保留两级偏好", async () => {
+  const { client, files, home, sessionId, start, driver, daemon, connect, create } = await fixture();
+  const server = start.mock.calls[0]![0].mcpServers!.tenon!;
+  const mcp = await stdio(files.socket, sessionId, server.args.at(-1));
+  expect(await mcp.list()).toHaveLength(7);
+  const local = (enabled: boolean) => client.request({ type: "SetDelegationTools", sessionId, enabled });
+  const global = (enabled: boolean) => client.request({ type: "SetGlobalDelegationTools", enabled });
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await expect(local(false)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect(await global(false)).toEqual({ type: "GlobalDelegationTools", enabled: false });
+  expect(await mcp.list()).toEqual([]);
+  expect(await mcp.call("list_runtimes", {}, true)).toMatchObject({ code: "PermissionDenied" });
+  expect(await client.request({ type: "GetSessionInjections", sessionId })).toMatchObject({
+    sessionDelegationTools: true, globalDelegationTools: false, totalEstimatedTokens: 0,
+  });
+  expect(driver.resumed).toEqual([]);
+  await client.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await client.request({ type: "SendTurn", sessionId, text: "next" });
+  expect(driver.resumed).toHaveLength(1);
+  const other = await create();
+  await local(false);
+  await daemon.close();
+  const restarted = await startDaemon({ home, drivers: [driver] });
+  onTestFinished(() => restarted.close());
+  const next = await connect();
+  expect(await next.request({ type: "GetGlobalDelegationTools" })).toMatchObject({ enabled: false });
+  await next.request({ type: "SetGlobalDelegationTools", enabled: true });
+  for (const [id, enabled] of [[sessionId, false], [other.id, true]] as const) {
+    expect(await next.request({ type: "GetSessionInjections", sessionId: id })).toMatchObject({
+      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: enabled,
+    });
+  }
+});
+
+it("创建时显式拒绝委派，工具始终为空，不能用开关提权", async () => {
+  const { client, runtime, files } = await launch();
+  const session = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, canDelegate: false });
+  const sessionId = session.id;
+  expect((await client.request({ type: "GetSnapshot", sessionId })).entities[0]).toEqual(session);
+  expect(session.canDelegate).toBe(false);
+  const mcp = await stdio(files.socket, sessionId);
+  expect(await mcp.list()).toEqual([]);
+  await expect(client.request({ type: "SetDelegationTools", sessionId, enabled: true }))
+    .rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
+  await expect(client.request({ type: "Delegate", sessionId, delegationId: "d", task: "wait",
+    targetRuntimeId: runtime.id, canDelegate: true })).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
 });

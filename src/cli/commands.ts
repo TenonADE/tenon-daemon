@@ -5,7 +5,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge } from "../core/errors.js";
-import { addProject, paths, readDelegation, readLan, readProjects, setDelegation, setLan } from "../paths.js";
+import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
 import { answerInput, configurable, repeat, selection } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
@@ -96,13 +96,17 @@ export function program() {
   session.command("list").option("--project <id>").action(({ project }) =>
     withClient(client => client.request({ type: "ListSessions", projectId: project })));
   cli.command("runtime").command("list").action(() => withClient(client => client.request({ type: "ListRuntimes" })));
-  configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>"))
+  configurable(session.command("create").requiredOption("--project <id>").requiredOption("--runtime <id>")
+    .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
+    .option("--no-delegation-tools", "不注入委派工具"))
     .action(args => withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args),
+      canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     })));
   configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
     withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
+    .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]).makeOptionMandatory())
     .option("--id <delegationId>", "重试时传相同 ID").option("--project <id>").option("--task <text>")
     .option("--stdin", "从标准输入读任务原文")
     .addOption(new Option("--notify <mode>").choices(["after_turn", "steer", "none"])))
@@ -112,7 +116,7 @@ export function program() {
       const task = args.task ?? await text(process.stdin);
       if (!task) throw new Error("任务不能为空");
       return withClient(client => client.request({
-        type: "Delegate", sessionId: args.from, targetRuntimeId: args.runtime, projectId: args.project,
+        type: "Delegate", sessionId: args.from, canDelegate: args.canDelegate === "true", targetRuntimeId: args.runtime, projectId: args.project,
         delegationId: args.id ?? randomUUID(), task, notification: args.notify, config: selection(args),
       }));
     });
@@ -124,11 +128,10 @@ export function program() {
   delegation.command("tools <state>").option("--session <id>").action((state, { session }) => {
     if (state !== "on" && state !== "off") throw new Error("Expected on or off");
     const enabled = state === "on";
-    if (!session) return print(setDelegation(paths().config, { tools: enabled }));
+    if (!session) return withClient(client => client.request({ type: "SetGlobalDelegationTools", enabled }));
     return withClient(client => client.request({ type: "SetDelegationTools", sessionId: session, enabled }));
   });
-  delegation.command("depth <n>").action(n => print(setDelegation(paths().config, { maxDepth: Number(n) })));
-  delegation.command("status").action(() => print(readDelegation(paths().config)));
+  delegation.command("status").action(() => withClient(client => client.request({ type: "GetGlobalDelegationTools" })));
   cli.command("injections <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetSessionInjections", sessionId })));
   cli.command("handoff <sessionId>").requiredOption("--runtime <id>").option("--budget <tokens>")

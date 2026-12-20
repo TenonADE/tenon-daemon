@@ -18,7 +18,8 @@ export async function changeRun(
   const current = runs.live.get(id);
   const previous = store.lastRun(id);
   const handoff = command.type === "Handoff";
-  const tools = handoff ? runs.enabled(id) : command.enabled;
+  const preference = handoff ? runs.preference(id) : command.enabled;
+  const tools = runs.enabled(origin, preference);
   const toRuntimeId = handoff ? command.toRuntimeId : fromRuntimeId;
   if (handoff && toRuntimeId === fromRuntimeId) fail("InvalidHandoffTarget", "Choose a different runtime");
   const session = { ...origin, runtimeId: toRuntimeId };
@@ -36,7 +37,7 @@ export async function changeRun(
       const sameAccount = source?.harness === target.harness && source.accountId === target.accountId;
       if (sameAccount && target.capabilities.resume) {
         try {
-          live = await runs.open(session, signal, { runtime: target, previous, tools });
+          live = await runs.open(session, signal, { runtime: target, previous, preference });
         } catch (error) {
           checkCancelled(signal);
           if (error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
@@ -51,13 +52,13 @@ export async function changeRun(
         replay = selectReplay(store.work, id, budget);
         item.replayBudgetTokens = budget;
         item.replayedTokens = estimate(replay.prompt);
-        live = await runs.open(session, signal, { runtime: target, tools, replay });
+        live = await runs.open(session, signal, { runtime: target, preference, replay });
       }
     } else if (current && current.tools !== tools) {
       replay = runs.replay(id);
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, tools, replay });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay });
     }
     if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);
@@ -74,9 +75,9 @@ export async function changeRun(
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
     }
-    const result = handoff ? { type: "Ok" as const } : runs.injections(origin, tools);
+    const result = handoff ? { type: "Ok" as const } : runs.injections(origin, preference);
     store.commitBatch(groups, request && { request, result }, () => {
-      if (!handoff && request) store.work.setTools(id, tools);
+      if (!handoff && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });
     });
     if (live) runs.live.set(id, live);

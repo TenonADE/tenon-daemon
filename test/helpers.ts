@@ -28,7 +28,7 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   const registry = new RuntimeRegistry(device.id);
   const runtime = registry.register(driver);
   const store = new Store(db);
-  const core = new Core(store, () => [project], registry, pino({ level: "silent" }));
+  const core = new Core(store, () => [project], registry, pino({ level: "silent" }), join(project.path, "config.json"));
   onTestFinished(async () => {
     await core.close();
     store.close();
@@ -36,7 +36,7 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   const call = (command: Command, id?: string) =>
     core.request(request(command, id), new AbortController().signal);
   async function create() {
-    const session = await call({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id });
+    const session = await call({ type: "CreateSession", delegationTools: false, runtimeId: runtime.id, projectId: project.id });
     if (session.type !== "Session") throw new Error("Expected session");
     return session;
   }

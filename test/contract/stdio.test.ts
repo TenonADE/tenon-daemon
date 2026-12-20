@@ -42,7 +42,7 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
   });
   const input: OpenSession = {
     project, signal: new AbortController().signal,
-    session: { type: "Session", id: "session", projectId: project.id, runtimeId: harness, kind: "main", readOnly: false, config: {} },
+    session: { type: "Session", id: "session", projectId: project.id, runtimeId: harness, kind: "main", readOnly: false, canDelegate: true, config: {} },
   };
   const sent = (method: string) => frames.filter(f => (f.method ?? f.type) === method);
   const whenRunning = () => vi.waitFor(() => expect(sent(pi ? "prompt" : "session/prompt")).toHaveLength(1));
@@ -164,7 +164,7 @@ it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async
   const target = registry.register(f.driver);
   const { id: sessionId } = await create();
   const task = harness === "agy" ? "mode-changed" : "reply";
-  const result = await call({ type: "Delegate", sessionId, targetRuntimeId: target.id, task, delegationId: "test" });
+  const result = await call({ type: "Delegate", canDelegate: false, sessionId, targetRuntimeId: target.id, task, delegationId: "test" });
   expect(result).toMatchObject({ permissionMode: harness === "agy" ? "auto" : "full-access" });
   const permissionMode = harness === "agy" ? "auto-accept-edits" : "full-access";
   await vi.waitFor(() => expect(store.snapshot(sessionId).items[0]).toMatchObject({

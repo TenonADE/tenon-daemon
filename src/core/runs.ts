@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { delegationToolsEnabled } from "@tenonade/protocol";
 import type { Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
 import { injections } from "../mcp/tools.js";
-import { paths, readDelegation } from "../paths.js";
+import { readDelegation, setDelegation } from "../paths.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
@@ -32,21 +33,26 @@ export interface LiveRun {
 export class Runs {
   readonly live = new Map<string, LiveRun>();
   // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
-  readonly preparing = new Map<string, { catalog: SessionInjections; ready: () => void }>();
+  readonly preparing = new Map<string, { catalog: () => SessionInjections; ready: () => void }>();
 
   constructor(
     readonly store: Store,
     readonly projects: () => Project[],
     readonly registry: RuntimeRegistry,
-    private readonly config?: string,
+    readonly config: string,
   ) {}
 
-  settings() {
-    return this.config ? readDelegation(this.config) : { tools: false, maxDepth: 2 };
+  global(enabled?: boolean) {
+    const { tools } = enabled === undefined ? readDelegation(this.config) : setDelegation(this.config, { tools: enabled });
+    return { type: "GlobalDelegationTools" as const, enabled: tools };
   }
 
-  enabled(id: string) {
-    return this.store.work.override(id) ?? this.settings().tools;
+  preference(id: string) {
+    return this.store.work.override(id) ?? true;
+  }
+
+  enabled(session: Session, preference = this.preference(session.id)) {
+    return delegationToolsEnabled(session, this.global().enabled, preference);
   }
 
   replay(id: string) {
@@ -54,22 +60,29 @@ export class Runs {
     if (context && context.runId === this.live.get(id)?.run.id) return context;
   }
 
-  injections(session: Session, enabled = this.enabled(session.id)) {
-    const replay = this.replay(session.id);
-    return injections(session.id, !session.readOnly && enabled, !!replay?.omittedThrough, replay?.prompt);
+  injections(session: Session, preference = this.preference(session.id)) {
+    return this.catalog(session, preference, this.replay(session.id));
+  }
+
+  private catalog(session: Session, preference: boolean, replay?: Omit<Replay, "runId">): SessionInjections {
+    const global = this.global().enabled;
+    const enabled = delegationToolsEnabled(session, global, preference);
+    return { ...injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt),
+      sessionDelegationTools: preference, globalDelegationTools: global };
   }
 
   private servers(sessionId: string, runId: string): OpenSession["mcpServers"] {
     const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
-    const env: Record<string, string> = { TENON_HOME: dirname(this.config ?? paths().config) };
+    const env: Record<string, string> = { TENON_HOME: dirname(this.config) };
     if (process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = "1";
     return { tenon: { command: process.execPath, args: [entry, "mcp", "--session", sessionId, "--run", runId], env } };
   }
 
   async open(session: Session, signal: AbortSignal, options: {
-    runtime?: Runtime; previous?: Run; tools?: boolean; replay?: Omit<Replay, "runId">;
+    runtime?: Runtime; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
   } = {}): Promise<LiveRun> {
-    const { previous, tools = this.enabled(session.id), replay } = options;
+    const { previous, preference = this.preference(session.id), replay } = options;
+    const tools = this.enabled(session, preference);
     const { driver } = this.registry.get(session.runtimeId);
     const project = this.projects().find(item => item.id === session.projectId);
     if (!project) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
@@ -87,7 +100,7 @@ export class Runs {
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
-      catalog: injections(session.id, tools, !!replay?.omittedThrough, replay?.prompt), ready: listed.resolve,
+      catalog: () => this.catalog(session, preference, replay), ready: listed.resolve,
     });
     let native: RuntimeSession | undefined;
     try {

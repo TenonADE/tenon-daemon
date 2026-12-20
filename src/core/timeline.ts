@@ -110,7 +110,7 @@ export class Timeline {
     const id = randomUUID();
     const parentItemId = this.itemId(event.route, "child:" + event.id);
     const session: Session = {
-      type: "Session", kind: "subagent", readOnly: true, id, projectId, runtimeId, config: this.turn.config,
+      type: "Session", kind: "subagent", readOnly: true, canDelegate: false, id, projectId, runtimeId, config: this.turn.config,
       parentSessionId: parent.sessionId, parentItemId,
     };
     const run: Run = {

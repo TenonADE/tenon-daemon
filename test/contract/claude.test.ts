@@ -95,7 +95,7 @@ function opening(): OpenSession {
   const project = testProject();
   return {
     project, signal: new AbortController().signal,
-    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "claude", config: {}, kind: "main", readOnly: false },
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "claude", config: {}, kind: "main", readOnly: false, canDelegate: true },
   };
 }
 
@@ -625,7 +625,7 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   const server = { command: "/node", args: ["tenon", "mcp"], env: { TENON_HOME: project.path } };
   init.mockResolvedValueOnce({ mcp_servers_applied: true });
   const input: OpenSession = { project, signal: new AbortController().signal, mcpServers: { tenon: server },
-    session: { type: "Session", id: "s", kind: "main", readOnly: false, runtimeId: "r", projectId: project.id, config: {} } };
+    session: { type: "Session", id: "s", kind: "main", readOnly: false, canDelegate: true, runtimeId: "r", projectId: project.id, config: {} } };
   const session = await driver.startSession(input);
   expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({
     mcpServersDelivery: "initialize", mcpServers: { tenon: { ...server, alwaysLoad: false } },

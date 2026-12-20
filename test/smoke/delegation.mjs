@@ -54,7 +54,7 @@ async function waitFor(label, id, ready) {
 const done = s => turns(s).at(-1)?.status === "completed";
 const invoke = (rt, id, task, notification = "none") =>
   `只调用 Tenon MCP 的 delegate 一次，必要时先用工具搜索加载 mcp__tenon__delegate。参数 ${JSON.stringify({
-    targetRuntimeId: rt.id, delegationId: id, task, notification,
+    targetRuntimeId: rt.id, delegationId: id, canDelegate: id === "one", task, notification,
   })}。禁止使用终端、文件或其他代理，禁止轮询。`;
 try {
   const { runtimes } = await client.request({ type: "ListRuntimes" });
@@ -63,12 +63,12 @@ try {
   assert(claude && codex);
   const root = await cli("session", "create", "--project", project.id, "--runtime", claude.id, "--permission-mode", "full-access");
   const before = await cli("injections", root.id);
-  assert.equal(before.totalEstimatedTokens, 0);
+  assert.ok(before.totalEstimatedTokens > 0);
   const enabled = await cli("delegation", "tools", "on", "--session", root.id);
   console.log("injections", before.totalEstimatedTokens, enabled.totalEstimatedTokens, enabled.items.map(i => i.name));
   await cli("delegation", "tools", "on");
   const marker = "ORCHID-" + randomUUID().slice(0, 8);
-  const leaf = invoke(codex, "three", "只回答 OK") + "这是层数限制测试。只回复工具实际返回的错误码。";
+  const leaf = "只回复 OK，不使用任何工具。";
   const child = invoke(claude, "two", leaf) + "只要成功受理，立即心算 372+469，只返回 CODEX- 加计算结果。";
   const instruction = invoke(codex, "one", child, "after_turn") +
     "本轮受理后立即只回答 SENT。下一轮收到委派回执时，引用其 text 原文，前面加 RECEIVED。历史校验标记为 " + marker;
@@ -84,8 +84,11 @@ try {
   assert.equal(card(result).receipt.text, messages(worker).at(-1).text);
   assert.match(messages(result).at(-1).text, /CODEX-841/);
   assert.equal(result.items.filter(i => i.type === "userMessage").length, 1);
-  const lower = await waitFor("Claude depth", leafId, done);
-  assert.match(JSON.stringify(tools(lower)), /DelegationDepthExceeded/);
+  await waitFor("Claude leaf", leafId, done);
+  assert.equal(card(started).delegation.canDelegate, true);
+  assert.equal(card(worker).delegation.canDelegate, false);
+  await assert.rejects(client.request({ type: "Delegate", sessionId: leafId, targetRuntimeId: codex.id,
+    task: "should not run", canDelegate: false, delegationId: "three" }), { detail: { code: "DelegationNotAllowed" } });
   const tree = () => cli("delegation", "tree", root.id);
   assert.deepEqual((await tree()).delegations.map(d => d.depth), [1, 2]);
   const ids = [root.id, childId, leafId];
@@ -105,7 +108,7 @@ try {
   const moved = await waitFor("Codex read_history", root.id, done);
   assert.match(messages(moved).at(-1).text, new RegExp(marker));
   assert(tools(moved).some(i => i.title.includes("read_history") && i.status === "completed"));
-  console.log("PASS delegation, receipt, depth, cancel, replay, read_history");
+  console.log("PASS delegation, receipt, permission, cancel, replay, read_history");
 } finally {
   client.close();
   await daemon.close();

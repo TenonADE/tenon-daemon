@@ -61,26 +61,27 @@ export class Delegations {
       rootDeviceId: runtime.deviceId, delegations };
   }
 
-  checkPath(parent: Session, target: string, maxDepth: number) {
+  checkPath(parent: Session) {
+    if (!parent.canDelegate) fail("DelegationNotAllowed", "Session cannot delegate");
     const path = this.path(parent);
-    const problem = delegationPathError(path, target, maxDepth);
+    const problem = delegationPathError(path, parent.canDelegate);
     if (problem) throw new RequestError(problem);
     return path;
   }
 
-  queue(command: Delegate, parent: Session, target: Runtime, path: string[], maxDepth: number, turnId?: string) {
+  queue(command: Delegate, parent: Session, target: Runtime, path: string[], turnId?: string) {
     const id = randomUUID();
-    const problem = delegationPathError(path, id, maxDepth);
+    const problem = delegationPathError(path, parent.canDelegate, id);
     if (problem) throw new RequestError(problem);
-    const { projectId, config, notification, task, delegationId } = resolveDelegate(command, parent, target);
+    const { projectId, config, notification, task, delegationId, canDelegate } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
     const title = task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "委派任务";
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
-      readOnly: false, delegatedFrom: { sessionId: parent.id, delegationId } };
+      readOnly: false, canDelegate, delegatedFrom: { sessionId: parent.id, delegationId } };
     const item: DelegationItem = {
       type: "delegation", id: randomUUID(), turnId, task, notification, status: "pending",
       delegation: {
-        type: "Delegation", id: delegationId, depth: path.length, state: "queued", revision: 0,
+        type: "Delegation", id: delegationId, canDelegate, depth: path.length, state: "queued", revision: 0,
         parentSessionId: parent.id, rootSessionId: path[0]!, runtimeId: target.id, deviceId: target.deviceId,
         projectId, permissionMode: permission(target, config),
       },

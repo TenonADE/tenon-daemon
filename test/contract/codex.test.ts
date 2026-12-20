@@ -33,7 +33,7 @@ function fixture(project = testProject()) {
   });
   const input: OpenSession = {
     project, signal: new AbortController().signal,
-    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "codex", kind: "main", readOnly: false, config: {} },
+    session: { type: "Session", id: randomUUID(), projectId: project.id, runtimeId: "codex", kind: "main", readOnly: false, canDelegate: true, config: {} },
   };
   const requests = (method: string) => frames.filter(frame => frame.method === method);
   const replies = () => frames.filter(frame => frame.result !== undefined).map(frame => frame.result);

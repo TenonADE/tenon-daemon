@@ -2,7 +2,6 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { applyItemDelta, type Delegate, type DelegationItem, type SessionItem } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
-import { setDelegation } from "../src/paths.js";
 import { encodeFrame } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -13,7 +12,7 @@ async function setup(driver = new FakeRuntime()) {
   const core = testCore(driver);
   const { call, create, store, runtime } = core;
   const { id: sessionId } = await create();
-  const start: Delegate = { type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtime.id, task: "wait" };
+  const start: Delegate = { type: "Delegate", canDelegate: true, sessionId, delegationId: "d", targetRuntimeId: runtime.id, task: "wait" };
   const cards = (id = sessionId) => store.events(id, 0, store.highWater(id))
     .flatMap(e => "item" in e && e.item.type === "delegation" ? [e.item] : []);
   const card = (id = sessionId) => cards(id).at(-1)!;
@@ -41,7 +40,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 1, status: "completed", text: original,
     permissionMode: "auto", deliveredToTurnId: expect.any(String) }));
   expect(await call(start, "first")).toEqual(card().delegation);
-  for (const fields of [{ task: "changed" }, { targetRuntimeId: "unknown" }, { config: {} }, { notification: "none" as const }]) {
+  for (const fields of [{ canDelegate: false }, { task: "changed" }, { targetRuntimeId: "unknown" }, { config: {} }, { notification: "none" as const }]) {
     await expect(call({ ...start, ...fields })).rejects.toMatchObject({ detail: { code: "DelegationConflict" } });
   }
   await call({ type: "SendTurn", sessionId: child, text: " 第二轮 \n" });
@@ -123,15 +122,16 @@ it("未声明 auto 走目标原生默认并回显档位，显式 auto 仍报错"
   });
 });
 
-it("默认两层，拒绝回到上游，根查树，级联取消不唤醒正在停止的上级", async () => {
+it("逐级授权，末级拒绝继续委派，根查树，级联取消不唤醒正在停止的上级", async () => {
   const { call, delegate, sessionId, driver, card } = await setup();
   await call({ type: "SendTurn", sessionId, text: "wait" });
   const child = await delegate();
-  const grandchild = await delegate({ sessionId: child });
-  await expect(delegate({ sessionId: grandchild })).rejects.toMatchObject({ detail: { code: "DelegationDepthExceeded" } });
-  for (const id of [sessionId, child, grandchild]) {
-    await expect(delegate({ sessionId: grandchild, targetRuntimeId: id })).rejects.toMatchObject({ detail: { code: "DelegationCycle" } });
-  }
+  const grandchild = await delegate({ sessionId: child, canDelegate: false });
+  await expect(delegate({ sessionId: grandchild })).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
+  await expect(call({ type: "SetDelegationTools", sessionId: grandchild, enabled: true }))
+    .rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
+  expect(await call({ type: "GetSessionInjections", sessionId: grandchild }))
+    .toMatchObject({ delegationToolsEnabled: false, totalEstimatedTokens: 0 });
   const tree = { type: "GetDelegationTree", sessionId } as const;
   await expect(call({ ...tree, sessionId: child })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   expect(await call(tree)).toMatchObject({ delegations: [
@@ -160,18 +160,20 @@ it("取消指定分支穿过空闲子会话，不影响兄弟分支", async () =
   expect(driver.turns).toHaveLength(3);
 });
 
-it("层数配置按请求生效，上限三层，CLI 路径不受 MCP 开关限制", async () => {
-  const { create, files, runtime, client } = await launch();
+it("硬上限五层，全局关闭工具时 CLI 仍可派发，目标 Runtime ID 不是上游会话 ID", async () => {
+  const { create, runtime, client } = await launch();
   const root = await create();
-  setDelegation(files.config, { maxDepth: 3 });
-  expect(() => setDelegation(files.config, { maxDepth: 4 })).toThrow();
+  expect(root.canDelegate).toBe(true);
+  await client.request({ type: "SetGlobalDelegationTools", enabled: false });
+  await expect(client.request({ type: "Delegate", canDelegate: true, delegationId: "bad",
+    sessionId: root.id, task: "wait", targetRuntimeId: root.id })).rejects.toMatchObject({ detail: { code: "NotFound" } });
   let sessionId = root.id;
-  for (let depth = 1; depth <= 3; depth++) {
-    const child = await client.request({ type: "Delegate", delegationId: "d", sessionId, task: "wait", targetRuntimeId: runtime.id });
+  for (let depth = 1; depth <= 5; depth++) {
+    const child = await client.request({ type: "Delegate", canDelegate: true, delegationId: "d", sessionId, task: "wait", targetRuntimeId: runtime.id });
     expect(child.depth).toBe(depth);
     sessionId = child.childSessionId!;
   }
-  await expect(client.request({ type: "Delegate", delegationId: "d", sessionId, task: "wait", targetRuntimeId: runtime.id }))
+  await expect(client.request({ type: "Delegate", canDelegate: true, delegationId: "d", sessionId, task: "wait", targetRuntimeId: runtime.id }))
     .rejects.toMatchObject({ detail: { code: "DelegationDepthExceeded" } });
   await client.request({ type: "CancelSession", sessionId: root.id });
 });
@@ -199,7 +201,7 @@ it("重启核对残留轮次，只结算一次失败且不重跑", async () => {
   const project = testProject(home);
   const first = testCore(new FakeRuntime(), project, path);
   const parent = await first.create();
-  const command: Delegate = { type: "Delegate", sessionId: parent.id, targetRuntimeId: first.runtime.id, task: "wait", delegationId: "d" };
+  const command: Delegate = { type: "Delegate", canDelegate: true, sessionId: parent.id, targetRuntimeId: first.runtime.id, task: "wait", delegationId: "d" };
   await first.call(command);
   // 在第二份独立 SQLite 快照模拟进程被杀，不执行正常关闭流程。
   const { backup, DatabaseSync } = await import("node:sqlite");

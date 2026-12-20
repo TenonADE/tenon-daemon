@@ -34,7 +34,7 @@ export class Core {
     private readonly getProjects: () => Project[],
     readonly registry: RuntimeRegistry,
     private readonly logger: Logger,
-    config?: string,
+    config: string,
   ) {
     this.runs = new Runs(store, getProjects, registry, config);
     this.links = new Delegations(store);
@@ -46,11 +46,12 @@ export class Core {
     try {
       return await this.dispatch(request, signal);
     } catch (error) {
-      // v3 将协作命令的资源缺失统一为 NotFound。既有命令的错误码保持不变。
+      // 协作和 v4 新增命令统一返回 NotFound。
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
-            "SetDelegationTools", "GetSessionInjections"].includes(request.command.type)) {
+            "SetDelegationTools", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
+            "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -69,6 +70,7 @@ export class Core {
         const session = this.store.session(command.sessionId);
         return this.links.tree(session, this.registry.get(session.runtimeId).runtime);
       }
+      case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
       case "ReadHistory":
         this.store.session(command.sessionId);
@@ -106,12 +108,20 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "SetGlobalDelegationTools": {
+        const result = this.runs.global(command.enabled);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
       case "CreateSession": return this.create(request, command, signal);
       case "SendTurn": return this.send(command, signal, request);
       case "CancelDelegation":
       case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
       case "Handoff":
       case "SetDelegationTools":
+        if (command.type === "SetDelegationTools" && command.enabled && !this.store.session(command.sessionId).canDelegate) {
+          fail("DelegationNotAllowed", "Session cannot delegate");
+        }
         return this.exclusive(command.sessionId, signal, async operation =>
           this.change(command, operation, request), "SessionBusy");
       case "DecideApproval":
@@ -149,17 +159,18 @@ export class Core {
   }
 
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
-    const { projectId, runtimeId, title } = command;
+    const { projectId, runtimeId, title, canDelegate = true, delegationTools = true } = command;
+    if (!projectId) fail("ProjectNotFound", "Missing project");
     const session: Session = {
       type: "Session", id: randomUUID(), projectId, runtimeId, title,
-      kind: "main", readOnly: false, config: command.config ?? {},
+      kind: "main", readOnly: false, canDelegate, config: command.config ?? {},
     };
-    const live = await this.runs.open(session, signal);
+    const live = await this.runs.open(session, signal, { preference: delegationTools });
     try {
       checkCancelled(signal);
-      this.store.commit(session.id, [
+      this.store.commitBatch([{ sessionId: session.id, drafts: [
         { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
-      ], { request, result: session });
+      ] }], { request, result: session }, () => this.store.work.setTools(session.id, delegationTools));
       this.runs.live.set(session.id, live);
       return session;
     } catch (error) {
@@ -218,8 +229,7 @@ export class Core {
 
   private async launch(parent: Session, command: Delegate, signal: AbortSignal) {
     const { targetRuntimeId, targetDeviceId, task } = command;
-    const { maxDepth } = this.runs.settings();
-    const path = this.links.checkPath(parent, targetRuntimeId, maxDepth);
+    const path = this.links.checkPath(parent);
     const origin = this.runs.live.get(parent.id);
     const turnId = origin?.active?.turn.id;
     if (command.notification === "steer") {
@@ -232,7 +242,7 @@ export class Core {
     const target = await this.registry.discover(targetRuntimeId);
     if (targetDeviceId && targetDeviceId !== target.deviceId) fail("TargetOffline", "Target device is not available");
     checkCancelled(signal);
-    const { item, child } = this.links.queue(command, parent, target, path, maxDepth, turnId);
+    const { item, child } = this.links.queue(command, parent, target, path, turnId);
     let live: LiveRun | undefined;
     try {
       try {
@@ -278,10 +288,10 @@ export class Core {
     return this.exclusive(sessionId, signal, async operation => {
       const session = this.store.session(sessionId);
       const config = command.config ?? session.config;
-      const enabled = this.runs.enabled(sessionId);
+      const enabled = this.runs.enabled(session);
       let current = this.runs.live.get(sessionId);
       if (current && current.tools !== enabled) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled }, operation);
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation);
         current = this.runs.live.get(sessionId);
       }
       let live = current;

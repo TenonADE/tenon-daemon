@@ -18,7 +18,9 @@ const results = {
   Subscribe: "Subscribed", Unsubscribe: "Ok", GetSnapshot: "Snapshot",
   Handoff: "Ok", ReadHistory: "HistoryPage", Delegate: "Delegation", GetDelegationTree: "DelegationTree",
   CancelSession: "Ok", CancelDelegation: "Ok", SetDelegationTools: "SessionInjections",
-  GetSessionInjections: "SessionInjections",
+  GetSessionInjections: "SessionInjections", GetGlobalDelegationTools: "GlobalDelegationTools",
+  SetGlobalDelegationTools: "GlobalDelegationTools", SetUnattended: "Session", ForkSession: "Session",
+  RefreshRuntime: "Runtime", RefreshQuota: "Runtime", CheckRuntimeUpdate: "RuntimeUpdateInfo", UpdateRuntime: "Runtime",
 } as const satisfies Record<Command["type"], CommandResult["type"]>;
 
 type Result<C extends Command> = Extract<CommandResult, { type: (typeof results)[C["type"]] }>;

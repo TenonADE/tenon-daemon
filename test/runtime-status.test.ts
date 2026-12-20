@@ -121,7 +121,7 @@ it.each(["Delegate", "Handoff"] as const)("%s 只等待目标驱动，探测失�
   registry.register(other.driver);
   await call({ type: "ListRuntimes" });
   const result = call(type === "Delegate"
-    ? { type, sessionId, targetRuntimeId: id, task: "wait", delegationId: "task" }
+    ? { type, sessionId, canDelegate: false, targetRuntimeId: id, task: "wait", delegationId: "task" }
     : { type, sessionId, toRuntimeId: id });
   await setImmediate();
   expect(slow.driver.started).toHaveLength(0);

@@ -11,7 +11,7 @@ export class FakeRuntime implements RuntimeDriver {
   readonly harness = "fake";
   readonly accountId = "test";
   readonly capabilities: RuntimeCapabilities = {
-    resume: true, steer: true, sessionMcp: false, disableBuiltinTools: false,
+    resume: true, steer: true, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, permissionRequest: true, subSessions: true, usageReport: true,
     reasoning: true, plan: true, planMode: true, subagents: true, fork: false,
     contextCompaction: true, imageInput: false, permissionModes: ["approval-required", "auto"],

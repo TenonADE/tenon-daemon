@@ -6,7 +6,7 @@ import { encodeFrame } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
 import { request, tempHome } from "./helpers.js";
 
-const session: Session = { type: "Session", id: "s", projectId: "project", runtimeId: "runtime", kind: "main", readOnly: false, config: {} };
+const session: Session = { type: "Session", id: "s", projectId: "project", runtimeId: "runtime", kind: "main", readOnly: false, canDelegate: true, config: {} };
 const run: Run = { type: "Run", id: "r", sessionId: "s", runtimeId: "runtime", nativeSessionId: "native", status: "running" };
 const turn: Turn = { type: "Turn", id: "t", runId: "r", text: "hello", status: "running", config: {} };
 const receipt = {
@@ -137,7 +137,7 @@ it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子�
   const store = new Store(":memory:");
   onTestFinished(() => store.close());
   const child: Session = {
-    ...session, id: "child", kind: "subagent", readOnly: true, parentSessionId: session.id, parentItemId: turn.id + ":child:native",
+    ...session, id: "child", kind: "subagent", readOnly: true, canDelegate: false, parentSessionId: session.id, parentItemId: turn.id + ":child:native",
   };
   store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn }]);
   store.commit(child.id, [

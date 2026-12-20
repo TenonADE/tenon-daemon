@@ -88,7 +88,7 @@ export function runtimeContract(name: string, setup: Setup) {
     const fixture = await prepare(scenario);
     const runtime = new RuntimeRegistry(fixture.project.deviceId).register(fixture.driver);
     const session: Session = {
-      type: "Session", id: randomUUID(), runtimeId: runtime.id, projectId: fixture.project.id, kind: "main", readOnly: false, config: {},
+      type: "Session", id: randomUUID(), runtimeId: runtime.id, projectId: fixture.project.id, kind: "main", readOnly: false, canDelegate: true, config: {},
     };
     const input: OpenSession = { project: fixture.project, session, signal: new AbortController().signal };
     const native = await fixture.driver.startSession(input);

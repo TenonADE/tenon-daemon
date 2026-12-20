@@ -6,6 +6,7 @@ import { testCore } from "./helpers.js";
 async function fixture(sameAccount = false) {
   const driver = new FakeRuntime();
   const target = new FakeRuntime();
+  driver.capabilities.sessionMcp = false;
   const f = testCore(driver);
   target.capabilities.sessionMcp = true;
   const start = vi.spyOn(target, "startSession");

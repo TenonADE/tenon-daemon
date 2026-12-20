@@ -17,9 +17,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, command: 
   const catalog = command.type === "GetSessionInjections" && command.sessionId === sessionId;
   const preparing = runs.preparing.get(runId);
   if (preparing) {
-    if (catalog && preparing.catalog.sessionId === sessionId) {
+    const current = preparing.catalog();
+    if (catalog && current.sessionId === sessionId) {
       preparing.ready();
-      return preparing.catalog;
+      return current;
     }
     return deny();
   }
@@ -31,7 +32,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, command: 
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;
   }
-  if (!runs.enabled(sessionId)) deny();
+  if (!runs.enabled(parent)) deny();
   const inside = (session: Session) => {
     if (session.projectId !== parent.projectId) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);

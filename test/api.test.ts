@@ -25,6 +25,7 @@ it("握手前拒绝业务消息和不兼容版本，不能偷跑后续命令", a
   const request = JSON.stringify({ type: "Request", requestId: "early", command }) + "\n";
   for (const message of [
     request,
+    '{"type":"Hello","versions":{"min":3,"max":3}}\n',
     '{"type":"Hello","versions":{"min":1,"max":1}}\n',
     '{"type":"Hello","versions":{"min":3,"max":1}}\n',
   ]) {
@@ -41,7 +42,7 @@ it("握手前拒绝业务消息和不兼容版本，不能偷跑后续命令", a
 
 it("按 UTF-8 字节限帧，允许 1 MiB 及跨块字符，超长无换行也立即断开", async () => {
   const { files, client } = await launch();
-  const hello = { type: "Hello", versions: { min: 1, max: 3 }, extra: "🦊" };
+  const hello = { type: "Hello", versions: { min: 1, max: 4 }, extra: "🦊" };
   const line = Buffer.from(JSON.stringify(hello));
   const socket = await raw(files.socket);
   const split = line.indexOf("🦊") + 1;
@@ -49,7 +50,7 @@ it("按 UTF-8 字节限帧，允许 1 MiB 及跨块字符，超长无换行也�
   socket.write(Buffer.concat([line.subarray(split), Buffer.alloc(maxFrameBytes - line.length, 32)]));
   socket.write("\n");
   const [data] = await once(socket, "data");
-  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 3 });
+  expect(decodeMessage(JSON.parse(data.toString()))).toMatchObject({ type: "Welcome", version: 4 });
   const ended = once(socket, "close");
   socket.write("汉".repeat(Math.floor(maxFrameBytes / 3) + 1));
   await ended;
