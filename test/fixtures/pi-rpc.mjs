@@ -1,0 +1,76 @@
+import { frames } from "./ndjson.mjs";
+
+const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
+const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
+const state = { sessionId: "native", model, thinkingLevel: "medium" };
+const send = event => process.stdout.write(JSON.stringify(event) + "\n");
+const start = () => send({ type: "message_start", message: { role: "assistant" } });
+const user = text => send({ type: "message_end", message: { role: "user", content: [{ type: "text", text }] } });
+const delta = (type, contentIndex, delta) => send({ type: "message_update", assistantMessageEvent: { type, contentIndex, delta } });
+const content = text => [{ type: "text", text }];
+function finish(text, aborted = false) {
+  send({ type: "message_end", message: {
+    role: "assistant", stopReason: aborted ? "aborted" : "stop",
+    content: [{ type: "thinking", thinking: "final" }, ...content(text)],
+    usage: { input: 7, output: 3, totalTokens: 20 },
+  } });
+  send({ type: "agent_end" });
+  send({ type: "agent_settled", aborted });
+}
+
+function mapping() {
+  send({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "transient" } });
+  send({ type: "agent_end" });
+  send({ type: "auto_retry_start" });
+  const command = { toolName: "bash", toolCallId: "cmd", args: { command: "pwd" } };
+  send({ type: "tool_execution_start", ...command });
+  for (const line of ["a", "ab"]) send({ type: "tool_execution_update", ...command, partialResult: { content: content(line) } });
+  send({ type: "tool_execution_end", ...command, result: { content: content("abc"), structuredContent: { output: "abc", exit_code: 0 } } });
+  const edit = { toolName: "edit", toolCallId: "edit", args: { path: "a" } };
+  send({ type: "tool_execution_start", ...edit });
+  send({ type: "tool_execution_end", ...edit, result: { details: { patch: "@@ -1 +1 @@\n-old\n+new\n" } } });
+  send({ type: "compaction_start" });
+  send({ type: "compaction_end", result: { summary: "compact", tokensBefore: 100, estimatedTokensAfter: 50 } });
+  start();
+  delta("thinking_delta", 0, "thought");
+  delta("text_delta", 1, "answer");
+  finish("correct");
+}
+
+for await (const frame of frames(process.stdin)) {
+  process.send?.(frame);
+  const { type, id, message } = frame;
+  const reply = data => send({ type: "response", id, success: true, command: type, data });
+  if (type === "get_state") reply(state);
+  else if (type === "get_available_models") reply({ models });
+  else if (type === "set_model") {
+    state.model = models.find(row => row.id === frame.modelId && row.provider === frame.provider);
+    reply(state.model);
+  } else if (type === "set_thinking_level") {
+    state.thinkingLevel = frame.level;
+    reply();
+  } else if (type === "prompt") {
+    reply({ disposition: "started" });
+    user(message);
+    if (message === "mapping") mapping();
+    else if (message === "question") {
+      send({ type: "extension_ui_request", method: "select", id: "ui", title: "Pick", options: ["a", "b"] });
+    } else {
+      start();
+      delta("text_delta", 1, "draft");
+      if (message !== "wait") finish(message);
+    }
+  } else if (type === "steer") {
+    reply({ disposition: "queued" });
+    user("unrelated");
+    if (message !== "missing") {
+      user(message);
+      setImmediate(() => finish("after steer"));
+    }
+  } else if (type === "extension_ui_response") finish(frame.value);
+  else if (type === "clear_queue") reply({ steering: [] });
+  else if (type === "abort") {
+    finish("stopped", true);
+    reply();
+  }
+}

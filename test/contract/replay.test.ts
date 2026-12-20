@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import { query, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { applyItemDelta, decodeEvent, type SessionEvent, type SessionItem } from "@tenonade/protocol";
 import { afterEach, expect, it, vi } from "vitest";
+import { createAgyDriver, createGrokDriver } from "../../src/runtime/acp/index.js";
 import { createClaudeDriver } from "../../src/runtime/claude/index.js";
 import { createCodexDriver } from "../../src/runtime/codex/index.js";
+import { createPiDriver } from "../../src/runtime/pi/index.js";
 import { Store } from "../../src/storage/store.js";
 import { testCore } from "../helpers.js";
 
@@ -92,18 +94,32 @@ function codex(file: string) {
   });
 }
 
+function stdio(provider: string, file: string) {
+  const driver = provider === "pi" ? createPiDriver : provider === "agy" ? createAgyDriver : createGrokDriver;
+  return driver(provider, () => fork(new URL("../fixtures/stdio-replay.mjs", import.meta.url),
+    [fileURLToPath(new URL(file, fixtures))], { silent: true }) as ChildProcessWithoutNullStreams);
+}
+
 it.each(files)("离线回放原生事件 %s", async file => {
   const [header, ...rows] = recording(file);
   const { provider, scenario, version } = header;
   expect(header.type).toBe("transcript_start");
   expect(version).toMatch(/^\d+\.\d+\.\d+/);
-  const { create, call, store } = testCore(provider === "claude" ? claude(file) : codex(file));
+  const { create, call, store } = testCore(provider === "claude" ? claude(file) :
+    provider === "codex" ? codex(file) : stdio(provider, file));
+  if (scenario === "auth-required") {
+    await expect(create()).rejects.toMatchObject({ detail: { code: "AcpStartFailed", message: expect.stringContaining("Authentication required") } });
+    expect(store.listSessions()).toEqual([]);
+    return;
+  }
   const { id: sessionId } = await create();
   const prompts = rows.filter(row => row.type === "expect_outbound" &&
-    ["prompt.offer", "turn/start", "thread/compact/start"].includes(row.label));
+    ["prompt.offer", "turn/start", "thread/compact/start", "session/prompt", "prompt"].includes(row.label));
+  expect(prompts.length).toBeGreaterThan(0);
   let count = 0;
   for (const prompt of prompts) {
-    const text = prompt.frame.message?.content ?? prompt.frame.params?.input?.[0].text ?? "/compact";
+    const text = prompt.frame.message?.content ?? prompt.frame.params?.input?.[0].text ??
+      prompt.frame.params?.prompt?.[0].text ?? prompt.frame.message ?? "/compact";
     const turn = await call({ type: "SendTurn", text, sessionId });
     if (turn.type !== "Turn") throw new Error("Expected Turn");
     await vi.waitFor(async () => {
@@ -133,7 +149,8 @@ it.each(files)("离线回放原生事件 %s", async file => {
     case "streaming":
       expect(events.some(event => event.type === "ItemDelta" && event.delta)).toBe(true);
       expect(items.filter(item => item.type === "agentMessage")).toHaveLength(1);
-      expect(snapshot.usage?.contextLimitTokens).toBeGreaterThan(0);
+      if (["claude", "codex"].includes(provider)) expect(snapshot.usage?.contextLimitTokens).toBeGreaterThan(0);
+      else expect(items.find(item => item.type === "agentMessage")).toMatchObject({ text: "TENON_OK" });
       break;
     case "execute":
       expect(items.find(item => item.type === "tool" && item.kind === "execute")).toMatchObject({
@@ -148,6 +165,12 @@ it.each(files)("离线回放原生事件 %s", async file => {
       break;
     }
     case "approval":
+      if (header.protocol === "acp") {
+        expect(count).toBe(1);
+        expect(items.filter(item => item.type === "approval")).toMatchObject([{ decision: "allowOnce", status: "answered" }]);
+        expect(items.some(item => item.type === "tool" && item.kind === "execute" && item.status === "completed")).toBe(true);
+        break;
+      }
       expect(count).toBe(2);
       expect(items.filter(item => item.type === "approval")).toMatchObject([
         { decision: "allowOnce", status: "answered" }, { decision: provider === "claude" ? "deny" : "cancel", status: "answered" },

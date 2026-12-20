@@ -1,0 +1,25 @@
+{"type":"transcript_start","provider":"pi","version":"1.10.0","scenario":"streaming","protocol":"pi.rpc"}
+{"type":"expect_outbound","label":"prompt","frame":{"id":"3","type":"prompt","message":"Do not use tools. Reply with exactly TENON_OK."}}
+{"type":"emit_inbound","label":"prompt","frame":{"id":"3","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"type":"emit_inbound","label":"agent_start","frame":{"type":"agent_start"}}
+{"type":"emit_inbound","label":"turn_start","frame":{"type":"turn_start"}}
+{"type":"emit_inbound","label":"message_start","frame":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Do not use tools. Reply with exactly TENON_OK."}]}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Do not use tools. Reply with exactly TENON_OK."}]}}}
+{"type":"emit_inbound","label":"message_start","frame":{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user says:"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"Do not use tools. Reply with"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" exactly TENON_OK.\" That's an"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" instruction. Need answer exactly"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" TENON_OK no"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" extra. Need obey user"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" exactly. Final"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" exactly"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" TENON_OK. No tools"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" already"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" used. Ensure no"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" punctuation."}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"TENON_OK"}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user says: \"Do not use tools. Reply with exactly TENON_OK.\" That's an instruction. Need answer exactly TENON_OK no extra. Need obey user exactly. Final exactly TENON_OK. No tools already used. Ensure no punctuation."},{"type":"text","text":"TENON_OK"}],"stopReason":"stop","usage":{"input":1899,"output":67,"cacheRead":10496,"cacheWrite":0,"reasoning":53,"totalTokens":12462}}}}
+{"type":"emit_inbound","label":"agent_end","frame":{"type":"agent_end"}}
+{"type":"emit_inbound","label":"agent_settled","frame":{"type":"agent_settled","aborted":false}}

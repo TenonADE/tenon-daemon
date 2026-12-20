@@ -1,0 +1,44 @@
+{"type":"transcript_start","provider":"pi","version":"1.10.0","scenario":"execute","protocol":"pi.rpc"}
+{"type":"expect_outbound","label":"prompt","frame":{"id":"3","type":"prompt","message":"Use bash once to run only printf 'tenon-output'. No other tools. Then reply with exactly TENON_OK."}}
+{"type":"emit_inbound","label":"prompt","frame":{"id":"3","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"type":"emit_inbound","label":"agent_start","frame":{"type":"agent_start"}}
+{"type":"emit_inbound","label":"turn_start","frame":{"type":"turn_start"}}
+{"type":"emit_inbound","label":"message_start","frame":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Use bash once to run only printf 'tenon-output'. No other tools. Then reply with exactly TENON_OK."}]}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Use bash once to run only printf 'tenon-output'. No other tools. Then reply with exactly TENON_OK."}]}}}
+{"type":"emit_inbound","label":"message_start","frame":{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Must"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" run exactly printf"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" 'tenon-output'"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" once"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Then reply exactly"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" TENON_OK. Need ensure"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" command only contains printf"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" 'tenon-output'. Then"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" final exact"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Since"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" output"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" maybe ten"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"on-output."}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Need not"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" include"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" in"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" final. Do it"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Must run exactly printf 'tenon-output' once. Then reply exactly TENON_OK. Need ensure bash command only contains printf 'tenon-output'. Then final exact. Since bash output maybe tenon-output. Need not include in final. Do it."},{"type":"toolCall","id":"tool_TZiSwOEOzsfJTRBGbzVlylCR","name":"bash","arguments":{"command":"printf 'tenon-output'"}}],"stopReason":"toolUse","usage":{"input":174,"output":100,"cacheRead":12395,"cacheWrite":0,"reasoning":54,"totalTokens":12669}}}}
+{"type":"emit_inbound","label":"tool_execution_start","frame":{"type":"tool_execution_start","toolCallId":"tool_TZiSwOEOzsfJTRBGbzVlylCR","toolName":"bash","args":{"command":"printf 'tenon-output'"}}}
+{"type":"emit_inbound","label":"tool_execution_update","frame":{"type":"tool_execution_update","toolCallId":"tool_TZiSwOEOzsfJTRBGbzVlylCR","toolName":"bash","args":{"command":"printf 'tenon-output'"},"partialResult":{"content":[]}}}
+{"type":"emit_inbound","label":"tool_execution_update","frame":{"type":"tool_execution_update","toolCallId":"tool_TZiSwOEOzsfJTRBGbzVlylCR","toolName":"bash","args":{"command":"printf 'tenon-output'"},"partialResult":{"content":[{"type":"text","text":"tenon-output"}],"details":{}}}}
+{"type":"emit_inbound","label":"tool_execution_end","frame":{"type":"tool_execution_end","toolCallId":"tool_TZiSwOEOzsfJTRBGbzVlylCR","toolName":"bash","result":{"content":[{"type":"text","text":"tenon-output"}],"structuredContent":{"output":"tenon-output","truncated":false,"exit_code":0,"wall_time_seconds":0}},"isError":false,"durationMs":4}}
+{"type":"emit_inbound","label":"turn_start","frame":{"type":"turn_start"}}
+{"type":"emit_inbound","label":"message_start","frame":{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Need"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" reply exactly TENON_OK"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"T"}}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"ENON_OK"}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Need reply exactly TENON_OK."},{"type":"text","text":"TENON_OK"}],"stopReason":"stop","usage":{"input":136,"output":24,"cacheRead":12569,"cacheWrite":0,"reasoning":10,"totalTokens":12729}}}}
+{"type":"emit_inbound","label":"agent_end","frame":{"type":"agent_end"}}
+{"type":"emit_inbound","label":"agent_settled","frame":{"type":"agent_settled","aborted":false}}

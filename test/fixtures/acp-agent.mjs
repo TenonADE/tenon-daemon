@@ -1,0 +1,124 @@
+import { frames } from "./ndjson.mjs";
+
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+const sessionId = "native";
+const flavor = process.argv[2];
+const mode = flavor === "grok" ? [] : [{
+  type: "select", id: "access", category: "mode", name: "Mode", currentValue: "default",
+  options: ["default", "accept-edits", "auto", "plan"].map(value => ({ value, name: value })),
+}];
+const configOptions = [...mode,
+  { type: "select", id: "model", name: "Model", category: "model", currentValue: "basic",
+    options: [{ group: "local", name: "Local", options: [{ value: "basic", name: "Basic" }, { value: "pro", name: "Pro" }] }] },
+  { type: "select", id: "effort", category: "thought_level", name: "Effort", currentValue: "low",
+    options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  { type: "boolean", id: "fast", category: "speed", name: "Fast", currentValue: false },
+];
+const state = flavor === "legacy" ? {
+  modes: { currentModeId: "approval-required", availableModes: [{ id: "approval-required" }, { id: "plan" }] },
+  models: { currentModelId: "a", availableModels: [{ modelId: "a" }, { modelId: "b" }] },
+} : { configOptions };
+const update = (sessionUpdate, fields = {}) => send({ method: "session/update", params: {
+  sessionId, update: { sessionUpdate, ...fields },
+} });
+const text = value => ({ type: "text", text: value });
+let prompt;
+const end = (stopReason = "end_turn") => {
+  send({ id: prompt, result: { stopReason, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } } });
+  prompt = undefined;
+};
+
+function mapping() {
+  send({ method: "session/update", params: { sessionId: "other", update: {
+    sessionUpdate: "agent_message_chunk", content: text("unrelated"),
+  } } });
+  update("agent_thought_chunk", { content: text("想") });
+  update("agent_message_chunk", { content: text("先") });
+  update("agent_thought_chunk", { content: text("法") });
+  update("agent_message_chunk", { content: text("做") });
+  update("plan", { entries: [{ content: "两段", status: "in_progress" }] });
+  update("tool_call_update", { toolCallId: "edit", kind: "edit", title: "patch", status: "in_progress",
+    rawInput: [1, false, null], locations: [{ path: "/workspace/a", line: 1 }] });
+  update("tool_call", { toolCallId: "edit", kind: "edit", status: "completed", content: [
+    { type: "diff", path: "/workspace/a", oldText: "old\nkeep\na", newText: "new\nkeep\nb" },
+    { type: "content", content: { type: "resource_link", name: "link", uri: "file:///workspace/a" } },
+    { type: "content", content: text("done") },
+  ] });
+  update("tool_call", { toolCallId: "run", kind: "execute", title: "bash", status: "in_progress",
+    rawInput: { command: "pwd", cwd: "/workspace" }, content: [{ type: "terminal", terminalId: "t", output: "/work" }] });
+  update("terminal_output_chunk", { terminalId: "t", data: "space\n" });
+  update("terminal_update", { terminalId: "t", exitStatus: { exitCode: 0 } });
+  update("tool_call_update", { toolCallId: "run", status: "completed" });
+  for (const kind of ["read", "delete", "move", "search", "think", "fetch", "switch_mode", "other"]) {
+    update("tool_call", { toolCallId: kind, kind, title: kind, status: "completed" });
+  }
+  update("plan", { entries: [{ content: "两段", status: "completed" }] });
+  update("compaction_update", { compactionId: "1", status: "in_progress" });
+  update("compaction_summary_chunk", { compactionId: "1", content: text("摘要") });
+  update("compaction_update", { compactionId: "1", status: "completed" });
+  update("usage_update", { used: 8, size: 100 });
+  update("future_update", { payload: "do-not-log" });
+  update("agent_message_chunk", { content: text("后\u2028说") });
+  end();
+}
+
+for await (const frame of frames(process.stdin)) {
+  process.send?.(frame);
+  if (frame.jsonrpc !== "2.0") throw new Error("Missing JSON-RPC version");
+  const { method, params, id } = frame;
+  const reply = result => send({ id, result });
+  if (method === "initialize") {
+    reply({ protocolVersion: 1, agentInfo: { version: "1.6.1" }, _meta: { agentVersion: "1.0.116" },
+      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {} } } });
+  } else if (method === "session/new") reply({ sessionId, ...state });
+  else if (method === "session/resume" || method === "session/load") {
+    update("agent_message_chunk", { content: text("history") });
+    reply({ ...state, ...(flavor === "wrong" ? { sessionId: "different" } : {}) });
+  } else if (method === "session/close" || method === "session/set_model") reply({});
+  else if (method === "session/set_mode") {
+    update("current_mode_update", { currentModeId: params.modeId });
+    reply({});
+  } else if (method === "session/set_config_option") {
+    const option = configOptions.find(o => o.id === params.configId);
+    if (flavor !== "ignored" && !(flavor === "partial" && params.configId === "effort")) option.currentValue = params.value;
+    reply({ configOptions });
+  } else if (method === "session/cancel") end("cancelled");
+  else if (method === "session/prompt") {
+    prompt = id;
+    const input = params.prompt[0].text;
+    if (input === "wait") continue;
+    if (input === "mapping") mapping();
+    else if (input === "bytes") {
+      update("tool_call", { toolCallId: "bash", title: "run_terminal_command", rawInput: { command: "printf '输出'" },
+        _meta: { "x.ai/tool": { kind: "execute" } } });
+      update("tool_call_update", { toolCallId: "bash", status: "completed", rawOutput: {
+        output: [...Buffer.from("输出\n")], exit_code: 0, current_dir: "/workspace",
+      } });
+      end();
+    } else if (input === "approval" || input === "withdraw") {
+      // 审批先于工具，且沿用对向的请求 ID。
+      send({ id, method: "session/request_permission", params: { sessionId,
+        toolCall: { toolCallId: "file", kind: "edit", title: "Edit", rawInput: { path: "a" } },
+        options: ["reject_always", "allow_once", "allow_always", "reject_once"]
+          .map(kind => ({ kind, name: kind, optionId: "native-" + kind })),
+      } });
+      if (input === "withdraw") send({ method: "$/cancel_request", params: { requestId: id } });
+    } else if (input === "question") {
+      send({ id: "q", method: "elicitation/create", params: { mode: "form", sessionId, toolCallId: "file",
+        message: "Pick", requestedSchema: { type: "object", properties: {
+          q1: { type: "string", oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }] },
+          q1_other: { type: "string" },
+        } },
+      } });
+    } else {
+      update("agent_message_chunk", { content: text(input) });
+      end(input === "fail" ? "max_tokens" : "end_turn");
+    }
+  } else if (frame.error?.code === -32800) {
+    update("tool_call_update", { toolCallId: "file", status: "failed" });
+    end();
+  } else if (frame.result && prompt !== undefined) {
+    update("tool_call_update", { toolCallId: "file", status: "completed" });
+    end();
+  }
+}

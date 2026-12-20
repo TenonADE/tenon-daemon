@@ -1,0 +1,285 @@
+import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionConfig } from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createAcpDriver, createAgyDriver, createGrokDriver, localAcpDrivers } from "../../src/runtime/acp/index.js";
+import { offered } from "../../src/runtime/acp/dialogs.js";
+import type { OpenSession, RuntimeEvent, RuntimeSession } from "../../src/runtime/driver.js";
+import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
+import type { Fields, Launch } from "../../src/runtime/stdio.js";
+import { testCore, testProject } from "../helpers.js";
+import { runtimeContract, type Scenario } from "./adapter-contract.js";
+
+const prompts = {
+  multi: ["one", "two"], interrupt: ["wait"], crash: ["wait"], resume: ["first", "next"],
+  approval: ["approval"], question: ["question"], steer: ["wait", "more"],
+} as const satisfies Record<Scenario, readonly [string, ...string[]]>;
+
+function fixture(harness: string, project = testProject(), flavor = harness) {
+  const children: ChildProcessWithoutNullStreams[] = [];
+  const frames: Fields[] = [];
+  const launches: { cwd: string; args: string[] }[] = [];
+  const pi = harness === "pi";
+  const launch: Launch = (cwd, args) => {
+    const file = pi ? "pi-rpc.mjs" : "acp-agent.mjs";
+    const child = fork(new URL("../fixtures/" + file, import.meta.url), [flavor], { silent: true, cwd }) as ChildProcessWithoutNullStreams;
+    children.push(child);
+    launches.push({ cwd, args });
+    child.on("message", (frame: Fields) => frames.push(frame));
+    return child;
+  };
+  const driver = pi ? createPiDriver("pi", launch) : harness === "agy" ? createAgyDriver("agy", launch)
+    : harness === "grok" ? createGrokDriver("grok", launch)
+    : createAcpDriver({ harness, command: "test", args: [], launch });
+  onTestFinished(() => {
+    for (const child of children) if (child.exitCode === null && !child.signalCode) child.kill();
+  });
+  const input: OpenSession = {
+    project, signal: new AbortController().signal,
+    session: { type: "Session", id: "session", projectId: project.id, runtimeId: harness, kind: "main", readOnly: false, config: {} },
+  };
+  const sent = (method: string) => frames.filter(f => (f.method ?? f.type) === method);
+  const whenRunning = () => vi.waitFor(() => expect(sent(pi ? "prompt" : "session/prompt")).toHaveLength(1));
+  async function open(config: SessionConfig = {}) {
+    const session = await driver.startSession({ ...input, session: { ...input.session, config } });
+    onTestFinished(() => session.close());
+    return session;
+  }
+  return { driver, input, open, children, launches, frames, sent, whenRunning };
+}
+
+for (const harness of ["acp", "agy", "grok", "pi"]) {
+  runtimeContract(harness, (scenario, project) => {
+    const f = fixture(harness, project);
+    return {
+      driver: f.driver, prompts: prompts[scenario], whenRunning: f.whenRunning,
+      crash: () => { expect(f.children[0]!.kill("SIGKILL")).toBe(true); },
+      async verifyReply(reply) {
+        if (harness === "pi") {
+          await vi.waitFor(() => expect(f.sent("extension_ui_response")).toEqual([
+            { type: "extension_ui_response", id: "ui", value: "b" },
+          ]));
+        } else {
+          const expected = reply === "b" ? { action: "accept", content: { q1: "b" } } :
+            { outcome: { outcome: "selected", optionId: reply === "allowOnce" ? "native-allow_once" : "native-reject_once" } };
+          await vi.waitFor(() => expect(f.frames.filter(row => row.result).map(row => row.result)).toEqual([expected]));
+        }
+      },
+    };
+  });
+}
+
+function run(native: RuntimeSession, text: string) {
+  const id = randomUUID();
+  const signal = new AbortController().signal;
+  const reject = async (): Promise<never> => { throw new Error("Unexpected dialog"); };
+  const finished = (async () => {
+    const events: RuntimeEvent[] = [];
+    for await (const event of native.sendTurn({ id, type: "Turn", runId: "run", config: {}, status: "running", text },
+      { signal, requestPermission: reject, askQuestion: reject })) events.push(event);
+    return events;
+  })();
+  return { id, finished, signal };
+}
+
+it("只注册可执行的三个新 CLI，不启动进程", () => {
+  const { path } = testProject();
+  writeFileSync(join(path, "agy"), "", { mode: 0o600 });
+  expect(localAcpDrivers(path)).toEqual([]);
+  expect(localPiDrivers(path)).toEqual([]);
+  const other = testProject().path;
+  for (const name of ["agy", "grok", "pi"]) symlinkSync(process.execPath, join(other, name));
+  expect([...localAcpDrivers(path + ":" + other), ...localPiDrivers(other)].map(d => d.harness)).toEqual(["agy", "grok", "pi"]);
+});
+
+it.each(["agy", "pi"])("%s 原生帧经内核还原 v2 条目和增量，拒绝串会话", async harness => {
+  const f = fixture(harness);
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "mapping" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const { items, cursor, usage } = store.snapshot(sessionId);
+  const events = store.events(sessionId, 0, cursor);
+  expect(items.some(item => item.status === "running" || item.status === "pending")).toBe(false);
+  expect(events.filter(e => e.type === "TurnEnded")).toHaveLength(1);
+  expect(events.some(e => e.type === "ItemDelta" && e.field === "output")).toBe(true);
+  expect(items.filter(item => item.type === "compaction")).toMatchObject([{ status: "completed", summary: harness === "pi" ? "compact" : "摘要" }]);
+  const tools = items.filter(item => item.type === "tool");
+  if (harness === "pi") {
+    expect(items.filter(item => item.type === "agentMessage")).toMatchObject([{ text: "correct" }]);
+    expect(items.filter(item => item.type === "reasoning")).toMatchObject([{ text: "final" }]);
+    expect(tools).toMatchObject([{ kind: "execute", command: "pwd", output: "abc", exitCode: 0 },
+      { kind: "edit", content: [{ type: "diff", additions: 1, deletions: 1 }] }]);
+    expect(usage).toMatchObject({ inputTokens: 7, outputTokens: 3, contextLimitTokens: 8000, contextUsedTokens: 20 });
+    expect(f.launches).toEqual([{ cwd: f.input.project.path, args: ["--mode", "rpc"] }]);
+  } else {
+    expect(items.filter(item => item.type === "agentMessage")).toMatchObject([{ text: "先做" }, { text: "后\u2028说" }]);
+    expect(items.filter(item => item.type === "reasoning")).toMatchObject([{ text: "想法" }]);
+    expect(items.filter(item => item.type === "plan")).toMatchObject([{ status: "completed", steps: [{ text: "两段", status: "completed" }] }]);
+    expect(tools.map(item => item.kind)).toEqual(["edit", "execute", "read", "delete", "move", "search", "think", "fetch", "switch_mode", "other"]);
+    expect(tools[0]).toMatchObject({ rawInput: [1, false, null], locations: [{ path: "/workspace/a", line: 1 }],
+      content: [{ type: "diff", hunks: [{ oldStart: 1, oldText: "old\n" }, { oldStart: 3, newText: "b" }], additions: 2, deletions: 2 },
+        { type: "ref", uri: "file:///workspace/a" }, { type: "markdown", text: "done" }] });
+    expect(tools[1]).toMatchObject({ command: "pwd", output: "/workspace\n", exitCode: 0 });
+    expect(usage).toMatchObject({ inputTokens: 4, outputTokens: 2, contextUsedTokens: 8, contextLimitTokens: 100 });
+    expect(items.filter(item => item.type === "notice")).toMatchObject([{ text: expect.stringContaining("future_update") }]);
+    expect(JSON.stringify(events)).not.toContain("do-not-log");
+    expect(f.sent("session/new")[0]?.params).toEqual({ cwd: f.input.project.path, mcpServers: [] });
+    expect(f.sent("session/prompt")[0]?.params).toEqual({ sessionId: "native", prompt: [{ type: "text", text: "mapping" }] });
+  }
+});
+
+it("原生选项只回传对应的 optionId，同一拒绝优先本次，持久选项不猜测", () => {
+  const choices = offered([
+    { optionId: "always", kind: "allow_always", name: "All commands" },
+    { optionId: "session", kind: "allow_always", name: "This session" },
+    { optionId: "no", kind: "reject_always" }, { optionId: "unknown", kind: "unknown" },
+  ]);
+  expect([...choices.keys()]).toEqual(["allowAlways", "allowSession", "deny"]);
+  expect(choices.get("deny")?.id).toBe("no");
+  expect(offered([{ optionId: "no", kind: "reject_once" }, { optionId: "always", kind: "reject_always" }]).get("deny")?.id).toBe("no");
+  expect(offered(["a", "b"].map(optionId => ({ optionId, kind: "allow_always" }))).size).toBe(0);
+});
+
+it("agy 读取分组模型、按原生选项切换权限和计划，进出完全放开均用同 ID 续接", async () => {
+  const f = fixture("agy");
+  const native = await f.open({ permissionMode: "auto", modelId: "pro", options: { effort: "high", fast: true } });
+  expect(native.models?.map(m => m.id)).toEqual(["basic", "pro"]);
+  expect(native.capabilities?.permissionModes).toEqual(["approval-required", "auto-accept-edits", "auto", "full-access"]);
+  expect(f.sent("session/set_config_option").map(r => r.params)).toMatchObject([
+    { configId: "model", value: "pro" }, { configId: "effort", value: "high" },
+    { configId: "fast", type: "boolean", value: true }, { configId: "access", value: "auto" },
+  ]);
+  await native.configure!({ permissionMode: "auto-accept-edits", planMode: true }, f.input.signal);
+  await native.configure!({ permissionMode: "auto-accept-edits" }, f.input.signal);
+  await native.configure!({}, f.input.signal);
+  expect(f.sent("session/set_config_option").slice(-3).map(r => r.params)).toMatchObject([
+    { value: "plan" }, { value: "accept-edits" }, { value: "default" },
+  ]);
+  await native.configure!({ permissionMode: "full-access" }, f.input.signal);
+  await native.configure!({}, f.input.signal);
+  expect(f.launches.map(row => row.args)).toEqual([["acp"], ["acp", "--dangerously-skip-permissions"], ["acp"]]);
+  expect(f.sent("session/resume")).toHaveLength(2);
+  const events = await run(native, "next").finished;
+  expect(JSON.stringify(events)).not.toContain("history");
+});
+
+it("Grok 不覆盖省略的权限，按会话发送 auto 和完全放开，拒绝未提供的自动编辑", async () => {
+  const f = fixture("grok");
+  const native = await f.open();
+  expect(f.launches[0]?.args).toEqual(["agent", "stdio"]);
+  const method = "_x.ai/yolo_mode_changed";
+  expect(f.sent(method)).toEqual([]);
+  for (const config of [{ permissionMode: "auto" }, { permissionMode: "full-access" }, { planMode: true }, {}] as const) {
+    await native.configure!(config, f.input.signal);
+  }
+  const events = await run(native, "bytes").finished;
+  expect(events.findLast(e => "item" in e && e.item.type === "tool")).toMatchObject({
+    item: { status: "completed", kind: "execute", command: "printf '输出'", output: "输出\n", exitCode: 0, cwd: "/workspace" },
+  });
+  expect(f.sent(method).map(row => row.params)).toEqual([
+    { sessionId: "native", auto_mode: true, yolo_mode: false }, { sessionId: "native", auto_mode: false, yolo_mode: true },
+    { sessionId: "native", auto_mode: false, yolo_mode: false }, { sessionId: "native", auto_mode: false, yolo_mode: false },
+  ]);
+  await expect(native.configure!({ permissionMode: "auto-accept-edits" }, f.input.signal)).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", capability: "permissionModes", permissionMode: "auto-accept-edits" },
+  });
+});
+
+it("旧版 ACP 只声明 load 时加载旧会话并忽略历史，模型与模式用旧版方法切换", async () => {
+  const f = fixture("acp", undefined, "legacy");
+  const native = await f.driver.resumeSession!(f.input, "native");
+  onTestFinished(() => native.close());
+  await native.configure!({ modelId: "b", planMode: true }, f.input.signal);
+  const events = await run(native, "next").finished;
+  expect(JSON.stringify(events)).not.toContain("history");
+  expect(f.sent("session/load")).toHaveLength(1);
+  expect(f.sent("session/set_model")).toHaveLength(1);
+  expect(f.sent("session/set_mode")).toHaveLength(1);
+  expect((await run(native, "fail").finished).at(-1)).toMatchObject({ type: "TurnEnded", status: "failed" });
+});
+
+it("原生会话 ID 变化或忽略请求档位时拒绝打开，不发送输入", async () => {
+  const f = fixture("agy", undefined, "wrong");
+  await expect(f.driver.resumeSession!(f.input, "native")).rejects.toMatchObject({ detail: { code: "AcpResumeFailed" } });
+  const g = fixture("agy", undefined, "ignored");
+  await expect(g.open({ permissionMode: "auto" })).rejects.toMatchObject({ detail: { type: "UnsupportedCapability" } });
+  expect(g.sent("session/prompt")).toHaveLength(0);
+});
+
+it("模型切换后选项被拒绝，下一次沿用原配置时先恢复默认模型", async () => {
+  const f = fixture("agy", undefined, "partial");
+  const { call, create, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await expect(call({ type: "SendTurn", sessionId, text: "not sent", config: {
+    modelId: "pro", options: { effort: "high" },
+  } })).rejects.toMatchObject({ detail: { code: "InvalidSessionConfig" } });
+  expect(store.session(sessionId).config).toEqual({});
+  expect(f.sent("session/prompt")).toHaveLength(0);
+  await call({ type: "SendTurn", sessionId, text: "next" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(f.sent("session/set_config_option").map(r => r.params)).toMatchObject([
+    { value: "pro" }, { value: "high" }, { value: "basic" },
+  ]);
+});
+
+it.each(["pi", "grok"])("%s 通过注册表拒绝不支持的权限档位，不产生轮次", async harness => {
+  const f = fixture(harness);
+  const { call, runtime } = testCore(f.driver, f.input.project);
+  await expect(call({ type: "CreateSession", projectId: f.input.project.id, runtimeId: runtime.id,
+    config: { permissionMode: "auto-accept-edits" } })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", runtimeId: runtime.id, capability: "permissionModes", permissionMode: "auto-accept-edits" },
+  });
+  expect(f.sent(harness === "pi" ? "prompt" : "session/prompt")).toHaveLength(0);
+});
+
+it("取消待审批的轮次立即撤回请求，不自动选择拒绝或批准", async () => {
+  const f = fixture("grok");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "approval" });
+  if (turn.type !== "Turn") throw new Error();
+  const item = () => store.snapshot(sessionId).items.find(i => i.type === "approval");
+  await vi.waitFor(() => expect(item()?.status).toBe("pending"));
+  await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "cancelled" }));
+  expect(item()?.status).toBe("expired");
+  expect(f.sent("session/cancel")).toHaveLength(1);
+  expect(JSON.stringify(f.frames)).not.toContain('"outcome":"selected"');
+  await vi.waitFor(() => expect(f.frames.filter(frame => frame.result)).toMatchObject([
+    { result: { outcome: { outcome: "cancelled" } } },
+  ]));
+});
+
+it("ACP 单独撤回 RPC 请求，原审批失效且轮次继续", async () => {
+  const f = fixture("agy");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "withdraw" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const item = store.snapshot(sessionId).items.find(i => i.type === "approval")!;
+  expect(item.status).toBe("expired");
+  await expect(call({ type: "DecideApproval", sessionId, approvalId: item.id, decision: "allowOnce" }))
+    .rejects.toMatchObject({ detail: { code: "NotPending" } });
+  expect(f.frames.filter(frame => frame.error)).toMatchObject([{ error: { code: -32800 } }]);
+});
+
+it("Pi 调整模型和强度后可恢复原值，不支持审批和计划，未收到回显的引导在中断后失败", async () => {
+  const f = fixture("pi");
+  const native = await f.open({ modelId: "two/b", options: { thinking: "max" } });
+  await native.configure!({}, f.input.signal);
+  expect(f.sent("set_model").map(m => m.provider)).toEqual(["two", "one"]);
+  expect(f.sent("set_thinking_level").map(m => m.level)).toEqual(["max", "medium"]);
+  await expect(native.configure!({ permissionMode: "auto" }, f.input.signal)).rejects.toMatchObject({ detail: { type: "UnsupportedCapability" } });
+  await expect(native.configure!({ planMode: true }, f.input.signal)).rejects.toMatchObject({ detail: { capability: "planMode" } });
+  const pending = run(native, "wait");
+  await f.whenRunning();
+  const steer = expect(native.steerTurn!(pending.id, "missing", pending.signal)).rejects.toThrow("not delivered");
+  await vi.waitFor(() => expect(f.sent("steer")).toHaveLength(1));
+  await native.cancelTurn(pending.id, pending.signal);
+  await steer;
+  expect((await pending.finished).at(-1)).toMatchObject({ status: "cancelled" });
+  expect(f.frames.slice(-2).map(m => m.type)).toEqual(["clear_queue", "abort"]);
+});
