@@ -411,7 +411,9 @@ Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件�
 
 Claude 按 `parent_tool_use_id` 路由，Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
 
-缺原文时先回读原生历史。启动回执、通知摘要和父用户的输入均不能当作子任务原文。原生线程可能仅提供加密载荷。仍无法恢复时卡片写 `failed` 和 `reason`，不改变父轮次结果。缺任务时 `task` 为空。原生任务缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，避免伪造用户消息。
+缺原文时先回读原生历史。Codex 的 `subAgentActivity` 不带任务说明，驱动会核对 `CODEX_HOME/sessions` 下子线程记录的父子 ID 和收件路径，只读取首条 `NEW_TASK` 的明文。密文、启动回执、通知摘要和父用户的输入均不能当作子任务原文。
+
+原生任务已成功且有终稿时，卡片、子轮次和子 Run 保留 `completed`。若仍缺任务原文，当前协议要求成功卡片的 `task` 非空，卡片用 `[Task text unavailable]` 标明缺失并附 `reason`。缺终稿仍按失败处理，不改变父轮次结果。启动时任务原文缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，不伪造用户消息。
 
 ### 离线回放与真实验证
 

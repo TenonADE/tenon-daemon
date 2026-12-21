@@ -275,12 +275,19 @@ it.each(files)("离线回放原生事件 %s", async file => {
       const card = items.find(item => item.type === "subagent")!;
       expect(card.result).toBe("RED");
       if (provider === "claude") expect(card).toMatchObject({ status: "completed", task: expect.stringContaining("sample.txt") });
-      else expect(card).toMatchObject({ status: "failed", task: "", reason: expect.stringContaining("Original subtask text") });
+      else expect(card).toMatchObject({ status: "completed", task: "[Task text unavailable]",
+        reason: expect.stringContaining("Original subtask text") });
       const child = store.snapshot(card.childSessionId);
       expect(child.entities[0]).toMatchObject({ parentSessionId: sessionId, parentItemId: card.id, readOnly: true });
       expect(child.items).toEqual(project(store.events(card.childSessionId, 0, child.cursor)));
       expect(child.items.some(item => item.type === "tool")).toBe(true);
-      if (provider === "codex") expect(child.items.some(item => item.type === "reasoning")).toBe(true);
+      if (provider === "codex") {
+        expect(child.entities.slice(1)).toMatchObject([
+          { type: "Run", status: "completed" }, { type: "Turn", status: "completed", text: "tenon:item:" + card.id },
+        ]);
+        expect(child.items.some(item => item.type === "reasoning")).toBe(true);
+        expect(child.items.some(item => item.type === "userMessage" || item.type === "error")).toBe(false);
+      }
       expect(items.some(item => item.type === "tool")).toBe(false);
       break;
     }

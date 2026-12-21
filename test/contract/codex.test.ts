@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
@@ -471,6 +471,36 @@ it("完全放开已生效但更新回执丢失，下一轮先续接受限线程�
     sandboxPolicy: { type: "readOnly", networkAccess: false },
   } })));
   expect(store.lastRun(sessionId).id).not.toBe(previous.id);
+});
+
+it.each(["plain", "encrypted", "foreign"])("子线程缺 prompt 时只恢复本次 NEW_TASK 明文（%s）", async mode => {
+  const f = fixture();
+  const home = f.input.project.path;
+  mkdirSync(join(home, "sessions"));
+  vi.stubEnv("CODEX_HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const parent = mode === "foreign" ? "another" : store.lastRun(sessionId).nativeSessionId;
+  const task = " Edit child.txt\n原样保留 🦊\n";
+  const message = (recipient: string, text: string, encrypted = false) => ({
+    type: "response_item", payload: { type: "agent_message", author: "/root", recipient, content: [
+      { type: "input_text", text: `Message Type: NEW_TASK\nTask name: ${recipient}\nSender: /root\nPayload:\n${text}` },
+      ...(encrypted ? [{ type: "encrypted_content", encrypted_content: "opaque" }] : []),
+    ] },
+  });
+  writeFileSync(join(home, "sessions/rollout-worker.jsonl"), [
+    { type: "session_meta", payload: { id: "worker", source: { subagent: { thread_spawn: {
+      parent_thread_id: parent, agent_path: "/root/worker",
+    } } } } },
+    message("/root/other", "inherited"), message("/root/worker", mode === "encrypted" ? "" : task, mode === "encrypted"),
+    message("/root/worker", "followup"),
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  await call({ type: "SendTurn", sessionId, text: "native-child" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const card = store.snapshot(sessionId).items.find(item => item.type === "subagent")!;
+  expect(card).toMatchObject({ status: "completed", task: mode === "plain" ? task : "[Task text unavailable]", result: "done" });
+  expect(store.snapshot(card.childSessionId).entities.at(-1)).toMatchObject({ status: "completed" });
 });
 
 it("两个原生子线程独立消费同名事件，wait 不重复建卡，回读缺失的终稿", async () => {
