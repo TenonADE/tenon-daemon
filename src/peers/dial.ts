@@ -45,7 +45,9 @@ async function dial(address: string, secretKey: Uint8Array, target: Target, sign
       client = link;
       link.hello().then(() => ready.resolve({ host, client: link }), ready.reject);
     },
-    onFrame: frame => client!.receive(decodeFrame(frame)),
+    onFrame(frame) {
+      if (!signal.aborted) client!.receive(decodeFrame(frame));
+    },
     onError(cause) {
       if (cause instanceof ConnectionRejected) {
         const codes = { unknown_client: "PeerIdentityMismatch", version: "PeerUnsupported",

@@ -135,7 +135,6 @@ export class PeerManager extends EventEmitter<{
     if (!link) return;
     this.links.delete(peerId);
     link.controller.abort();
-    link.client?.disconnected();
     link.client?.close();
   }
 
