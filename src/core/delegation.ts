@@ -87,10 +87,10 @@ export class Delegations {
     return { path, inbound };
   }
 
-  tree(session: Session, runtime: Runtime): DelegationTree {
+  tree(session: Session, deviceId: string): DelegationTree {
     if (session.delegatedFrom || session.readOnly) fail("PermissionDenied", "Only the root can read the tree");
     return { type: "DelegationTree", rootSessionId: session.id, rootRuntimeId: session.runtimeId,
-      rootDeviceId: runtime.deviceId, delegations: this.descendants(session.id) };
+      rootDeviceId: deviceId, delegations: this.descendants(session.id) };
   }
 
   descendants(id: string) {

@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 appendFileSync("starts", process.pid + "\n");
@@ -10,10 +12,28 @@ const reply = (id, text) => send({ id, result: { type: "PluginActionResult", tex
 let items = [];
 const pending = new Map();
 for await (const line of createInterface({ input: process.stdin })) {
-  const { method, params, id, error } = JSON.parse(line);
+  const { method, params, id, error, result } = JSON.parse(line);
   const config = existsSync("config.json") ? JSON.parse(readFileSync("config.json", "utf8")) : {};
   if (method) appendFileSync("calls.ndjson", line + "\n");
   switch (method) {
+    case "workspace.prepare":
+      send({ method: "progress", params: { id, message: "Preparing probe workspace" } });
+      if (config.prepare === "hang") pending.set(id, null);
+      else if (config.prepare === "fail") send({ id, error: { code: -32000, message: "prepare failed" } });
+      else send({ id, result: { workspaceKey: params.sessionId } });
+      break;
+    case "workspace.resolve": {
+      const key = createHash("sha256").update(JSON.stringify(params)).digest("hex");
+      const cwd = join(process.cwd(), key);
+      mkdirSync(cwd, { recursive: true });
+      send({ id, result: { cwd: config.cwd ?? cwd } });
+      break;
+    }
+    case "peer.request":
+      if (config.holdPeer) pending.set(id, null);
+      else if (config.reverse) send({ id: "reverse:" + id, method: "host.peerRequest", params: { peerId: params.sourcePeerId, payload: null } });
+      else send({ id, result: { payload: params.payload } });
+      break;
     case "session.bound":
       send({ id, result: null });
       break;
@@ -78,6 +98,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         child.stdout.once("data", () => reply(id, String(child.pid)));
         break;
       }
+      if (text.startsWith("peer:")) {
+        const [, peerId, payload] = text.split(":");
+        send({ id, method: "host.peerRequest", params: { peerId, payload } });
+        break;
+      }
       if (text.startsWith("send:")) {
         const [, sessionId, ...parts] = text.split(":");
         send({ id, method: "host.sendMessage", params: { sessionId, text: parts.join(":") } });
@@ -95,7 +120,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     }
     case undefined:
-      if (typeof id === "number") reply(id, error?.message ?? "allowed");
+      if (typeof id === "number") reply(id, error?.message ?? result?.payload ?? "allowed");
+      if (String(id).startsWith("reverse:")) send({ id: Number(id.slice(8)), result: { payload: error?.message ?? "allowed" } });
       break;
   }
 }

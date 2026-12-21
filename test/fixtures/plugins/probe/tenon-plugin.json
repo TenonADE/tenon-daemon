@@ -6,6 +6,8 @@
   "entry": "main.mjs",
   "restart": { "max": 2, "windowSec": 60 },
   "contributes": {
+    "workspaceProvider": true,
+    "peer": true,
     "turnHooks": ["starting", "ending"],
     "approvalReview": true,
     "sessionMessages": true,

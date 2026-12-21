@@ -93,7 +93,7 @@ export interface RuntimeSession {
   readonly capabilities?: Partial<RuntimeCapabilities>;
   readonly models?: RuntimeModel[];
   /** 配置由原生端接受后内核才提交新一轮，失败不消耗输入。 */
-  configure?(config: SessionConfig, signal: AbortSignal): Promise<void>;
+  configure?(config: SessionConfig, signal: AbortSignal, unattended?: boolean): Promise<void>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */
   sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent>;
   /** 收到原生用户消息确认后才 resolve，内核负责记录这条用户消息。 */

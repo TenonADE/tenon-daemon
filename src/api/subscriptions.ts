@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  Credit, GetPluginView, PeerEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
+  Credit, GetPluginView, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { PluginHost } from "../plugins/host.js";
@@ -56,6 +56,7 @@ const maxBacklog = 5000;
 export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
   private readonly peerStreams = new Map<string, PeerStream>();
+  private readonly runs = new Map<string, { credit: number; pending: RemoteRunEvent[]; dispose: () => void }>();
   private readonly runtimeUpdates = new Map<string, Runtime>();
   private readonly pluginUpdates = new Map<string, PluginUpdated | PluginViewChanged>();
   private readonly stopViews = new Map<string, () => void>();
@@ -73,6 +74,8 @@ export class Subscriptions {
       this.streams.clear();
       for (const stream of this.peerStreams.values()) stream.dispose();
       this.peerStreams.clear();
+      for (const stream of this.runs.values()) stream.dispose();
+      this.runs.clear();
     });
   }
 
@@ -196,16 +199,31 @@ export class Subscriptions {
     return { type: "Subscribed", streamId, highWater, revision };
   }
 
+  watchRun(dispose: () => void) {
+    const streamId = randomUUID();
+    this.runs.set(streamId, { credit: 0, pending: [], dispose });
+    return streamId;
+  }
+
+  pushRun(streamId: string, event: RemoteRunEvent) {
+    const stream = this.runs.get(streamId);
+    if (!stream) return;
+    if (stream.pending.length >= maxBacklog) return this.end(streamId);
+    stream.pending.push(event);
+    if (stream.credit) this.schedule();
+  }
+
   credit({ streamId, credit }: Credit) {
-    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId);
+    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId) ?? this.runs.get(streamId);
     if (!stream) return;
     stream.credit = Math.min(Number.MAX_SAFE_INTEGER, stream.credit + credit);
     this.schedule();
   }
 
   end(streamId: string) {
-    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId);
+    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId) ?? this.runs.get(streamId);
     if (!stream) fail("StreamNotFound", "Unknown stream");
+    this.runs.delete(streamId);
     stream.dispose();
     this.streams.delete(streamId);
     this.peerStreams.delete(streamId);
@@ -227,6 +245,19 @@ export class Subscriptions {
   }
 
   private flush() {
+    for (const [streamId, stream] of this.runs) {
+      while (stream.credit && stream.pending.length) {
+        if (this.sink.output.writableNeedDrain) return;
+        stream.credit--;
+        try {
+          if (!this.sink.send({ type: "PeerStreamData", streamId, event: stream.pending.shift()! })) return;
+        } catch (error) {
+          if (!isFrameTooLarge(error)) throw error;
+          this.end(streamId);
+          break;
+        }
+      }
+    }
     for (const [streamId, stream] of this.peerStreams) {
       if (this.sink.output.writableNeedDrain) return;
       if (!stream.credit || !stream.dirty) continue;

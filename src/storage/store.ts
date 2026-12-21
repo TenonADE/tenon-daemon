@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
-  type CommandResult, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
+  type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -25,6 +25,10 @@ function entity(row: { payload?: unknown }) {
 function storedEvent(row: { payload?: unknown }) {
   return decodeEvent(JSON.parse(String(row.payload))) ?? fail("InvalidEvent", "Invalid stored event");
 }
+
+export type HostedRecord = Pick<OpenRemoteRun,
+  "sessionId" | "runtimeId" | "workspaceProvider" | "workspaceKey" | "config" | "unattended"> &
+  Pick<RemoteRun, "nativeSessionId" | "permissionMode"> & { cwd: string };
 
 export class Store {
   private readonly db;
@@ -112,6 +116,21 @@ export class Store {
     session.config.planMode = false;
     if (permissionMode) session.config.permissionMode = permissionMode;
     this.db.prepare("UPDATE sessions SET payload = ? WHERE id = ?").run(JSON.stringify(session), sessionId);
+  }
+
+  hosted(source: string, runId: string) {
+    const row = this.db.prepare("SELECT payload FROM hosted_runs WHERE source = ? AND id = ?").get(source, runId);
+    return row && JSON.parse(String(row.payload)) as HostedRecord;
+  }
+
+  saveHosted(source: string, runId: string, record: HostedRecord) {
+    this.db.prepare("INSERT INTO hosted_runs VALUES (?, ?, ?) ON CONFLICT(source,id) DO UPDATE SET payload=excluded.payload")
+      .run(source, runId, JSON.stringify(record));
+  }
+
+  setRemote(id: string, remote: Session["remote"]) {
+    const session = this.session(id);
+    this.db.prepare("UPDATE sessions SET payload = ? WHERE id = ?").run(JSON.stringify({ ...session, remote }), id);
   }
 
   setPlugins(id: string, plugins: Session["plugins"]) {

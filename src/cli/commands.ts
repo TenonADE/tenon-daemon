@@ -138,8 +138,10 @@ export function program() {
     }));
   plugin.command("list").action(() => withClient(client => client.request({ type: "ListPlugins" })));
   for (const action of ["enable", "disable"]) {
-    plugin.command(action + " <pluginId>").action(pluginId =>
-      withClient(client => client.request({ type: "SetPluginEnabled", pluginId, enabled: action === "enable" })));
+    plugin.command(action + " <pluginId>").addOption(new Option("--peer <enabled>", "跨机开关").choices(["true", "false"]))
+      .action((pluginId, { peer }) => withClient(client => client.request({
+        type: "SetPluginEnabled", pluginId, enabled: action === "enable", peer: peer === undefined ? undefined : peer === "true",
+      })));
   }
   plugin.command("remove <pluginId>").action(pluginId =>
     withClient(client => client.request({ type: "RemovePlugin", pluginId })));
@@ -248,10 +250,11 @@ export function program() {
       type: "Handoff", sessionId, toRuntimeId: args.runtime,
       replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget),
     })));
-  cli.command("mcp").requiredOption("--session <id>").option("--run <id>")
+  cli.command("mcp").option("--session <id>").option("--run <id>").option("--remote-run <id>")
     .action(async args => {
       const { serveMcp } = await import("../mcp/server.js");
-      await serveMcp(paths().socket, args.session, args.run);
+      if (!args.session && !args.remoteRun) throw new Error("Expected --session or --remote-run");
+      await serveMcp(paths().socket, args.remoteRun ? "remote-run" : args.session, args.remoteRun ?? args.run);
     });
   cli.command("watch <sessionId>").addOption(new Option("--cursor <seq>").default("0"))
     .action((sessionId, { cursor }) => withClient(client => watch(client, sessionId, Number(cursor))));

@@ -13,7 +13,7 @@ export async function changeRun(
   runs: Runs, links: Delegations, origin: Session, command: Handoff | SetDelegationTools | SetSessionPlugins,
   signal: AbortSignal, request?: Request,
 ) {
-  const { store, registry } = runs;
+  const { store } = runs;
   const { id, runtimeId: fromRuntimeId } = origin;
   const current = runs.live.get(id);
   const previous = store.lastRun(id);
@@ -22,10 +22,12 @@ export async function changeRun(
   const preference = command.type === "SetDelegationTools" ? command.enabled : runs.preference(id);
   const tools = runs.enabled(origin, preference);
   const toRuntimeId = handoff ? command.toRuntimeId : fromRuntimeId;
-  if (handoff && toRuntimeId === fromRuntimeId) fail("InvalidHandoffTarget", "Choose a different runtime");
-  const session = { ...origin, runtimeId: toRuntimeId };
+  const remote = handoff ? command.remote : origin.remote;
+  const sameTarget = remote?.peerId === origin.remote?.peerId && remote?.workspaceProvider === origin.remote?.workspaceProvider;
+  if (handoff && sameTarget && toRuntimeId === fromRuntimeId) fail("InvalidHandoffTarget", "Choose a different runtime");
+  const session = { ...origin, remote, runtimeId: toRuntimeId };
   if (binding) session.plugins = command.plugins;
-  const target = await registry.discover(toRuntimeId);
+  const target = await runs.discover(session, signal);
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关才强制要求注入。
   const requireTools = command.type === "SetDelegationTools" && !!request && tools;
@@ -39,9 +41,9 @@ export async function changeRun(
   let item: HandoffItem | undefined;
   try {
     if (handoff) {
-      const source = current?.runtime ?? previousRuntime(runs, fromRuntimeId);
+      const source = current?.runtime ?? (!origin.remote ? previousRuntime(runs, fromRuntimeId) : undefined);
       const sameAccount = source?.harness === target.harness && source.accountId === target.accountId;
-      if (sameAccount && target.capabilities.resume) {
+      if (sameTarget && !remote && sameAccount && target.capabilities.resume) {
         try {
           live = await runs.open(session, signal, { runtime: target, previous, preference });
         } catch (error) {
@@ -73,11 +75,15 @@ export async function changeRun(
     if (live) {
       if (current) drafts.push({ type: "RunEnded", runId: current.run.id, status: "completed" });
       drafts.push({ type: "RunStarted", run: live.run });
-      if (item) drafts.push({ type: "ItemAdded", item });
+      // v4 handoff 条目要求两个 Runtime ID 不同。同名跨机交接的位置由前后 Run.peerId 表达。
+      if (item) drafts.push({ type: "ItemAdded", item: fromRuntimeId !== toRuntimeId ? item : {
+        type: "notice", id: item.id, status: "completed", text: `已交接到 ${remote?.peerId ?? "本机"}，回放约 ${item.replayedTokens} tokens`,
+      } });
       const link = links.incoming(id);
       if (link) {
         const next = transition(link, link.delegation.state, {
-          runtimeId: toRuntimeId, deviceId: target.deviceId, permissionMode: permission(target, session.config, live.native),
+          runtimeId: toRuntimeId, deviceId: remote ? link.delegation.deviceId : target.deviceId,
+          permissionMode: permission(target, session.config, live.native),
         });
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
@@ -88,6 +94,7 @@ export async function changeRun(
         runtimeId: toRuntimeId, permissionMode: permission(target, session.config, live.native),
       });
       if (live && origin.delegatedFrom && !origin.delegatedFrom.peerId) links.treeChanged(origin.delegatedFrom.sessionId);
+      if (handoff) store.setRemote(id, remote);
       if (binding) store.setPlugins(id, command.plugins);
       if (command.type === "SetDelegationTools" && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });

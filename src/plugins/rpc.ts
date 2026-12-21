@@ -8,7 +8,7 @@ import type { Logger } from "pino";
 import { checkCancelled, fail } from "../core/errors.js";
 import { lineReader, maxFrameBytes } from "../wire.js";
 
-export type HostCall = Extract<PluginRpcRequest, { method: "host.request" | "host.sendMessage" }>;
+export type HostCall = Extract<PluginRpcRequest, { method: "host.peerRequest" | "host.request" | "host.sendMessage" }>;
 export type HostHandler = (call: HostCall, signal: AbortSignal) => Promise<PluginRpcResult>;
 
 type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" | "params"> : never;
@@ -123,10 +123,13 @@ export class PluginRpc {
       }
       case "progress": {
         const { id, message: text } = message.params;
-        if (this.pending.has(id)) this.logger.info({ requestId: id }, text);
+        const request = this.pending.get(id)?.request;
+        if (request) this.logger.info({ requestId: id, method: request.method,
+          sessionId: request.method === "workspace.prepare" ? request.params.sessionId : undefined }, text);
         return;
       }
       case "$/cancelRequest": return this.incoming.get(message.params.id)?.abort();
+      case "host.peerRequest":
       case "host.sendMessage":
       case "host.request":
         if (this.incoming.has(message.id)) throw new Error("Duplicate plugin request");

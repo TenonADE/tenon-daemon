@@ -65,6 +65,11 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     const { command } = request;
     if (caller && "sourcePeerId" in caller) {
       const { sourcePeerId } = caller;
+      requireFeatures(command, features, core.deviceId);
+      if (command.type === "Unsubscribe") {
+        streams.end(command.streamId);
+        return { type: "Ok" };
+      }
       const access = lan.authorize(sourcePeerId, command, "projectId" in command ? command.projectId : undefined);
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
       return peers.handleRequest({ sourcePeerId, access }, request, signal, sink, streams);
@@ -116,7 +121,12 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             return { type: "PeerList", peers: peers.list() };
           case "SetPeerEnabled": return peers.enable(command.peerId, command.enabled);
           case "GetPeerGrant": return lan.grant(command.peerId);
-          case "SetPeerGrant": return lan.setGrant(command);
+          case "SetPeerGrant": {
+            const grant = lan.setGrant(command);
+            core.hosted?.recheck(command.peerId);
+            if (!grant.enabled || grant.access !== "full") core.runs.channels?.revoke(command.peerId);
+            return grant;
+          }
           case "ForgetPeer":
             peers.forget(command.peerId);
             return { type: "Ok" };
@@ -186,7 +196,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const offered = caller && "sourcePeerId" in caller ? peerFeatures : clientFeatures;
       features = negotiatePeerFeatures(offered, message.features);
       if (caller && "sourcePeerId" in caller) {
-        if (!supportsRemoteDelegation(features)) return reject("PeerUnsupported");
+        if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
       }
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device, features });

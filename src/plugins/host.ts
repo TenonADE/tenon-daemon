@@ -63,7 +63,9 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
   }
 
   enabled(session: Session) {
-    return (session.plugins ?? []).flatMap(({ pluginId }) => {
+    const ids = new Set(session.plugins?.map(p => p.pluginId));
+    if (session.remote) ids.add(session.remote.workspaceProvider);
+    return [...ids].flatMap(pluginId => {
       const plugin = this.plugins.get(pluginId);
       return plugin?.info.enabled && !plugin.stopping ? [plugin.info] : [];
     });
@@ -210,7 +212,7 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
   running(pluginId: string) {
     const { rpc, info } = this.get(pluginId);
     if (!rpc || info.status !== "running") fail("PluginUnavailable", "Plugin is not running");
-    return { rpc, manifest: info.manifest };
+    return { rpc, manifest: info.manifest, peer: info.peer, dataDir: join(this.data, pluginId) };
   }
 
   async view(pluginId: string, signal: AbortSignal): Promise<PluginView> {

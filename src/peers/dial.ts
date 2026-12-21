@@ -72,7 +72,7 @@ async function dial(address: string, secretKey: Uint8Array, target: Target, sign
     checkCancelled(signal);
     if (ws.readyState !== WebSocket.OPEN) throw error;
     const features = result.client.features;
-    if ("pairingLink" in target ? !features.peerBinding : !supportsRemoteDelegation(features)) {
+    if ("pairingLink" in target ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) {
       fail("PeerUnsupported", "请升级目标 daemon 以支持跨机委派");
     }
     let alive = true;

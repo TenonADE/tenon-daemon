@@ -47,6 +47,7 @@ it("预览只读，估算逐项取整，拒绝未知贡献和目录变化，安�
   writeFileSync(join(path, manifest.entry),
     'import { writeFileSync } from "node:fs"; writeFileSync(' + JSON.stringify(mark) + ', "");');
   const tool = { name: "echo", description: "💬", inputSchema: { type: "object" as const } };
+  delete manifest.contributes.peer;
   manifest.contributes.session = { instructions: "一二三💬", tools: [tool, { ...tool, name: "test" }] };
   save();
   const { digest, estimatedTokens } = await inspect();

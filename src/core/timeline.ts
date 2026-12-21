@@ -118,16 +118,16 @@ export class Timeline {
   private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>) {
     if (this.children.has(event.id)) return;
     const parent = this.target(event.route);
-    const { projectId, runtimeId } = this.store.session(parent.sessionId);
+    const { projectId, runtimeId, remote } = this.store.session(parent.sessionId);
     const id = randomUUID();
     const parentItemId = this.itemId(event.route, "child:" + event.id);
     const session: Session = {
       type: "Session", kind: "subagent", readOnly: true, canDelegate: false, id, projectId, runtimeId, config: this.turn.config,
-      parentSessionId: parent.sessionId, parentItemId,
+      parentSessionId: parent.sessionId, parentItemId, remote,
     };
     const run: Run = {
       type: "Run", id: randomUUID(), runtimeId, sessionId: id, status: "running",
-      nativeSessionId: event.nativeSessionId ?? parent.run.nativeSessionId,
+      peerId: parent.run.peerId, nativeSessionId: event.nativeSessionId ?? parent.run.nativeSessionId,
     };
     const task = this.redact(event.task ?? "");
     const card: SubagentItem = {

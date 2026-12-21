@@ -3,6 +3,7 @@ import { fail } from "../core/errors.js";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
+  remoteRun: true, pluginPeer: true,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true };
@@ -14,6 +15,7 @@ export function remoteIntent(command: Command, deviceId?: string) {
 
 export function peerCommand(command: Command) {
   switch (command.type) {
+    case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "GetRemoteDelegationTree": return true;
@@ -22,6 +24,16 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (command.type === "PluginRequest") {
+    if (!features.pluginPeer) fail("PeerUnsupported", "Peer plugin channel unavailable");
+    return;
+  }
+  if (["ListRemoteRuntimes", "OpenRemoteRun", "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback"].includes(command.type)
+      || ((command.type === "CreateSession" || command.type === "Handoff") && command.remote)
+      || (command.type === "Delegate" && command.workspaceProvider)) {
+    if (!features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");
+    if (command.type !== "CreateSession") return;
+  }
   if ((command.type === "CreateSession" && command.plugins !== undefined) || [
     "InspectPlugin", "InstallPlugin", "ListPlugins", "SetPluginEnabled", "RemovePlugin",
     "GetPluginView", "InvokePluginAction", "SetSessionPlugins", "CallPluginTool",

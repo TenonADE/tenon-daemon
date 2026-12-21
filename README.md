@@ -1,6 +1,6 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 只在委派工具有效或交接需要回读时传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
@@ -23,6 +23,8 @@ pnpm build
 | --- | --- |
 | `src/storage/` | SQLite 迁移、事件、实体投影、待回复记录和幂等回执 |
 | `src/runtime/driver.ts` | 适配器接口和流式事件类型 |
+| `src/runtime/remote.ts`、`src/core/hosted-runs.ts`、`src/core/hosted-turn.ts` | A 端远端驱动、B 端 Run 宿主和原生事件转发 |
+| `src/peers/plugins.ts` | 工作区提供者目录和插件跨机请求 |
 | `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
 | `src/runtime/codex/` | 共享的 Codex app-server、stdio RPC 和 thread 事件映射 |
@@ -200,10 +202,20 @@ tenon delegation cancel "$ROOT" verify
 
 - 配对后两端默认关闭。`peer grant` 只带来源公钥时查看授权。机器级 `--access` 同时开启入站授权，可加 `--enabled false` 保持关闭。只用 `--enabled true` 会沿用已保存档位，首次为 **full**。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍受发起会话权限约束。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
-- `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。没有项目时须先用 remote hand 同步并登记。
+- `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。每项只含定位引用，查看和处理需直连 B。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
 - A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
+
+## 远端 Run 和插件跨机通道
+
+项目机 A 主动连接运行机 B，沿用上面的配对和机器授权。两端安装并启用相同的工作区提供者。客户端协商 `remoteRun` 后向 A 发送 `ListRemoteRuntimes`，按 `peerId`、`runtime.id` 和双方可用的 `workspaceProviders` 选目标。给 `CreateSession` 或 `Handoff` 加上 `remote: { peerId, workspaceProvider }`，交接时省略该字段就回到本机。最近一个 `RunStarted.run.peerId` 标明当前执行机。
+
+- 会话、事件、审批、提问、原生子会话和 MCP 授权都在 A。工作区提供者随远端目标自动绑定，另外指定的会话插件独立保留。打开前 A 调用 `workspace.prepare`，可取消且不限时，`progress` 写入 daemon 日志。B 用认证来源和工作区键调用 `workspace.resolve`，只接受提供者数据目录内的真实目录。B 在 SQLite 的 `hosted_runs` 保留续接记录，不创建项目会话。
+- B 用本机账号和 `tenon mcp --remote-run <句柄>`，只展示 A 为该 Run 声明的工具。调用经原连接回到 A，按打开时的清单与当前 Run 权限校验。A 在发送前调用 `turn.starting`，在原生轮次结束后、记入终态和回执前调用 `turn.ending`。断线后 B 取消在途轮次，A 记失败，下次发送用 `resume: true` 复核工作区并续接原生记录。
+- MCP `list_runtimes` 的 `includeRemote` 查询在有可用提供者时附带 `mirrors`。`delegate` 同时填写 `targetPeerId`、`targetRuntimeId`、`workspaceProvider` 和通常的委派参数，不传 `baseRef`。子会话属于 A 的原项目，计一层，继承无人值守，受发起权限、B 机器档和 Runtime 实际权限限制。
+- 文件同步由插件实现。需要插件通道时，B 对 A 授予完全档，双方插件均声明 `peer` 并用 `tenon plugin enable <id> --peer true` 打开开关。A 调 `host.peerRequest({ peerId, payload })`，B 收到 `peer.request({ sourcePeerId, payload })` 并回复 `{ payload }`。单帧含信封最多 1 MiB，每插件每 peer 至多 8 个在途请求。用 `--peer false` 关闭通道。
+- 测试插件 `probe` 为各来源和工作区键创建独立空目录，回显 `peer.request`，不复制项目。验证通道可在 A 执行 `tenon plugin run probe echo --values '{"text":"peer:<B 的公钥>:ping"}'`。
 
 ## MCP 与注入量
 

@@ -43,6 +43,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const { command } = request;
   const { store, runs } = core;
   const { sessionId, runId } = caller;
+  if (sessionId === "remote-run") {
+    if (command.type !== "CallPluginTool" || !core.hosted) deny();
+    return core.hosted.call(runId, command, signal);
+  }
   const catalog = command.type === "GetSessionInjections" && command.sessionId === sessionId;
   const list = command.type === "ListPlugins" && command.subscribe === undefined;
   const preparing = runs.preparing.get(runId);
@@ -79,6 +83,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return core.links.path(session).includes(sessionId);
   };
   switch (command.type) {
+    case "ListRemoteRuntimes":
+      if (!runs.channels?.available() || core.links.checkPath(parent, core.deviceId).inbound) deny();
+      return;
     case "ListDelegationTargets":
       if (command.sessionId !== sessionId) deny();
       return matches(command.peerId);
@@ -89,6 +96,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       return { type: "ListSessionsResult", sessions: store.listSessions(parent.projectId).filter(inside) };
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
+      if (command.workspaceProvider) {
+        if (command.projectId && command.projectId !== parent.projectId) deny();
+        return;
+      }
       if (remoteIntent(command, core.deviceId)) {
         if (command.fetch || !(command.targetDeviceId || command.targetPeerId)) deny();
         const { delegationId, projectId, targetDeviceId, targetRuntimeId } = command;
@@ -122,12 +133,12 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       if (!live.remoteDelegations.has(command.delegationId)) {
         const item = store.work.find(sessionId, command.delegationId);
         const pending = core.pendingDelegation(sessionId, command.delegationId);
-        if (item?.delegation.targetPeerId || (pending && remoteIntent(pending, core.deviceId))) deny();
+        if (item?.delegation.targetPeerId || (pending && !pending.workspaceProvider && remoteIntent(pending, core.deviceId))) deny();
       }
       return;
     case "GetDelegationTree": {
       if (command.sessionId !== sessionId) deny();
-      const tree = core.links.tree(parent, live.runtime);
+      const tree = core.links.tree(parent, core.deviceId);
       tree.delegations = tree.delegations.filter(d => !d.targetPeerId ||
         (d.parentSessionId === sessionId && live.remoteDelegations.has(d.id)));
       return core.remote ? core.remote.merge(tree) : tree;

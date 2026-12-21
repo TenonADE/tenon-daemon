@@ -3,11 +3,15 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { delegationToolsEnabled } from "@tenonade/protocol";
 import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
-import { injections } from "../mcp/tools.js";
+import { definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
-import { pluginInjections } from "../plugins/tools.js";
-import { checkScratch, readDelegation, setDelegation } from "../paths.js";
-import type { NativeFork, OpenSession, RuntimeSession } from "../runtime/driver.js";
+import { checkTools, pluginInjections } from "../plugins/tools.js";
+import { paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
+import { requireMode } from "../peers/authorization.js";
+import { permission } from "./delegation.js";
+import { RemoteDriver } from "../runtime/remote.js";
+import type { PeerPlugins } from "../peers/plugins.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
@@ -55,8 +59,33 @@ export class Runs {
     readonly config: string,
     readonly plugins: PluginHost,
     public resolveWorkspace?: WorkspaceResolver,
-    private readonly remoteEnabled = () => false,
+    readonly channels?: PeerPlugins,
   ) {}
+
+  private remoteEnabled() {
+    return !!this.channels?.peers.list().some(peer => peer.outboundEnabled);
+  }
+
+  async target(remote: NonNullable<Session["remote"]>, runtimeId: string, signal: AbortSignal) {
+    if (!this.channels) fail("PeerUnsupported", "Remote Runs unavailable");
+    return this.channels.target(remote, runtimeId, signal);
+  }
+
+  checkMirror(session: Session, runtime: Runtime, native?: RuntimeSession) {
+    if (!session.remote || !session.delegatedFrom) return;
+    const parent = this.store.session(session.delegatedFrom.sessionId);
+    const origin = this.live.get(parent.id);
+    const parentMode = origin ? permission(origin.runtime, parent.config, origin.native) :
+      parent.remote ? parent.config.permissionMode ?? "runtime-default" :
+      permission(this.registry.get(parent.runtimeId).runtime, parent.config);
+    requireMode("full", parentMode, permission(runtime, session.config, native), !!session.unattended, runtime);
+    return parentMode;
+  }
+
+  async discover(session: Session, signal: AbortSignal) {
+    if (session.remote) return (await this.target(session.remote, session.runtimeId, signal)).runtime;
+    return untilAbort(this.registry.discover(session.runtimeId), signal);
+  }
 
   private workspacePath(session: Session) {
     if (session.workspaceId === undefined) return;
@@ -116,7 +145,8 @@ export class Runs {
     pluginTools?: PluginManifest[]): SessionInjections {
     const global = this.global().enabled;
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
-    const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt, enabled && this.remoteEnabled());
+    const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
+      enabled && this.remoteEnabled(), enabled && this.channels?.available());
     for (const { manifest } of this.plugins.enabled(session)) {
       for (const item of pluginInjections(manifest)) {
         // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
@@ -128,11 +158,11 @@ export class Runs {
     return { ...result, sessionDelegationTools: preference, globalDelegationTools: global };
   }
 
-  private servers(sessionId: string, runId: string): OpenSession["mcpServers"] {
+  servers(args: string[]): OpenSession["mcpServers"] {
     const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
     const env: Record<string, string> = { TENON_HOME: dirname(this.config) };
     if (process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = "1";
-    return { tenon: { command: process.execPath, args: [entry, "mcp", "--session", sessionId, "--run", runId], env } };
+    return { tenon: { command: process.execPath, args: [entry, "mcp", ...args], env } };
   }
 
   open(session: Session, signal: AbortSignal, options?: OpenOptions): Promise<LiveRun>;
@@ -140,28 +170,40 @@ export class Runs {
   async open(session: Session, signal: AbortSignal, options: OpenOptions & { fork?: NativeFork } = {}) {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
     const requested = this.enabled(session, preference);
-    const { driver } = this.registry.get(session.runtimeId);
+    const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
+    if (requested && !remote && this.remoteEnabled() && this.channels?.providers().length) {
+      await this.channels.list(signal);
+    }
     const path = this.workspacePath(session);
     const original = options.project ?? this.projects().find(item => item.id === session.projectId);
     if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
     const pluginTools = this.pluginTools(session);
-    const required = options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0;
+    if (remote) checkTools(pluginTools);
+    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
-    const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
+    const runtime = remote?.runtime ?? options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
+    const ceiling = this.checkMirror(session, runtime);
     checkCancelled(signal);
     if (previous) requireCapability(runtime, "resume");
     if (required) requireCapability(runtime, "sessionMcp");
     let available = runtime.capabilities.sessionMcp;
     const mcp = (requested || required) && available;
     const id = randomUUID();
+    const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.channels!.peers, this.plugins,
+      paths(dirname(this.config)).socket, id, [
+        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available()),
+        ...pluginTools.flatMap(p => p.contributes.session!.tools!),
+      ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
-    const input: OpenSession = { session, project, signal, reportQuota: this.registry.quotaReporter(runtime.id), ...(mcp ? { mcpServers: this.servers(session.id, id) } : {}),
+    const input: OpenSession = { session, project, signal,
+      reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
+      ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}),
       ...(prior?.runtimeId === session.runtimeId && session.config.planMode && !session.config.permissionMode
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
-    const listed = mcp && Promise.withResolvers<void>();
+    const listed = !remote && mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
       pluginTools, catalog: () => this.catalog(session, preference, requested, replay, pluginTools), ready: listed.resolve,
     });
@@ -192,6 +234,7 @@ export class Runs {
         fail("InvalidRuntime", "Missing or changed native session ID");
       }
       requireConfig(runtime, session.config, native);
+      this.checkMirror(session, runtime, native);
       if (native.capabilities?.sessionMcp === false) available = false;
       if (available && listed && driver.waitForMcpTools) {
         // ACP 和 Pi 可能接受参数却忽略服务。只认当前 Run 的 stdio 门面实际请求过的清单。
@@ -206,7 +249,7 @@ export class Runs {
         throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
       }
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
-        nativeSessionId: native.nativeSessionId, status: "running" };
+        peerId: session.remote?.peerId, nativeSessionId: native.nativeSessionId, status: "running" };
       const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
       return { run, runtime, native, tools, pluginTools, remoteDelegations: new Set() };
     } catch (error) {

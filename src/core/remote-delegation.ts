@@ -170,6 +170,7 @@ export class RemoteDelegations {
   }
 
   private receive(watch: Watch, event: PeerEvent) {
+    if (event.type === "RemoteRunEvent") fail("ReceiptGap", "Unexpected Run event");
     const { key, peerId } = watch;
     const { remote } = this.runs.store;
     const link = remote.outbound(key)!;
@@ -273,9 +274,10 @@ export class RemoteDelegations {
     return peer;
   }
 
-  private context(parent: Session, path: SessionRef[]): ParentContext {
+  private async context(parent: Session, path: SessionRef[], signal: AbortSignal): Promise<ParentContext> {
     const live = this.runs.live.get(parent.id);
-    const runtime = this.runs.registry.get(parent.runtimeId).runtime;
+    const runtime = parent.remote ? live?.runtime ?? await this.runs.discover(parent, signal)
+      : this.runs.registry.get(parent.runtimeId).runtime;
     const permissionMode = permission(runtime, parent.config, live?.native);
     const unattended = parent.unattended ?? false;
     requireMode("full", permissionMode, undefined, unattended);
@@ -293,7 +295,7 @@ export class RemoteDelegations {
     if (deviceId === path[0]!.deviceId) fail("AmbiguousDevice", "Source and target device IDs coincide");
     const { store } = this.runs;
     const { targetRuntimeId, task, canDelegate, fetch = false } = command;
-    const initial = this.context(parent, path);
+    const initial = await this.context(parent, path, signal);
     requireMode("full", initial.permissionMode, command.config?.permissionMode, initial.unattended);
     const source = this.runs.projects().find(project => project.id === parent.projectId && project.kind !== "scratch");
     const repositoryKey = !command.projectId && source ? await projectRepositoryKey(source) : undefined;
@@ -319,7 +321,7 @@ export class RemoteDelegations {
     }
     const { runtime, projectId, access } = target;
     const current = store.session(parent.id);
-    const parentContext = this.context(current, path);
+    const parentContext = await this.context(current, path, signal);
     const { config, notification } = resolveDelegate({ ...command, projectId }, current, runtime);
     if (notification === "steer" && !parentContext.canSteer) fail("PermissionDenied", "Parent cannot steer");
     const permissionMode = permission(runtime, config);

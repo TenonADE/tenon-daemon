@@ -2,11 +2,11 @@ import { on } from "node:events";
 import { Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
-  applyItemDelta, decodeCommand, type SessionItem, type StreamData, type StreamEnd,
+  applyItemDelta, decodeCommand, type PluginTool, type PluginToolArguments, type RemoteToolResult, type SessionItem, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
-import { definitions, remoteSource } from "./tools.js";
+import { definitions, mirrorSource, remoteSource } from "./tools.js";
 
 function mainline(item: SessionItem) {
   return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
@@ -51,12 +51,12 @@ async function readSession(client: Client, sessionId: string) {
 async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
   const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
-    items.some(item => item.source === remoteSource));
+    items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools };
 }
 
-async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
+export async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
   const { builtins, tools } = await catalog(client, sessionId);
   if (tools.some(tool => tool.name === name)) return send({ type: "CallPluginTool", name, arguments: args });
   const definition = builtins.find(tool => tool.name === name);
@@ -74,7 +74,7 @@ async function call(client: Client, sessionId: string, name: string, args: Recor
     case "delegate": {
       const { baseRef, ...fields } = args;
       const remote = args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
-      const command = { type: "Delegate", sessionId, ...fields, ...(remote && { fetch: false }) };
+      const command = { type: "Delegate", sessionId, ...fields, ...(remote && !args.workspaceProvider && { fetch: false }) };
       if (baseRef === undefined) return send(command);
       const match = typeof baseRef === "string" && /^(branch|commit):(.+)$/.exec(baseRef);
       if (!match || !remote) fail("InvalidArguments", "Expected remote target and branch:… or commit:…");
@@ -82,7 +82,13 @@ async function call(client: Client, sessionId: string, name: string, args: Recor
     }
     case "list_runtimes":
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
-      return args.includeRemote ? send({ type: "ListDelegationTargets", sessionId }) : send({ type: "ListRuntimes" });
+      if (!args.includeRemote) return send({ type: "ListRuntimes" });
+      if (builtins.some(t => Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
+        const result = await client.request({ type: "ListDelegationTargets", sessionId });
+        const mirrors = await client.request({ type: "ListRemoteRuntimes" });
+        return { ...result, mirrors: mirrors.runtimes };
+      }
+      return send({ type: "ListDelegationTargets", sessionId });
     case "list_sessions": return send({ type: "ListSessions", ...args });
     case "read_session":
       if (typeof args.sessionId !== "string" || !args.sessionId) fail("InvalidArguments", "Expected sessionId");
@@ -104,7 +110,12 @@ export async function serveMcp(socket: string, sessionId: string, runId?: string
   const client = await Client.connect(socket, { sessionId, runId });
   // 使用同一份 JSON Schema 向 harness 披露工具和估算注入量，避免二次转换改变定义。
   const server = new Server({ name: "tenon", version: "0.1.0" }, { capabilities: { tools: {} } });
+  const remote = async (name: string, args: PluginToolArguments) => {
+    const result = await client.request({ type: "CallPluginTool", name, arguments: args });
+    return JSON.parse(result.text);
+  };
   server.setRequestHandler("tools/list", async () => {
+    if (sessionId === "remote-run") return { tools: await remote("tools/list", {}) as PluginTool[] };
     const { builtins, tools } = await catalog(client, sessionId);
     if (!tools.length) return { tools: builtins };
     const { plugins } = await client.request({ type: "ListPlugins" });
@@ -116,6 +127,10 @@ export async function serveMcp(socket: string, sessionId: string, runId?: string
   });
   server.setRequestHandler("tools/call", async ({ params }) => {
     try {
+      if (sessionId === "remote-run") {
+        const result: RemoteToolResult = await remote("call:" + params.name, (params.arguments ?? {}) as PluginToolArguments);
+        return { isError: result.isError, content: [{ type: "text", text: result.text }] };
+      }
       const result = await call(client, sessionId, params.name, params.arguments ?? {});
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     } catch (error) {

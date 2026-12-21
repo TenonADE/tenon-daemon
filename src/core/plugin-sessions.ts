@@ -6,7 +6,8 @@ import type { Core } from "./core.js";
 import type { ActiveTurn } from "./runs.js";
 
 export function bound(session: Session, pluginId: string) {
-  return session.plugins?.find(p => p.pluginId === pluginId);
+  return session.plugins?.find(p => p.pluginId === pluginId) ??
+    (session.remote?.workspaceProvider === pluginId ? { pluginId, autoApprove: false } : undefined);
 }
 
 export async function readSession(core: Core, pluginId: string, { params: { command } }: HostRequest, signal: AbortSignal) {
@@ -23,7 +24,7 @@ export async function readSession(core: Core, pluginId: string, { params: { comm
   check();
   if (command.type === "GetSnapshot") return store.snapshot(sessionId);
   if (command.type === "GetDelegationTree") {
-    const tree = links.tree(session, core.registry.get(session.runtimeId).runtime);
+    const tree = links.tree(session, core.deviceId);
     return core.remote ? core.remote.merge(tree) : tree;
   }
 
@@ -71,5 +72,5 @@ export async function runHooks(core: Core, active: ActiveTurn, plugins: PluginMa
     if (controller.signal.aborted || (failure && !status)) break;
   }
   if (controller.signal.aborted) return { type: "TurnEnded" as const, status: "cancelled" as const };
-  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: failure };
+  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: status && core.store.session(sessionId).remote ? "模型已完成，写回未完成，不要重跑。" + failure : failure };
 }

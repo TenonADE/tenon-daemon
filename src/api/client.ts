@@ -6,7 +6,7 @@ import {
   type Command, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
   type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
-import { RequestError } from "../core/errors.js";
+import { checkCancelled, RequestError } from "../core/errors.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
 import { encode } from "../wire.js";
 import { readFrames } from "./frames.js";
@@ -96,7 +96,8 @@ export class Client extends EventEmitter<{
     }
   }
 
-  async request<C extends Command>(command: C, requestId: string = randomUUID()): Promise<Result<C>> {
+  async request<C extends Command>(command: C, requestId: string = randomUUID(), signal?: AbortSignal): Promise<Result<C>> {
+    if (signal) checkCancelled(signal);
     if (this.error) throw this.error;
     if (!this.ready) throw new Error("Handshake incomplete");
     requireFeatures(command, this.features, this.deviceId);
@@ -104,6 +105,11 @@ export class Client extends EventEmitter<{
     const message = decodeMessage({ type: "Request", command, requestId });
     if (!message) throw new Error("Invalid command");
     const pending = Promise.withResolvers<CommandResult>();
+    const abort = () => {
+      try { this.cancel(requestId); } catch { /* 连接已关闭 */ }
+      pending.reject(signal!.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     this.pending.set(requestId, pending);
     try {
       this.send(message);
@@ -111,6 +117,7 @@ export class Client extends EventEmitter<{
       if (result.type !== commandResultTypes[command.type]) throw new Error("Unexpected result type");
       return result as Result<C>;
     } finally {
+      signal?.removeEventListener("abort", abort);
       this.pending.delete(requestId);
     }
   }

@@ -135,6 +135,7 @@ export class PeerManager extends EventEmitter<{
     if (!link) return;
     this.links.delete(peerId);
     link.controller.abort();
+    link.client?.disconnected();
     link.client?.close();
   }
 
@@ -182,7 +183,7 @@ export class PeerManager extends EventEmitter<{
     }
   }
 
-  private online(peerId: string) {
+  online(peerId: string) {
     const link = this.links.get(peerId);
     if (!link?.status.outboundEnabled) fail("RemoteDelegationDisabled", "Outbound delegation disabled");
     if (!link.client) fail(link.status.error ?? "TargetOffline", "Peer is not connected");

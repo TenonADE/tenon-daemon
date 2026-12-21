@@ -11,6 +11,7 @@ import { checkRequest, type Notification } from "./collaboration.js";
 import { transaction } from "./database.js";
 import type { Store } from "./store.js";
 
+type Change = Exclude<PeerEvent, { type: "RemoteRunEvent" }>;
 type Key = RemoteDelegationKey;
 type Fragment = ReturnType<typeof appendRemoteReceipt>;
 export type RemoteResult = { text?: string; permissionMode?: DelegationPermissionMode };
@@ -332,13 +333,13 @@ export class RemoteStore {
     });
   }
 
-  private log(childId: string, event: PeerEvent) {
+  private log(childId: string, event: Change) {
     const receipt = event.type === "RemoteReceipt" ? event : undefined;
     this.db.prepare(`INSERT INTO remote_changes(child_id,change_seq,payload,revision,turn_id) VALUES (?,?,?,?,?)`)
       .run(childId, event.changeSeq, JSON.stringify(event), receipt?.revision ?? null, receipt?.turnId ?? null);
   }
 
-  private append(record: Inbound, event: PeerEvent) {
+  private append(record: Inbound, event: Change) {
     const { childSessionId } = record.delegation;
     this.db.prepare("UPDATE remote_delegations SET payload = ? WHERE child_id = ?").run(JSON.stringify(record), childSessionId);
     this.log(childSessionId, event);
@@ -481,7 +482,7 @@ export class RemoteStore {
     });
   }
 
-  event(childId: string, seq: number): PeerEvent | undefined {
+  event(childId: string, seq: number): Change | undefined {
     const row = this.db.prepare("SELECT payload FROM remote_changes WHERE child_id = ? AND change_seq = ?")
       .get(childId, seq);
     return row && JSON.parse(String(row.payload));

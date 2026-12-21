@@ -67,12 +67,12 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
   const preference = runs.preference(sessionId);
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
-    config: source.config, title, canDelegate: source.canDelegate, unattended: false,
+    remote: source.remote, config: source.config, title, canDelegate: source.canDelegate, unattended: false,
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
     forkedFrom: { sessionId, at, throughSeq, method: "native", replayedTokens: 0 },
   };
   let native: LiveRun | undefined;
-  if (point && run.runtimeId === source.runtimeId) {
+  if (point && !run.peerId && !source.remote && run.runtimeId === source.runtimeId) {
     native = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
   }
   const replay = native ? undefined :
