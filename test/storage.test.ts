@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { applyItemDelta, type ItemDelta, type SessionItem, type Run, type Session, type Turn } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { encodeFrame } from "../src/wire.js";
+import { Timeline } from "../src/core/timeline.js";
+import { encodeFrame, maxFrameBytes } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
 import { request, tempHome } from "./helpers.js";
 
@@ -131,6 +132,23 @@ it("运行中的快照可直接接后续增量，不接受跨条目或跨轮更�
   expect(() => store.commit(session.id, [{ type: "ItemUpdated", item: { ...item, turnId: "another" } }])).toThrow();
   expect(() => store.commit(session.id, [{ type: "ItemDelta", itemId: "m", field: "output", delta: "wrong" }])).toThrow();
   expect(store.highWater(session.id)).toBe(snapshot.cursor);
+});
+
+it.each([
+  { task: "work", result: undefined, reason: "Original subtask result", childStatus: "failed" },
+  { task: "", result: undefined, reason: "Original subtask text and result", childStatus: "failed" },
+  { task: "", result: "x".repeat(maxFrameBytes), reason: "result too long", childStatus: "completed" },
+])("原生完成通知没有可写入卡片的终稿时说明原因（$reason，任务『$task』）", ({ task, result, reason, childStatus }) => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn }]);
+  const timeline = new Timeline(store, run, turn, new AbortController().signal, new Set());
+  timeline.accept({ type: "ChildStarted", id: "child", task }, () => {});
+  timeline.accept({ type: "ChildEnded", id: "child", status: "completed", result }, () => {});
+  const card = store.snapshot(session.id).items.find(item => item.type === "subagent")!;
+  expect(card).toMatchObject({ task, status: "failed", reason: expect.stringContaining(reason) });
+  expect(card).not.toHaveProperty("result");
+  expect(store.snapshot(card.childSessionId).entities.slice(1)).toMatchObject([{ status: childStatus }, { status: childStatus }]);
 });
 
 it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子会话的双向链接", () => {

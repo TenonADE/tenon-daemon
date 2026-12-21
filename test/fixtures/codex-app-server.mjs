@@ -111,15 +111,6 @@ function turn(threadId, text, id) {
       notify("serverRequest/resolved", { requestId: id });
       finish("expired");
       break;
-    case "native-child": {
-      const activity = { type: "subAgentActivity", agentThreadId: "worker", agentPath: "/root/worker" };
-      item("completed", { ...activity, id: "spawn", kind: "started" });
-      notify("item/completed", { threadId: "worker", turnId: "same",
-        item: { type: "agentMessage", id: "msg", text: "done", phase: "final_answer" } });
-      item("completed", { ...activity, id: "finish", kind: "completed" });
-      finish("parent");
-      break;
-    }
     case "subagents": {
       const children = ["first", "second"];
       const spawn = { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: children,
@@ -201,8 +192,6 @@ function receive(frame) {
     case "thread/read":
       if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)
         ? [{ environmentId: "local", cwd: workspaces.get(p.threadId) }] : [] } });
-      if (p.threadId === "worker") return reply({ thread: { id: "worker", turns: [],
-        path: process.env.CODEX_HOME + "/sessions/rollout-worker.jsonl" } });
       return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
         items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
     case "thread/fork":

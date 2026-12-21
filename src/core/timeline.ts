@@ -181,16 +181,15 @@ export class Timeline {
     if (!child || child.ended) return;
     const { card, sessionId, parent, turnId, run } = child;
     const task = event.task || card.task;
-    const missing = !task ? "Original subtask text unavailable in native history" :
-      event.result === undefined && event.status === "completed" ? "Original subtask result unavailable in native history" : undefined;
-    const completed = event.status === "completed" && event.result !== undefined;
-    const status = missing && !completed ? "failed" : event.status;
-    const reason = this.redact(completed ? event.reason : missing ?? event.reason);
-    // 协议要求成功卡片的 task 非空。仅在卡片上标明缺文，不把说明写成子会话的用户输入。
-    const item = this.redact({ ...card, task: task || (completed ? "[Task text unavailable]" : ""),
-      status, reason: missing ?? reason, result: event.result });
-    // 空任务只可出现在带原因的失败条目中，不能开启 running 增量流。
-    if (!item.task && !fits(parent.sessionId, { type: "ItemAdded", item })) {
+    const missingResult = event.status === "completed" && event.result === undefined;
+    const missing = missingResult ? `Original subtask ${task ? "result" : "text and result"} unavailable in native history` :
+      !task ? "Original subtask text unavailable in native history" : undefined;
+    const status = missingResult || (!task && event.status !== "completed") ? "failed" : event.status;
+    const reason = this.redact(status === "failed" ? missing ?? event.reason : event.reason);
+    const item = this.redact({ ...card, task, status, reason: missing ?? reason, result: event.result });
+    // 空任务不能开启 running 增量流，超帧时仅卡片缺结果，子会话保留实际终态。
+    if (!task && !fits(parent.sessionId, { type: "ItemAdded", item })) {
+      item.status = "failed";
       item.reason += "; result too long, see the child session";
       delete item.result;
     }
