@@ -42,7 +42,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "turn.starting":
     case "turn.ending": {
-      const { delay, fail } = config[method] ?? {};
+      const { delay, fail, progress = [] } = config[method] ?? {};
+      for (const message of progress) send({ method: "progress", params: { id, message } });
       const respond = () => {
         pending.delete(id);
         send(fail ? { id, error: { code: -32000, message: "probe failure" } } : { id, result: null });

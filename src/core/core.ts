@@ -288,7 +288,7 @@ export class Core {
     try {
       checkCancelled(signal);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
-        { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
+        { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ] }], { request, result: session }, () => {
         if (scratch) this.store.saveScratch(scratch);
         this.store.work.setTools(session.id, delegationTools);
@@ -447,7 +447,7 @@ export class Core {
     const turn = this.turn(live.run, task, child.config);
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
     this.store.commitBatch([
-      { sessionId: child.id, drafts: [{ type: "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+      { sessionId: child.id, drafts: [{ type: child.remote ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn)] },
       ...(parent ? [parent] : []),
     ], undefined, () => {

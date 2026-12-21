@@ -12,7 +12,7 @@ export type HostCall = Extract<PluginRpcRequest, { method: "host.peerRequest" | 
 export type HostHandler = (call: HostCall, signal: AbortSignal) => Promise<PluginRpcResult>;
 
 type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" | "params"> : never;
-type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest };
+type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest; progress?: (text: string) => void };
 
 function environment() {
   const env: NodeJS.ProcessEnv = {};
@@ -76,11 +76,11 @@ export class PluginRpc {
     this.child.stdin.write(line + "\n");
   }
 
-  async request(call: Call, signal?: AbortSignal) {
+  async request(call: Call, signal?: AbortSignal, progress?: (text: string) => void) {
     if (signal) checkCancelled(signal);
     const id = this.nextId++;
     const request = { ...call, jsonrpc: "2.0" as const, id };
-    const pending = { request, ...Promise.withResolvers<PluginRpcResult>() };
+    const pending = { request, progress, ...Promise.withResolvers<PluginRpcResult>() };
     this.write(decodePluginRpc(request));
     this.pending.set(id, pending);
     const cancel = () => this.cancel(id);
@@ -123,7 +123,9 @@ export class PluginRpc {
       }
       case "progress": {
         const { id, message: text } = message.params;
-        const request = this.pending.get(id)?.request;
+        const pending = this.pending.get(id);
+        if (pending?.progress) return pending.progress(text);
+        const request = pending?.request;
         if (request) this.logger.info({ requestId: id, method: request.method,
           sessionId: request.method === "workspace.prepare" ? request.params.sessionId : undefined }, text);
         return;

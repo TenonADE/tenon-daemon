@@ -84,7 +84,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
   try {
     checkCancelled(signal);
     store.commitBatch([{ sessionId: session.id, drafts: [
-      { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
+      { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
     ] }], { request, result: session }, () => {
       store.work.setTools(session.id, preference);
       store.work.savePrefix(session.id, prefix);

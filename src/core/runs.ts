@@ -190,7 +190,7 @@ export class Runs {
     let available = runtime.capabilities.sessionMcp;
     const mcp = (requested || required) && available;
     const id = randomUUID();
-    const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.channels!.peers, this.plugins,
+    const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
       paths(dirname(this.config)).socket, id, [
         ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available()),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),

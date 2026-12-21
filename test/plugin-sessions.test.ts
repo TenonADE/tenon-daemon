@@ -79,18 +79,22 @@ it("绑定持久化，首轮说明与每轮钩子按原生上下文生效，换 
 it.each(["starting", "ending"])("等待 %s 时可见、拒绝改绑定和引导，取消会撤销 RPC", async phase => {
   const { root, config, calls, send, done, snap, driver, client, bind } = await setup();
   const method = "turn." + phase;
-  config({ [method]: { delay: 60_000 } });
+  config({ [method]: { delay: 60_000, progress: ["first", "latest"] } });
   const { id: turnId } = await send("first");
   await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
+  await vi.waitFor(async () => expect((await snap()).items.at(-1)).toMatchObject({ message: "latest" }));
   const { items, entities } = await snap();
   expect(entities.at(-1)).toMatchObject({ status: "running" });
-  expect(items.at(-1)).toMatchObject({ title: "probe · " + method, status: "running" });
+  expect(items.at(-1)).toMatchObject({ type: "pluginActivity", pluginId, turnId,
+    phase: phase === "starting" ? "turnStarting" : "turnEnding", status: "running" });
   expect(driver.turns).toHaveLength(phase === "starting" ? 0 : 1);
   await expect(bind([])).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   await expect(client.request({ type: "SteerTurn", sessionId: root, turnId, text: "no" }))
     .rejects.toMatchObject({ detail: { code: "TurnBusy" } });
   await client.request({ type: "CancelTurn", sessionId: root, turnId });
   expect(await done()).toMatchObject({ status: "cancelled" });
+  expect((await snap()).items.filter(i => i.id === items.at(-1)!.id))
+    .toMatchObject([{ status: "cancelled", message: "latest" }]);
   await vi.waitFor(() => expect(calls("$/cancelRequest")[0].params.id).toBe(calls(method)[0].id));
   expect(calls("turn.ending")).toHaveLength(1);
   if (phase === "starting") expect(calls("turn.ending")[0].params.status).toBe("cancelled");

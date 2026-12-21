@@ -322,6 +322,10 @@ export class Store {
       events.push({ type: "RunEnded", runId: String(row.run_id), status: "failed", reason });
       this.commit(String(row.session_id), events);
     }
+    for (const row of this.db.prepare(`SELECT session_id, payload FROM items WHERE status = 'running'
+      AND json_extract(payload, '$.type') = 'pluginActivity'`).all()) {
+      this.commit(String(row.session_id), [{ type: "ItemUpdated", item: { ...JSON.parse(String(row.payload)), status: "failed" } }]);
+    }
     this.remote.rebuildAttention();
   }
 

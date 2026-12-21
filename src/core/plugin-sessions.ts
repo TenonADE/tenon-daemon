@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { EndStatus, PluginManifest, Session, StreamData, ToolItem } from "@tenonade/protocol";
+import type { EndStatus, PluginManifest, Session, StreamData, PluginActivityItem } from "@tenonade/protocol";
 import type { HostRequest } from "@tenonade/protocol/plugin-rpc";
 import { fail } from "./errors.js";
+import type { Store } from "../storage/store.js";
 import type { Core } from "./core.js";
 import type { ActiveTurn } from "./runs.js";
 
@@ -48,27 +49,39 @@ export async function readSession(core: Core, pluginId: string, { params: { comm
   return { type: "StreamData", streamId: randomUUID(), event } satisfies StreamData;
 }
 
+export async function activity<T>(store: Store, sessionId: string, pluginId: string, phase: PluginActivityItem["phase"],
+  signal: AbortSignal, call: (progress: (message: string) => void) => Promise<T>, turnId?: string) {
+  const item: PluginActivityItem = { type: "pluginActivity", id: randomUUID(), pluginId, phase, turnId, status: "running" };
+  store.commit(sessionId, [{ type: "ItemAdded", item }]);
+  const update = () => store.commit(sessionId, [{ type: "ItemUpdated", item }]);
+  try {
+    const result = await call(message => {
+      item.message = message;
+      update();
+    });
+    item.status = "completed";
+    return result;
+  } finally {
+    if (signal.aborted) item.status = "cancelled";
+    else if (item.status === "running") item.status = "failed";
+    if (store.item(sessionId, item.id)?.status === "running") update();
+  }
+}
+
 export async function runHooks(core: Core, active: ActiveTurn, plugins: PluginManifest[], status?: EndStatus) {
   const { sessionId, turnId } = active.timeline.target();
   const controller = active.hook = new AbortController();
   const method = status ? "turn.ending" : "turn.starting";
   let failure: string | undefined;
   for (const { id } of plugins) {
-    const item: ToolItem = { type: "tool", id: randomUUID(), turnId, status: "running",
-      kind: "other", title: id + " · " + method, rawInput: null, locations: [], content: [] };
-    core.store.commit(sessionId, [{ type: "ItemAdded", item }]);
     try {
-      const { rpc } = core.plugins.running(id);
-      await rpc.request(status ? { method: "turn.ending", params: { sessionId, turnId, status } }
-        : { method: "turn.starting", params: { sessionId, turnId } }, controller.signal);
-      item.status = "completed";
+      await activity(core.store, sessionId, id, status ? "turnEnding" : "turnStarting", controller.signal, progress =>
+        core.plugins.running(id).rpc.request(status ? { method: "turn.ending", params: { sessionId, turnId, status } }
+          : { method: "turn.starting", params: { sessionId, turnId } }, controller.signal, progress), turnId);
     } catch (error) {
-      item.status = "failed";
-      failure ??= item.title + ": " + (error as Error).message.slice(0, 512);
+      failure ??= id + " · " + method + ": " + (error as Error).message.slice(0, 512);
     }
-    if (controller.signal.aborted) item.status = "cancelled";
     if (core.runs.live.get(sessionId)?.active !== active) return;
-    core.store.commit(sessionId, [{ type: "ItemUpdated", item }]);
     if (controller.signal.aborted || (failure && !status)) break;
   }
   if (controller.signal.aborted) return { type: "TurnEnded" as const, status: "cancelled" as const };

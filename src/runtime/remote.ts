@@ -5,6 +5,8 @@ import {
   type SessionConfig, type StreamEnd, type Turn,
 } from "@tenonade/protocol";
 import type { WorkspacePrepareResult } from "@tenonade/protocol/plugin-rpc";
+import { activity } from "../core/plugin-sessions.js";
+import type { Store } from "../storage/store.js";
 import { Client } from "../api/client.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { requireMode } from "../peers/authorization.js";
@@ -18,7 +20,7 @@ export class RemoteDriver implements RuntimeDriver {
   readonly accountId;
   readonly capabilities;
 
-  constructor(private readonly target: RemoteRuntime, private readonly peers: PeerManager,
+  constructor(private readonly store: Store, private readonly target: RemoteRuntime, private readonly peers: PeerManager,
     private readonly plugins: PluginHost, private readonly socket: string,
     private readonly runId: string, private readonly tools: OpenRemoteRun["tools"],
     private readonly resumeRunId?: string, private readonly ceiling: DelegationPermissionMode = "full-access") {
@@ -38,8 +40,11 @@ export class RemoteDriver implements RuntimeDriver {
     requireMode(access, this.ceiling, config.permissionMode, unattended, runtime);
     const client = this.peers.online(peerId);
     const { rpc } = this.plugins.running(workspaceProvider);
-    const { workspaceKey } = await rpc.request({ method: "workspace.prepare",
-      params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal)
+    // 首次准备可能早于 Run，立即发布活动，失败或取消时仍可查阅。
+    if (!this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
+    const { workspaceKey } = await activity(this.store, sessionId, workspaceProvider, "prepare", signal, progress =>
+      rpc.request({ method: "workspace.prepare",
+        params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress))
       .catch(error => {
         checkCancelled(signal);
         fail("PluginError", (error as Error).message);

@@ -312,11 +312,16 @@ it("工作区准备期间可撤销，镜像委派保持 accepted 并在准备失
   const pending = client.request(command);
   await wait(async () => expect(calls("workspace.prepare")).toHaveLength(1));
   expect((await snap(sessionId)).items[0]).toMatchObject({ delegation: { state: "accepted", depth: 1 } });
+  const id = calls("workspace.prepare")[0].params.sessionId;
+  await wait(async () => expect((await snap(id)).items).toMatchObject([{ type: "pluginActivity", phase: "prepare",
+    pluginId, status: "running", message: "Preparing probe workspace" }]));
   await client.request({ type: "CancelDelegation", sessionId, delegationId: "pending" });
   expect((await pending).state).toBe("cancelled");
+  expect((await snap(id)).items).toMatchObject([{ status: "cancelled", message: "Preparing probe workspace" }]);
   settings({ prepare: "fail" }, a.home);
   await expect(client.request({ ...command, delegationId: "failed" })).rejects.toThrow(/prepare failed/);
   expect((await snap(sessionId)).items.at(-1)).toMatchObject({ delegation: { state: "failed" } });
+  expect((await snap(calls("workspace.prepare")[1].params.sessionId)).items).toMatchObject([{ status: "failed" }]);
   expect(start).not.toHaveBeenCalled();
 });
 
