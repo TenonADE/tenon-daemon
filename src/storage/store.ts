@@ -242,7 +242,7 @@ export class Store {
           }
         };
         for (const draft of drafts) {
-          if (draft.type === "SessionUpdated" && isDeepStrictEqual(this.session(sessionId), draft.session)) continue;
+          if (draft.type === "SessionUpdated" && isDeepStrictEqual(this.session(sessionId), JSON.parse(JSON.stringify(draft.session)))) continue;
           if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
           append(draft);
         }
