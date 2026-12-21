@@ -205,14 +205,14 @@ tenon delegation cancel "$ROOT" verify
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍受发起会话权限约束。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
-- A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。每项只含定位引用，查看和处理需直连 B。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
+- A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
 - A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
 
 ## 远端 Run 和插件跨机通道
 
 项目机 A 主动连接运行机 B，沿用上面的配对和机器授权。两端安装并启用相同的工作区提供者。客户端协商 `remoteRun` 后向 A 发送 `ListRemoteRuntimes`，按 `peerId`、`runtime.id` 和双方可用的 `workspaceProviders` 选目标。给 `CreateSession` 或 `Handoff` 加上 `remote: { peerId, workspaceProvider }`，交接时省略该字段就回到本机。最近一个 `RunStarted.run.peerId` 标明当前执行机。
 
-- 会话、事件、审批、提问、原生子会话和 MCP 授权都在 A。工作区提供者随远端目标自动绑定，另外指定的会话插件独立保留。打开前 A 调用 `workspace.prepare`，可取消且不限时，`progress` 写入 daemon 日志。B 用认证来源和工作区键调用 `workspace.resolve`，只接受提供者数据目录内的真实目录。B 在 SQLite 的 `hosted_runs` 保留续接记录，不创建项目会话。
+- 会话、事件、审批、提问、原生子会话和 MCP 授权都在 A。工作区提供者随远端目标自动绑定，另外指定的会话插件独立保留。打开前 A 调用 `workspace.prepare`，可取消且不限时，`progress` 更新同一条插件活动。B 用认证来源和工作区键调用 `workspace.resolve`，只接受提供者数据目录内的真实目录。B 在 SQLite 的 `hosted_runs` 保留续接记录，不创建项目会话。
 - B 用本机账号和 `tenon mcp --remote-run <句柄>`，只展示 A 为该 Run 声明的工具。调用经原连接回到 A，按打开时的清单与当前 Run 权限校验。A 在发送前调用 `turn.starting`，在原生轮次结束后、记入终态和回执前调用 `turn.ending`。断线后 B 取消在途轮次，A 记失败，下次发送用 `resume: true` 复核工作区并续接原生记录。
 - MCP `list_runtimes` 的 `includeRemote` 查询在有可用提供者时附带 `mirrors`。`delegate` 同时填写 `targetPeerId`、`targetRuntimeId`、`workspaceProvider` 和通常的委派参数，不传 `baseRef`。子会话属于 A 的原项目，计一层，继承无人值守，受发起权限、B 机器档和 Runtime 实际权限限制。
 - 文件同步由插件实现。需要插件通道时，B 对 A 授予完全档，双方插件均声明 `peer` 并用 `tenon plugin enable <id> --peer true` 打开开关。A 调 `host.peerRequest({ peerId, payload })`，B 收到 `peer.request({ sourcePeerId, payload })` 并回复 `{ payload }`。单帧含信封最多 1 MiB，每插件每 peer 至多 8 个在途请求。用 `--peer false` 关闭通道。
@@ -229,7 +229,7 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 <tenon-event> 区分回执、审批、插件和交接，正文保持原语言。
+本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
 
 会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 

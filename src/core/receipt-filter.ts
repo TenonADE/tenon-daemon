@@ -25,6 +25,11 @@ export class ReceiptFilter {
     if (this.privateText.size) this.store.remote.filterReceipt(this.turnId, text => this.redact(text));
   }
 
+  sensitive(values: unknown[]) {
+    const text = JSON.stringify(values);
+    return [...this.privateText].some(value => text.includes(value));
+  }
+
   private redact(text: string) {
     for (const value of this.privateText) text = text.replaceAll(value, "[redacted]");
     return text;

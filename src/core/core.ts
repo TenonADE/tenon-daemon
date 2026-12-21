@@ -96,7 +96,7 @@ export class Core {
     this.plugins.on("plugin", () => this.approvals.recheck());
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
-        this.startChild(child, live, task), id => this.notify(id), this.links, (id, newer) => this.cancel(undefined, id, undefined, newer));
+        this.startChild(child, live, task), id => this.notify(id), this.links, this.approvals, (id, newer) => this.cancel(undefined, id, undefined, newer));
       const hosted = this.hosted = new HostedRuns(this.runs, this.runs.channels!);
       this.plugins.on("plugin", () => hosted.recheck());
       const remote = this.remote;

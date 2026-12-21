@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
-  type DecideAgentApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
+  type DecideAgentApproval, type DecideRemoteApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
@@ -16,6 +16,7 @@ type Pending = {
   route?: string;
   item: ApprovalItem | QuestionItem;
   review?: () => void;
+  remote?: ReturnType<typeof approvalFields>;
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
@@ -102,11 +103,13 @@ export class Dialogs {
     if (item.type === "approval") {
       const owner = this.store.session(this.timeline.target().sessionId);
       if (owner.unattended) this.approve(sessionId, item);
-      else if (owner.id === sessionId && owner.delegatedFrom && !owner.delegatedFrom.peerId && item.options.includes("allowOnce")) {
+      else if (owner.id === sessionId && owner.delegatedFrom && item.options.includes("allowOnce")) {
         const parent = this.store.item(sessionId, parentItemId);
         if (parent?.type === "tool") {
-          const fields = approvalFields(this.timeline.redact(item), parent, this.timeline.sensitive(item, tool));
-          if (fields.approval) {
+          const secret = this.timeline.sensitive(item, tool) || !!this.filter?.sensitive([item.prompt, tool, parent.rawInput]);
+          const fields = approvalFields(this.timeline.redact(item), parent, secret);
+          if (owner.delegatedFrom.peerId) this.pending.get(id)!.remote = fields;
+          else if (fields.approval) {
             const review = this.approvals.offer(owner, id, fields.approval);
             if (review) {
               this.pending.get(id)!.review = review;
@@ -141,17 +144,30 @@ export class Dialogs {
     }
   }
 
+  remoteFields(id: string) {
+    return this.pending.get(id)?.remote;
+  }
+
   escalate(id: string) {
     const pending = this.pending.get(id);
+    if (pending?.remote?.agentReviewable) {
+      pending.remote = undefined;
+      this.store.remote.change(pending.sessionId, {});
+      return;
+    }
     if (!pending?.review) return;
     pending.review();
     pending.review = undefined;
     this.store.commit(pending.sessionId, [this.timeline.redact({ type: "ItemUpdated", item: pending.item })]);
   }
 
-  decide(sessionId: string, { decision, reason, approvalId }: DecideAgentApproval) {
+  decide(sessionId: string, command: DecideAgentApproval | DecideRemoteApproval) {
+    const { decision, reason, approvalId } = command;
     const pending = this.pending.get(approvalId);
-    if (!pending?.review || pending.item.type !== "approval") fail("NotPending", "No active approval");
+    if (!pending || pending.item.type !== "approval" ||
+        !(command.type === "DecideRemoteApproval" ? pending.remote?.agentReviewable : pending.review)) {
+      fail("NotPending", "No active approval");
+    }
     if (decision === "escalate") {
       this.escalate(approvalId);
       return { type: "Ok" as const };

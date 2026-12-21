@@ -14,6 +14,7 @@ import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } fro
 import { git, repositoryFormat } from "../workspaces/git.js";
 import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
+import type { Approvals } from "./approvals.js";
 import type { LiveRun, Runs } from "./runs.js";
 
 function status({ request, delegation, changeSeq, reason }: Inbound): RemoteDelegationStatus {
@@ -65,6 +66,7 @@ export class RemoteDelegations {
     private readonly start: (child: Session, live: LiveRun, task: string) => void,
     private readonly notify: (parentId: string) => void,
     private readonly links: Delegations,
+    private readonly approvals: Approvals,
     private readonly stop: (id: string, newer: Set<string>) => Promise<unknown>,
   ) {
     peers.on("update", peer => {
@@ -113,7 +115,10 @@ export class RemoteDelegations {
   }
 
   private unknown(key: Key, reason: string) {
-    this.runs.store.remote.updateOutbound(key, { state: "unknown", reason });
+    const { remote } = this.runs.store;
+    const pending = remote.outbound(key)!.item.pending?.map(({ approval: _approval, agentReviewable: _review, ...ref }) => ref);
+    remote.updateOutbound(key, { state: "unknown", reason, pending });
+    this.approvals.syncRemote(key);
   }
 
   private reconcile(link: Outbound, result: RemoteDelegationStatus) {
@@ -185,10 +190,14 @@ export class RemoteDelegations {
       }
     } else if (event.type === "RemoteDelegationChanged") {
       if (event.revision > link.revision) fail("ReceiptGap", "Missing remote receipt");
+      if (event.pending && !this.peers.online(peerId).features.agentApproval) {
+        event.pending = event.pending.map(({ approval: _approval, agentReviewable: _review, ...ref }) => ref);
+      }
       if (event.changeSeq === link.changeSeq && event.pending &&
           JSON.stringify(event.pending) !== JSON.stringify(link.item.pending)) {
         remote.updateOutbound(key, { pending: event.pending });
       } else remote.updateOutbound(key, event, event.changeSeq);
+      if (event.pending && event.changeSeq >= link.changeSeq) this.approvals.syncRemote(key, link.item.pending);
     } else {
       remote.updateOutbound(key, {}, event.changeSeq);
     }
@@ -237,6 +246,7 @@ export class RemoteDelegations {
     const cancelId = `tenon:${edge.revision}:${idle(edge) ? "idle" : "active"}:${changeSeq}:${requestId}`;
     const command = { type: "CancelRemoteDelegation", key, cancelId } as const;
     if (!remote.requestCancel(command)) return;
+    this.approvals.syncRemote(key);
     void this.forward(edge.targetPeerId!, command);
   }
 
@@ -361,7 +371,31 @@ export class RemoteDelegations {
     return store.work.get(parent.id, key.delegationId).delegation;
   }
 
-  readonly handleRequest: PeerHandler = async ({ sourcePeerId }, { command }, signal, _sink, streams) => {
+  // 授权收紧后即使没有新会话事件也要让 A 清除摘要。
+  recheck(source: string) {
+    for (const [id, live] of this.runs.live) {
+      if (!live.active) continue;
+      const record = this.runs.store.remote.byChild(id);
+      if (record?.sourcePeerId === source && record.pending.some(ref => ref.kind === "approval")) {
+        this.runs.store.remote.change(id, {});
+      }
+    }
+  }
+
+  private checkApproval(record: Inbound) {
+    const { childSessionId } = record.delegation;
+    const session = this.runs.store.session(childSessionId);
+    const link = session.delegatedFrom;
+    const { key } = record.request;
+    if (!link || link.peerId !== record.sourcePeerId || link.sessionId !== key.parentSessionId ||
+        link.delegationId !== key.delegationId || session.unattended) fail("PermissionDenied", "Not a direct child");
+    const live = this.runs.live.get(childSessionId);
+    if (!live?.active || live.active.cancel) fail("NotPending", "No active child request");
+    authorizeInbound(this.peers.lan, record, session.projectId, live.runtime, permission(live.runtime, session.config, live.native), false);
+    return live.active.dialogs;
+  }
+
+  readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command }, signal, _sink, streams) => {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command);
       case "AcceptRemoteDelegation": {
@@ -372,11 +406,14 @@ export class RemoteDelegations {
     }
     const { remote } = this.runs.store;
     if (!("key" in command)) fail("PeerUnsupported", "Unsupported remote command");
-    const record = remote.inbound(sourcePeerId, command.key) ?? fail("NotFound", "Unknown remote delegation");
+    const record = remote.inbound(sourcePeerId, command.key) ??
+      fail(command.type === "DecideRemoteApproval" ? "PermissionDenied" : "NotFound", "Unknown remote delegation");
     const { projectId } = record.request;
     const authorize = () => this.peers.lan.authorize(sourcePeerId, command, projectId);
     authorize();
     switch (command.type) {
+      case "DecideRemoteApproval":
+        return this.checkApproval(record).decide(command.key.parentSessionId, command);
       case "GetRemoteDelegation": return status(record);
       case "GetRemoteDelegationTree": {
         const anchor = record.delegation;
@@ -405,7 +442,16 @@ export class RemoteDelegations {
         return { type: "Ok" };
       }
       case "WatchRemoteDelegation":
-        return streams.watchRemote(sourcePeerId, record.delegation.childSessionId, command, authorize);
+        return streams.watchRemote(sourcePeerId, record.delegation.childSessionId, command, authorize, ref => {
+          if (!agentApproval || ref.kind !== "approval" || ref.sessionId !== record.delegation.childSessionId) return ref;
+          try {
+            const fields = this.checkApproval(record).remoteFields(ref.itemId);
+            return fields ? { ...ref, ...fields } : ref;
+          } catch (error) {
+            if (error instanceof RequestError) return ref;
+            throw error;
+          }
+        });
       case "AckRemoteReceipt":
         remote.acknowledge(sourcePeerId, command);
         return { type: "Ok" };

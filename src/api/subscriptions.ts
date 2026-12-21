@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  Credit, GetPluginView, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
+  AttentionRef, Credit, GetPluginView, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { PluginHost } from "../plugins/host.js";
@@ -29,6 +29,7 @@ interface PeerStream {
   dirty: boolean;
   frames: Generator<PeerEvent>;
   authorize: () => void;
+  preview?: (ref: AttentionRef) => AttentionRef;
   dispose: () => void;
 }
 
@@ -165,7 +166,8 @@ export class Subscriptions {
     return { type: "Subscribed", streamId, highWater };
   }
 
-  watchRemote(source: string, childId: string, command: WatchRemoteDelegation, authorize: () => void): Subscribed {
+  watchRemote(source: string, childId: string, command: WatchRemoteDelegation, authorize: () => void,
+    preview?: PeerStream["preview"]): Subscribed {
     const { remote } = this.store;
     const streamId = randomUUID();
     const dispose = remote.subscribe(childId, () => {
@@ -190,7 +192,7 @@ export class Subscriptions {
       }
       if (!hasSnapshot) yield changed(record);
     }
-    const stream: PeerStream = { childId, cursor: highWater, dirty: true, credit: 0, frames: replay(), authorize, dispose };
+    const stream: PeerStream = { childId, cursor: highWater, dirty: true, credit: 0, frames: replay(), authorize, preview, dispose };
     // 同一连接按原键重订时释放旧的回放游标和监听。
     for (const [id, old] of this.peerStreams) {
       if (old.childId === childId) this.end(id);
@@ -275,7 +277,12 @@ export class Subscriptions {
           continue;
         }
         stream.credit--;
-        if (!this.sink.send({ type: "PeerStreamData", streamId, event: frame.value })) return;
+        const event = frame.value;
+        // 历史变化只保存定位，发送前按连接和当前回调附上仍有效的摘要。
+        if (stream.preview && event.type === "RemoteDelegationChanged" && event.pending) {
+          event.pending = event.pending.map(stream.preview);
+        }
+        if (!this.sink.send({ type: "PeerStreamData", streamId, event })) return;
       }
     }
     for (const [key, update] of this.pluginUpdates) {

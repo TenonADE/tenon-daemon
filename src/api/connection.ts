@@ -72,7 +72,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       }
       const access = lan.authorize(sourcePeerId, command, "projectId" in command ? command.projectId : undefined);
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
-      return peers.handleRequest({ sourcePeerId, access }, request, signal, sink, streams);
+      return peers.handleRequest({ sourcePeerId, access, agentApproval: features.agentApproval }, request, signal, sink, streams);
     }
     if (peerCommand(command)) fail("PermissionDenied", "Requires an authenticated daemon");
     requireFeatures(command, features, core.deviceId);
@@ -125,6 +125,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
           case "SetPeerGrant": {
             const grant = lan.setGrant(command);
             core.hosted?.recheck(command.peerId);
+            core.remote?.recheck(command.peerId);
             if (!grant.enabled || grant.access !== "full") core.runs.channels?.revoke(command.peerId);
             return grant;
           }

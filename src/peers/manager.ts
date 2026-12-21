@@ -18,7 +18,7 @@ type Target = RegisterPeerTarget & { outboundEnabled: boolean };
 type Link = { controller: AbortController; status: PeerTarget; client?: Client };
 
 export type PeerHandler = (
-  caller: { sourcePeerId: string; access: PeerAccess }, request: Request, signal: AbortSignal, sink: FrameSink,
+  caller: { sourcePeerId: string; access: PeerAccess; agentApproval: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
   streams: Subscriptions,
 ) => Promise<CommandResult>;
 

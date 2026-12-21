@@ -1,4 +1,5 @@
-import { remoteApprovalFields, type ApprovalItem, type DecideAgentApproval, type RemoteApprovalPreview,
+import { randomUUID } from "node:crypto";
+import { remoteApprovalFields, type AttentionRef, type RemoteDelegationKey, type ApprovalItem, type DecideAgentApproval, type RemoteApprovalPreview,
   type Session, type ToolItem } from "@tenonade/protocol";
 import { fail } from "./errors.js";
 import { tenonEvent } from "./history.js";
@@ -30,6 +31,7 @@ export type Review = {
   approvalId: string;
   text: string;
   delivered: boolean;
+  remote?: { peerId: string; itemId: string };
 };
 
 export class Approvals {
@@ -47,11 +49,34 @@ export class Approvals {
     const { sessionId: parentId, delegationId } = child.delegatedFrom!;
     if (!this.enabled(this.runs.store.session(parentId))) return;
     this.runs.store.delegationPath(child);
+    this.queue(parentId, child.id, delegationId, approvalId, preview);
+    return () => this.pending.delete(approvalId);
+  }
+
+  private queue(parentId: string, childId: string, delegationId: string, approvalId: string,
+    preview: RemoteApprovalPreview, remote?: Review["remote"]) {
     const data = JSON.stringify({ delegationId, approvalId, ...preview });
     const text = tenonEvent("approval", "Use approve or escalate. Escalate if scope is unclear or details may be truncated.\n" + data);
-    this.pending.set(approvalId, { parentId, childId: child.id, delegationId, approvalId, text, delivered: false });
+    this.pending.set(approvalId, { parentId, childId, delegationId, approvalId, text, remote, delivered: false });
     this.notify(parentId);
-    return () => this.pending.delete(approvalId);
+  }
+
+  syncRemote(key: RemoteDelegationKey, before: AttentionRef[] = []) {
+    const { parentSessionId, delegationId } = key;
+    const { peerId, item } = this.runs.store.remote.outbound(key)!;
+    const { childSessionId, cancelPending, state } = item.delegation;
+    const refs = cancelPending || state === "unknown" ? [] : (item.pending ?? []).filter(ref =>
+      ref.kind === "approval" && ref.sessionId === childSessionId && ref.agentReviewable && ref.approval && !ref.secret);
+    for (const [id, review] of this.pending) {
+      if (review.parentId === parentSessionId && review.delegationId === delegationId && review.remote &&
+          !refs.some(ref => ref.itemId === review.remote!.itemId)) this.pending.delete(id);
+    }
+    if (!refs.length || !this.enabled(this.runs.store.session(parentSessionId))) return;
+    for (const ref of refs) {
+      if (before.some(old => old.itemId === ref.itemId && old.agentReviewable)) continue;
+      // 不同设备可以给出相同 itemId，门面只接受本机分配给这次待办的引用。
+      this.queue(parentSessionId, ref.sessionId, delegationId, randomUUID(), ref.approval!, { peerId, itemId: ref.itemId });
+    }
   }
 
   next(id: string) {
@@ -64,7 +89,7 @@ export class Approvals {
 
   dismiss(review: Review) {
     if (!this.pending.delete(review.approvalId)) return;
-    this.runs.live.get(review.childId)?.active?.dialogs.escalate(review.approvalId);
+    if (!review.remote) this.runs.live.get(review.childId)?.active?.dialogs.escalate(review.approvalId);
   }
 
   recheck() {
@@ -76,6 +101,18 @@ export class Approvals {
     const review = this.pending.get(approvalId);
     if (!review) fail("NotPending", "Approval is no longer pending");
     if (review.parentId !== parent.id || !this.valid(review)) fail("PermissionDenied", "Outside approval scope");
+    if (review.remote) {
+      const { peerId, itemId } = review.remote;
+      const key = { parentSessionId: parent.id, delegationId: review.delegationId };
+      const link = this.runs.store.remote.outbound(key);
+      if (link?.peerId !== peerId || link.item.delegation.childSessionId !== review.childId ||
+          link.item.delegation.cancelPending || !link.item.pending?.some(ref =>
+            ref.itemId === itemId && ref.sessionId === review.childId && ref.agentReviewable)) {
+        fail("NotPending", "Remote approval is no longer pending");
+      }
+      return this.runs.channels!.peers.request(peerId, { ...command, type: "DecideRemoteApproval", key, approvalId: itemId })
+        .then(result => { this.pending.delete(approvalId); return result; });
+    }
     const child = this.runs.store.session(review.childId);
     const link = child.delegatedFrom;
     if (!link || link.peerId || link.sessionId !== parent.id || link.delegationId !== review.delegationId || child.unattended) {

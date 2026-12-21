@@ -869,3 +869,74 @@ it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期�
   await expect(restarted.client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" }))
     .rejects.toMatchObject(error("NotPending"));
 }, 10000);
+
+it.each(["allowOnce", "escalate", "downgrade"] as const)("跨机审批 %s 使用直接上级的唯一引用并复核 B 的权限", async decision => {
+  const { a, client, daemon, connect, send, card, sessionId, origin, peerId, key, target, grant } = await setup();
+  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  await connect();
+  const { childSessionId: child } = await send({ task: "approve" });
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "approval", agentReviewable: true,
+    approval: { prompt: "Read file?", options: ["allowOnce", "deny"], tool: { kind: "read", title: "read", inputSummary: "read" } } }]));
+  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
+  const ref = card().pending![0]!;
+  const { approvalId } = JSON.parse(origin.turns.at(-1)!.text.split("\n").at(-2)!);
+  expect(approvalId).not.toBe(ref.itemId);
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  const reason = "Read is in scope.";
+  const allow = { type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason } as const;
+  const direct = { ...allow, type: "DecideRemoteApproval", key, approvalId: ref.itemId } as const;
+  await expect(client.request(direct)).rejects.toMatchObject(denied);
+  await expect(daemon.peers.request(peerId, { ...direct, key: { ...key, parentSessionId: "other" } })).rejects.toMatchObject(denied);
+  await expect(mcp.request({ ...allow, approvalId: ref.itemId })).rejects.toMatchObject(error("NotPending"));
+  const item = async () => (await target.client.request({ type: "GetSnapshot", sessionId: child! })).items.find(i => i.type === "approval");
+  if (decision === "downgrade") {
+    await grant("full", "read-only");
+    await expect(daemon.peers.request(peerId, direct)).rejects.toMatchObject(denied);
+  } else {
+    expect(await mcp.request({ ...allow, decision })).toEqual({ type: "Ok" });
+  }
+  if (decision === "allowOnce") {
+    expect(await item()).toMatchObject({ status: "answered", decision, decidedBy: "agent", decidedByAgent: { sessionId, reason } });
+    await vi.waitFor(() => expect(card().pending).toEqual([]));
+  } else {
+    await vi.waitFor(() => expect(card().pending?.[0]).not.toHaveProperty("agentReviewable"));
+    expect(card().pending?.[0]).not.toHaveProperty("approval");
+    expect(await item()).toMatchObject({ status: "pending" });
+    if (decision === "escalate") {
+      await expect(daemon.peers.request(peerId, direct)).rejects.toMatchObject(error("NotPending"));
+      await target.client.request({ type: "DecideApproval", sessionId: child!, approvalId: ref.itemId, decision: "deny" });
+    }
+  }
+  await expect(mcp.request(allow)).rejects.toMatchObject(error("NotPending"));
+  expect(origin.turns).toHaveLength(1);
+});
+
+it("跨机审批只取 600 码点的题面和命令，密文、原始参数和输出不出机", async () => {
+  const { send, open, driver, card, connect, target } = await setup();
+  const secret = "x@9!";
+  const command = "echo " + "🦊".repeat(610);
+  open.mockImplementation(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      await callbacks.askQuestion({ prompt: "pin", options: [], secret: true, multiSelect: false, allowFreeText: true,
+        tool: tool("secret", "other", "question", null) });
+      await Promise.all([command, "echo " + secret].map((cmd, i) => callbacks.requestPermission({
+        prompt: "🦊".repeat(610), options: ["allowOnce", "deny"],
+        tool: { ...tool("cmd" + i, "execute", "Run", { command: cmd, private: "private-argument" }), output: "private-output" },
+      })));
+      yield { type: "TurnEnded", status: "completed" };
+    },
+  }));
+  await connect();
+  const { childSessionId } = await send();
+  await vi.waitFor(() => expect(card().pending?.[0]?.kind).toBe("question"));
+  await target.client.request({ type: "AnswerQuestion", sessionId: childSessionId!, questionId: card().pending![0]!.itemId,
+    answer: { selected: [], text: secret } });
+  await vi.waitFor(() => expect(card().pending).toHaveLength(2));
+  const [plain, protectedRef] = card().pending!;
+  expect(plain?.approval?.prompt).toBe("🦊".repeat(600));
+  expect(plain?.approval?.tool.inputSummary).toBe([...("command=" + command)].slice(0, 600).join(""));
+  expect(protectedRef?.secret).toBe(true);
+  expect(protectedRef).not.toHaveProperty("approval");
+  expect(JSON.stringify(card())).not.toMatch(/private-|x@9!/);
+});
