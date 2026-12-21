@@ -83,10 +83,19 @@ it("仅汇总启用的出站目标，取工作区提供者交集。同名 Runtim
   const handoff = { type: "Handoff", sessionId, toRuntimeId: runtimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });
   await client.request(handoff);
-  expect((await snap(sessionId)).entities[0]).not.toHaveProperty("remote");
+  const local = (await snap(sessionId)).entities[0];
+  expect(local).not.toHaveProperty("remote");
   await client.request({ ...handoff, remote });
   const { entities } = await snap(sessionId);
   expect(entities[0]).toMatchObject({ remote });
+  const stream = await subscribe(client, sessionId, 0);
+  stream.credit(64);
+  const updates = [];
+  for (let i = 0, n = (await snap(sessionId)).cursor; i < n; i++) {
+    const event = await stream.event();
+    if (event.type === "SessionUpdated") updates.push(event.session);
+  }
+  expect(updates).toEqual([local, entities[0]]);
   expect(entities.filter(e => e.type === "Run").map(r => r.peerId)).toEqual([remote.peerId, undefined, remote.peerId]);
   await connect(false);
   expect((await client.request(list)).runtimes).toEqual([]);

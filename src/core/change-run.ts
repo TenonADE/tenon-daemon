@@ -25,7 +25,9 @@ export async function changeRun(
   const remote = handoff ? command.remote : origin.remote;
   const sameTarget = remote?.peerId === origin.remote?.peerId && remote?.workspaceProvider === origin.remote?.workspaceProvider;
   if (handoff && sameTarget && toRuntimeId === fromRuntimeId) fail("InvalidHandoffTarget", "Choose a different runtime");
-  const session = { ...origin, remote, runtimeId: toRuntimeId };
+  const session = { ...origin, runtimeId: toRuntimeId };
+  if (remote) session.remote = remote;
+  else delete session.remote;
   if (binding) session.plugins = command.plugins;
   const target = await runs.discover(session, signal);
   requireConfig(target, session.config);
@@ -88,14 +90,13 @@ export async function changeRun(
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
     }
+    if (binding || handoff) drafts.push({ type: "SessionUpdated", session });
     const result = handoff ? { type: "Ok" as const } : binding ? session : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {
       if (live && origin.delegatedFrom?.peerId) store.remote.change(id, {
         runtimeId: toRuntimeId, permissionMode: permission(target, session.config, live.native),
       });
       if (live && origin.delegatedFrom && !origin.delegatedFrom.peerId) links.treeChanged(origin.delegatedFrom.sessionId);
-      if (handoff) store.setRemote(id, remote);
-      if (binding) store.setPlugins(id, command.plugins);
       if (command.type === "SetDelegationTools" && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });
     });

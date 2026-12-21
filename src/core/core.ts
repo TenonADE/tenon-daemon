@@ -211,7 +211,7 @@ export class Core {
           }
         }
         this.store.commit(sessionId, (session.unattended ?? false) === enabled ? [] :
-          [{ type: "UnattendedChanged", enabled }], { request, result });
+          [{ type: "UnattendedChanged", enabled }, { type: "SessionUpdated", session: result }], { request, result });
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
         return result;
       }
@@ -517,6 +517,7 @@ export class Core {
           if (!bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
+        if (command.config) events.push({ type: "SessionUpdated", session: { ...session, config } });
         if (notice) {
           events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
         } else events.push(...startTurn(turn));

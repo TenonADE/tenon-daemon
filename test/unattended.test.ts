@@ -25,6 +25,9 @@ it.each([true, false])("开启与人工回答竞争，自动先到 %s，只提�
   expect(approval()).toMatchObject({ status: "answered", decidedBy: first ? "unattended" : "user", decision });
   expect(store.session(sessionId)).toMatchObject({ unattended: true, config: { permissionMode: "approval-required" } });
   const events = store.events(sessionId, 0, store.highWater(sessionId));
+  expect(events.filter(e => e.type === "SessionUpdated").map(e => e.session)).toEqual([
+    { ...store.session(sessionId), unattended: false }, store.session(sessionId),
+  ]);
   expect(events.filter(e => e.type === "UnattendedChanged")).toHaveLength(1);
   expect(events.filter(e => e.type === "ItemUpdated" && e.item.type === "approval")).toHaveLength(1);
 });

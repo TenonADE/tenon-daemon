@@ -201,7 +201,7 @@ it("工作区 ID 唯一，远端来源和工作区随会话投影、日志和快
   expect(() => first.createWorkspace({ ...workspace, path: "/other" })).toThrow();
   first.commit(child.id, [
     { type: "SessionCreated", session: child }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
-    { type: "UnattendedChanged", enabled: true },
+    { type: "UnattendedChanged", enabled: true }, { type: "SessionUpdated", session: { ...child, unattended: true } },
   ]);
   first.close();
   const next = new Store(path);

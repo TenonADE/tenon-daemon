@@ -1,5 +1,6 @@
 // 事务提交后发布的语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
@@ -115,7 +116,7 @@ export class Store {
     const session = this.session(sessionId);
     session.config.planMode = false;
     if (permissionMode) session.config.permissionMode = permissionMode;
-    this.db.prepare("UPDATE sessions SET payload = ? WHERE id = ?").run(JSON.stringify(session), sessionId);
+    this.commit(sessionId, [{ type: "SessionUpdated", session }]);
   }
 
   hosted(source: string, runId: string) {
@@ -126,16 +127,6 @@ export class Store {
   saveHosted(source: string, runId: string, record: HostedRecord) {
     this.db.prepare("INSERT INTO hosted_runs VALUES (?, ?, ?) ON CONFLICT(source,id) DO UPDATE SET payload=excluded.payload")
       .run(source, runId, JSON.stringify(record));
-  }
-
-  setRemote(id: string, remote: Session["remote"]) {
-    const session = this.session(id);
-    this.db.prepare("UPDATE sessions SET payload = ? WHERE id = ?").run(JSON.stringify({ ...session, remote }), id);
-  }
-
-  setPlugins(id: string, plugins: Session["plugins"]) {
-    this.db.prepare("UPDATE sessions SET payload = json_set(payload, '$.plugins', json(?)) WHERE id = ?")
-      .run(JSON.stringify(plugins), id);
   }
 
   lastRun(id: string): Run {
@@ -251,6 +242,7 @@ export class Store {
           }
         };
         for (const draft of drafts) {
+          if (draft.type === "SessionUpdated" && isDeepStrictEqual(this.session(sessionId), draft.session)) continue;
           if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
           append(draft);
         }
@@ -342,20 +334,16 @@ export class Store {
         db.prepare("INSERT INTO sessions(id, project_id, payload) VALUES (?, ?, ?)")
           .run(sessionId, event.session.projectId, JSON.stringify(event.session));
         break;
-      case "UnattendedChanged":
-        db.prepare("UPDATE sessions SET payload = json_set(payload, '$.unattended', json(?)) WHERE id = ?")
-          .run(JSON.stringify(event.enabled), sessionId);
+      case "SessionUpdated":
+        if (event.session.id !== sessionId) fail("InvalidEvent", "Session ID mismatch");
+        db.prepare("UPDATE sessions SET project_id = ?, payload = ? WHERE id = ?")
+          .run(event.session.projectId, JSON.stringify(event.session), sessionId);
         break;
       case "RunStarted":
-        db.prepare("UPDATE sessions SET payload = json_set(payload, '$.runtimeId', ?) WHERE id = ?")
-          .run(event.run.runtimeId, sessionId);
         db.prepare("INSERT INTO runs(id, session_id, payload) VALUES (?, ?, ?)")
           .run(event.run.id, sessionId, JSON.stringify(event.run));
         break;
       case "TurnStarted": {
-        const session = this.session(sessionId);
-        db.prepare("UPDATE sessions SET payload = ? WHERE id = ?")
-          .run(JSON.stringify({ ...session, config: event.turn.config }), sessionId);
         if (!db.prepare(`
           INSERT INTO turns(id, run_id, payload)
           SELECT ?, id, ? FROM runs WHERE id = ? AND session_id = ? AND status IS NULL
