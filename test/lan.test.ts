@@ -253,7 +253,9 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   expect(await old.next()).toMatchObject({ type: "Reject", reason: "PeerUnsupported" });
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
-  await remote.hello(peerFeatures);
+  await remote.hello({ ...peerFeatures, agentApproval: false });
+  expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },
+    approvalId: "a", decision: "escalate" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "ListSessions" })).toMatchObject({ error: { code: "PermissionDenied" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();
@@ -264,7 +266,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   const forged = { ...resolve, command: { ...resolve.command, sourcePeerId: key().id } };
   remote.send(forged);
   expect(await remote.next()).toMatchObject({ type: "Response" });
-  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full" });
+  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full", agentApproval: false });
   const second = key();
   expect(await user.call(bind(second.id))).toMatchObject({ result: { peerId: second.id } });
   await remote.closed;
@@ -365,7 +367,7 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
   expect(await b.local.request({ ...set, access: "collaborate",
     projectOverrides: [{ projectId: b.home, access: "read-only" }] })).toMatchObject({ policyRevision: 2, enabled: true });
   await call(resolve);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only" });
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only", agentApproval: true });
   await expect(call(fetching)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   writePrivateJson(b.files.config, { projects: [{ id: b.home, path: tempHome() }] });
   await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
@@ -374,7 +376,7 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
   expect(await b.local.request({ ...set, projectOverrides: [] }))
     .toMatchObject({ policyRevision: 3, access: "collaborate", projectOverrides: [] });
   await call(fetching);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate" });
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate", agentApproval: true });
   await b.local.request({ ...set, enabled: false });
   await wait({ state: "offline" });
   await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "TargetOffline" } });

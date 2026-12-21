@@ -59,7 +59,7 @@ it.each(readdirSync(samples).filter(path => path.endsWith(".ndjson")))("协议�
   try {
     const id = rows[0].sessionId;
     const items = project(rows);
-    seedParent(store, rows[0].session, rows[2].turn.text);
+    seedParent(store, rows[0].session, rows.find(row => row.type === "TurnStarted").turn.text);
     for (const row of rows) store.commit(id, [row]);
     const events = store.events(id, 0, rows.length + 5);
     // 失败样本可以只提供 TurnEnded，Store 会在它之前补写可重试的错误卡片。
@@ -73,7 +73,7 @@ it.each(readdirSync(samples).filter(path => path.endsWith(".ndjson")))("协议�
     const snapshot = store.snapshot(id);
     expect(snapshot.items).toEqual(project(events));
     expect(snapshot.usage).toEqual(events.findLast(event => event.type === "UsageUpdated"));
-    expect(snapshot.entities[0]).toMatchObject({ config: rows[2].turn.config });
+    expect(snapshot.entities[0]).toEqual(rows.findLast(row => row.type === "SessionUpdated" || row.type === "SessionCreated").session);
     expect(snapshot.entities.at(-1)).toMatchObject({ status: rows.at(-2).status });
   } finally {
     store.close();
