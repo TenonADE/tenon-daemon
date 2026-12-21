@@ -1,7 +1,8 @@
-import type { CommandResult, McpContext, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, Request, Session } from "@tenonade/protocol";
 import type { Core } from "../core/core.js";
 import { fail } from "../core/errors.js";
 import { remoteTargets } from "../core/remote-targets.js";
+import { validateTool } from "../plugins/tools.js";
 import { remoteIntent } from "../peers/features.js";
 
 function deny(): never {
@@ -13,16 +14,43 @@ export function bindMcp(core: Core, { sessionId, runId }: McpContext) {
   return { sessionId, runId: runId ?? core.store.lastRun(sessionId).id };
 }
 
+// v4 的注入明细只含工具名。门面只取本 Run 的工具清单，不订阅安装目录。
+function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
+  if (!tools.length) deny();
+  const plugins = core.plugins.list().filter(p => p.enabled && tools.includes(p.manifest));
+  return { type: "PluginList", plugins };
+}
+
+async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
+  for (const { manifest } of core.plugins.enabled(session)) {
+    if (!tools.includes(manifest)) continue;
+    const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
+    if (!tool) continue;
+    if (!validateTool(tool)(command.arguments)) fail("InvalidArguments", "Invalid plugin tool arguments");
+    const { rpc } = core.plugins.running(manifest.id);
+    const params = { sessionId: session.id, projectRoot: core.runs.projectRoot(session), name: tool.name, arguments: command.arguments };
+    try {
+      return await rpc.request({ method: "tool.call", params }, signal) as PluginToolResult;
+    } catch (error) {
+      fail("PluginError", (error as Error).message);
+    }
+  }
+  return deny();
+}
+
 export function authorizeMcp(core: Core, caller: Required<McpContext>, request: Request, signal: AbortSignal):
   CommandResult | Promise<CommandResult> | undefined {
   const { command } = request;
   const { store, runs } = core;
   const { sessionId, runId } = caller;
   const catalog = command.type === "GetSessionInjections" && command.sessionId === sessionId;
+  const list = command.type === "ListPlugins" && command.subscribe === undefined;
   const preparing = runs.preparing.get(runId);
   if (preparing) {
     const current = preparing.catalog();
-    if (catalog && current.sessionId === sessionId) {
+    if (current.sessionId !== sessionId) deny();
+    if (list) return pluginList(core, preparing.pluginTools);
+    if (catalog) {
       preparing.ready();
       return current;
     }
@@ -33,6 +61,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const parent = store.session(sessionId);
   if (parent.readOnly) deny();
   if (catalog) return runs.injections(parent);
+  if (list) return pluginList(core, live.pluginTools);
+  if (command.type === "CallPluginTool") return callTool(core, parent, live.pluginTools, command, signal);
   if (command.type === "ReadHistory") {
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;

@@ -114,6 +114,11 @@ export class Store {
     this.db.prepare("UPDATE sessions SET payload = ? WHERE id = ?").run(JSON.stringify(session), sessionId);
   }
 
+  setPlugins(id: string, plugins: Session["plugins"]) {
+    this.db.prepare("UPDATE sessions SET payload = json_set(payload, '$.plugins', json(?)) WHERE id = ?")
+      .run(JSON.stringify(plugins), id);
+  }
+
   lastRun(id: string): Run {
     const row = this.db.prepare(
       "SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -254,7 +259,7 @@ export class Store {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (item.type === "delegation" || item.type === "handoff") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
-        append({ type: "ItemUpdated", item: { ...item, status: "expired" } });
+        append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingPlugin: undefined }) } });
       } else if (item.type === "subagent") {
         if (status === "completed") continue; // 同步任务由 Timeline 收尾，原生后台任务可跨轮返回。
         append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",

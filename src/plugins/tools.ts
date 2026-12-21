@@ -1,0 +1,43 @@
+import { Ajv, type ValidateFunction } from "ajv";
+import type { Injection, PluginManifest, PluginTool } from "@tenonade/protocol";
+import { fail } from "../core/errors.js";
+import { estimate } from "../core/history.js";
+import { definitions } from "../mcp/tools.js";
+
+const validators = new WeakMap<PluginTool, ValidateFunction>();
+
+export function validateTool(tool: PluginTool) {
+  let validate = validators.get(tool);
+  if (!validate) {
+    try {
+      validate = new Ajv({ ownProperties: true, strict: false }).compile(tool.inputSchema);
+      if ("$async" in validate) throw new Error();
+    } catch {
+      fail("InvalidPlugin", "Invalid input schema: " + tool.name);
+    }
+    validators.set(tool, validate);
+  }
+  return validate;
+}
+
+export function checkTools(manifests: PluginManifest[]) {
+  const names = new Set(definitions(true, true).map(tool => tool.name));
+  for (const manifest of manifests) {
+    for (const tool of manifest.contributes.session?.tools ?? []) {
+      if (names.has(tool.name)) fail("InvalidPlugin", "Duplicate tool name: " + tool.name);
+      names.add(tool.name);
+      validateTool(tool);
+    }
+  }
+}
+
+export function pluginInjections({ id, contributes: { session } }: PluginManifest): Injection[] {
+  const source = "plugin:" + id;
+  const items = (session?.tools ?? []).map(tool => ({
+    source, kind: "mcpTool", name: tool.name, estimatedTokens: estimate(JSON.stringify(tool)),
+  }));
+  if (session?.instructions) items.push({
+    source, kind: "prompt", name: "instructions", estimatedTokens: estimate(session.instructions),
+  });
+  return items;
+}

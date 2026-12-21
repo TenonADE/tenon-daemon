@@ -48,24 +48,28 @@ async function readSession(client: Client, sessionId: string) {
   }
 }
 
-async function list(client: Client, sessionId: string) {
+async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
-  return definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
+  const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
     items.some(item => item.source === remoteSource));
+  const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
+  return { builtins, tools };
 }
 
 async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
-  const definition = (await list(client, sessionId)).find(tool => tool.name === name);
+  const { builtins, tools } = await catalog(client, sessionId);
+  if (tools.some(tool => tool.name === name)) return send({ type: "CallPluginTool", name, arguments: args });
+  const definition = builtins.find(tool => tool.name === name);
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
   const { properties, required } = definition.inputSchema;
   if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
     fail("InvalidArguments", "Unexpected or missing tool parameter");
   }
-  const send = (value: unknown) => {
+  function send(value: unknown) {
     const command = decodeCommand(value);
     if (!command) fail("InvalidArguments", "Invalid tool parameters");
     return client.request(command);
-  };
+  }
   switch (name) {
     case "delegate": {
       const { baseRef, ...fields } = args;
@@ -100,7 +104,16 @@ export async function serveMcp(socket: string, sessionId: string, runId?: string
   const client = await Client.connect(socket, { sessionId, runId });
   // 使用同一份 JSON Schema 向 harness 披露工具和估算注入量，避免二次转换改变定义。
   const server = new Server({ name: "tenon", version: "0.1.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler("tools/list", async () => ({ tools: await list(client, sessionId) }));
+  server.setRequestHandler("tools/list", async () => {
+    const { builtins, tools } = await catalog(client, sessionId);
+    if (!tools.length) return { tools: builtins };
+    const { plugins } = await client.request({ type: "ListPlugins" });
+    const pluginTools = tools.flatMap(({ source, name }) => {
+      const plugin = plugins.find(p => source === "plugin:" + p.manifest.id);
+      return plugin?.manifest.contributes.session?.tools?.filter(tool => tool.name === name) ?? [];
+    });
+    return { tools: [...builtins, ...pluginTools] };
+  });
   server.setRequestHandler("tools/call", async ({ params }) => {
     try {
       const result = await call(client, sessionId, params.name, params.arguments ?? {});

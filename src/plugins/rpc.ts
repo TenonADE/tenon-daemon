@@ -8,6 +8,9 @@ import type { Logger } from "pino";
 import { checkCancelled, fail } from "../core/errors.js";
 import { lineReader, maxFrameBytes } from "../wire.js";
 
+export type HostCall = Extract<PluginRpcRequest, { method: "host.request" | "host.sendMessage" }>;
+export type HostHandler = (call: HostCall, signal: AbortSignal) => Promise<PluginRpcResult>;
+
 type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" | "params"> : never;
 type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest };
 
@@ -31,13 +34,15 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
 export class PluginRpc {
   private readonly child;
   private readonly pending = new Map<PluginRpcId, Pending>();
+  private readonly incoming = new Map<PluginRpcId, AbortController>();
   private nextId = 1;
   private readonly exit = Promise.withResolvers<void>();
   private readonly stopped = Promise.withResolvers<Error>();
   readonly closed = this.stopped.promise;
   private failure?: Error;
 
-  constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly changed: () => void) {
+  constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly changed: () => void,
+    private readonly handle: HostHandler) {
     const child = this.child = spawn(process.execPath, [entry], {
       cwd: dataDir, env: environment(), detached: true, stdio: ["pipe", "pipe", "ignore"],
     });
@@ -121,17 +126,34 @@ export class PluginRpc {
         if (this.pending.has(id)) this.logger.info({ requestId: id }, text);
         return;
       }
-      case "$/cancelRequest": return; // 当前没有需要等待的入站请求
+      case "$/cancelRequest": return this.incoming.get(message.params.id)?.abort();
+      case "host.sendMessage":
       case "host.request":
-        // 协议仅允许 GetSnapshot、Subscribe、GetDelegationTree。没有绑定时可见范围为空。
-        return this.write({ jsonrpc: "2.0", id: message.id,
-          error: { code: -32001, message: "Session outside plugin scope" } });
+        if (this.incoming.has(message.id)) throw new Error("Duplicate plugin request");
+        void this.respond(message).catch(error => this.stop(error));
+        return;
       default:
         this.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not implemented" } });
     }
   }
 
+  private async respond(request: HostCall) {
+    const { id } = request;
+    const controller = new AbortController();
+    this.incoming.set(id, controller);
+    try {
+      const result = await this.handle(request, controller.signal);
+      if (!controller.signal.aborted) this.write({ jsonrpc: "2.0", id, result });
+    } catch (error) {
+      if (!controller.signal.aborted) this.write({ jsonrpc: "2.0", id,
+        error: { code: -32001, message: (error as Error).message } });
+    } finally {
+      this.incoming.delete(id);
+    }
+  }
+
   async shutdown() {
+    for (const controller of this.incoming.values()) controller.abort();
     if (!this.failure) {
       for (const id of this.pending.keys()) this.cancel(id);
       await this.request({ method: "shutdown", params: {} }, AbortSignal.timeout(250)).catch(() => {});
@@ -143,6 +165,7 @@ export class PluginRpc {
   stop(error: Error) {
     if (this.failure) return;
     this.failure = error;
+    for (const controller of this.incoming.values()) controller.abort();
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.child.stdin.destroy();

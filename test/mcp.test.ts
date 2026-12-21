@@ -397,3 +397,73 @@ it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起
   expect(await next.call("delegate", send, true)).toMatchObject({ code: "PermissionDenied" });
   expect((await next.call("get_delegation_tree")).delegations).toEqual([]);
 }, 10000);
+
+it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数、来源与 token", async () => {
+  const { client, files, start, sessionId, runtime, driver } = await fixture(false);
+  const path = process.cwd() + "/test/fixtures/plugins/probe";
+  const { digest, manifest, estimatedTokens } = await client.request({ type: "InspectPlugin", path });
+  const pluginId = manifest.id;
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  const plain = await stdio(files.socket, sessionId);
+  expect(await plain.list()).toEqual([]);
+  expect((await client.request({ type: "GetSessionInjections", sessionId })).totalEstimatedTokens).toBe(0);
+  await client.request({ type: "SendTurn", sessionId, text: "plain" });
+  expect(driver.turns[0]?.text).toBe("plain");
+  const other = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", delegationTools: false });
+  expect(start.mock.calls.at(-1)![0].mcpServers).toBeUndefined();
+  const defaultSession = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work" });
+  const server = start.mock.calls.at(-1)![0].mcpServers!.tenon!;
+  expect(server.args.slice(1)).toEqual(["mcp", "--session", defaultSession.id, "--run", expect.any(String)]);
+  const unbound = await stdio(files.socket, defaultSession.id, server.args.at(-1));
+  expect((await unbound.list()).map(t => t.name)).toEqual([
+    "delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree",
+  ]);
+
+  const bind = (autoApprove: boolean) => client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId, autoApprove }] });
+  await bind(false);
+  const runId = (await client.request({ type: "GetSnapshot", sessionId })).entities.filter(i => i.type === "Run").at(-1)!.id;
+  const mcp = await stdio(files.socket, sessionId, runId);
+  const list = await mcp.list();
+  expect(list).toEqual(manifest.contributes.session!.tools);
+  expect(estimatedTokens).toBe(50);
+  expect((await client.request({ type: "GetSessionInjections", sessionId }))).toMatchObject({
+    totalEstimatedTokens: estimatedTokens, delegationToolsEnabled: false, items: [
+      { name: "probe_echo", source: "plugin:probe", kind: "mcpTool", estimatedTokens: 46 },
+      { name: "instructions", source: "plugin:probe", kind: "prompt", estimatedTokens: 4 },
+    ],
+  });
+  expect(await mcp.call("probe_echo", { text: "ok" })).toEqual({ type: "PluginToolResult", text: "ok" });
+  expect(await mcp.call("probe_echo", { text: "" }, true)).toMatchObject({ code: "InvalidArguments" });
+  const command = { type: "CallPluginTool", name: "probe_echo", arguments: { text: "test" } } as const;
+  const denied = { detail: { code: "PermissionDenied" } };
+  await expect(client.request(command)).rejects.toMatchObject(denied);
+  for (const caller of [{ sessionId: other.id }, { sessionId: other.id, runId }, { sessionId, runId: "stale" }]) {
+    const connection = await Client.connect(files.socket, caller);
+    onTestFinished(() => connection.close());
+    await expect(connection.request(command)).rejects.toMatchObject(denied);
+  }
+  const direct = await Client.connect(files.socket, { sessionId, runId });
+  onTestFinished(() => direct.close());
+  await expect(direct.request({ ...command, arguments: { text: "a", projectRoot: "/" } }))
+    .rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+  await expect(direct.request({ ...command, name: "delegate" })).rejects.toMatchObject(denied);
+  await expect(direct.request({ type: "ListPlugins", subscribe: true })).rejects.toMatchObject(denied);
+  await bind(true);
+  expect(driver.resumed).toEqual([driver.started[0], driver.started[0]]);
+  await expect(direct.request(command)).rejects.toMatchObject(denied);
+  const fresh = await stdio(files.socket, sessionId);
+  expect(await fresh.list()).toEqual(list);
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: false });
+  expect(await fresh.list()).toEqual([]);
+  expect(await fresh.call("probe_echo", command.arguments, true)).toMatchObject({ code: "PermissionDenied" });
+  await client.request({ type: "SendTurn", sessionId, text: "next" });
+  expect(driver.turns.at(-1)?.text).toBe("next");
+  expect(driver.resumed).toHaveLength(3);
+  const disabled = await stdio(files.socket, sessionId);
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  expect(await disabled.list()).toEqual([]);
+  await client.request({ type: "SendTurn", sessionId, text: "enabled" });
+  const enabled = await stdio(files.socket, sessionId);
+  expect(await enabled.list()).toEqual(list);
+});

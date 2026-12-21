@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, rmSync } from "node:fs
 import { join } from "node:path";
 import type {
   InstallPlugin, InvokePluginAction, PluginActionField, PluginActionResult, PluginInfo, PluginUpdated,
-  PluginView, PluginViewChanged, SetPluginEnabled,
+  PluginView, PluginViewChanged, SetPluginEnabled, Session, SessionPlugin,
 } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import type { ViewGetResult } from "@tenonade/protocol/plugin-rpc";
@@ -11,7 +11,8 @@ import type { Logger } from "pino";
 import { fail } from "../core/errors.js";
 import { privateDirectory, writePrivateJson } from "../paths.js";
 import { install, pluginEntry } from "./install.js";
-import { PluginRpc } from "./rpc.js";
+import { checkTools } from "./tools.js";
+import { PluginRpc, type HostHandler } from "./rpc.js";
 
 interface Plugin {
   info: PluginInfo;
@@ -22,14 +23,17 @@ interface Plugin {
 
 type Selector = (source: PluginActionField["source"], id: string) => boolean;
 
-export class PluginHost extends EventEmitter<{ plugin: [PluginUpdated]; view: [PluginViewChanged] }> {
+export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginUpdated]; view: [PluginViewChanged] }> {
+  // 换 Run 可能耗时。提交前只收紧旧代批权限，不提前授予新权限。
+  readonly changing = new Map<string, SessionPlugin[]>();
   private readonly plugins = new Map<string, Plugin>();
   private readonly directory;
   private readonly data;
   private readonly file;
   private closing = false;
 
-  constructor(home: string, private readonly logger: Logger, private readonly selectable: Selector) {
+  constructor(home: string, private readonly logger: Logger, private readonly selectable: Selector,
+    private readonly handler: (pluginId: string) => HostHandler) {
     super();
     this.directory = join(home, "plugins");
     this.data = join(home, "plugin-data");
@@ -50,6 +54,27 @@ export class PluginHost extends EventEmitter<{ plugin: [PluginUpdated]; view: [P
 
   list() {
     return Array.from(this.plugins.values(), plugin => plugin.info);
+  }
+
+  validate(bindings: SessionPlugin[]) {
+    const manifests = bindings.map(({ pluginId }) => this.get(pluginId).info.manifest);
+    if (new Set(manifests).size !== bindings.length) fail("InvalidPlugin", "Duplicate plugin binding");
+    checkTools(manifests);
+  }
+
+  enabled(session: Session) {
+    return (session.plugins ?? []).flatMap(({ pluginId }) => {
+      const plugin = this.plugins.get(pluginId);
+      return plugin?.info.enabled && !plugin.stopping ? [plugin.info] : [];
+    });
+  }
+
+  reviewer(root: Session) {
+    if (root.delegatedFrom) return;
+    const next = this.changing.get(root.id);
+    return this.enabled(root).find(({ status, manifest }) => status === "running" && manifest.contributes.approvalReview &&
+      root.plugins?.some(p => p.pluginId === manifest.id && p.autoApprove) &&
+      (!next || next.some(p => p.pluginId === manifest.id && p.autoApprove)))?.manifest.id;
   }
 
   private get(id: string) {
@@ -125,7 +150,7 @@ export class PluginHost extends EventEmitter<{ plugin: [PluginUpdated]; view: [P
       privateDirectory(dataDir);
       rpc = new PluginRpc(entry, dataDir, this.logger.child({ pluginId: id }), () => {
         if (manifest.contributes.view && plugin.rpc === rpc) this.emit("view", { type: "PluginViewChanged", pluginId: id });
-      });
+      }, this.handler(id));
     } catch (error) {
       this.failed(plugin, error as Error);
       return;
@@ -150,6 +175,7 @@ export class PluginHost extends EventEmitter<{ plugin: [PluginUpdated]; view: [P
       if (plugin.rpc !== rpc) return;
       plugin.info = { ...plugin.info, status: "running" };
       this.publish(id, plugin.info);
+      this.emit("ready", id);
     } catch (error) {
       if (plugin.rpc !== rpc) return;
       rpc.stop(error as Error);

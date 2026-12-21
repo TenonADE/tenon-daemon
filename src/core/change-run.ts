@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Handoff, HandoffItem, Request, Session, SetDelegationTools } from "@tenonade/protocol";
+import type { Handoff, HandoffItem, Request, Session, SetDelegationTools, SetSessionPlugins } from "@tenonade/protocol";
 import { requireCapability, requireConfig } from "../runtime/registry.js";
 import type { Replay } from "../storage/collaboration.js";
 import type { NewEvent } from "../storage/store.js";
@@ -10,7 +10,7 @@ import type { LiveRun, Runs } from "./runs.js";
 
 // 原生端成功打开后才切换投影。旧会话在提交前一直可用。
 export async function changeRun(
-  runs: Runs, links: Delegations, origin: Session, command: Handoff | SetDelegationTools,
+  runs: Runs, links: Delegations, origin: Session, command: Handoff | SetDelegationTools | SetSessionPlugins,
   signal: AbortSignal, request?: Request,
 ) {
   const { store, registry } = runs;
@@ -18,15 +18,19 @@ export async function changeRun(
   const current = runs.live.get(id);
   const previous = store.lastRun(id);
   const handoff = command.type === "Handoff";
-  const preference = handoff ? runs.preference(id) : command.enabled;
+  const binding = command.type === "SetSessionPlugins";
+  const preference = command.type === "SetDelegationTools" ? command.enabled : runs.preference(id);
   const tools = runs.enabled(origin, preference);
   const toRuntimeId = handoff ? command.toRuntimeId : fromRuntimeId;
   if (handoff && toRuntimeId === fromRuntimeId) fail("InvalidHandoffTarget", "Choose a different runtime");
   const session = { ...origin, runtimeId: toRuntimeId };
+  if (binding) session.plugins = command.plugins;
   const target = await registry.discover(toRuntimeId);
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关才强制要求注入。
-  const requireTools = !handoff && !!request && tools;
+  const requireTools = command.type === "SetDelegationTools" && !!request && tools;
+  const refresh = current ? runs.toolsChanged(session, current, origin) ||
+    ((requireTools || current.tools !== "unavailable") && (current.tools === "on") !== tools) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   if (handoff && store.work.hasActiveSteer(id) && !target.capabilities.steer) requireCapability(target, "steer");
   const drafts: NewEvent[] = [];
@@ -56,7 +60,7 @@ export async function changeRun(
         item.replayedTokens = estimate(replay.prompt);
         live = await runs.open(session, signal, { runtime: target, preference, replay });
       }
-    } else if (current ? (current.tools === "on") !== tools : requireTools) {
+    } else if (refresh) {
       const saved = store.work.replay(id);
       if (saved?.runId === previous.id && (current || !saved.sent)) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
@@ -78,13 +82,14 @@ export async function changeRun(
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
     }
-    const result = handoff ? { type: "Ok" as const } : runs.injections(origin, preference, live ?? current, replay);
+    const result = handoff ? { type: "Ok" as const } : binding ? session : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {
       if (live && origin.delegatedFrom?.peerId) store.remote.change(id, {
         runtimeId: toRuntimeId, permissionMode: permission(target, session.config, live.native),
       });
       if (live && origin.delegatedFrom && !origin.delegatedFrom.peerId) links.treeChanged(origin.delegatedFrom.sessionId);
-      if (!handoff && request) store.work.setTools(id, preference);
+      if (binding) store.setPlugins(id, command.plugins);
+      if (command.type === "SetDelegationTools" && request) store.work.setTools(id, preference);
       if (live) store.work.saveReplay(id, replay && { ...replay, runId: live.run.id });
     });
     if (live) runs.live.set(id, live);

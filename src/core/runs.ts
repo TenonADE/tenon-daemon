@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { delegationToolsEnabled } from "@tenonade/protocol";
-import type { Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
+import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
 import { injections } from "../mcp/tools.js";
+import type { PluginHost } from "../plugins/host.js";
+import { pluginInjections } from "../plugins/tools.js";
 import { checkScratch, readDelegation, setDelegation } from "../paths.js";
 import type { NativeFork, OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
@@ -13,12 +15,14 @@ import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
 import type { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
+import { bound } from "./plugin-sessions.js";
 import type { Timeline } from "./timeline.js";
 
 export interface ActiveTurn {
   turn: Turn;
   dialogs: Dialogs;
   timeline: Timeline;
+  hook?: AbortController;
   cancel?: Promise<void>;
   mute?: boolean;
 }
@@ -29,6 +33,7 @@ export interface LiveRun {
   native: RuntimeSession;
   // 同一 Run 已确认不可用时，不随每次发送重新等待清单。
   tools: "on" | "off" | "unavailable";
+  pluginTools: PluginManifest[];
   active?: ActiveTurn;
   remoteDelegations: Set<string>;
 }
@@ -41,13 +46,14 @@ type OpenOptions = {
 export class Runs {
   readonly live = new Map<string, LiveRun>();
   // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
-  readonly preparing = new Map<string, { catalog: () => SessionInjections; ready: () => void }>();
+  readonly preparing = new Map<string, { catalog: () => SessionInjections; pluginTools: PluginManifest[]; ready: () => void }>();
 
   constructor(
     readonly store: Store,
     private readonly configuredProjects: () => Project[],
     readonly registry: RuntimeRegistry,
     readonly config: string,
+    readonly plugins: PluginHost,
     public resolveWorkspace?: WorkspaceResolver,
     private readonly remoteEnabled = () => false,
   ) {}
@@ -57,6 +63,21 @@ export class Runs {
     const path = this.resolveWorkspace?.(session.workspaceId, session.projectId);
     if (!path) fail("WorkspaceUnavailable", "Session workspace is unavailable");
     return path;
+  }
+
+  projectRoot(session: Session) {
+    return this.workspacePath(session) ?? this.projects().find(item => item.id === session.projectId)?.path ??
+      fail("ProjectNotFound", "Missing plugin project");
+  }
+
+  pluginTools(session: Session) {
+    return this.plugins.enabled(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
+  }
+
+  toolsChanged(session: Session, live: LiveRun, previous = session) {
+    const tools = this.pluginTools(session);
+    return tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i] ||
+      bound(session, m.id)?.autoApprove !== bound(previous, m.id)?.autoApprove);
   }
 
   projects() {
@@ -88,14 +109,23 @@ export class Runs {
 
   injections(session: Session, preference = this.preference(session.id), live = this.live.get(session.id),
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
-    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, replay);
+    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, replay, live?.pluginTools);
   }
 
-  private catalog(session: Session, preference: boolean, loaded: boolean, replay?: Omit<Replay, "runId">): SessionInjections {
+  private catalog(session: Session, preference: boolean, loaded: boolean, replay?: Omit<Replay, "runId">,
+    pluginTools?: PluginManifest[]): SessionInjections {
     const global = this.global().enabled;
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
-    return { ...injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt, enabled && this.remoteEnabled()),
-      sessionDelegationTools: preference, globalDelegationTools: global };
+    const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt, enabled && this.remoteEnabled());
+    for (const { manifest } of this.plugins.enabled(session)) {
+      for (const item of pluginInjections(manifest)) {
+        // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
+        if (item.kind === "mcpTool" && pluginTools && !pluginTools.includes(manifest)) continue;
+        result.items.push(item);
+        result.totalEstimatedTokens += item.estimatedTokens;
+      }
+    }
+    return { ...result, sessionDelegationTools: preference, globalDelegationTools: global };
   }
 
   private servers(sessionId: string, runId: string): OpenSession["mcpServers"] {
@@ -116,7 +146,8 @@ export class Runs {
     if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
-    const required = options.requireTools || !!replay?.omittedThrough;
+    const pluginTools = this.pluginTools(session);
+    const required = options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
@@ -132,7 +163,7 @@ export class Runs {
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
-      catalog: () => this.catalog(session, preference, requested, replay), ready: listed.resolve,
+      pluginTools, catalog: () => this.catalog(session, preference, requested, replay, pluginTools), ready: listed.resolve,
     });
     let native: RuntimeSession | undefined;
     try {
@@ -177,7 +208,7 @@ export class Runs {
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         nativeSessionId: native.nativeSessionId, status: "running" };
       const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
-      return { run, runtime, native, tools, remoteDelegations: new Set() };
+      return { run, runtime, native, tools, pluginTools, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
       if (fork) {

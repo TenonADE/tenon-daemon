@@ -99,10 +99,18 @@ export class CollaborationStore {
     if (row) return { boundaryId: String(row.native_id), latest: !!row.latest };
   }
 
+  markUnsent(turnId: string) {
+    this.db.prepare("INSERT INTO unsent_turns VALUES (?)").run(turnId);
+  }
+
+  markSent(turnId: string) {
+    this.db.prepare("DELETE FROM unsent_turns WHERE turn_id = ?").run(turnId);
+  }
+
   hasHistory(sessionId: string, nativeSessionId: string) {
     return !!this.db.prepare(`SELECT 1 FROM runs r JOIN sessions s ON s.id = r.session_id
       WHERE r.session_id = ? AND json_extract(r.payload,'$.nativeSessionId') = ? AND (
-        EXISTS (SELECT 1 FROM turns t WHERE t.run_id = r.id) OR
+        EXISTS (SELECT 1 FROM turns t WHERE t.run_id = r.id AND NOT EXISTS (SELECT 1 FROM unsent_turns WHERE turn_id = t.id)) OR
         (json_extract(s.payload, '$.forkedFrom.method') = 'native' AND
          r.rowid = (SELECT min(rowid) FROM runs WHERE session_id = s.id))
       ) LIMIT 1`).get(sessionId, nativeSessionId);

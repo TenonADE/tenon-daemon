@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { InstallPlugin, PluginInfo, PluginPreview } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import { checkCancelled, fail } from "../core/errors.js";
-import { estimate } from "../core/history.js";
+import { checkTools, pluginInjections } from "./tools.js";
 import { privateDirectory } from "../paths.js";
 import { maxFrameBytes } from "../wire.js";
 
@@ -61,9 +61,8 @@ export async function inspect(path: string, signal: AbortSignal): Promise<Plugin
     }
   }
   await visit(root);
-  const session = manifest.contributes.session;
-  let estimatedTokens = estimate(session?.instructions ?? "");
-  for (const tool of session?.tools ?? []) estimatedTokens += estimate(JSON.stringify(tool));
+  checkTools([manifest]);
+  const estimatedTokens = pluginInjections(manifest).reduce((sum, item) => sum + item.estimatedTokens, 0);
   return { type: "PluginPreview", manifest, digest: "sha256:" + hash.digest("hex"), estimatedTokens };
 }
 

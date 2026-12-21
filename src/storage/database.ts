@@ -54,6 +54,8 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS session_tools (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), enabled INTEGER NOT NULL
   ) STRICT;
+  -- 等待 starting 时已有 TurnStarted，但原生上下文还没有收到这轮输入。
+  CREATE TABLE IF NOT EXISTS unsent_turns (turn_id TEXT PRIMARY KEY REFERENCES turns(id)) STRICT;
   CREATE TABLE IF NOT EXISTS native_points (
     turn_id TEXT NOT NULL REFERENCES turns(id), item_id TEXT NOT NULL, native_id TEXT NOT NULL,
     PRIMARY KEY (turn_id, item_id)
