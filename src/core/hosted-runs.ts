@@ -139,14 +139,14 @@ export class HostedRuns {
       const { driver } = registry.get(runtimeId);
       requireConfig(runtime, config);
       requireCapability(runtime, "sessionMcp");
-      if (previous) {
-        requireCapability(runtime, "resume");
-        requireMode(lan.authorize(source, command), "full-access", previous.permissionMode, previous.unattended, runtime);
-      }
+      if (previous) requireCapability(runtime, "resume");
       const cwd = await this.resolve(source, command, signal);
       if (previous && previous.cwd !== cwd) fail("PermissionDenied", "Workspace changed");
       checkCancelled(signal);
-      lan.authorize(source, command);
+      // 工作区解析期间可能降权。启动前按最新机器档核对原生默认值和续接记录。
+      const access = lan.authorize(source, command);
+      requireMode(access, "full-access", permission(runtime, config), unattended, runtime);
+      if (previous) requireMode(access, "full-access", previous.permissionMode, previous.unattended, runtime);
       const project = { type: "Project" as const, id: token, name: workspaceProvider, path: cwd, deviceId: runtime.deviceId };
       const session: Session = { type: "Session", kind: "main", id: sessionId, projectId: token, runtimeId,
         config, unattended, readOnly: false, canDelegate: false };

@@ -18,13 +18,12 @@ const list = { type: "ListRemoteRuntimes" } as const;
 const enable = (peer: boolean, enabled = true) => ({ type: "SetPluginEnabled", pluginId, enabled, peer } as const);
 const wait = (test: () => Promise<void>) => vi.waitFor(test, { interval: 15, timeout: 3000 });
 
-async function setup() {
+async function setup(driver = new FakeRuntime()) {
   const a = await launch();
   const { client, daemon } = a;
   const home = tempHome();
   const files = paths(home);
   setLan(files.config, true);
-  const driver = new FakeRuntime();
   driver.capabilities.permissionModes.push("full-access");
   const start = vi.spyOn(driver, "startSession");
   const target = await startDaemon({ home, drivers: [driver], lanBind: { host: "127.0.0.1", port: 0 } });
@@ -104,11 +103,9 @@ it("B 按已认证来源查 Run，拒绝绝对路径、越界软链、错配续�
   settings({});
   await grant("read-only");
   await expect(peer.request(open)).rejects.toMatchObject(denied);
+  expect(start).not.toHaveBeenCalled();
   await grant("collaborate");
   const config = { permissionMode: "full-access" as const };
-  await expect(peer.request({ ...open, config })).rejects.toMatchObject(denied);
-  await expect(peer.request({ ...open, unattended: true })).rejects.toMatchObject(denied);
-  expect(start).not.toHaveBeenCalled();
   await peer.request(open);
   const watch = { type: "WatchRemoteRun", runId: open.runId } as const;
   await peer.request(watch);
@@ -119,6 +116,26 @@ it("B 按已认证来源查 Run，拒绝绝对路径、越界软链、错配续�
   await peer.request(configure);
   await grant("collaborate");
   await expect(peer.request(watch)).rejects.toMatchObject({ detail: { code: "NotFound" } });
+});
+
+it("协作档在启动和续接前拒绝越界的显式配置、无人值守及 Runtime 默认权限", async () => {
+  const driver = new FakeRuntime();
+  driver.capabilities.defaultPermissionMode = "full-access";
+  const { peer, open, grant, start } = await setup(driver);
+  const resume = vi.spyOn(driver, "resumeSession");
+  await grant("collaborate");
+  const check = async (command: OpenRemoteRun) => {
+    await expect(peer.request({ ...command, config: { permissionMode: "full-access" } })).rejects.toMatchObject(denied);
+    await expect(peer.request({ ...command, unattended: true })).rejects.toMatchObject(denied);
+    await expect(peer.request({ ...command, config: {} })).rejects.toMatchObject(denied);
+  };
+  await check(open);
+  expect(start).not.toHaveBeenCalled();
+  const { runId } = await peer.request(open);
+  await peer.request({ type: "RemoteRunInput", runId, input: { type: "close" } });
+  await check({ ...open, runId: "next", resumeRunId: runId });
+  expect(start).toHaveBeenCalledOnce();
+  expect(resume).not.toHaveBeenCalled();
 });
 
 it("插件通道核对两端开关和完全档，拒绝处理请求时反向发起", async () => {
