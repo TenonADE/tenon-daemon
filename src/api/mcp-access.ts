@@ -72,6 +72,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return;
   }
   if (live.tools !== "on" || !runs.enabled(parent)) deny();
+  if (command.type === "DecideAgentApproval") {
+    if (!live.approval || !runs.approvalEnabled(parent)) deny();
+    return core.approvals.decide(parent, command);
+  }
   const matches = async (peerId?: string) => {
     const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId }, signal, true);
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();

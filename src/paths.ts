@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, wr
 import { hostname, homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
-import { decodeEntity, type Device, type Project } from "@tenonade/protocol";
+import { decodeEntity, type SetAgentApproval, type AgentApproval, type Device, type Project } from "@tenonade/protocol";
 
 export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")) {
   const root = resolve(home);
@@ -89,6 +89,17 @@ function projectsFrom(entries: (string | { id?: string; name?: string; path: str
 
 export function readProjects(file: string) {
   return projectsFrom(readConfig(file).projects);
+}
+
+export function agentApproval(file: string, change?: SetAgentApproval): AgentApproval {
+  const config = readConfig(file);
+  if (change) {
+    config.agentApproval = { sessions: change.sessions, superAgent: change.superAgent };
+    writePrivateJson(file, config);
+  }
+  const { sessions, superAgent } = config.agentApproval ?? { sessions: false, superAgent: true };
+  if (typeof sessions !== "boolean" || typeof superAgent !== "boolean") throw new Error("Invalid agentApproval configuration");
+  return { type: "AgentApproval", sessions, superAgent };
 }
 
 function delegationConfig(value: { tools?: boolean } = {}) {

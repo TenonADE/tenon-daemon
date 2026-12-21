@@ -152,6 +152,8 @@ Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片
 人的 CLI 入口始终可用。以下命令均输出 JSON，`--from` 指定发起会话，省略 `--project` 沿用其项目。`--task` 和标准输入二选一，管道保留原文。配置选项与 `session create` 相同。
 
 ```sh
+tenon agent-approval status
+tenon agent-approval set --sessions on --super-agent on
 tenon delegation status
 tenon delegate --from "$ROOT" --id verify --can-delegate true --runtime "$CODEX" --project "$PROJECT" \
   --task "核对 README 里的命令" --notify after_turn
@@ -226,6 +228,10 @@ tenon delegation tools on
 tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
+
+本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 <tenon-event> 区分回执、审批、插件和交接，正文保持原语言。
+
+会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
 全局 `config.json` 的 `delegation.tools` 和会话偏好均默认开启。创建时可用 `--no-delegation-tools` 单独关闭。只有可写、有委派授权、两个开关都开启且支持会话级 MCP 时才注入委派工具。全局关闭保留会话偏好，`delegation status` 通过 daemon 查询。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。
 

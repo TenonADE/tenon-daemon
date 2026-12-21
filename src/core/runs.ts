@@ -6,7 +6,7 @@ import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections,
 import { definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
-import { paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
+import { agentApproval, paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
 import { requireMode } from "../peers/authorization.js";
 import { permission } from "./delegation.js";
 import { RemoteDriver } from "../runtime/remote.js";
@@ -37,6 +37,8 @@ export interface LiveRun {
   // 同一 Run 已确认不可用时，不随每次发送重新等待清单。
   tools: "on" | "off" | "unavailable";
   pluginTools: PluginManifest[];
+  approval: boolean;
+  approvalSent?: boolean;
   active?: ActiveTurn;
   remoteDelegations: Set<string>;
 }
@@ -102,9 +104,17 @@ export class Runs {
     return this.plugins.enabled(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
   }
 
+  approvalEnabled(session: Session) {
+    const config = agentApproval(this.config);
+    const coordinator = this.plugins.list().some(({ manifest }) => manifest.contributes.coordinator &&
+      session.plugins?.some(p => p.pluginId === manifest.id));
+    return coordinator ? config.superAgent : config.sessions;
+  }
+
   toolsChanged(session: Session, live: LiveRun) {
     const tools = this.pluginTools(session);
-    return tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i]);
+    return (live.tools === "on" && live.approval !== this.approvalEnabled(session)) ||
+      tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i]);
   }
 
   projects() {
@@ -144,7 +154,7 @@ export class Runs {
     const global = this.global().enabled;
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
-      enabled && this.remoteEnabled(), enabled && this.channels?.available());
+      enabled && this.remoteEnabled(), enabled && this.channels?.available(), enabled && this.approvalEnabled(session));
     for (const { manifest } of this.plugins.enabled(session)) {
       for (const item of pluginInjections(manifest)) {
         // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
@@ -190,9 +200,10 @@ export class Runs {
     let available = runtime.capabilities.sessionMcp;
     const mcp = (requested || required) && available;
     const id = randomUUID();
+    const approval = requested && this.approvalEnabled(session);
     const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
       paths(dirname(this.config)).socket, id, [
-        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available()),
+        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
       ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
@@ -249,7 +260,7 @@ export class Runs {
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         peerId: session.remote?.peerId, nativeSessionId: native.nativeSessionId, status: "running" };
       const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
-      return { run, runtime, native, tools, pluginTools, remoteDelegations: new Set() };
+      return { run, runtime, native, tools, approval: available && approval, pluginTools, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
       if (fork) {

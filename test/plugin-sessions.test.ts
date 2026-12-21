@@ -26,6 +26,7 @@ async function setup(driver = new FakeRuntime(), messages = true, ...others: Fak
     const file = join(path, "tenon-plugin.json");
     const manifest = JSON.parse(readFileSync(file, "utf8"));
     delete manifest.contributes.sessionMessages;
+    manifest.contributes.coordinator = true;
     writeFileSync(file, JSON.stringify(manifest));
   }
   const { digest } = await client.request({ type: "InspectPlugin", path });
@@ -212,4 +213,21 @@ it("驱动报告失败也先运行结束钩子，保留驱动给出的失败原�
   await vi.waitFor(() => expect(calls("turn.ending")[0]?.params.status).toBe("failed"));
   expect((await turns())[0]?.status).toBe("running");
   expect(await done()).toMatchObject({ status: "failed", reason: "native failure" });
+});
+
+it("协调插件只影响直接绑定的上级，普通下级不继承", async () => {
+  const { root, client, delegate, approval, done } = await setup(new FakeRuntime(), false);
+  const names = async (sessionId: string) => (await client.request({ type: "GetSessionInjections", sessionId })).items.map(i => i.name);
+  expect(await names(root)).toContain("approve");
+  const parent = await delegate("first");
+  await done(1, parent);
+  expect(await names(parent)).not.toContain("approve");
+  const child = await delegate("approve", parent);
+  await vi.waitFor(async () => expect(await approval(child)).toMatchObject({ status: "pending" }));
+  expect(await approval(child)).not.toHaveProperty("reviewingSession");
+  const direct = await delegate();
+  await vi.waitFor(async () => expect(await approval(direct)).toMatchObject({ reviewingSession: root }));
+  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: false });
+  expect(await approval(direct)).not.toHaveProperty("reviewingSession");
+  expect(await names(root)).not.toContain("approve");
 });

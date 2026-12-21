@@ -6,7 +6,8 @@ import type {
   SetDelegationTools, SetSessionPlugins, Turn,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { createScratch, device } from "../paths.js";
+import { approvalPrompt } from "../mcp/tools.js";
+import { agentApproval, createScratch, device } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -22,6 +23,7 @@ import type { RuntimeEvent } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
+import { Approvals, type Review } from "./approvals.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
@@ -39,6 +41,7 @@ export class Core {
   readonly runs: Runs;
   readonly plugins: PluginHost;
   readonly links: Delegations;
+  readonly approvals: Approvals;
   readonly remote?: RemoteDelegations;
   readonly hosted?: HostedRuns;
   readonly deviceId = device.id;
@@ -89,6 +92,8 @@ export class Core {
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerPlugins(peers, this.plugins));
     this.links = new Delegations(store);
+    this.approvals = new Approvals(this.runs, id => this.notify(id));
+    this.plugins.on("plugin", () => this.approvals.recheck());
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
         this.startChild(child, live, task), id => this.notify(id), this.links, (id, newer) => this.cancel(undefined, id, undefined, newer));
@@ -153,6 +158,7 @@ export class Core {
         const tree = this.links.tree(session, this.deviceId);
         return this.remote ? this.remote.merge(tree) : tree;
       }
+      case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
       case "ReadHistory":
@@ -215,8 +221,10 @@ export class Core {
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
         return result;
       }
+      case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
-        const result = this.runs.global(command.enabled);
+        const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);
+        this.approvals.recheck();
         this.store.commitBatch([], { request, result });
         return result;
       }
@@ -334,6 +342,7 @@ export class Core {
     }
     if (command.type === "SetSessionPlugins") this.plugins.validate(command.plugins);
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request);
+    this.approvals.recheck();
     if (result.type === "Session") this.sessionBound(result);
     if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
@@ -466,7 +475,7 @@ export class Core {
     return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
   }
 
-  private send(command: SendTurn, signal: AbortSignal, request?: Request, delivery?: Notification | PluginMessage) {
+  private send(command: SendTurn, signal: AbortSignal, request?: Request, delivery?: Notification | PluginMessage | Review) {
     const notice = delivery && "receipt" in delivery ? delivery : undefined;
     const pluginId = delivery && "pluginId" in delivery ? delivery.pluginId : undefined;
     const { sessionId, text } = command;
@@ -512,6 +521,9 @@ export class Core {
         checkCancelled(operation);
         this.checkExecution({ ...session, config }, live);
         const turn = this.turn(live.run, text, config);
+        if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
+          fail("NotPending", "Approval wake expired");
+        }
         if (pluginId) {
           this.plugins.running(pluginId);
           if (!bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
@@ -559,7 +571,7 @@ export class Core {
     const { sessionId } = live.run;
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
-    const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native,
+    const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
     live.active = { turn, dialogs, timeline };
     void this.consume(live, live.active, plugins).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
@@ -612,7 +624,12 @@ export class Core {
     const { native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     try {
-      for await (const event of native.sendTurn(turn, dialogs.callbacks)) {
+      let input = turn;
+      if (live.approval && !live.approvalSent && this.approvals.enabled(this.store.session(live.run.sessionId))) {
+        input = { ...turn, text: approvalPrompt + "\n" + turn.text };
+        live.approvalSent = true;
+      }
+      for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
         if (event.type === "TurnEnded") return event;
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
@@ -643,7 +660,7 @@ export class Core {
       !!active.mute || this.shutdown.signal.aborted, finalText, native.permissionMode);
   }
 
-  // 回执与插件消息按目标会话串行投递。忙时由轮次结束或打开操作释放唤醒，不轮询。
+  // 审批、回执与插件消息按目标会话串行投递。忙时由轮次结束或打开操作释放唤醒，不轮询。
   private notify(id: string) {
     if (this.shutdown.signal.aborted || this.notifying.has(id) || this.cancelling.has(id) || this.opening.has(id)) return;
     this.notifying.set(id, this.deliver(id));
@@ -656,9 +673,15 @@ export class Core {
       while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
         const live = this.runs.live.get(id);
         const active = live?.active;
+        const review = this.approvals.next(id);
+        if (review && (!this.approvals.valid(review) || active && (active.hook || !live.runtime.capabilities.steer ||
+            live.native.capabilities?.steer === false || !live.native.steerTurn))) {
+          this.approvals.dismiss(review);
+          continue;
+        }
         if (active?.hook) return;
         const queue = this.messages.get(id);
-        const delivery = this.store.work.next(id, !!active) ?? queue?.[0];
+        const delivery = review ?? this.store.work.next(id, !!active) ?? queue?.[0];
         if (!delivery) return;
         const notice = "receipt" in delivery ? delivery : undefined;
         if ("pluginId" in delivery) {
@@ -694,15 +717,19 @@ export class Core {
               turnId: active.turn.id, status: "completed", text } }]);
           }
         }
-        if (!notice && queue) {
+        if (review) review.delivered = true;
+        else if (!notice && queue) {
           queue.shift();
           if (!queue.length) this.messages.delete(id);
         }
       }
     } catch {
-      if (!this.shutdown.signal.aborted) this.logger.warn({ sessionId: id }, "Message delivery pending");
+      const review = this.approvals.next(id);
+      if (review) this.approvals.dismiss(review);
+      if (!this.shutdown.signal.aborted) this.logger.warn({ sessionId: id }, "Message delivery failed");
     } finally {
       this.notifying.delete(id);
+      if (this.approvals.next(id)) this.notify(id);
     }
   }
 

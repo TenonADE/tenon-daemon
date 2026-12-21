@@ -51,7 +51,8 @@ async function readSession(client: Client, sessionId: string) {
 async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
   const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
-    items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource));
+    items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource),
+    client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools };
 }
@@ -71,6 +72,9 @@ export async function call(client: Client, sessionId: string, name: string, args
     return client.request(command);
   }
   switch (name) {
+    case "approve":
+    case "escalate":
+      return send({ type: "DecideAgentApproval", decision: name === "approve" ? "allowOnce" : "escalate", ...args });
     case "delegate": {
       const { baseRef, ...fields } = args;
       const remote = args.targetDeviceId !== undefined || args.targetPeerId !== undefined;

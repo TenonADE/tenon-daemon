@@ -198,7 +198,8 @@ await pair(async (a, b) => {
   pass("unknown → " + accepted + "；首轮 1 次");
 
   const notifications = async (id: string) => turns(await a.snapshot(parent))
-    .map(t => JSON.parse(t.text.split("\n")[1]!)).filter(r => r.delegationId === id).map(r => r.revision);
+    .filter(t => t.text.includes('<tenon-event kind="receipt">'))
+    .map(t => JSON.parse(t.text.split("\n")[2]!)).filter(r => r.delegationId === id).map(r => r.revision);
   const two = (await send("two", { task: "wait" })).childSessionId!;
   const waiting = (await last(b, two))!;
   await enable(false);

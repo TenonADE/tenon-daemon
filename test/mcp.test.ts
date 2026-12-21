@@ -489,3 +489,76 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
   const enabled = await stdio(files.socket, sessionId);
   expect(await enabled.list()).toEqual(list);
 });
+
+it("审批工具和说明随实际委派注入，按 stdio 定义计量，关闭增量为零", async () => {
+  const { client, files, sessionId, driver } = await fixture();
+  const get = () => client.request({ type: "GetSessionInjections", sessionId });
+  const baseline = await get();
+  expect(await client.request({ type: "GetAgentApproval" })).toEqual({ type: "AgentApproval", sessions: false, superAgent: true });
+  const set = (sessions: boolean) => client.request({ type: "SetAgentApproval", sessions, superAgent: false });
+  await set(true);
+  await client.request({ type: "SendTurn", sessionId, text: "hello" });
+  const mcp = await stdio(files.socket, sessionId);
+  const tools = (await mcp.list()).slice(-2);
+  expect(tools.map(t => t.name)).toEqual(["approve", "escalate"]);
+  const prompt = driver.turns[0]!.text.split("\n")[0]!;
+  expect(prompt).toMatch(/^Escalate data deletion, spending, pushes to main/);
+  const tokens = [...tools.map(t => JSON.stringify(t)), prompt].map(t => Math.ceil([...t].length / 4));
+  expect(tokens).toEqual([67, 62, 30]);
+  expect((await get()).items.slice(-3).map(i => i.estimatedTokens)).toEqual(tokens);
+  expect((await get()).totalEstimatedTokens - baseline.totalEstimatedTokens).toBe(159);
+  await set(false);
+  expect(await get()).toEqual(baseline);
+  expect((await mcp.list()).map(t => t.name)).toEqual(baseline.items.map(i => i.name));
+  await set(true);
+  await client.request({ type: "SetGlobalDelegationTools", enabled: false });
+  expect((await get()).totalEstimatedTokens).toBe(0);
+  expect(await mcp.list()).toEqual([]);
+});
+
+it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "tools"])("直接上级审批 %s，静默委派也唤醒，作废后不可抢答", async op => {
+  const { client, files, runtime, driver } = await fixture();
+  const config = { type: "SetAgentApproval", sessions: true, superAgent: true } as const;
+  await client.request(config);
+  const create = () => client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id });
+  const { id: parent } = await create();
+  const mcp = await stdio(files.socket, parent);
+  const child = await mcp.call("delegate", { delegationId: "d", targetRuntimeId: runtime.id, task: "approve",
+    notification: "none", canDelegate: false });
+  const sessionId = child.childSessionId;
+  const approval = async () => (await client.request({ type: "GetSnapshot", sessionId })).items.find(i => i.type === "approval");
+  await vi.waitFor(async () => expect(await approval()).toMatchObject({ status: "pending", reviewingSession: parent }));
+  const { id: approvalId, turnId } = (await approval())!;
+  await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
+  expect(driver.turns.at(-1)?.text).toContain(approvalId);
+  const reason = "Read is in scope.";
+  const decision = { type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason } as const;
+  const denied = { detail: { code: "PermissionDenied" } };
+  await expect(client.request(decision)).rejects.toMatchObject(denied);
+  const other = await Client.connect(files.socket, { sessionId: (await create()).id });
+  onTestFinished(() => other.close());
+  await expect(other.request(decision)).rejects.toMatchObject(denied);
+  await expect(other.request(config)).rejects.toMatchObject(denied);
+  expect(await mcp.call("approve", { approvalId, reason: "  " }, true)).toMatchObject({ code: "InvalidArguments" });
+  switch (op) {
+    case "approve":
+      expect(await mcp.call("approve", { approvalId, reason })).toEqual({ type: "Ok" });
+      expect(await approval()).toMatchObject({ status: "answered", decision: "allowOnce", decidedBy: "agent",
+        decidedByAgent: { sessionId: parent, reason } });
+      break;
+    case "escalate":
+      expect(await mcp.call("escalate", { approvalId })).toEqual({ type: "Ok" });
+      expect(await approval()).toMatchObject({ status: "pending" });
+      break;
+    case "human": await client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" }); break;
+    case "cancel": await client.request({ type: "CancelTurn", sessionId, turnId }); break;
+    case "unattended": await client.request({ type: "SetUnattended", sessionId, enabled: true }); break;
+    case "disable": await client.request({ ...config, sessions: false }); break;
+    case "tools": await client.request({ type: "SetGlobalDelegationTools", enabled: false }); break;
+  }
+  expect(await approval()).not.toHaveProperty("reviewingSession");
+  expect(await mcp.call("approve", { approvalId, reason }, true)).toMatchObject({
+    code: ["disable", "tools"].includes(op) ? "PermissionDenied" : "NotPending",
+  });
+  if (op === "escalate") await client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" });
+});

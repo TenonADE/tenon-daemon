@@ -229,6 +229,13 @@ export function program() {
         throw error;
       });
     });
+  const approval = cli.command("agent-approval");
+  approval.command("status").action(() => withClient(client => client.request({ type: "GetAgentApproval" })));
+  approval.command("set").requiredOption("--sessions <state>").requiredOption("--super-agent <state>")
+    .action(({ sessions, superAgent }) => {
+      if (![sessions, superAgent].every(value => value === "on" || value === "off")) throw new Error("Expected on or off");
+      return withClient(client => client.request({ type: "SetAgentApproval", sessions: sessions === "on", superAgent: superAgent === "on" }));
+    });
   const delegation = cli.command("delegation");
   delegation.command("targets").requiredOption("--from <sessionId>").option("--peer <peerId>").action(({ from, peer }) =>
     withClient(client => client.request({ type: "ListDelegationTargets", sessionId: from, peerId: peer })));

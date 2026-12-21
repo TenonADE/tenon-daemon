@@ -62,6 +62,12 @@ export class Timeline {
     }
   }
 
+  sensitive(item: { prompt: string; parentItemId: string }, tool: unknown) {
+    if (this.protectedTools.has(item.parentItemId)) return true;
+    const source = JSON.stringify([item.prompt, tool]);
+    return [...this.secrets].some(secret => source.includes(secret));
+  }
+
   // 仅在本轮内过滤原生回显。不能按增量单独替换，密文可能恰好跨帧。
   redact<T>(value: T): T {
     if (!this.secrets.size || value === undefined) return value;

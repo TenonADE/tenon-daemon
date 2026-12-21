@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
   canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
-  type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
+  type DecideAgentApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
+import { approvalFields, type Approvals } from "./approvals.js";
 import { ReceiptFilter } from "./receipt-filter.js";
 import { fail } from "./errors.js";
 import type { Timeline } from "./timeline.js";
@@ -14,6 +15,7 @@ type Pending = {
   sessionId: string;
   route?: string;
   item: ApprovalItem | QuestionItem;
+  review?: () => void;
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
@@ -33,6 +35,7 @@ export class Dialogs {
     private readonly timeline: Timeline,
     runtime: Runtime,
     native: RuntimeSession,
+    private readonly approvals: Approvals,
     private readonly waiting?: (value: boolean) => void,
   ) {
     const { sessionId, turnId } = timeline.target();
@@ -99,6 +102,19 @@ export class Dialogs {
     if (item.type === "approval") {
       const owner = this.store.session(this.timeline.target().sessionId);
       if (owner.unattended) this.approve(sessionId, item);
+      else if (owner.id === sessionId && owner.delegatedFrom && !owner.delegatedFrom.peerId && item.options.includes("allowOnce")) {
+        const parent = this.store.item(sessionId, parentItemId);
+        if (parent?.type === "tool") {
+          const fields = approvalFields(this.timeline.redact(item), parent, this.timeline.sensitive(item, tool));
+          if (fields.approval) {
+            const review = this.approvals.offer(owner, id, fields.approval);
+            if (review) {
+              this.pending.get(id)!.review = review;
+              this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, reviewingSession: owner.delegatedFrom.sessionId } })]);
+            }
+          }
+        }
+      }
     }
     if (this.pending.has(id)) this.changed(true);
     return pending.promise;
@@ -125,7 +141,27 @@ export class Dialogs {
     }
   }
 
-  answer(command: DecideApproval | AnswerQuestion, request?: Request) {
+  escalate(id: string) {
+    const pending = this.pending.get(id);
+    if (!pending?.review) return;
+    pending.review();
+    pending.review = undefined;
+    this.store.commit(pending.sessionId, [this.timeline.redact({ type: "ItemUpdated", item: pending.item })]);
+  }
+
+  decide(sessionId: string, { decision, reason, approvalId }: DecideAgentApproval) {
+    const pending = this.pending.get(approvalId);
+    if (!pending?.review || pending.item.type !== "approval") fail("NotPending", "No active approval");
+    if (decision === "escalate") {
+      this.escalate(approvalId);
+      return { type: "Ok" as const };
+    }
+    if (!reason?.trim()) fail("InvalidArguments", "Approval requires a reason");
+    return this.answer({ type: "DecideApproval", sessionId: pending.sessionId, approvalId, decision },
+      undefined, { sessionId, reason });
+  }
+
+  answer(command: DecideApproval | AnswerQuestion, request?: Request, decidedByAgent?: ApprovalItem["decidedByAgent"]) {
     const id = command.type === "DecideApproval" ? command.approvalId : command.questionId;
     const pending = this.pending.get(id);
     const { sessionId } = command;
@@ -138,7 +174,7 @@ export class Dialogs {
     const drafts: NewEvent[] = [];
     if (command.type === "DecideApproval" && item.type === "approval") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision,
-        decidedBy: request ? "user" : "unattended" } });
+        decidedBy: decidedByAgent ? "agent" : request ? "user" : "unattended", decidedByAgent } });
     } else if (command.type === "AnswerQuestion" && item.type === "question") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered",
         ...(item.secret ? {} : { answer: command.answer }) } });
@@ -158,6 +194,7 @@ export class Dialogs {
       this.timeline.protect(item, command.answer, native);
       this.filter?.protectAnswer(item, command.answer, native);
     }
+    pending.review?.();
     pending.dispose();
     this.pending.delete(id);
     this.changed();
@@ -170,6 +207,7 @@ export class Dialogs {
     if (!pending) return;
     const { sessionId, item } = pending;
     this.pending.delete(id);
+    pending.review?.();
     pending.dispose();
     if (this.store.item(sessionId, id)?.status === "pending") {
       this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired" } })]);

@@ -3,7 +3,7 @@ import { fail } from "../core/errors.js";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, pluginPeer: true,
+  remoteRun: true, pluginPeer: true, agentApproval: true,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true };
@@ -18,12 +18,14 @@ export function peerCommand(command: Command) {
     case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
-    case "GetRemoteDelegationTree": return true;
+    case "DecideRemoteApproval": case "GetRemoteDelegationTree": return true;
     default: return false;
   }
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
+      && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
   if (command.type === "PluginRequest") {
     if (!features.pluginPeer) fail("PeerUnsupported", "Peer plugin channel unavailable");
     return;

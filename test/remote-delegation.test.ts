@@ -317,7 +317,7 @@ it("首轮后保持订阅，父会话忙时两轮都先确认，空闲才逐版�
   expect(db.listSessions()).toHaveLength(1);
   await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "go" });
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
-  expect(origin.turns.slice(1).map(t => JSON.parse(t.text.split("\n")[1]!))).toMatchObject([
+  expect(origin.turns.slice(1).map(t => JSON.parse(t.text.split("\n")[2]!))).toMatchObject([
     { revision: 1, text: "one" }, { revision: 2, text: "two" },
   ]);
   expect(db.remote.delivery(key, 1)?.deliveredToTurnId).toBe(origin.turns[1]!.id);
