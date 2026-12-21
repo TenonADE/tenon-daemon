@@ -8,7 +8,7 @@ import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connecti
 import { Client } from "../../src/api/client.js";
 import { paths } from "../../src/paths.js";
 import { FakeRuntime } from "../fake-runtime.js";
-import { pair, real, type Machine } from "./pair.js";
+import { direct, pair, real, type Machine } from "./pair.js";
 
 async function until<T>(get: () => Promise<T>, matches: (value: T) => boolean, ms = 15000) {
   const end = Date.now() + ms;
@@ -53,8 +53,12 @@ function pass(evidence: string) {
 await pair(async (a, b) => {
   const { peerId: source } = await a.request({ type: "GetPeerIdentity" });
   const { link } = await b.request({ type: "CreatePairingOffer" });
-  const input = encodePairingLink({ ...parsePairingLink(link), addresses: ["127.0.0.1:" + a.port] });
+  const offer = parsePairingLink(link);
+  const address = direct ? direct + ":" + b.port : "127.0.0.1:" + a.port;
+  if (direct) assert(offer.addresses.includes(address), "B 的配对邀请缺少 " + address);
+  const input = encodePairingLink({ ...offer, addresses: [address] });
   const { peerId, outboundEnabled } = await a.control<PeerTarget>({ op: "cli", args: ["peer", "pair", "--stdin"], input });
+  if (direct) console.log("A → B TCP 配对成功", address);
   const runtimeId = (await a.request({ type: "ListRuntimes" })).runtimes[0]!.id;
   const runtime = async () => (await b.request({ type: "ListRuntimes" })).runtimes;
   const targetRuntimeId = (await runtime())[0]!.id;

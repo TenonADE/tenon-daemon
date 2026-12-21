@@ -27,7 +27,7 @@ registerHooks({
   },
 });
 const { startDaemon } = await import("../../src/api/server.js");
-const [, , role, home, bind, mode] = process.argv;
+const [, , role, home, bind, mode, direct] = process.argv;
 assert(home && (role === "A" || role === "B"));
 process.env.TENON_HOME = home;
 const files = paths(home);
@@ -84,7 +84,7 @@ const drivers = role === "B" && mode === "real" ? [
   ...(await import("../../src/runtime/codex/index.js")).localCodexDrivers(),
   ...(await import("../../src/runtime/pi/index.js")).localPiDrivers(),
 ] : [fake];
-const host = "127.0.0.1";
+const host = role === "B" && direct ? direct : "127.0.0.1";
 let port = Number(bind);
 const daemon = await startDaemon({ home, drivers, lanBind: { host, port } });
 // SSH -R 只监听 A 私有目录下的 Unix socket。即使 sshd 启用了 GatewayPorts 也不会暴露测试端口。
@@ -94,13 +94,14 @@ const bridge = createServer(socket => {
   ssh.on("error", () => ssh.destroy()).on("close", () => socket.destroy());
   socket.pipe(ssh).pipe(socket);
 });
-if (role === "A") {
+if (role === "B") port = daemon.peers.lan.config.port;
+else if (!direct) {
   bridge.listen(port, host);
   await once(bridge, "listening");
   const address = bridge.address();
   assert(address && typeof address !== "string");
   port = address.port;
-} else port = daemon.peers.lan.config.port;
+}
 
 const client = await Client.connect(files.socket);
 const store = new Store(files.database);

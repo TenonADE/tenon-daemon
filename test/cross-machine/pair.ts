@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Command } from "@tenonade/protocol";
@@ -15,6 +16,8 @@ const ssh = (...args: string[]) => execFileSync("ssh", [...options, ...args], { 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 const script = "dist/e1/test/cross-machine/worker.js";
 export const real = process.argv.includes("--real");
+export const direct = process.env.E1_DIRECT;
+if (direct) assert(isIPv4(direct) && direct !== "0.0.0.0", "E1_DIRECT 须为 B 的 IPv4 地址");
 
 async function deadline<T>(operation: Promise<T>, ms: number) {
   const signal = AbortSignal.timeout(ms);
@@ -33,6 +36,7 @@ export class Machine {
 
   async start() {
     const args = [script, this.remote ? "A" : "B", this.home, String(this.port), real ? "real" : "fake"];
+    if (direct) args.push(direct);
     const child = this.process = this.remote
       ? spawn("ssh", [...options, E1_A!, "cd " + quote(E1_DIR) + " && exec " + [E1_NODE, ...args].map(quote).join(" ")],
           { stdio: ["pipe", "pipe", "inherit"] })
@@ -43,7 +47,7 @@ export class Machine {
     this.port = port;
     this.head = head;
     this.answer = answer;
-    console.log(this.remote ? "A" : "B", this.home, "127.0.0.1:" + port);
+    console.log(this.remote ? "A" : "B", this.home, port ? (direct || "127.0.0.1") + ":" + port : "仅出站");
   }
 
   private async read() {
@@ -94,9 +98,11 @@ export async function pair(run: (a: Machine, b: Machine) => Promise<void>) {
   process.once("SIGTERM", interrupt);
   try {
     await b.start();
-    const forward = remote + "/tunnel:127.0.0.1:" + b.port;
-    ssh("-O", "forward", "-R", forward, host);
-    tunnel = forward;
+    if (!direct) {
+      const forward = remote + "/tunnel:127.0.0.1:" + b.port;
+      ssh("-O", "forward", "-R", forward, host);
+      tunnel = forward;
+    }
     await a.start();
     await run(a, b);
   } finally {
