@@ -126,25 +126,44 @@ it("新邀请替换旧邀请，过期时拒绝登记", async () => {
   expect((await local.request({ type: "ListTrustedClients" })).clients).toEqual([]);
 });
 
-it("受信远端同样需要 Hello，配对和插件管理请求均拒绝，业务连接仍可用", async () => {
+it("受信远端同样需要 Hello，配对管理请求均拒绝，业务连接仍可用", async () => {
   const { dial, pair } = await launchLan();
   const { link } = await pair();
   const early = await dial(link);
   expect(await early.call({ type: "ListProjects" })).toMatchObject({ type: "Reject", reason: "expected-hello" });
   const remote = await dial(parsePairingLink(link).publicKey);
-  await remote.hello({ plugins: true });
+  await remote.hello();
   for (const command of [
     { type: "GetLanStatus" }, { type: "CreatePairingOffer" }, { type: "ListTrustedClients" },
     { type: "RevokeTrustedClient", clientId: "desktop" },
-    { type: "InspectPlugin", path: "." }, { type: "InstallPlugin", path: ".", digest: "test" },
-    { type: "SetPluginEnabled", pluginId: "probe", enabled: true }, { type: "RemovePlugin", pluginId: "probe" },
-    { type: "ListPlugins", subscribe: true },
   ] as const) {
     expect(await remote.call(command)).toMatchObject({
       type: "Error", error: { type: "CommandError", code: "Forbidden" },
     });
   }
   expect(await remote.call({ type: "ListProjects" })).toMatchObject({ type: "Response" });
+});
+
+it("已配对用户能订阅插件列表和变更，不能远端预览、安装、启停或移除", async () => {
+  const { local, dial, pair } = await launchLan();
+  const remote = await dial((await pair()).link);
+  await remote.hello({ plugins: true });
+  expect(await remote.call({ type: "ListPlugins", subscribe: true })).toMatchObject({
+    type: "Response", result: { type: "PluginList", plugins: [] },
+  });
+  const path = "test/fixtures/plugins/probe";
+  const { digest } = await local.request({ type: "InspectPlugin", path });
+  const install = { type: "InstallPlugin", path, digest } as const;
+  const plugin = await local.request(install);
+  const pluginId = plugin.manifest.id;
+  expect(await remote.next()).toEqual({ type: "PluginUpdated", pluginId, plugin });
+  for (const command of [
+    { type: "InspectPlugin", path }, install, { type: "SetPluginEnabled", pluginId, enabled: true },
+    { type: "RemovePlugin", pluginId },
+  ] as const) {
+    expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "Forbidden" } });
+  }
+  expect(await remote.call({ type: "ListPlugins" })).toMatchObject({ type: "Response", result: { plugins: [plugin] } });
 });
 
 it("远端先收到 Runtime 列表，再收到探测结果，无需会话和 Credit", async () => {

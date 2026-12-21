@@ -92,7 +92,7 @@ tenon plugin remove probe
 
 默认复制到 `$TENON_HOME/plugins/<id>/`，`--link` 链接源目录，修改代码在下次启动时生效。目录内的符号链接须为指向目录内的相对链接。清单变更需要移除后重装。移除会保留源目录和 `$TENON_HOME/plugin-data/<id>/` 中的运行数据。安装后插件与跨机开关均关闭。启用后 daemon 重启会恢复进程。崩溃只按清单的 `restart` 声明重启，状态为 `failed` 时重新执行 `enable` 可重试。
 
-客户端需协商 `plugins`。管理命令（含列表）仅限本机用户。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。当前尚未开放会话绑定，插件无法通过 `host.request` 访问会话。预览的估算量不会写入实际会话。
+客户端需协商 `plugins`。预览、安装、启停和移除仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。当前尚未开放会话绑定，插件无法通过 `host.request` 访问会话。预览的估算量不会写入实际会话。
 
 ### Runtime 与会话
 

@@ -76,9 +76,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (result) return result;
     }
     switch (command.type) {
-      case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin": case "ListPlugins":
-      case "GetPluginView": case "InvokePluginAction":
-        if (mcp || (!local && command.type !== "GetPluginView" && command.type !== "InvokePluginAction")) {
+      case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin":
+      case "ListPlugins": case "GetPluginView": case "InvokePluginAction":
+        if (mcp || (!local && !["ListPlugins", "GetPluginView", "InvokePluginAction"].includes(command.type))) {
           fail("Forbidden", "Requires the local Unix socket");
         }
         try {
