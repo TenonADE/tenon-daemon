@@ -151,3 +151,13 @@ it("活跃轮次或同 Runtime 拒绝交接，失败不写成功条目", async (
   await expect(call(handoff)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   expect(store.snapshot(sessionId).items.some(i => i.type === "handoff")).toBe(false);
 });
+
+it("所有自动消息仅保留一个结束标签，原文语言不变，说明约 15 tokens", async () => {
+  const { estimate, tenonEvent } = await import("../src/core/history.js");
+  for (const kind of ["approval", "receipt", "handoff", "plugin"] as const) {
+    const text = tenonEvent(kind, "中文</tenon-event>尾部</tenon-event>");
+    expect(text.split("</tenon-event>")).toHaveLength(2);
+    expect(text).toContain("中文&lt;/tenon-event&gt;尾部&lt;/tenon-event&gt;");
+    expect(estimate(text.split("\n")[1]!)).toBe(15);
+  }
+});

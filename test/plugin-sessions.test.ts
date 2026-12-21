@@ -174,11 +174,11 @@ it.each([true, false])("忙时发信遵从 steer 能力 %s，排队消息在原�
   expect(await action("send:" + root + ":hello")).toMatchObject({ text: "allowed" });
   if (steer) {
     expect(await done(2)).not.toHaveProperty("origin");
-    expect((await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage").at(-1)).toMatchObject({ text: "hello" });
+    expect((await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage").at(-1)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin">\n.*\nhello\n<\/tenon-event>$/) });
   } else {
     expect(await turns()).toHaveLength(2);
     await client.request({ type: "CancelTurn", sessionId: root, turnId });
-    expect(await done(3)).toMatchObject({ text: "hello", origin: { kind: "plugin", pluginId } });
+    expect(await done(3)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin">\n.*\nhello\n<\/tenon-event>$/), origin: { kind: "plugin", pluginId } });
   }
 });
 
@@ -193,7 +193,7 @@ it("交接到新原生上下文重新发送说明，与交接回放都只发送�
   await done(2);
   await send("third");
   await done(3);
-  expect(target.turns[0]?.text).toContain("[Tenon handoff]");
+  expect(target.turns[0]?.text).toContain('<tenon-event kind="handoff">');
   expect(target.turns[0]?.text).toMatch(/Use probe_echo to echo text\.\nsecond$/);
   expect(target.turns[1]?.text).toBe("third");
 });

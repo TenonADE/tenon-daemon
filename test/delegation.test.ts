@@ -46,7 +46,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   await call({ type: "SendTurn", sessionId: child, text: " 第二轮 \n" });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, text: " 第二轮 \n", deliveredToTurnId: expect.any(String) }));
   expect(cards().filter(c => c.delegation.state === "reported").map(c => c.delegation.revision)).toEqual([1, 2]);
-  expect(driver.turns.filter(t => t.text.includes("[Tenon delegation receipt]"))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.includes('<tenon-event kind="receipt">'))).toHaveLength(2);
   expect(store.snapshot(sessionId).items.map(i => i.type)).toEqual(["delegation", "agentMessage", "agentMessage"]);
 });
 
@@ -276,7 +276,7 @@ it("受托会话交接后保留上游、更新目标，下一轮回执沿用原 
   await call({ type: "SendTurn", sessionId: child, text: "two", config: { permissionMode: "approval-required" } });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, permissionMode: "approval-required",
     deliveredToTurnId: expect.any(String) }));
-  expect(driver.turns.filter(t => t.text.startsWith("[Tenon delegation receipt]"))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt">'))).toHaveLength(2);
 });
 
 it("活跃 steer 委派的上级交接前检查目标能力", async () => {

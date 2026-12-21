@@ -26,7 +26,7 @@ import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
-import { readHistory } from "./history.js";
+import { readHistory, tenonEvent } from "./history.js";
 import { changeRun } from "./change-run.js";
 import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { checkRequest, type Notification } from "../storage/collaboration.js";
@@ -78,7 +78,7 @@ export class Core {
         fail("PermissionDenied", "Session outside plugin scope");
       }
       const queue = this.messages.get(sessionId) ?? [];
-      queue.push({ pluginId, text });
+      queue.push({ pluginId, text: tenonEvent("plugin", text) });
       this.messages.set(sessionId, queue);
       this.notify(sessionId);
       return null;
