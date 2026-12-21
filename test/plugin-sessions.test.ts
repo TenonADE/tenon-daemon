@@ -62,7 +62,7 @@ it("绑定持久化，首轮说明与每轮钩子按原生上下文生效，换 
   await bind(off);
   await send("two");
   await done(2);
-  expect(driver.turns.map(turn => turn.text)).toEqual(["用 probe_echo 回显。\none", "two"]);
+  expect(driver.turns.map(turn => turn.text)).toEqual(["Use probe_echo to echo text.\none", "two"]);
   expect(calls().map(c => c.method)).toEqual(["initialize", "session.bound", "turn.starting", "turn.ending",
     "session.bound", "turn.starting", "turn.ending"]);
   expect(calls("session.bound").map(c => c.params.autoApprove)).toEqual([true, false]);
@@ -108,7 +108,7 @@ it.each(["starting", "ending"])("%s 钩子失败结算 plugin 错误，未发送
   config({});
   await send("retry");
   await done(2);
-  expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? "用 probe_echo 回显。\nretry" : "retry");
+  expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? "Use probe_echo to echo text.\nretry" : "retry");
 });
 
 it("委派后代按根绑定代批，记录原因并能通过消息唤醒根会话", async () => {
@@ -265,8 +265,8 @@ it("交接到新原生上下文重新发送说明，与交接回放都只发送�
   await done(2);
   await send("third");
   await done(3);
-  expect(target.turns[0]?.text).toContain("【Tenon 交接历史】");
-  expect(target.turns[0]?.text).toMatch(/用 probe_echo 回显。\nsecond$/);
+  expect(target.turns[0]?.text).toContain("[Tenon handoff]");
+  expect(target.turns[0]?.text).toMatch(/Use probe_echo to echo text\.\nsecond$/);
   expect(target.turns[1]?.text).toBe("third");
 });
 

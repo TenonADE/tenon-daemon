@@ -174,7 +174,7 @@ it("断线中断 B 的在途轮次，A 下一轮重验工作区并续接，不�
   await send(id, "third");
   await done(id, 3);
   expect(driver.resumed).toEqual(driver.started);
-  expect(driver.turns.map(t => t.text)).toEqual(["用 probe_echo 回显。\nfirst", "wait", "third"]);
+  expect(driver.turns.map(t => t.text)).toEqual(["Use probe_echo to echo text.\nfirst", "wait", "third"]);
   expect(calls("workspace.prepare").map(c => c.params.resume)).toEqual([false, true]);
   expect(calls("turn.ending")).toHaveLength(2);
   expect((await snap(id)).entities.filter(e => e.type === "Run")).toHaveLength(2);
@@ -394,5 +394,5 @@ it("镜像写回失败后才交本机回执，保留模型完成提示和实际�
     targetPeerId: remote.peerId, workspaceProvider: pluginId, task: "work", canDelegate: false, delegationId: "report" });
   await done(child.childSessionId!, 1, "failed");
   const card = (await snap(sessionId)).items.find(i => i.type === "delegation");
-  expect(card?.receipt).toMatchObject({ status: "failed", permissionMode: "auto", reason: expect.stringContaining("写回未完成") });
+  expect(card?.receipt).toMatchObject({ status: "failed", permissionMode: "auto", reason: expect.stringContaining("writeback is incomplete") });
 });

@@ -282,7 +282,7 @@ export class Store {
       } else if (item.type === "subagent") {
         if (status === "completed") continue; // 同步任务由 Timeline 收尾，原生后台任务可跨轮返回。
         append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",
-          reason: reason ?? "子任务未返回完整结果" } });
+          reason: reason ?? "Subtask returned an incomplete result" } });
       } else if (item.type !== "userMessage" && item.type !== "notice" && item.type !== "error") {
         const completedText = status === "completed" && ["agentMessage", "reasoning", "plan"].includes(item.type);
         append({ type: "ItemUpdated", item: { ...item, status: completedText ? "completed" : "cancelled" } });
@@ -291,7 +291,7 @@ export class Store {
     if (status === "failed" && !this.db.prepare(
       "SELECT 1 FROM items WHERE turn_id = ? AND json_extract(payload, '$.type') = 'error'",
     ).get(turnId)) append({ type: "ItemAdded", item: {
-      type: "error", id: randomUUID(), status, turnId, message: reason || "运行失败", retryable: true,
+      type: "error", id: randomUUID(), status, turnId, message: reason || "Run failed", retryable: true,
     } });
   }
 
@@ -322,7 +322,7 @@ export class Store {
           const id = String(child.card);
           if (id.startsWith(turnId + ":child:") && !this.item(String(row.session_id), id)) {
             events.push({ type: "ItemAdded", item: { type: "subagent", id, childSessionId: String(child.id),
-              status: "failed", task: "", turnId, reason: "进程中断，未取得原生子任务原文" } });
+              status: "failed", task: "", turnId, reason: "Process interrupted before retrieving the original native subtask text" } });
           }
         }
         events.push({ type: "TurnEnded", turnId, status: "failed", reason, error: { kind: "transport" } });

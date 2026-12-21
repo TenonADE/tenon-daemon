@@ -167,7 +167,7 @@ export class Timeline {
         this.accept(event, () => {});
       }
     } catch { /* 原生记录缺失或观察中断，只结束这张卡片。 */ }
-    this.endChild({ type: "ChildEnded", id, status: "failed", reason: "未能从后台子任务取得完整结果" });
+    this.endChild({ type: "ChildEnded", id, status: "failed", reason: "Incomplete background subtask result" });
   }
 
   private endChild(event: Extract<RuntimeEvent, { type: "ChildEnded" }>) {
@@ -175,14 +175,14 @@ export class Timeline {
     if (!child || child.ended) return;
     const { card, sessionId, parent, turnId, run } = child;
     const task = event.task || card.task;
-    const missing = !task ? "无法从原生历史取得子任务原文" :
-      event.result === undefined && event.status === "completed" ? "无法从原生历史取得子任务结果原文" : undefined;
+    const missing = !task ? "Original subtask text unavailable in native history" :
+      event.result === undefined && event.status === "completed" ? "Original subtask result unavailable in native history" : undefined;
     const status = missing ? "failed" : event.status;
     const reason = this.redact(missing ?? event.reason);
     const item = this.redact({ ...card, task, status, reason, result: event.result });
     // 空任务只可出现在带原因的失败条目中，不能开启 running 增量流。
     if (!task && !fits(parent.sessionId, { type: "ItemAdded", item })) {
-      item.reason += "，超长结果原文见子会话";
+      item.reason += "; result too long, see the child session";
       delete item.result;
     }
     this.store.commitBatch([
@@ -198,7 +198,7 @@ export class Timeline {
     for (const [id, child] of [...this.children].reverse()) {
       if (status === "completed" && child.watch) continue;
       if (!child.ended) this.endChild({
-        type: "ChildEnded", id, status: status === "cancelled" ? status : "failed", reason: "原生子任务未返回完整结果",
+        type: "ChildEnded", id, status: status === "cancelled" ? status : "failed", reason: "Native subtask returned an incomplete result",
       });
     }
   }

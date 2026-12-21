@@ -8,7 +8,7 @@ import type { Inbound } from "../storage/remote.js";
 export function requireMode(access: PeerAccess, parent: DelegationPermissionMode,
   mode: DelegationPermissionMode | undefined, unattended: boolean, runtime?: Runtime) {
   if (access === "collaborate" && runtime?.harness === "pi") {
-    fail("PermissionDenied", "Pi 只支持 full-access，需将机器和项目授权调到完全档");
+    fail("PermissionDenied", "Pi requires full-access. Grant full access to both the machine and the project.");
   }
   const error = remotePermissionError(access, parent, mode, unattended);
   if (error) throw new RequestError(error);

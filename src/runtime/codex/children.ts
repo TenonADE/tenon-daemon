@@ -120,7 +120,7 @@ export class Children {
       }
       yield* child.lane.finish(status);
       yield { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
-        ...(status === "failed" ? { reason: "Codex 子线程未成功结束" } : {}) };
+        ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
     }
   }
 }

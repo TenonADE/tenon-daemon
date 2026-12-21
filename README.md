@@ -96,7 +96,7 @@ tenon plugin remove probe
 
 客户端需协商 `plugins`。预览、安装、启停和移除仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
 
-`CreateSession.plugins` 可传 `[{"pluginId":"probe","autoApprove":false}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具或代批开关改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 46 tokens，说明 4，未绑定时增加 0。
+`CreateSession.plugins` 可传 `[{"pluginId":"probe","autoApprove":false}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具或代批开关改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
 - 插件通过 `session.bound` 收到会话 ID、项目根和代批开关。`host.request` 只能读绑定会话及其委派树，`Subscribe` 每次从游标取下一帧。
 - `turn.starting` 和 `turn.ending` 期间时间线显示插件名和阶段，轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
@@ -242,7 +242,9 @@ tenon mcp --session "$ROOT"
 
 有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
 
-七个工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 537 token，开启时 598 token。关闭委派工具注入时为 0。目录和回执内容不计入工具定义。
+工具定义、回执和回放模板用英文，用户任务和消息原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
+
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，支持 `workspaceProvider` 时 718 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 

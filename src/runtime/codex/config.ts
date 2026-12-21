@@ -71,7 +71,7 @@ async function listModels(server: AppServer) {
         options.push({ id: effort, label: effort });
       }
       if (options.length) descriptors.push({
-        type: "select", id: "effort", label: "推理强度", options: [options[0]!, ...options.slice(1)],
+        type: "select", id: "effort", label: "Reasoning effort", options: [options[0]!, ...options.slice(1)],
         ...(options.some(option => option.id === model.defaultReasoningEffort)
           ? { defaultValue: String(model.defaultReasoningEffort) } : {}),
       });
@@ -81,7 +81,7 @@ async function listModels(server: AppServer) {
         if (typeof id === "string" && id && id !== "default") tiers.set(id, { id, label: String(name || id) });
       }
       if (tiers.size) descriptors.push({
-        type: "select", id: "serviceTier", label: "速度", options: [{ id: "default", label: "标准" }, ...tiers.values()],
+        type: "select", id: "serviceTier", label: "Speed", options: [{ id: "default", label: "Standard" }, ...tiers.values()],
       });
       models.set(id, { id, label: String(model.displayName || id), optionDescriptors: descriptors });
     }

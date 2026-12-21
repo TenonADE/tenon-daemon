@@ -72,5 +72,5 @@ export async function runHooks(core: Core, active: ActiveTurn, plugins: PluginMa
     if (controller.signal.aborted || (failure && !status)) break;
   }
   if (controller.signal.aborted) return { type: "TurnEnded" as const, status: "cancelled" as const };
-  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: status && core.store.session(sessionId).remote ? "模型已完成，写回未完成，不要重跑。" + failure : failure };
+  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: status && core.store.session(sessionId).remote ? "Model finished but writeback is incomplete. Do not rerun. " + failure : failure };
 }

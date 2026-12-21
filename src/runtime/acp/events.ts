@@ -60,7 +60,7 @@ export class AcpItems extends Items {
   *unrecognized(label: string) {
     if (this.unknown.has(label)) return;
     this.unknown.add(label);
-    yield this.notice(`未识别的 ACP 更新 ${label.slice(0, 160)}`);
+    yield this.notice(`Unrecognized ACP update: ${label.slice(0, 160)}`);
   }
 
   call(update: Fields): RuntimeTool {

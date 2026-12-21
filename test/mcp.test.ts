@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
+import { globSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
+import { notificationText } from "../src/core/delegation.js";
 import { RequestError } from "../src/core/errors.js";
+import { selectReplay } from "../src/core/history.js";
 import { serveMcp } from "../src/mcp/server.js";
+import { definitions } from "../src/mcp/tools.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
@@ -46,6 +50,27 @@ async function fixture(delegationTools = true) {
   const session = await daemon.client.request({ type: "CreateSession", runtimeId: daemon.runtime.id, projectId: "work", delegationTools });
   return { ...daemon, sessionId: session.id, start };
 }
+
+it("MCP 定义、插件说明、回执和回放模板不含 CJK，正文原样保留", () => {
+  const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uffef]/u;
+  for (const tools of [definitions(true, true), definitions(true, true, true), definitions(true, true, true, true)]) {
+    expect(JSON.stringify(tools)).not.toMatch(cjk);
+  }
+  for (const path of globSync("test/fixtures/plugins/*/tenon-plugin.json")) {
+    const { session } = JSON.parse(readFileSync(path, "utf8")).contributes;
+    if (session) expect(JSON.stringify(session)).not.toMatch(cjk);
+  }
+  const text = "保留原文。";
+  const receipt = { turnId: "t", revision: 1, status: "completed", text } as const;
+  const replay = selectReplay([{ index: 1, message: { itemId: "i", role: "user", text } }], 100);
+  const notice = notificationText({ id: "d", notification: "steer", receipt });
+  for (const prompt of [replay.prompt, notice]) {
+    expect(prompt).toContain(text);
+    expect(prompt.replace(text, "")).not.toMatch(cjk);
+  }
+  const long = { ...receipt, text: text.repeat(10_000) };
+  expect(notificationText({ id: "d", notification: "after_turn", receipt: long })).not.toMatch(cjk);
+});
 
 it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => {
   const { client, files, sessionId, start, create } = await fixture(false);
@@ -336,18 +361,18 @@ it("跨机 tools/list 与实际注入量一致，配对和关闭出站不改变�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(537);
-  // 620b8d1 七个工具的原始 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("4ab51281d82efdcdbf68aa4a75ca77685be94c047f8bf170a8fc2e230e1b6901");
+  const original = await measure(615);
+  // 本机七个工具的紧凑 JSON，包括属性顺序。
+  expect(createHash("sha256").update(original).digest("hex")).toBe("d648d9bd188fd2c4b56b4483833a2e7118ffb485b9083b22b8ef39c1395af79e");
   await a.client.request({ type: "PairPeer", link: invitation });
-  expect(await measure(537)).toBe(original);
+  expect(await measure(615)).toBe(original);
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"));
-  await measure(598);
+  await measure(690);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(537)).toBe(original);
+  expect(await measure(615)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
@@ -426,11 +451,11 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
   const mcp = await stdio(files.socket, sessionId, runId);
   const list = await mcp.list();
   expect(list).toEqual(manifest.contributes.session!.tools);
-  expect(estimatedTokens).toBe(50);
+  expect(estimatedTokens).toBe(56);
   expect((await client.request({ type: "GetSessionInjections", sessionId }))).toMatchObject({
     totalEstimatedTokens: estimatedTokens, delegationToolsEnabled: false, items: [
-      { name: "probe_echo", source: "plugin:probe", kind: "mcpTool", estimatedTokens: 46 },
-      { name: "instructions", source: "plugin:probe", kind: "prompt", estimatedTokens: 4 },
+      { name: "probe_echo", source: "plugin:probe", kind: "mcpTool", estimatedTokens: 49 },
+      { name: "instructions", source: "plugin:probe", kind: "prompt", estimatedTokens: 7 },
     ],
   });
   expect(await mcp.call("probe_echo", { text: "ok" })).toEqual({ type: "PluginToolResult", text: "ok" });

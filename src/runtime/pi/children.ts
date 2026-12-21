@@ -111,7 +111,7 @@ async function* observe(child: Child, run: string, call: string, parent: string,
         await delay(200, undefined, { signal });
         continue;
       }
-      yield* finish(child, status, result, status === "failed" ? "Pi 后台子任务执行失败" : undefined);
+      yield* finish(child, status, result, status === "failed" ? "Pi background subtask failed" : undefined);
       return;
     }
     if (Number.isSafeInteger(state.deadlineAt) && Date.now() > state.deadlineAt) return;
@@ -177,7 +177,7 @@ export class PiChildren {
       if (!result && typeof row.agent === "string" && /^[\w.-]+$/.test(row.agent)) {
         result = string(await localFile(dirname(this.parent), "subagent-artifacts", [run, row.agent, index, "output.md"].join("_")));
       }
-      yield* finish(child, failed ? "failed" : "completed", result, failed ? "Pi 子任务执行失败" : undefined);
+      yield* finish(child, failed ? "failed" : "completed", result, failed ? "Pi subtask failed" : undefined);
     }
   }
 }

@@ -292,7 +292,7 @@ export class TurnOutput {
       }
       yield* child.lane.finish(status);
       yield { type: "ChildEnded", id, task: child.task, result: child.result, status, route: child.parent.route,
-        ...(status === "failed" ? { reason: "Claude 子任务执行失败" } : {}) };
+        ...(status === "failed" ? { reason: "Claude subtask failed" } : {}) };
     }
     yield* this.root.finish(end.status);
   }

@@ -39,7 +39,7 @@ async function legacy(dir: string) {
       await c.request({ type: "SendTurn", sessionId, text: "local-v4" });
       await until(() => c.request({ type: "GetSnapshot", sessionId }), s => turns(s).at(-1)?.status === "completed");
       await assert.rejects(c.request({ type: "ListDelegationTargets", sessionId }),
-        { detail: { type: "CommandError", code: "PeerUnsupported", message: "请升级 daemon 以支持跨机委派" } });
+        { detail: { type: "CommandError", code: "PeerUnsupported", message: "Upgrade the daemon to support remote delegation" } });
     } finally { c.close(); }
   } finally { await daemon.close(); }
 }
@@ -104,7 +104,7 @@ await pair(async (a, b) => {
     const runtimes = await until(runtime, rs => rs.every(r => r.discoveryStatus !== "discovering"), 60000);
     for (const r of runtimes) console.log(r.harness, r.cliVersion, r.discoveryStatus, r.capabilities.permissionModes);
     const pi = runtimes.find(r => r.harness === "pi")!;
-    await assert.rejects(send("pi", { targetRuntimeId: pi.id }), { ...denied, message: /完全档/ });
+    await assert.rejects(send("pi", { targetRuntimeId: pi.id }), { ...denied, message: /full-access/ });
     assert.equal((await b.stats()).sessions, 0);
     console.log("Pi PermissionDenied 需完全档");
     const only = process.argv[3];

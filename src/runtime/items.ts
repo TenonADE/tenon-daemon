@@ -19,9 +19,9 @@ export class Items {
     const key = numbered ? "attempt:" + attempt : reason;
     if (this.retries.has(key)) return;
     this.retries.add(key);
-    const wait = typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0 ? delayMs + " 毫秒后" : "";
-    const count = numbered ? "第 " + attempt + " 次" : "";
-    const text = "原生端将" + wait + count + "重试。" + reason.slice(0, 1000);
+    const wait = typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0 ? ` in ${delayMs} ms` : "";
+    const count = numbered ? ` #${attempt}` : "";
+    const text = `Native retry${count}${wait}: ${reason.slice(0, 1000)}`;
     yield this.put({ type: "notice", id: "retry:" + this.retries.size, status: "completed", text });
   }
 

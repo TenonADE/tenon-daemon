@@ -59,7 +59,7 @@ export class Dialogs {
       unsupportedElicitation: route => {
         const { sessionId, turnId } = this.timeline.target(route);
         this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "error", status: "failed", id: randomUUID(),
-          turnId, message: "UnsupportedElicitation：无法安全表示该原生请求，已拒绝。", retryable: false } }]);
+          turnId, message: "UnsupportedElicitation: Declined a native request that could not be represented safely.", retryable: false } }]);
       },
       askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
     };

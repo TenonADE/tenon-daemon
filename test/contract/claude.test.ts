@@ -524,7 +524,7 @@ it("读取模型的真实选项并使用原生控制请求调整权限和计划�
   ] });
   const { create, registry, runtime } = testCore(sdk.driver);
   expect((await registry.discover(runtime.id)).models).toEqual([{ id: "demo", label: "Demo",
-    optionDescriptors: [{ type: "select", id: "effort", label: "推理强度", options: [{ id: "high", label: "high" }] }],
+    optionDescriptors: [{ type: "select", id: "effort", label: "Reasoning effort", options: [{ id: "high", label: "high" }] }],
   }]);
   const session = await sdk.driver.startSession(opening());
   onTestFinished(() => session.close());
@@ -617,7 +617,7 @@ it("原文不可取只标记子任务失败，主轮次继续成功", async () =
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   expect(getSessionMessages).toHaveBeenCalledOnce();
   expect(store.snapshot(sessionId).items.find(item => item.type === "subagent"))
-    .toMatchObject({ task: "", status: "failed", reason: expect.stringContaining("原文") });
+    .toMatchObject({ task: "", status: "failed", reason: expect.stringContaining("Original subtask text") });
 });
 it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延迟加载", async () => {
   const { driver, init } = mockSdk(async function* (prompts) {
@@ -676,8 +676,8 @@ it("Claude api_retry 去重，使用原生额度重置时间，success 的 is_er
   });
   const events = await run(session);
   expect(events.filter(e => e.type === "ItemAdded" && e.item.type === "notice")).toMatchObject([
-    { item: { text: expect.stringContaining("1500 毫秒后第 1 次") } },
-    { item: { text: expect.stringContaining("第 2 次") } },
+    { item: { text: expect.stringContaining("retry #1 in 1500 ms") } },
+    { item: { text: expect.stringContaining("retry #2") } },
   ]);
   expect(events.filter(e => e.type === "TurnEnded")).toMatchObject([
     { status: "failed", reason: "429", error: { kind: "quota_exhausted", retryAt: 200000 } },

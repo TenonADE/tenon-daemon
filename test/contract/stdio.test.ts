@@ -698,7 +698,7 @@ it.each([["pi-children", "child"], ["pi-project", "child"], ["pi-children", "no-
     expect(card).toMatchObject({ status: "completed", result: " exact report\n" });
     expect(reports).toMatchObject([{ text: " exact report\n" }]);
   } else {
-    expect(card).toMatchObject({ status: "failed", reason: expect.stringContaining("结果原文") });
+    expect(card).toMatchObject({ status: "failed", reason: expect.stringContaining("Original subtask result") });
     expect(card).not.toHaveProperty("result");
     expect(reports).toHaveLength(0);
   }

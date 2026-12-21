@@ -182,7 +182,7 @@ it("只读仅查目录，匹配项目后取低，协作拒绝 Pi、无人值守�
   await expect(send()).rejects.toMatchObject(denied);
   await grant("full", "collaborate");
   await expect(send({ targetRuntimeId: piId })).rejects.toMatchObject({ detail: { code: "PermissionDenied",
-    message: expect.stringContaining("完全档") } });
+    message: expect.stringContaining("full-access") } });
   await expect(send({ config: { permissionMode: "full-access" } })).rejects.toMatchObject(denied);
   await client.request({ type: "SetUnattended", sessionId: command.sessionId, enabled: true });
   await expect(send()).rejects.toMatchObject(denied);

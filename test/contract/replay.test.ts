@@ -275,7 +275,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
       const card = items.find(item => item.type === "subagent")!;
       expect(card.result).toBe("RED");
       if (provider === "claude") expect(card).toMatchObject({ status: "completed", task: expect.stringContaining("sample.txt") });
-      else expect(card).toMatchObject({ status: "failed", task: "", reason: expect.stringContaining("原文") });
+      else expect(card).toMatchObject({ status: "failed", task: "", reason: expect.stringContaining("Original subtask text") });
       const child = store.snapshot(card.childSessionId);
       expect(child.entities[0]).toMatchObject({ parentSessionId: sessionId, parentItemId: card.id, readOnly: true });
       expect(child.items).toEqual(project(store.events(card.childSessionId, 0, child.cursor)));

@@ -148,7 +148,7 @@ it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子�
   store.recover();
   store.recover();
   expect(store.snapshot(session.id).items.filter(item => item.type === "subagent")).toMatchObject([{
-    id: child.parentItemId, status: "failed", task: "", childSessionId: child.id, reason: expect.stringContaining("原文"),
+    id: child.parentItemId, status: "failed", task: "", childSessionId: child.id, reason: expect.stringContaining("original native subtask text"),
   }]);
   expect(store.snapshot(child.id).entities.at(-1)).toMatchObject({ status: "failed" });
 });

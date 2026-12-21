@@ -16,8 +16,8 @@ function duration(value: unknown) {
 }
 
 const labels = new Map([
-  ["five_hour", "5 小时"], ["seven_day", "每周"], ["seven_day_opus", "Opus 每周"],
-  ["seven_day_sonnet", "Sonnet 每周"], ["seven_day_overage_included", "每周含额外用量"], ["overage", "额外用量"],
+  ["five_hour", "5 hours"], ["seven_day", "Weekly"], ["seven_day_opus", "Opus weekly"],
+  ["seven_day_sonnet", "Sonnet weekly"], ["seven_day_overage_included", "Weekly including overage"], ["overage", "Overage"],
 ]);
 
 export function claudeQuota(info: unknown, updatedAt = Date.now()) {
@@ -54,8 +54,8 @@ export function codexQuota(data: unknown, source: QuotaWindow["source"], updated
       if (typeof percent !== "number" || !fraction(percent / 100)) continue;
       const durationMinutes = duration(value.windowDurationMins);
       const id = pool + ":" + slot;
-      const label = durationMinutes === 300 ? "5 小时" : durationMinutes === 10080 ? "每周" :
-        durationMinutes ? durationMinutes + " 分钟" : slot === "individualLimit" ? "个人限额" : slot;
+      const label = durationMinutes === 300 ? "5 hours" : durationMinutes === 10080 ? "Weekly" :
+        durationMinutes ? durationMinutes + " minutes" : slot === "individualLimit" ? "Individual limit" : slot;
       windows.set(id, { id, label: name + " · " + label, durationMinutes, usedRatio: percent / 100,
         resetsAt: unixMillis(value.resetsAt), source, updatedAt });
     }
@@ -63,7 +63,7 @@ export function codexQuota(data: unknown, source: QuotaWindow["source"], updated
     if (unlimited !== true && (typeof balance === "number" || typeof balance === "string" && balance.trim()) &&
         Number.isFinite(Number(balance)) && Number(balance) >= 0) {
       const id = pool + ":credits";
-      windows.set(id, { id, label: name + " · 余额", remaining: Number(balance), unit: "credits", source, updatedAt });
+      windows.set(id, { id, label: name + " · Balance", remaining: Number(balance), unit: "credits", source, updatedAt });
     }
   }
   return [...windows.values()];

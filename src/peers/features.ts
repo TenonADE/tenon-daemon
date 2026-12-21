@@ -38,7 +38,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     "InspectPlugin", "InstallPlugin", "ListPlugins", "SetPluginEnabled", "RemovePlugin",
     "GetPluginView", "InvokePluginAction", "SetSessionPlugins", "CallPluginTool",
   ].includes(command.type)) {
-    if (!features.plugins) fail("PeerUnsupported", "请升级 daemon 以支持插件");
+    if (!features.plugins) fail("PeerUnsupported", "Upgrade the daemon to support plugins");
     return;
   }
   switch (command.type) {
@@ -48,5 +48,5 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
       return;
   }
   if ((peerCommand(command) || command.type === "ListDelegationTargets" || remoteIntent(command, deviceId)) &&
-      !supportsRemoteDelegation(features)) fail("PeerUnsupported", "请升级 daemon 以支持跨机委派");
+      !supportsRemoteDelegation(features)) fail("PeerUnsupported", "Upgrade the daemon to support remote delegation");
 }

@@ -36,10 +36,10 @@ function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
     const optionDescriptors: RuntimeModel["optionDescriptors"] = [];
     const [first, ...rest] = model.supportedEffortLevels ?? [];
     if (model.supportsEffort !== false && first) optionDescriptors.push({
-      type: "select", id: "effort", label: "推理强度",
+      type: "select", id: "effort", label: "Reasoning effort",
       options: [{ id: first, label: first }, ...rest.map(id => ({ id, label: id }))],
     });
-    if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "快速模式" });
+    if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "Fast mode" });
     return { id: model.value, label: model.displayName || model.value, optionDescriptors };
   });
 }

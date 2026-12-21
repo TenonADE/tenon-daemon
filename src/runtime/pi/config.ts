@@ -21,7 +21,7 @@ export function catalog(response: Fields): RuntimeModel[] {
     if (!id) throw new Error("Missing Pi model provider or ID");
     const [first, ...rest] = levels(model).map(id => ({ id, label: id }));
     models.set(id, { id, label: string(model.name) ?? id, optionDescriptors: first ? [
-      { type: "select", id: "thinking", label: "推理强度", options: [first, ...rest] },
+      { type: "select", id: "thinking", label: "Reasoning effort", options: [first, ...rest] },
     ] : [] });
   }
   return [...models.values()];

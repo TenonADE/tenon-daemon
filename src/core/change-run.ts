@@ -77,7 +77,7 @@ export async function changeRun(
       drafts.push({ type: "RunStarted", run: live.run });
       // v4 handoff 条目要求两个 Runtime ID 不同。同名跨机交接的位置由前后 Run.peerId 表达。
       if (item) drafts.push({ type: "ItemAdded", item: fromRuntimeId !== toRuntimeId ? item : {
-        type: "notice", id: item.id, status: "completed", text: `已交接到 ${remote?.peerId ?? "本机"}，回放约 ${item.replayedTokens} tokens`,
+        type: "notice", id: item.id, status: "completed", text: `Handoff to ${remote?.peerId ?? "this machine"}. Replayed about ${item.replayedTokens} tokens.`,
       } });
       const link = links.incoming(id);
       if (link) {

@@ -391,8 +391,8 @@ it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", a
   const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);
   await registry.discover(runtime.id);
   expect(runtime.models[0]?.optionDescriptors.find(d => d.id === "serviceTier")).toEqual({
-    type: "select", id: "serviceTier", label: "速度", options: [
-      { id: "default", label: "标准" }, { id: "priority", label: "Fast" }, { id: "flex", label: "Flex" },
+    type: "select", id: "serviceTier", label: "Speed", options: [
+      { id: "default", label: "Standard" }, { id: "priority", label: "Fast" }, { id: "flex", label: "Flex" },
     ],
   });
   expect(runtime.models[1]?.optionDescriptors).toEqual([]);
