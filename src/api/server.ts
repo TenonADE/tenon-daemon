@@ -75,6 +75,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     closeLan = await listenLan(peers, core, logger, options.lanBind);
     writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
     peers.start();
+    core.plugins.start();
     ready = true;
   } catch (err) {
     server.close();

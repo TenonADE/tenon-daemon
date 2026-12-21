@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveDelegate } from "@tenonade/protocol";
 import type {
@@ -8,6 +9,7 @@ import { createScratch, device } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
+import { PluginHost } from "../plugins/host.js";
 import { workspaceResolver } from "../workspaces/index.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
@@ -30,6 +32,7 @@ type Launch = { command: Delegate; controller: AbortController; result: Promise<
 
 export class Core {
   readonly runs: Runs;
+  readonly plugins: PluginHost;
   readonly links: Delegations;
   readonly remote?: RemoteDelegations;
   readonly deviceId = device.id;
@@ -51,6 +54,14 @@ export class Core {
   ) {
     this.runs = new Runs(store, getProjects, registry, config, workspaceResolver(store),
       () => !!peers?.list().some(peer => peer.outboundEnabled));
+    this.plugins = new PluginHost(dirname(config), logger, (source, id) => {
+      switch (source) {
+        case "project": return this.runs.projects().some(project => project.id === id);
+        case "session": return store.listSessions().some(session => session.id === id);
+        case "peer": return !!peers?.list().some(peer => peer.peerId === id);
+        default: return false;
+      }
+    });
     this.links = new Delegations(store);
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
@@ -598,7 +609,7 @@ export class Core {
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled([this.registry.close(), ...(this.remote?.accepting ?? []),
+    await Promise.allSettled([this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
       ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);
     const closing: Promise<void>[] = [];

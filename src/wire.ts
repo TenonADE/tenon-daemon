@@ -23,3 +23,24 @@ export const maxEventBytes = maxFrameBytes - envelope;
 export function checkEventSize(payload: string) {
   if (Buffer.byteLength(payload) + envelope > maxFrameBytes) fail("FrameTooLarge", "Event exceeds 1 MiB");
 }
+
+// Unix socket 和插件 stdio 共用字节上限，收到完整一行后再解码。
+export function lineReader(receive: (frame: Buffer) => void) {
+  let chunks: Buffer[] = [];
+  let size = 0;
+  return (data: Buffer) => {
+    let start = 0;
+    while (start < data.length) {
+      const newline = data.indexOf(10, start);
+      const part = data.subarray(start, newline === -1 ? data.length : newline);
+      size += part.length;
+      if (size > maxFrameBytes) throw new Error("Frame exceeds 1 MiB");
+      chunks.push(part);
+      if (newline === -1) return;
+      receive(Buffer.concat(chunks, size));
+      chunks = [];
+      size = 0;
+      start = newline + 1;
+    }
+  };
+}

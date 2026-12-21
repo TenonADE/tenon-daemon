@@ -1,0 +1,14 @@
+{
+  "id": "probe",
+  "name": "Probe",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "main.mjs",
+  "restart": { "max": 2, "windowSec": 60 },
+  "contributes": {
+    "actions": [
+      { "id": "echo", "title": "回显", "fields": [{ "id": "text", "title": "内容", "type": "text" }] }
+    ],
+    "view": { "title": "最近消息" }
+  }
+}

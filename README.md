@@ -33,6 +33,7 @@ pnpm build
 | `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
 | `src/core/change-run.ts`、`src/core/history.ts` | 切换运行、预算回放与历史分页 |
 | `src/mcp/`、`src/api/mcp-access.ts` | stdio 工具、注入量估算和按会话授权 |
+| `src/plugins/` | 本地目录预览和安装、插件进程、双向 JSON-RPC、动作与视图 |
 | `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
 | `test/contract/` | 各驱动共用的 Vitest 契约和 FakeRuntime 的接入示例 |
@@ -74,6 +75,26 @@ node dist/cli.js answer "$QUESTION_ID" --select 1 --select 2 --text "补充说�
 node dist/cli.js answer "$SECRET_QUESTION_ID" --stdin
 node dist/cli.js daemon stop
 ```
+
+### 本地插件
+
+只安装信任的本地目录。插件以当前用户身份运行，没有系统级隔离。预览只读清单和目录，显示全部贡献、SHA-256 摘要和绑定时的估算注入量。安装再次预览，确认后复核摘要。脚本可用 `--yes` 跳过确认。
+
+```sh
+tenon plugin inspect test/fixtures/plugins/probe
+tenon plugin install test/fixtures/plugins/probe
+tenon plugin list
+tenon plugin enable probe
+tenon plugin run probe echo --values '{"text":"你好"}'
+tenon plugin disable probe
+tenon plugin remove probe
+```
+
+默认复制到 `$TENON_HOME/plugins/<id>/`，`--link` 链接源目录，修改代码在下次启动时生效。目录内的符号链接须为指向目录内的相对链接。清单变更需要移除后重装。移除会保留源目录和 `$TENON_HOME/plugin-data/<id>/` 中的运行数据。安装后插件与跨机开关均关闭。启用后 daemon 重启会恢复进程。崩溃只按清单的 `restart` 声明重启，状态为 `failed` 时重新执行 `enable` 可重试。
+
+客户端需协商 `plugins`。管理命令（含列表）仅限本机用户。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。当前尚未开放会话绑定，插件无法通过 `host.request` 访问会话。预览的估算量不会写入实际会话。
+
+### Runtime 与会话
 
 `runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
 

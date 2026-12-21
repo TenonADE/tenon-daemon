@@ -1,0 +1,174 @@
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  checkPluginRpcResult, decodePluginRpc, type PluginRpcId, type PluginRpcMessage,
+  type PluginRpcRequest, type PluginRpcResult,
+} from "@tenonade/protocol/plugin-rpc";
+import type { Logger } from "pino";
+import { checkCancelled, fail } from "../core/errors.js";
+import { lineReader, maxFrameBytes } from "../wire.js";
+
+type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" | "params"> : never;
+type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest };
+
+function environment() {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ", "ELECTRON_RUN_AS_NODE"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
+  try {
+    return process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    return false;
+  }
+}
+
+export class PluginRpc {
+  private readonly child;
+  private readonly pending = new Map<PluginRpcId, Pending>();
+  private nextId = 1;
+  private readonly exit = Promise.withResolvers<void>();
+  private readonly stopped = Promise.withResolvers<Error>();
+  readonly closed = this.stopped.promise;
+  private failure?: Error;
+
+  constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly changed: () => void) {
+    const child = this.child = spawn(process.execPath, [entry], {
+      cwd: dataDir, env: environment(), detached: true, stdio: ["pipe", "pipe", "ignore"],
+    });
+    const utf8 = new TextDecoder("utf8", { fatal: true });
+    const read = lineReader(frame => {
+      if (!this.failure) this.receive(decodePluginRpc(JSON.parse(utf8.decode(frame))));
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      try {
+        read(chunk);
+      } catch (error) {
+        this.stop(new Error("Invalid plugin RPC: " + (error as Error).message));
+      }
+    });
+    child.stdout.once("end", () => this.stop(new Error("Plugin stdout closed")));
+    child.stdout.on("error", error => this.stop(error));
+    child.stdin.on("error", error => this.stop(error));
+    child.once("error", error => this.stop(error));
+    const exited = (code: number | null, signal: NodeJS.Signals | null) => {
+      this.exit.resolve();
+      this.stop(new Error(`Plugin exited (${signal ?? code})`));
+    };
+    child.once("exit", exited);
+    child.once("close", exited);
+  }
+
+  private write(message: PluginRpcMessage) {
+    if (this.failure) throw this.failure;
+    const line = JSON.stringify(message);
+    if (Buffer.byteLength(line) > maxFrameBytes) fail("FrameTooLarge", "Plugin RPC exceeds 1 MiB");
+    this.child.stdin.write(line + "\n");
+  }
+
+  async request(call: Call, signal?: AbortSignal) {
+    if (signal) checkCancelled(signal);
+    const id = this.nextId++;
+    const request = { ...call, jsonrpc: "2.0" as const, id };
+    const pending = { request, ...Promise.withResolvers<PluginRpcResult>() };
+    this.write(decodePluginRpc(request));
+    this.pending.set(id, pending);
+    const cancel = () => this.cancel(id);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await pending.promise;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      this.pending.delete(id);
+    }
+  }
+
+  private cancel(id: PluginRpcId) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    pending.reject(new Error("Plugin request cancelled"));
+    this.write({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id } });
+  }
+
+  private receive(message: PluginRpcMessage) {
+    if (!("method" in message)) {
+      const pending = message.id === null ? undefined : this.pending.get(message.id);
+      if (!pending) return; // 已撤销的迟到回复
+      if ("error" in message) pending.reject(new Error(message.error.message));
+      else {
+        checkPluginRpcResult(pending.request, message.result);
+        pending.resolve(message.result);
+      }
+      this.pending.delete(pending.request.id);
+      return;
+    }
+
+    switch (message.method) {
+      case "view.changed": return this.changed();
+      case "log": {
+        const { level, message: text } = message.params;
+        this.logger[level](text);
+        return;
+      }
+      case "progress": {
+        const { id, message: text } = message.params;
+        if (this.pending.has(id)) this.logger.info({ requestId: id }, text);
+        return;
+      }
+      case "$/cancelRequest": return; // 当前没有需要等待的入站请求
+      case "host.request":
+        // 协议仅允许 GetSnapshot、Subscribe、GetDelegationTree。没有绑定时可见范围为空。
+        return this.write({ jsonrpc: "2.0", id: message.id,
+          error: { code: -32001, message: "Session outside plugin scope" } });
+      default:
+        this.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not implemented" } });
+    }
+  }
+
+  async shutdown() {
+    if (!this.failure) {
+      for (const id of this.pending.keys()) this.cancel(id);
+      await this.request({ method: "shutdown", params: {} }, AbortSignal.timeout(250)).catch(() => {});
+      this.stop(new Error("Plugin stopped"));
+    }
+    await this.closed;
+  }
+
+  stop(error: Error) {
+    if (this.failure) return;
+    this.failure = error;
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    this.child.stdin.destroy();
+    this.child.stdout.destroy();
+    void this.terminate().catch(err => this.logger.error({ err }, "Plugin termination failed"))
+      .finally(() => this.stopped.resolve(error));
+  }
+
+  private async terminate() {
+    const { pid } = this.child;
+    if (!pid) return;
+    try {
+      if (!signalGroup(pid, "SIGTERM")) return;
+    } catch (error) {
+      // macOS 在 stdout 结束和 exit 回收之间对只剩僵尸进程的组返回 EPERM。
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+      await this.exit.promise;
+      if (!signalGroup(pid, "SIGTERM")) return;
+    }
+    // 组长可能先于后代退出。即使管道已关闭也要检查整个进程组。
+    const deadline = Date.now() + 2000;
+    await Promise.race([this.exit.promise, delay(2000, undefined, { ref: false })]);
+    if (signalGroup(pid, 0)) {
+      await delay(Math.max(0, deadline - Date.now()));
+      signalGroup(pid, "SIGKILL");
+      await this.exit.promise;
+    }
+  }
+}

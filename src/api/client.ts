@@ -4,16 +4,17 @@ import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
   type Command, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
-  type Runtime, type StreamData, type StreamEnd,
+  type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { RequestError } from "../core/errors.js";
-import { peerFeatures, requireFeatures } from "../peers/features.js";
+import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
 import { encode } from "../wire.js";
 import { readFrames } from "./frames.js";
 
 export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
 
 export class Client extends EventEmitter<{
+  plugin: [PluginUpdated]; pluginView: [PluginViewChanged];
   runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; close: [];
 }> {
@@ -26,7 +27,7 @@ export class Client extends EventEmitter<{
 
   static async connect(path: string, mcp?: McpContext) {
     const socket = connect(path);
-    const client = new Client(message => socket.write(encode(message)), () => socket.destroy());
+    const client = new Client(message => socket.write(encode(message)), () => socket.destroy(), clientFeatures);
     socket.setTimeout(5000, () => socket.destroy(new Error("Handshake timed out")));
     socket.on("error", err => client.disconnected(err));
     socket.once("close", () => client.disconnected());
@@ -36,12 +37,13 @@ export class Client extends EventEmitter<{
     return client;
   }
 
-  constructor(private readonly send: (message: Message) => void, private readonly destroy: () => void) {
+  constructor(private readonly send: (message: Message) => void, private readonly destroy: () => void,
+    private readonly offered = peerFeatures) {
     super();
   }
 
   hello(mcp?: McpContext) {
-    this.send({ type: "Hello", versions: PROTOCOL_VERSIONS, features: peerFeatures, mcp });
+    this.send({ type: "Hello", versions: PROTOCOL_VERSIONS, features: this.offered, mcp });
     return this.welcome.promise;
   }
 
@@ -65,7 +67,7 @@ export class Client extends EventEmitter<{
         this.destroy();
         return;
       }
-      this.features = negotiatePeerFeatures(peerFeatures, message.features);
+      this.features = negotiatePeerFeatures(this.offered, message.features);
       this.deviceId = message.device?.id;
       this.ready = true;
       this.welcome.resolve();
@@ -76,6 +78,10 @@ export class Client extends EventEmitter<{
       const pending = this.pending.get(message.requestId);
       if (message.type === "Error") pending?.reject(new RequestError(message.error));
       else pending?.resolve(message.result);
+    } else if (message.type === "PluginUpdated" && this.features.plugins) {
+      this.emit("plugin", message);
+    } else if (message.type === "PluginViewChanged" && this.features.plugins) {
+      this.emit("pluginView", message);
     } else if (message.type === "RuntimeUpdated") {
       this.emit("runtime", message.runtime);
     } else if (message.type === "PeerUpdated") {

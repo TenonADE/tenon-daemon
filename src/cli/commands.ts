@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { Command, Option } from "commander";
 import type { ApprovalDecision, DelegationBase, StreamData, StreamEnd } from "@tenonade/protocol";
@@ -113,6 +115,37 @@ export function program() {
       return client.request({ type: "SetPeerGrant", peerId, access, enabled: enabled !== "false" });
     }));
   peer.command("forget <peerId>").action(peerId => withClient(client => client.request({ type: "ForgetPeer", peerId })));
+
+  const plugin = cli.command("plugin");
+  plugin.command("inspect <dir>").action(dir =>
+    withClient(client => client.request({ type: "InspectPlugin", path: resolve(dir) })));
+  plugin.command("install <dir>").option("--link", "链接到源目录，修改源文件会影响下次启动")
+    .option("-y, --yes", "信任此目录，跳过确认").action((dir, { link, yes }) => withClient(async client => {
+      const path = resolve(dir);
+      const preview = await client.request({ type: "InspectPlugin", path });
+      console.error(JSON.stringify(preview, null, 2));
+      if (!yes) {
+        const reader = createInterface({ input: process.stdin, output: process.stderr });
+        try {
+          process.stderr.write("插件将以当前用户身份运行，信任并安装？[y/N] ");
+          const answer = await reader[Symbol.asyncIterator]().next();
+          if (answer.done || !/^y(es)?$/i.test(answer.value.trim())) throw new Error("已取消安装");
+        } finally {
+          reader.close();
+        }
+      }
+      return client.request({ type: "InstallPlugin", path, digest: preview.digest, link });
+    }));
+  plugin.command("list").action(() => withClient(client => client.request({ type: "ListPlugins" })));
+  for (const action of ["enable", "disable"]) {
+    plugin.command(action + " <pluginId>").action(pluginId =>
+      withClient(client => client.request({ type: "SetPluginEnabled", pluginId, enabled: action === "enable" })));
+  }
+  plugin.command("remove <pluginId>").action(pluginId =>
+    withClient(client => client.request({ type: "RemovePlugin", pluginId })));
+  plugin.command("run <pluginId> <actionId>").option("--values <json>", "按字段 ID 传入 JSON 对象", "{}")
+    .action((pluginId, actionId, { values }) => withClient(client =>
+      client.request({ type: "InvokePluginAction", pluginId, actionId, values: JSON.parse(values) })));
 
   const project = cli.command("project");
   project.command("add <path>").action((path: string) => print(addProject(paths().config, path)));

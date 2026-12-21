@@ -92,6 +92,7 @@ it("配对只用一次，信任与主机密钥重启保留，撤销断开所有�
   await expect(dial(publicKey)).rejects.toMatchObject({ reason: "unknown_client" });
   const remote = await dial(link);
   await remote.hello();
+  expect(await remote.call({ type: "ListPlugins" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   await expect(dial(link)).rejects.toMatchObject({ reason: "pairing_used" });
   await expect(dial(publicKey, generateKeyPair().secretKey)).rejects.toMatchObject({ reason: "unknown_client" });
   const { clients } = await local.request({ type: "ListTrustedClients" });
@@ -125,16 +126,19 @@ it("新邀请替换旧邀请，过期时拒绝登记", async () => {
   expect((await local.request({ type: "ListTrustedClients" })).clients).toEqual([]);
 });
 
-it("受信远端同样需要 Hello，四种管理请求均拒绝，业务连接仍可用", async () => {
+it("受信远端同样需要 Hello，配对和插件管理请求均拒绝，业务连接仍可用", async () => {
   const { dial, pair } = await launchLan();
   const { link } = await pair();
   const early = await dial(link);
   expect(await early.call({ type: "ListProjects" })).toMatchObject({ type: "Reject", reason: "expected-hello" });
   const remote = await dial(parsePairingLink(link).publicKey);
-  await remote.hello();
+  await remote.hello({ plugins: true });
   for (const command of [
     { type: "GetLanStatus" }, { type: "CreatePairingOffer" }, { type: "ListTrustedClients" },
     { type: "RevokeTrustedClient", clientId: "desktop" },
+    { type: "InspectPlugin", path: "." }, { type: "InstallPlugin", path: ".", digest: "test" },
+    { type: "SetPluginEnabled", pluginId: "probe", enabled: true }, { type: "RemovePlugin", pluginId: "probe" },
+    { type: "ListPlugins", subscribe: true },
   ] as const) {
     expect(await remote.call(command)).toMatchObject({
       type: "Error", error: { type: "CommandError", code: "Forbidden" },

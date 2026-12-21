@@ -4,11 +4,12 @@ import {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
-import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { device } from "../paths.js";
 import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
-import { peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
+import { inspect } from "../plugins/install.js";
+import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
@@ -75,6 +76,33 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (result) return result;
     }
     switch (command.type) {
+      case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin": case "ListPlugins":
+      case "GetPluginView": case "InvokePluginAction":
+        if (mcp || (!local && command.type !== "GetPluginView" && command.type !== "InvokePluginAction")) {
+          fail("Forbidden", "Requires the local Unix socket");
+        }
+        try {
+          switch (command.type) {
+            case "InspectPlugin": return await inspect(command.path, signal);
+            case "InstallPlugin": return await core.plugins.install(command, signal);
+            case "SetPluginEnabled": return await core.plugins.setEnabled(command);
+            case "RemovePlugin":
+              await core.plugins.remove(command.pluginId);
+              return { type: "Ok" };
+            case "ListPlugins":
+              if (command.subscribe !== undefined) streams.watchPlugins(core.plugins, command.subscribe);
+              return { type: "PluginList", plugins: core.plugins.list() };
+            case "GetPluginView": return await streams.pluginView(core.plugins, command, signal);
+            case "InvokePluginAction": return await core.plugins.invoke(command, signal);
+          }
+        } catch (error) {
+          checkCancelled(signal);
+          if (error instanceof RequestError) throw error;
+          fail("PluginError", (error as Error).message);
+        }
+      case "CreateSession":
+        if (command.plugins?.length) fail("UnsupportedCommand", "Plugin bindings not implemented");
+        return core.request(request, signal);
       case "BindDelegationPeer":
         if (!caller) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
@@ -157,7 +185,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
           return reject("invalid-mcp-session");
         }
       }
-      features = negotiatePeerFeatures(peerFeatures, message.features);
+      const offered = caller && "sourcePeerId" in caller ? peerFeatures : clientFeatures;
+      features = negotiatePeerFeatures(offered, message.features);
       if (caller && "sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features)) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");

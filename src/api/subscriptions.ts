@@ -1,8 +1,11 @@
 // 回放水位语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
-import type { Credit, PeerEvent, Runtime, Subscribe, Subscribed, WatchRemoteDelegation } from "@tenonade/protocol";
+import type {
+  Credit, GetPluginView, PeerEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
+} from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
+import type { PluginHost } from "../plugins/host.js";
 import type { RuntimeRegistry } from "../runtime/registry.js";
 import { changed } from "../storage/remote.js";
 import type { Store } from "../storage/store.js";
@@ -54,18 +57,74 @@ export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
   private readonly peerStreams = new Map<string, PeerStream>();
   private readonly runtimeUpdates = new Map<string, Runtime>();
+  private readonly pluginUpdates = new Map<string, PluginUpdated | PluginViewChanged>();
+  private readonly stopViews = new Map<string, () => void>();
+  private stopPlugins?: () => void;
   private stopRuntimes?: () => void;
   private scheduled = false;
 
   constructor(private readonly sink: FrameSink, private readonly store: Store) {
     sink.output.on("drain", () => this.schedule());
     sink.output.once("close", () => {
+      this.stopPlugins?.();
+      for (const stop of this.stopViews.values()) stop();
       this.stopRuntimes?.();
       for (const stream of this.streams.values()) stream.dispose();
       this.streams.clear();
       for (const stream of this.peerStreams.values()) stream.dispose();
       this.peerStreams.clear();
     });
+  }
+
+  watchPlugins(host: PluginHost, enabled: boolean) {
+    this.stopPlugins?.();
+    this.stopPlugins = undefined;
+    if (!enabled) {
+      for (const [key, update] of this.pluginUpdates) {
+        if (update.type === "PluginUpdated") this.pluginUpdates.delete(key);
+      }
+      return;
+    }
+    const changed = (update: PluginUpdated) => {
+      this.pluginUpdates.set(update.pluginId, update);
+      this.schedule();
+    };
+    host.on("plugin", changed);
+    this.stopPlugins = () => host.off("plugin", changed);
+  }
+
+  async pluginView(host: PluginHost, { pluginId, subscribe }: GetPluginView, signal: AbortSignal) {
+    const key = "view:" + pluginId;
+    if (subscribe === false) {
+      this.stopViews.get(pluginId)?.();
+      this.stopViews.delete(pluginId);
+      this.pluginUpdates.delete(key);
+    }
+    if (!subscribe || this.stopViews.has(pluginId)) return host.view(pluginId, signal);
+
+    // 插件可能在异步读取视图期间报告变化。先记下，等快照响应后再推。
+    let loading = true, dirty = false;
+    const changed = (update: PluginViewChanged) => {
+      if (update.pluginId !== pluginId) return;
+      if (loading) dirty = true;
+      else {
+        this.pluginUpdates.set(key, update);
+        this.schedule();
+      }
+    };
+    const stop = () => host.off("view", changed);
+    host.on("view", changed);
+    this.stopViews.set(pluginId, stop);
+    try {
+      const view = await host.view(pluginId, signal);
+      loading = false;
+      if (dirty && this.stopViews.get(pluginId) === stop) changed({ type: "PluginViewChanged", pluginId });
+      return view;
+    } catch (error) {
+      stop();
+      if (this.stopViews.get(pluginId) === stop) this.stopViews.delete(pluginId);
+      throw error;
+    }
   }
 
   watchRuntimes(registry: RuntimeRegistry, enabled: boolean) {
@@ -187,6 +246,11 @@ export class Subscriptions {
         stream.credit--;
         if (!this.sink.send({ type: "PeerStreamData", streamId, event: frame.value })) return;
       }
+    }
+    for (const [key, update] of this.pluginUpdates) {
+      if (this.sink.output.writableNeedDrain) return;
+      this.pluginUpdates.delete(key);
+      if (!this.sink.send(update)) return;
     }
     for (const [id, runtime] of this.runtimeUpdates) {
       if (this.sink.output.writableNeedDrain) return;

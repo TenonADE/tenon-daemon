@@ -2,8 +2,10 @@ import { supportsRemoteDelegation, type Command, type PeerFeatures } from "@teno
 import { fail } from "../core/errors.js";
 
 export const peerFeatures: Required<PeerFeatures> = {
-  peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true,
+  peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
 };
+
+export const clientFeatures = { ...peerFeatures, plugins: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -20,6 +22,13 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if ((command.type === "CreateSession" && command.plugins !== undefined) || [
+    "InspectPlugin", "InstallPlugin", "ListPlugins", "SetPluginEnabled", "RemovePlugin",
+    "GetPluginView", "InvokePluginAction", "SetSessionPlugins", "CallPluginTool",
+  ].includes(command.type)) {
+    if (!features.plugins) fail("PeerUnsupported", "请升级 daemon 以支持插件");
+    return;
+  }
   switch (command.type) {
     case "GetPeerIdentity": case "PairPeer": case "RegisterPeerTarget": case "ListPeers":
     case "SetPeerEnabled": case "GetPeerGrant": case "SetPeerGrant": case "ForgetPeer": case "BindDelegationPeer":
