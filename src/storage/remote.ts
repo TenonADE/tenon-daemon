@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, remoteReceiptOrder,
+  appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, remoteReceiptOrder, unattendedDecision,
   type AcceptRemoteDelegation, type AckRemoteReceipt, type AttentionRef, type CancelRemoteDelegation,
   type Delegate, type Delegation, type DelegationItem, type DelegationPermissionMode, type PeerAccess,
   type PeerEvent, type PeerId, type RemoteDelegationChanged, type RemoteDelegationKey, type RemoteReceipt,
@@ -410,17 +410,25 @@ export class RemoteStore {
     const { deviceId, id: delegationId, rootSessionId, childSessionId, state } = record.delegation;
     const pending = rebuild ? [] : record.pending.filter(ref => !sessions.has(ref.sessionId));
     // 已回答或过期的对话也排除其工具，拒绝审批后工具可能仍短暂处于 pending。
+    // 显式保留 open_items 的部分索引条件，避免扫描整个会话历史。
     const items = this.db.prepare(`SELECT i.id, i.turn_id, json_extract(i.payload, '$.type') AS kind
       FROM runs r JOIN turns t ON t.run_id = r.id JOIN items i ON i.turn_id = t.id AND i.session_id = r.session_id
-      WHERE r.session_id = ? AND r.status IS NULL AND t.status IS NULL AND i.status = 'pending'
+      WHERE r.session_id = ? AND r.status IS NULL AND t.status IS NULL
+        AND i.status IN ('pending','running') AND i.status = 'pending'
         AND (kind IN ('approval','question') OR (kind = 'tool' AND NOT EXISTS (
           SELECT 1 FROM items d WHERE d.session_id = i.session_id AND d.turn_id = i.turn_id
             AND json_extract(d.payload, '$.type') IN ('approval','question')
-            AND json_extract(d.payload, '$.parentItemId') = i.id)))
+            AND CAST(json_extract(d.payload, '$.parentItemId') AS TEXT) = i.id)))
       ORDER BY i.rowid`);
     for (const sessionId of sessions) {
       for (const row of items.all(sessionId)) {
-        pending.push({ deviceId, sessionId, itemId: String(row.id), turnId: String(row.turn_id),
+        const itemId = String(row.id);
+        // Dialogs 在提交请求后同步代批，不把这两次提交之间的短暂状态推给 A。
+        if (row.kind === "approval" && this.owner(sessionId).unattended) {
+          const item = this.store.item(sessionId, itemId);
+          if (item?.type === "approval" && unattendedDecision(item.options)) continue;
+        }
+        pending.push({ deviceId, sessionId, itemId, turnId: String(row.turn_id),
           kind: row.kind === "tool" ? "blocked" : String(row.kind), status: "pending", delegationId, rootSessionId });
       }
     }
