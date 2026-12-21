@@ -445,8 +445,7 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
     "delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree",
   ]);
 
-  const bind = (autoApprove: boolean) => client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId, autoApprove }] });
-  await bind(false);
+  await client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId }] });
   const runId = (await client.request({ type: "GetSnapshot", sessionId })).entities.filter(i => i.type === "Run").at(-1)!.id;
   const mcp = await stdio(files.socket, sessionId, runId);
   const list = await mcp.list();
@@ -474,9 +473,7 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
     .rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
   await expect(direct.request({ ...command, name: "delegate" })).rejects.toMatchObject(denied);
   await expect(direct.request({ type: "ListPlugins", subscribe: true })).rejects.toMatchObject(denied);
-  await bind(true);
-  expect(driver.resumed).toEqual([driver.started[0], driver.started[0]]);
-  await expect(direct.request(command)).rejects.toMatchObject(denied);
+  expect(driver.resumed).toEqual([driver.started[0]]);
   const fresh = await stdio(files.socket, sessionId);
   expect(await fresh.list()).toEqual(list);
   await client.request({ type: "SetPluginEnabled", pluginId, enabled: false });
@@ -484,7 +481,7 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
   expect(await fresh.call("probe_echo", command.arguments, true)).toMatchObject({ code: "PermissionDenied" });
   await client.request({ type: "SendTurn", sessionId, text: "next" });
   expect(driver.turns.at(-1)?.text).toBe("next");
-  expect(driver.resumed).toHaveLength(3);
+  expect(driver.resumed).toHaveLength(2);
   const disabled = await stdio(files.socket, sessionId);
   await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
   expect(await disabled.list()).toEqual([]);

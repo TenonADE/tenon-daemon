@@ -96,11 +96,10 @@ tenon plugin remove probe
 
 客户端需协商 `plugins`。预览、安装、启停和移除仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
 
-`CreateSession.plugins` 可传 `[{"pluginId":"probe","autoApprove":false}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具或代批开关改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
+`CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
-- 插件通过 `session.bound` 收到会话 ID、项目根和代批开关。`host.request` 只能读绑定会话及其委派树，`Subscribe` 每次从游标取下一帧。
+- 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，`Subscribe` 每次从游标取下一帧。
 - `turn.starting` 和 `turn.ending` 期间时间线显示插件名和阶段，轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
-- 仅开启代批的根会话下的委派后代可触发 `approval.review`。多个符合条件的插件按绑定顺序取第一个。只处理有 `allowOnce` 的审批，无人值守优先。用户随时可抢答，插件放行须附原因。提问、密文、MCP 表单和 URL 留给人。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
 ### Runtime 与会话

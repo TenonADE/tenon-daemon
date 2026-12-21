@@ -7,7 +7,7 @@ import type { ActiveTurn } from "./runs.js";
 
 export function bound(session: Session, pluginId: string) {
   return session.plugins?.find(p => p.pluginId === pluginId) ??
-    (session.remote?.workspaceProvider === pluginId ? { pluginId, autoApprove: false } : undefined);
+    (session.remote?.workspaceProvider === pluginId ? { pluginId } : undefined);
 }
 
 export async function readSession(core: Core, pluginId: string, { params: { command } }: HostRequest, signal: AbortSignal) {

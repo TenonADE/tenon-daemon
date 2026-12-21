@@ -51,11 +51,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       else respond();
       break;
     }
-    case "approval.review":
-      if (config.wake) send({ id: "wake:" + id, method: "host.sendMessage", params: { sessionId: params.rootSessionId, text: config.wake } });
-      if (config.review === "hang") pending.set(id, null);
-      else send({ id, result: { decision: config.review ?? "pass", reason: "probe reason" } });
-      break;
     case "initialize":
       if (realpathSync(params.dataDir) !== process.cwd() || process.env.PROBE_TOKEN) process.exit(2);
       send({ method: "log", params: { level: "info", message: "Probe ready" } });
@@ -71,8 +66,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "$/cancelRequest":
       writeFileSync("cancelled", String(params.id));
-      if (pending.get(params.id) === null) send({ id: params.id, result: { decision: "allowOnce", reason: "late" } });
-      else reply(params.id, "late");
+      reply(params.id, "late");
       clearTimeout(pending.get(params.id));
       pending.delete(params.id);
       break;

@@ -24,8 +24,6 @@ interface Plugin {
 type Selector = (source: PluginActionField["source"], id: string) => boolean;
 
 export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginUpdated]; view: [PluginViewChanged] }> {
-  // 换 Run 可能耗时。提交前只收紧旧代批权限，不提前授予新权限。
-  readonly changing = new Map<string, SessionPlugin[]>();
   private readonly plugins = new Map<string, Plugin>();
   private readonly directory;
   private readonly data;
@@ -69,14 +67,6 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
       const plugin = this.plugins.get(pluginId);
       return plugin?.info.enabled && !plugin.stopping ? [plugin.info] : [];
     });
-  }
-
-  reviewer(root: Session) {
-    if (root.delegatedFrom) return;
-    const next = this.changing.get(root.id);
-    return this.enabled(root).find(({ status, manifest }) => status === "running" && manifest.contributes.approvalReview &&
-      root.plugins?.some(p => p.pluginId === manifest.id && p.autoApprove) &&
-      (!next || next.some(p => p.pluginId === manifest.id && p.autoApprove)))?.manifest.id;
   }
 
   private get(id: string) {

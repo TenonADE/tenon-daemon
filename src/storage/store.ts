@@ -278,7 +278,7 @@ export class Store {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (item.type === "delegation" || item.type === "handoff") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
-        append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingPlugin: undefined }) } });
+        append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {
         if (status === "completed") continue; // 同步任务由 Timeline 收尾，原生后台任务可跨轮返回。
         append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",

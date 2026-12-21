@@ -207,11 +207,10 @@ it("A 处理远端审批、密文问答和无人值守，协作档不允许中�
   expect(JSON.stringify(await snap(sessionId))).not.toContain(text);
 });
 
-it("镜像委派在 A 计一层并走本机回执和代批，父权限限制显式越档", async () => {
-  const { client, remote, runtimeId, settings, a, snap, done, send, calls } = await setup();
+it("镜像委派在 A 计一层并走本机回执，父权限限制显式越档", async () => {
+  const { client, remote, runtimeId, a, snap, done, send } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
-    config: { permissionMode: "auto" }, plugins: [{ pluginId, autoApprove: true }] });
-  settings({ review: "allowOnce" }, a.home);
+    config: { permissionMode: "auto" } });
   const command = { type: "Delegate", sessionId, targetRuntimeId: runtimeId, targetPeerId: remote.peerId,
     workspaceProvider: pluginId, task: "first", notification: "none", canDelegate: true, delegationId: "mirror" } as const;
   await expect(client.request({ ...command, delegationId: "over", config: { permissionMode: "full-access" } })).rejects.toMatchObject(denied);
@@ -221,10 +220,8 @@ it("镜像委派在 A 计一层并走本机回执和代批，父权限限制显�
   const id = child.childSessionId!;
   await done(id);
   expect((await snap(id)).entities[0]).toMatchObject({ remote, delegatedFrom: { sessionId } });
-  await send(id, "approve");
+  await send(id, "second");
   await done(id, 2);
-  expect((await snap(id)).items.find(i => i.type === "approval")).toMatchObject({ decidedBy: "plugin" });
-  expect(calls("approval.review")).toHaveLength(1);
   const tree = await client.request({ type: "GetDelegationTree", sessionId });
   expect(tree.delegations.find(d => d.id === "mirror")).toMatchObject({ state: "completed", revision: 2 });
   const grandchild = await client.request({ type: "Delegate", sessionId: id, targetRuntimeId: runtimeId, task: "local",

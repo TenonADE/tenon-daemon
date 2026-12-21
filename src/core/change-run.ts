@@ -31,7 +31,7 @@ export async function changeRun(
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关才强制要求注入。
   const requireTools = command.type === "SetDelegationTools" && !!request && tools;
-  const refresh = current ? runs.toolsChanged(session, current, origin) ||
+  const refresh = current ? runs.toolsChanged(session, current) ||
     ((requireTools || current.tools !== "unavailable") && (current.tools === "on") !== tools) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   if (handoff && store.work.hasActiveSteer(id) && !target.capabilities.steer) requireCapability(target, "steer");

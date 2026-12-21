@@ -9,7 +9,6 @@
     "workspaceProvider": true,
     "peer": true,
     "turnHooks": ["starting", "ending"],
-    "approvalReview": true,
     "sessionMessages": true,
     "session": {
       "instructions": "Use probe_echo to echo text.",

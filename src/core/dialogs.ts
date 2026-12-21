@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
-  type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime, type SessionPlugin,
+  type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
-import type { ApprovalReviewResult } from "@tenonade/protocol/plugin-rpc";
-import type { PluginHost } from "../plugins/host.js";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
@@ -15,7 +13,6 @@ import type { Timeline } from "./timeline.js";
 type Pending = {
   sessionId: string;
   route?: string;
-  review?: { rootSessionId: string; pluginId: string; controller: AbortController };
   item: ApprovalItem | QuestionItem;
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
@@ -36,7 +33,6 @@ export class Dialogs {
     private readonly timeline: Timeline,
     runtime: Runtime,
     native: RuntimeSession,
-    private readonly plugins: PluginHost,
     private readonly waiting?: (value: boolean) => void,
   ) {
     const { sessionId, turnId } = timeline.target();
@@ -103,54 +99,9 @@ export class Dialogs {
     if (item.type === "approval") {
       const owner = this.store.session(this.timeline.target().sessionId);
       if (owner.unattended) this.approve(sessionId, item);
-      else if (owner.delegatedFrom && item.options.includes("allowOnce")) {
-        const root = this.store.session(this.store.delegationPath(owner)[0]!);
-        const reviewer = this.plugins.reviewer(root);
-        if (reviewer) void this.review(this.pending.get(id)!, item, root.id, reviewer);
-      }
     }
     if (this.pending.has(id)) this.changed(true);
     return pending.promise;
-  }
-
-  private async review(pending: Pending, item: ApprovalItem, rootSessionId: string, pluginId: string) {
-    const { sessionId } = pending;
-    const controller = new AbortController();
-    pending.review = { rootSessionId, pluginId, controller };
-    const approval = this.timeline.redact({ ...item, status: "pending" as const, reviewingPlugin: pluginId });
-    try {
-      this.store.commit(sessionId, [{ type: "ItemUpdated", item: approval }]);
-      const tool = this.store.item(sessionId, item.parentItemId);
-      const { rpc } = this.plugins.running(pluginId);
-      const result = await rpc.request({ method: "approval.review", params: {
-        rootSessionId, sessionId, approval, tool: tool?.type === "tool" ? tool : undefined,
-      } }, controller.signal) as ApprovalReviewResult;
-      if (controller.signal.aborted || result.decision !== "allowOnce" || !result.reason) return;
-      if (this.plugins.running(pluginId).rpc !== rpc || this.plugins.reviewer(this.store.session(rootSessionId)) !== pluginId) return;
-      this.answer({ type: "DecideApproval", sessionId, approvalId: item.id, decision: "allowOnce" },
-        undefined, { pluginId, reason: result.reason });
-    } catch {
-      // 插件退出、响应无效或撤销时保留人工审批。
-    } finally {
-      if (pending.review && this.pending.has(item.id)) this.clearReview(pending);
-    }
-  }
-
-  private clearReview(pending: Pending) {
-    pending.review?.controller.abort();
-    pending.review = undefined;
-    const { sessionId, item } = pending;
-    if (this.store.item(sessionId, item.id)?.status === "pending") {
-      this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item })]);
-    }
-  }
-
-  cancelReviews(rootSessionId?: string, keep?: SessionPlugin[]) {
-    for (const pending of this.pending.values()) {
-      const review = pending.review;
-      if (!review || (rootSessionId && review.rootSessionId !== rootSessionId)) continue;
-      if (!keep?.some(p => p.pluginId === review.pluginId && p.autoApprove)) this.clearReview(pending);
-    }
   }
 
   private changed(added = false) {
@@ -174,7 +125,7 @@ export class Dialogs {
     }
   }
 
-  answer(command: DecideApproval | AnswerQuestion, request?: Request, decidedByPlugin?: ApprovalItem["decidedByPlugin"]) {
+  answer(command: DecideApproval | AnswerQuestion, request?: Request) {
     const id = command.type === "DecideApproval" ? command.approvalId : command.questionId;
     const pending = this.pending.get(id);
     const { sessionId } = command;
@@ -187,7 +138,7 @@ export class Dialogs {
     const drafts: NewEvent[] = [];
     if (command.type === "DecideApproval" && item.type === "approval") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision,
-        decidedBy: decidedByPlugin ? "plugin" : request ? "user" : "unattended", decidedByPlugin } });
+        decidedBy: request ? "user" : "unattended" } });
     } else if (command.type === "AnswerQuestion" && item.type === "question") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered",
         ...(item.secret ? {} : { answer: command.answer }) } });
@@ -207,7 +158,6 @@ export class Dialogs {
       this.timeline.protect(item, command.answer, native);
       this.filter?.protectAnswer(item, command.answer, native);
     }
-    pending.review?.controller.abort();
     pending.dispose();
     this.pending.delete(id);
     this.changed();
@@ -220,7 +170,6 @@ export class Dialogs {
     if (!pending) return;
     const { sessionId, item } = pending;
     this.pending.delete(id);
-    pending.review?.controller.abort();
     pending.dispose();
     if (this.store.item(sessionId, id)?.status === "pending") {
       this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired" } })]);

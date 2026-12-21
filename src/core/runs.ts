@@ -19,7 +19,6 @@ import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
 import type { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
-import { bound } from "./plugin-sessions.js";
 import type { Timeline } from "./timeline.js";
 
 export interface ActiveTurn {
@@ -103,10 +102,9 @@ export class Runs {
     return this.plugins.enabled(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
   }
 
-  toolsChanged(session: Session, live: LiveRun, previous = session) {
+  toolsChanged(session: Session, live: LiveRun) {
     const tools = this.pluginTools(session);
-    return tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i] ||
-      bound(session, m.id)?.autoApprove !== bound(previous, m.id)?.autoApprove);
+    return tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i]);
   }
 
   projects() {

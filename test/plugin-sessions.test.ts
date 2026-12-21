@@ -14,8 +14,7 @@ import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
 
 const pluginId = "probe";
-const plugins = [{ pluginId, autoApprove: true }];
-const off = [{ pluginId, autoApprove: false }];
+const plugins = [{ pluginId }];
 const outside = { text: "Session outside plugin scope" };
 
 async function setup(driver = new FakeRuntime(), messages = true, ...others: FakeRuntime[]) {
@@ -59,21 +58,20 @@ it("绑定持久化，首轮说明与每轮钩子按原生上下文生效，换 
   const { driver, home, files, root, send, done, calls, bind, daemon } = await setup();
   await send("one");
   await done();
-  await bind(off);
+  await bind(plugins);
   await send("two");
   await done(2);
   expect(driver.turns.map(turn => turn.text)).toEqual(["Use probe_echo to echo text.\none", "two"]);
   expect(calls().map(c => c.method)).toEqual(["initialize", "session.bound", "turn.starting", "turn.ending",
     "session.bound", "turn.starting", "turn.ending"]);
-  expect(calls("session.bound").map(c => c.params.autoApprove)).toEqual([true, false]);
-  expect(calls("session.bound")[0].params.projectRoot).toBe(home);
+  expect(calls("session.bound")[0].params).toEqual({ sessionId: root, projectRoot: home });
   await daemon.close();
   const restarted = await startDaemon({ home, drivers: [driver] });
   onTestFinished(() => restarted.close());
   const local = await Client.connect(files.socket);
   onTestFinished(() => local.close());
   await vi.waitFor(() => expect(calls("session.bound")).toHaveLength(3));
-  expect((await local.request({ type: "GetSnapshot", sessionId: root })).entities[0]).toMatchObject({ plugins: off });
+  expect((await local.request({ type: "GetSnapshot", sessionId: root })).entities[0]).toMatchObject({ plugins });
   expect(await local.request({ type: "SetSessionPlugins", sessionId: root, plugins: [] })).toMatchObject({ plugins: [] });
   expect((await local.request({ type: "GetSnapshot", sessionId: root })).entities[0]).toMatchObject({ plugins: [] });
 });
@@ -111,81 +109,7 @@ it.each(["starting", "ending"])("%s 钩子失败结算 plugin 错误，未发送
   expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? "Use probe_echo to echo text.\nretry" : "retry");
 });
 
-it("委派后代按根绑定代批，记录原因并能通过消息唤醒根会话", async () => {
-  const { delegate, approval, calls, root, config, done } = await setup();
-  config({ review: "allowOnce", wake: "review" });
-  const parent = await delegate("hello");
-  const child = await delegate("approve", parent);
-  await done(1, child);
-  expect(await approval(child)).toMatchObject({ status: "answered", decision: "allowOnce", decidedBy: "plugin",
-    decidedByPlugin: { pluginId, reason: "probe reason" } });
-  expect(await approval(child)).not.toHaveProperty("reviewingPlugin");
-  expect(calls("approval.review")[0].params).toMatchObject({ rootSessionId: root, sessionId: child,
-    approval: { status: "pending", reviewingPlugin: pluginId }, tool: { title: "read" } });
-  expect(await done()).toMatchObject({ status: "completed", text: "review", origin: { kind: "plugin", pluginId } });
-});
-
-it.each(["human", "unattended", "off", "disabled", "cancel"])("判断挂起时 %s 撤销并丢弃迟到的 allowOnce", async op => {
-  const { client, config, calls, delegate, bind, approval, done, enable } = await setup();
-  config({ review: "hang" });
-  const sessionId = await delegate();
-  await vi.waitFor(() => expect(calls("approval.review")).toHaveLength(1));
-  const item = (await approval(sessionId))!;
-  expect(item).toMatchObject({ status: "pending", reviewingPlugin: pluginId });
-  switch (op) {
-    case "human":
-      await client.request({ type: "DecideApproval", sessionId, approvalId: item.id, decision: "deny" });
-      break;
-    case "unattended": await client.request({ type: "SetUnattended", sessionId, enabled: true }); break;
-    case "off": await bind(off); break;
-    case "disabled": await enable(false); break;
-    case "cancel": await client.request({ type: "CancelTurn", sessionId, turnId: item.turnId }); break;
-  }
-  await vi.waitFor(() => expect(calls("$/cancelRequest")[0]?.params.id).toBe(calls("approval.review")[0].id));
-  if (op === "human" || op === "cancel" || op === "unattended") await done(1, sessionId);
-  const result = await approval(sessionId);
-  expect(result).not.toHaveProperty("reviewingPlugin");
-  expect(result).not.toHaveProperty("decidedByPlugin");
-  if (op === "human") expect(result).toMatchObject({ decision: "deny", decidedBy: "user" });
-  else if (op === "unattended") expect(result).toMatchObject({ decision: "allowOnce", decidedBy: "unattended" });
-  else expect(result?.status).toBe(op === "cancel" ? "expired" : "pending");
-});
-
-it("pass 和非法持久许可都留给人", async () => {
-  const { config, delegate, approval, calls } = await setup();
-  for (const review of ["pass", "allowSession"]) {
-    config({ review });
-    const child = await delegate();
-    await vi.waitFor(() => {
-      expect(calls("approval.review").at(-1)?.params.sessionId).toBe(child);
-      const current = approval(child);
-      return expect(current).resolves.not.toHaveProperty("reviewingPlugin");
-    });
-    expect(await approval(child)).toMatchObject({ status: "pending" });
-  }
-});
-
-it("根自身、别的树、代批关闭和无人值守均不调用审批插件", async () => {
-  const { root, client, delegate, approval, done, calls, send, create, bind } = await setup();
-  await send("warmup");
-  await done();
-  await send("approve");
-  await vi.waitFor(async () => expect(await approval(root)).toMatchObject({ status: "pending" }));
-  const other = await create();
-  const sibling = await delegate("approve", other.id);
-  await bind(plugins, other.id);
-  await client.request({ type: "SetUnattended", sessionId: other.id, enabled: true });
-  const unattended = await delegate("approve", other.id);
-  await done(1, unattended);
-  expect(await approval(unattended)).toMatchObject({ decidedBy: "unattended" });
-  await bind(off, other.id);
-  await client.request({ type: "SetUnattended", sessionId: other.id, enabled: false });
-  const manual = await delegate("approve", other.id);
-  for (const id of [root, sibling, manual]) expect(await approval(id)).toMatchObject({ status: "pending" });
-  expect(calls("approval.review")).toEqual([]);
-});
-
-it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都不调用代批", async () => {
+it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都交给人", async () => {
   const driver = new FakeRuntime();
   const open = driver.startSession.bind(driver);
   vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
@@ -203,12 +127,12 @@ it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都不调�
       yield { type: "TurnEnded", status: "completed" };
     },
   }));
-  const { delegate, snap, calls } = await setup(driver);
+  const { delegate, snap } = await setup(driver);
   const child = await delegate();
   await vi.waitFor(async () => expect((await snap(child)).items.filter(i => i.type === "approval" || i.type === "question"))
     .toMatchObject([{ options: ["allowSession", "deny"] }, { secret: false }, { secret: true },
       { elicitation: { type: "form" } }, { elicitation: { type: "url" } }]));
-  expect(calls("approval.review")).toEqual([]);
+  expect((await snap(child)).items.find(i => i.type === "approval")).not.toHaveProperty("reviewingSession");
 });
 
 it("只读命令限直接绑定和本机委派树，解绑撤销可见范围，子会话无发信权限", async () => {
@@ -284,29 +208,4 @@ it("驱动报告失败也先运行结束钩子，保留驱动给出的失败原�
   await vi.waitFor(() => expect(calls("turn.ending")[0]?.params.status).toBe("failed"));
   expect((await turns())[0]?.status).toBe("running");
   expect(await done()).toMatchObject({ status: "failed", reason: "native failure" });
-});
-
-it("关闭代批后即使换 Run 仍在等待也不再发起判断", async () => {
-  const { driver, send, done, config, bind, delegate, calls, approval } = await setup();
-  await send("warmup");
-  await done();
-  const resume = driver.resumeSession.bind(driver);
-  const started = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
-  vi.spyOn(driver, "resumeSession").mockImplementation(async (...args) => {
-    started.resolve();
-    await proceed.promise;
-    return resume(...args);
-  });
-  config({ review: "allowOnce" });
-  const changing = bind(off);
-  await started.promise;
-  try {
-    const child = await delegate();
-    await vi.waitFor(async () => expect(await approval(child)).toMatchObject({ status: "pending" }));
-    expect(await approval(child)).not.toHaveProperty("reviewingPlugin");
-  } finally {
-    proceed.resolve();
-    await changing;
-  }
-  expect(calls("approval.review")).toEqual([]);
 });

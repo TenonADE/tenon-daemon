@@ -111,10 +111,9 @@ export class Core {
   private sessionBound(session: Session, only?: string) {
     for (const { manifest: { id: pluginId }, status } of this.plugins.enabled(session)) {
       if (status !== "running" || (only && pluginId !== only)) continue;
-      const { autoApprove } = bound(session, pluginId)!;
       const notify = async () => {
         const { rpc } = this.plugins.running(pluginId);
-        const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session), autoApprove };
+        const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session) };
         await rpc.request({ method: "session.bound", params });
       };
       void notify().catch(err => this.logger.warn({ err, pluginId }, "Plugin binding notification failed"));
@@ -264,7 +263,6 @@ export class Core {
             type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId, status: "completed", text: command.text },
           }], receipt);
         } else {
-          active.dialogs.cancelReviews();
           if (active.hook) active.hook.abort();
           else await native.cancelTurn(turnId, signal);
           this.store.commit(sessionId, [], receipt);
@@ -334,13 +332,8 @@ export class Core {
     if (command.type === "Handoff") {
       this.checkExecution({ ...session, remote: command.remote, runtimeId: command.toRuntimeId }, undefined, true);
     }
-    if (command.type === "SetSessionPlugins") {
-      this.plugins.validate(command.plugins);
-      for (const live of this.runs.live.values()) live.active?.dialogs.cancelReviews(session.id, command.plugins);
-      this.plugins.changing.set(session.id, command.plugins);
-    }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request)
-      .finally(() => this.plugins.changing.delete(session.id));
+    if (command.type === "SetSessionPlugins") this.plugins.validate(command.plugins);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request);
     if (result.type === "Session") this.sessionBound(result);
     if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
@@ -565,7 +558,7 @@ export class Core {
     const { sessionId } = live.run;
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
-    const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.plugins,
+    const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native,
       waiting => this.links.waiting(sessionId, waiting));
     live.active = { turn, dialogs, timeline };
     void this.consume(live, live.active, plugins).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
@@ -592,7 +585,6 @@ export class Core {
     if (live.active !== active) return;
     timeline.close(end.status);
     if (ending.length && !(run.peerId && native.alive === false)) {
-      dialogs.cancelReviews();
       end = await runHooks(this, active, ending, end.status) ?? end;
       if (live.active !== active || this.shutdown.signal.aborted) return;
     }
@@ -747,7 +739,6 @@ export class Core {
         const live = this.runs.live.get(id);
         if (!live?.active) return;
         const active = live.active;
-        active.dialogs.cancelReviews();
         if (active.hook) {
           active.hook.abort();
           return;
