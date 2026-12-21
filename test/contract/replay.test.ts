@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { query, type Query } from "@anthropic-ai/claude-agent-sdk";
-import { applyItemDelta, decodeEvent, type SessionEvent, type SessionItem } from "@tenonade/protocol";
+import { applyItemDelta, decodeEvent, type DelegationItem, type Session, type SessionEvent, type SessionItem } from "@tenonade/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAgyDriver, createGrokDriver } from "../../src/runtime/acp/index.js";
 import { createClaudeDriver } from "../../src/runtime/claude/index.js";
@@ -38,15 +38,38 @@ function project(events: SessionEvent[]) {
   return [...items.values()];
 }
 
+// 协议按单会话提供样本。子会话出现待办时，存储层会沿委派键核对父卡片。
+function seedParent(store: Store, child: Session, task: string) {
+  if (!child.delegatedFrom || child.delegatedFrom.peerId) return;
+  const { sessionId, delegationId } = child.delegatedFrom;
+  const { projectId, runtimeId, canDelegate } = child;
+  const parent: Session = { type: "Session", id: sessionId, projectId, runtimeId,
+    kind: "main", readOnly: false, canDelegate: true, config: {} };
+  const item: DelegationItem = { type: "delegation", id: "card", task, status: "running", notification: "after_turn",
+    delegation: { type: "Delegation", id: delegationId, rootSessionId: sessionId, parentSessionId: sessionId,
+      childSessionId: child.id, depth: 1, state: "running", deviceId: "local", runtimeId, projectId, revision: 0, canDelegate } };
+  store.commitBatch([{ sessionId, drafts: [{ type: "SessionCreated", session: parent }, { type: "ItemAdded", item }] }],
+    undefined, () => store.work.register({ type: "Delegate", sessionId, delegationId, targetRuntimeId: runtimeId, canDelegate, task }, item));
+}
+
 const samples = new URL("../../../protocol/fixtures/events/", import.meta.url);
 it.each(readdirSync(samples).filter(path => path.endsWith(".ndjson")))("协议样本 %s 能按原顺序入库并还原投影", path => {
   const rows = readFileSync(new URL(path, samples), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
   const store = new Store(":memory:");
   try {
     const id = rows[0].sessionId;
+    const items = project(rows);
+    seedParent(store, rows[0].session, rows[2].turn.text);
     for (const row of rows) store.commit(id, [row]);
     const events = store.events(id, 0, rows.length + 5);
-    expect(events).toEqual(rows);
+    // 失败样本可以只提供 TurnEnded，Store 会在它之前补写可重试的错误卡片。
+    const end = rows.at(-2);
+    if (end.status === "failed" && !items.some(item => item.type === "error" && item.turnId === end.turnId)) {
+      const added = { type: "ItemAdded", sessionId: id, seq: end.seq, item: { type: "error", id: expect.any(String),
+        turnId: end.turnId, status: "failed", message: end.reason, retryable: true } };
+      expect(events).toEqual([...rows.slice(0, -2), added, { ...end, seq: end.seq + 1 },
+        { ...rows.at(-1), seq: end.seq + 2 }]);
+    } else expect(events).toEqual(rows);
     const snapshot = store.snapshot(id);
     expect(snapshot.items).toEqual(project(events));
     expect(snapshot.usage).toEqual(events.findLast(event => event.type === "UsageUpdated"));
