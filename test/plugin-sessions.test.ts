@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
+import { writePrivateJson } from "../src/paths.js";
 import { startDaemon } from "../src/api/server.js";
 import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
@@ -33,7 +34,7 @@ async function setup(driver = new FakeRuntime(), messages = true, ...others: Fak
   const enable = (enabled: boolean) => client.request({ type: "SetPluginEnabled", pluginId, enabled });
   await enable(true);
   const data = join(home, "plugin-data", pluginId);
-  const config = (value: object) => writeFileSync(join(data, "config.json"), JSON.stringify(value));
+  const config = (value: object) => writePrivateJson(join(data, "config.json"), value);
   const calls = (method?: string) => readFileSync(join(data, "calls.ndjson"), "utf8").trim().split("\n")
     .map(line => JSON.parse(line)).filter(c => !method || c.method === method);
   const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", plugins });
