@@ -922,7 +922,7 @@ it("跨机审批只取 600 码点的题面和命令，密文、原始参数和�
         tool: tool("secret", "other", "question", null) });
       await Promise.all([command, "echo " + secret].map((cmd, i) => callbacks.requestPermission({
         prompt: "🦊".repeat(610), options: ["allowOnce", "deny"],
-        tool: { ...tool("cmd" + i, "execute", "Run", { command: cmd, private: "private-argument" }), output: "private-output" },
+        tool: { ...tool("cmd" + i, "execute", "Run", { command: cmd, private: "private-argument" }), command: cmd, output: "private-output" },
       })));
       yield { type: "TurnEnded", status: "completed" };
     },
@@ -935,7 +935,7 @@ it("跨机审批只取 600 码点的题面和命令，密文、原始参数和�
   await vi.waitFor(() => expect(card().pending).toHaveLength(2));
   const [plain, protectedRef] = card().pending!;
   expect(plain?.approval?.prompt).toBe("🦊".repeat(600));
-  expect(plain?.approval?.tool.inputSummary).toBe([...("command=" + command)].slice(0, 600).join(""));
+  expect(plain?.approval?.tool.inputSummary).toBe([...command].slice(0, 600).join(""));
   expect(protectedRef?.secret).toBe(true);
   expect(protectedRef).not.toHaveProperty("approval");
   expect(JSON.stringify(card())).not.toMatch(/private-|x@9!/);

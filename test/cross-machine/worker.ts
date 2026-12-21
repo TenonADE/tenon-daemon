@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Command, Delegate, Turn } from "@tenonade/protocol";
+import { call } from "../../src/mcp/server.js";
 import { Client } from "../../src/api/client.js";
 import { RequestError } from "../../src/core/errors.js";
 import { paths, setLan, writePrivateJson } from "../../src/paths.js";
@@ -51,7 +52,7 @@ if (!existsSync(files.config)) {
 
 async function* dialogs(callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
   const call = (id: string) => tool(id, "other", "E1", null);
-  await callbacks.requestPermission({ tool: call("approve"), prompt: "private-approval", options: ["allowOnce", "deny"] });
+  await callbacks.requestPermission({ tool: call("approve"), prompt: "Allow once?", options: ["allowOnce", "deny"] });
   await callbacks.askQuestion({ tool: call("ask"), prompt: "private-question", options: [],
     multiSelect: false, secret: false, allowFreeText: true });
   const form = await elicit({ serverName: "test", message: "private-form", requestedSchema: {
@@ -135,6 +136,7 @@ function stats() {
 export type Stats = ReturnType<typeof stats>;
 export type Control =
   | { op: "request"; command: Command }
+  | { op: "decide"; sessionId: string; approvalId: string; tool: "approve" | "escalate" }
   | { op: "race"; command: Delegate }
   | { op: "cli"; args: string[]; input?: string }
   | { op: "drop"; id: string }
@@ -144,6 +146,12 @@ export type Control =
 async function execute(msg: Control) {
   switch (msg.op) {
     case "request": return client.request(msg.command);
+    case "decide": {
+      const mcp = await Client.connect(files.socket, { sessionId: msg.sessionId });
+      try {
+        return await call(mcp, msg.sessionId, msg.tool, { approvalId: msg.approvalId, reason: "Test read" });
+      } finally { mcp.close(); }
+    }
     case "race": return Promise.all(Array.from({ length: 10 }, () => client.request(msg.command)));
     case "cli": return JSON.parse(await new Promise<string>((resolve, reject) => {
       execFile(process.execPath,

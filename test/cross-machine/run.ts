@@ -294,7 +294,9 @@ await pair(async (a, b) => {
     assert.equal(native.status, "pending");
     assert.deepEqual(ref, { deviceId: item.delegation.deviceId, sessionId: dialogs, itemId: native.id,
       turnId: native.turnId, kind: kind === "approval" ? kind : "question", status: "pending",
-      delegationId: "dialogs", rootSessionId: parent });
+      delegationId: "dialogs", rootSessionId: parent,
+      ...(kind === "approval" && { agentReviewable: true, approval: { prompt: "Allow once?", options: ["allowOnce", "deny"],
+        tool: { title: "E1", kind: "other", inputSummary: "E1" } } }) });
     if (kind === "approval") {
       assert.equal(native.type, "approval");
       await b.request({ type: "DecideApproval", sessionId: dialogs, approvalId: native.id, decision: "allowOnce" });
@@ -328,8 +330,35 @@ await pair(async (a, b) => {
     answer: { selected: ["1"], text: "" } });
   await finished(b, grand);
   assert.equal((await until(nested, i => i.pending?.length === 0)).delegation.revision, 1);
+  await a.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  for (const tool of ["approve", "escalate"] as const) {
+    const id = "review-" + tool;
+    const child = (await send(id, { task: "approve", notification: "none" })).childSessionId!;
+    const item = await until(() => card(id), i => !!i.pending?.[0]?.agentReviewable);
+    const ref = item.pending![0]!;
+    assert.equal(ref.approval?.prompt, "Read file?");
+    const wake = await until(() => last(a, parent), t => !!t?.text.includes(id) && t.status === "completed");
+    assert(wake && wake.text.includes('<tenon-event kind="approval">'));
+    const { approvalId } = JSON.parse(wake.text.split("\n").at(-2)!);
+    assert.notEqual(approvalId, ref.itemId);
+    assert.deepEqual(await a.control({ op: "decide", sessionId: parent, approvalId, tool }), { type: "Ok" });
+    const native = (await b.snapshot(child)).items.find(i => i.id === ref.itemId);
+    assert(native?.type === "approval");
+    if (tool === "approve") {
+      assert.equal(native.decision, "allowOnce");
+      assert.equal(native.decidedBy, "agent");
+      assert.deepEqual(native.decidedByAgent, { sessionId: parent, reason: "Test read" });
+    } else {
+      assert.equal(native.status, "pending");
+      await until(() => card(id), i => !!i.pending?.length && !i.pending[0]!.agentReviewable && !i.pending[0]!.approval);
+      await b.request({ type: "DecideApproval", sessionId: child, approvalId: ref.itemId, decision: "deny" });
+    }
+    await finished(b, child);
+    await until(() => card(id), i => i.pending?.length === 0);
+  }
+  await a.request({ type: "SetAgentApproval", sessions: false, superAgent: true });
   assert.equal(await a.control({ op: "privacy" }), true);
-  pass("受托轮结束保留孙会话审批，续聊提问独立清除，密文 [redacted]，A 帧及 SQLite/WAL 无原文");
+  pass("直接上级 approve 和 escalate，受托轮结束保留孙会话审批，续聊提问独立清除，密文 [redacted]，A 帧及 SQLite/WAL 无原文");
 
   const cursor = (await b.snapshot(dialogs)).cursor;
   await b.stop(true);
