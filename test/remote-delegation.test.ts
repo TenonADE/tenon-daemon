@@ -656,6 +656,107 @@ it("原生子任务审批、主线问题和阻塞只推引用，B 仲裁回答�
   expect(saved()).not.toContain(secret);
 });
 
+it("受托轮先结束仍保留孙会话的审批、提问和阻塞，更深后代独立增删，只传定位引用", async () => {
+  const { connect, send, command, card, driver, open, target, daemon, db, deviceB, sessionId, tree } = await setup();
+  const frames: unknown[] = [];
+  daemon.peers.on("stream", (_, frame) => frames.push(frame));
+  await connect();
+  const child = (await send({ task: "ask" })).childSessionId!;
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ sessionId: child, kind: "question" }]));
+  const parentAsk = card().pending![0]!;
+  open.mockImplementationOnce(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
+    async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+      const hold = tool("hold", "other", "private hold", { url: "https://example.org/private" }, "pending");
+      yield { type: "ItemAdded", item: hold };
+      const approve = callbacks.requestPermission({ tool: tool("read", "read", "private file", null),
+        prompt: "private permission", options: ["allowOnce", "deny"] });
+      const form = elicit({ serverName: "server", message: "private form", requestedSchema: {
+        type: "object", required: ["pin"], properties: { pin: { type: "string", format: "password" } },
+      } }, tool("form", "other", "MCP", null), callbacks, callbacks.signal);
+      await approve;
+      const answer = await form;
+      yield { type: "ItemUpdated", item: { ...hold, status: "running" } };
+      yield { type: "TurnEnded", status: "completed", finalText: "private " + answer.content?.pin };
+    },
+  }));
+  const local = { ...command, targetPeerId: undefined, sessionId: child, delegationId: "local", task: "nested" };
+  const grand = (await target.client.request(local)).childSessionId!;
+  await vi.waitFor(() => expect(card().pending).toHaveLength(4));
+  const { items } = await target.client.request({ type: "GetSnapshot", sessionId: grand });
+  const refs = ["approval", "question", "blocked"].map(kind => {
+    const item = items.find(i => kind === "blocked" ? i.type === "tool" && i.title === "private hold" : i.type === kind)!;
+    return { deviceId: deviceB, sessionId: grand, turnId: item.turnId, itemId: item.id, kind, status: "pending",
+      delegationId: command.delegationId, rootSessionId: sessionId };
+  });
+  expect(card().pending).toEqual([parentAsk, ...refs]);
+  expect((await tree()).delegations[1]?.state).toBe("awaiting_input");
+  await target.client.request({ type: "AnswerQuestion", sessionId: child, questionId: parentAsk.itemId,
+    answer: { selected: ["1"], text: "" } });
+  const done = { state: "completed", revision: 1 };
+  await vi.waitFor(() => expect(card()).toMatchObject({ delegation: done, pending: refs }));
+  const leaf = (await target.client.request({ ...local, sessionId: grand, task: "ask" })).childSessionId!;
+  await vi.waitFor(() => expect(card().pending?.find(r => r.sessionId === leaf)).toMatchObject({
+    kind: "question", delegationId: "d", rootSessionId: sessionId,
+  }));
+  const leafAsk = card().pending!.find(r => r.sessionId === leaf)!;
+  await target.client.request({ type: "DecideApproval", sessionId: grand, approvalId: refs[0]!.itemId, decision: "deny" });
+  await vi.waitFor(() => expect(card().pending).toHaveLength(3));
+  expect(card().pending).toEqual(expect.arrayContaining([leafAsk, ...refs.slice(1)]));
+  await target.client.request({ type: "AnswerQuestion", sessionId: grand, questionId: refs[1]!.itemId,
+    answer: { selected: ["accept"], text: "", mcpContent: { pin: "confidential-pin" } } });
+  await vi.waitFor(() => expect(card()).toMatchObject({ delegation: done, pending: [leafAsk] }));
+  await vi.waitFor(async () => expect((await tree()).delegations[1]?.state).toBe("completed"));
+  await target.client.request({ type: "AnswerQuestion", sessionId: leaf, questionId: leafAsk.itemId,
+    answer: { selected: ["1"], text: "" } });
+  await vi.waitFor(() => expect(card()).toMatchObject({ delegation: done, pending: [] }));
+  expect(JSON.stringify([frames, db.events(sessionId, 0, db.highWater(sessionId))]))
+    .not.toMatch(/private|confidential-pin|example\.org|Which file|requestedSchema/);
+}, 10000);
+
+it("A 重启重订阅孙会话待办，B 从持久化条目重建并在崩溃结算后清除", async () => {
+  const { connect, send, command, target, daemon, startA, card, b, key, source, db } = await setup();
+  await connect();
+  const child = (await send()).childSessionId!;
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const local = { ...command, targetPeerId: undefined, sessionId: child, task: "approve" };
+  const grand = (await target.client.request(local)).childSessionId!;
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ sessionId: grand, kind: "approval" }]));
+  const old = card().pending![0]!;
+  await daemon.close();
+  await target.client.request({ type: "DecideApproval", sessionId: grand, approvalId: old.itemId, decision: "allowOnce" });
+  const snapshot = () => target.client.request({ type: "GetSnapshot", sessionId: grand });
+  await vi.waitFor(async () => expect((await snapshot()).entities).toContainEqual(expect.objectContaining({
+    type: "Turn", id: old.turnId, status: "completed",
+  })));
+  const turn = await target.client.request({ type: "SendTurn", sessionId: grand, text: "ask" });
+  await startA();
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ sessionId: grand, turnId: turn.id, kind: "question" }]),
+    { timeout: 4000 });
+  const current = card().pending![0]!;
+  expect(db.remote.outbound(key)!.revision).toBe(1);
+
+  const path = join(b, "grandchild.db");
+  const live = new DatabaseSync(paths(b).database);
+  try { live.prepare("VACUUM INTO ?").run(path); } finally { live.close(); }
+  const crashed = new Store(path);
+  try {
+    const { remote } = crashed;
+    remote.change(child, { pending: [old, old] });
+    remote.rebuildAttention();
+    const rebuilt = remote.byChild(child)!;
+    expect(rebuilt.pending).toEqual([current]);
+    remote.rebuildAttention();
+    expect(remote.byChild(child)?.changeSeq).toBe(rebuilt.changeSeq);
+    crashed.recover();
+    crashed.recover();
+    expect(crashed.item(grand, old.itemId)?.status).toBe("answered");
+    expect(crashed.item(grand, current.itemId)?.status).toBe("expired");
+    const replay = remote.replay(source.peerId, { type: "WatchRemoteDelegation", key,
+      afterRevision: 1, afterChangeSeq: rebuilt.changeSeq });
+    expect(replay.events).toMatchObject([{ type: "RemoteDelegationChanged", state: "completed", revision: 1, pending: [] }]);
+  } finally { crashed.close(); }
+}, 10000);
+
 it("无人值守仅代批审批，离线期间表单换成 URL，重订阅在水位追平时也覆盖待办", async () => {
   const { connect, send, client, sessionId, driver, open, target, daemon, card, db, key, online, offline, enable } = await setup();
   const url = "https://example.org/private-confirm";

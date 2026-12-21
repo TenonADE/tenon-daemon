@@ -369,6 +369,71 @@ export class RemoteStore {
     return this.db.isTransaction ? write() : transaction(this.db, write);
   }
 
+  // 原生子任务沿只读父链找到可写会话，再沿经过校验的本机委派链找入边。分叉不属于委派树。
+  private owner(sessionId: string) {
+    let session = this.store.session(sessionId);
+    while (session.parentSessionId) session = this.store.session(session.parentSessionId);
+    return session;
+  }
+
+  // 每次只替换发生变化的会话。重建时丢弃缓存，按同一查询从未决条目生成各组。
+  syncAttention(sessionId: string) {
+    const owner = this.owner(sessionId);
+    if (!owner.delegatedFrom) return;
+    const root = this.store.delegationPath(owner)[0]!;
+    const record = this.byChild(root);
+    if (record) this.updateAttention(record, new Set([sessionId]));
+  }
+
+  rebuildAttention() {
+    transaction(this.db, () => {
+      const groups = new Map<string, Set<string>>();
+      for (const row of this.db.prepare("SELECT child_id FROM remote_delegations WHERE json_array_length(payload, '$.pending') > 0").all()) {
+        groups.set(String(row.child_id), new Set());
+      }
+      const active = this.db.prepare(`SELECT r.session_id FROM runs r JOIN turns t ON t.run_id = r.id
+        WHERE r.status IS NULL AND t.status IS NULL`).all();
+      for (const row of active) {
+        const sessionId = String(row.session_id);
+        const root = this.store.delegationPath(this.owner(sessionId))[0]!;
+        if (!groups.has(root)) groups.set(root, new Set());
+        groups.get(root)!.add(sessionId);
+      }
+      for (const [root, sessions] of groups) {
+        const record = this.byChild(root);
+        if (record) this.updateAttention(record, sessions, true);
+      }
+    });
+  }
+
+  private updateAttention(record: Inbound, sessions: Set<string>, rebuild = false) {
+    const { deviceId, id: delegationId, rootSessionId, childSessionId, state } = record.delegation;
+    const pending = rebuild ? [] : record.pending.filter(ref => !sessions.has(ref.sessionId));
+    // 已回答或过期的对话也排除其工具，拒绝审批后工具可能仍短暂处于 pending。
+    const items = this.db.prepare(`SELECT i.id, i.turn_id, json_extract(i.payload, '$.type') AS kind
+      FROM runs r JOIN turns t ON t.run_id = r.id JOIN items i ON i.turn_id = t.id AND i.session_id = r.session_id
+      WHERE r.session_id = ? AND r.status IS NULL AND t.status IS NULL AND i.status = 'pending'
+        AND (kind IN ('approval','question') OR (kind = 'tool' AND NOT EXISTS (
+          SELECT 1 FROM items d WHERE d.session_id = i.session_id AND d.turn_id = i.turn_id
+            AND json_extract(d.payload, '$.type') IN ('approval','question')
+            AND json_extract(d.payload, '$.parentItemId') = i.id)))
+      ORDER BY i.rowid`);
+    for (const sessionId of sessions) {
+      for (const row of items.all(sessionId)) {
+        pending.push({ deviceId, sessionId, itemId: String(row.id), turnId: String(row.turn_id),
+          kind: row.kind === "tool" ? "blocked" : String(row.kind), status: "pending", delegationId, rootSessionId });
+      }
+    }
+    pending.sort((a, b) => Number(a.kind === "blocked") - Number(b.kind === "blocked"));
+    if (JSON.stringify(record.pending) === JSON.stringify(pending)) return;
+    // 只有受托轮次本身及其原生子任务影响入边状态。后代可在回执和 ACK 之后继续等待。
+    const patch: RemoteUpdate = { pending };
+    if (state === "running" || state === "awaiting_input") {
+      patch.state = pending.some(ref => this.owner(ref.sessionId).id === childSessionId) ? "awaiting_input" : "running";
+    }
+    this.change(childSessionId, patch);
+  }
+
   // 仅由 Store 在写 TurnEnded 的事务中调用，重复结束由 turns.status 和唯一索引拒绝。
   recordTurn({ sessionId, turnId, status, reason }: TurnEnded, result?: RemoteResult) {
     if (!this.db.isTransaction) throw new Error("TurnEnded requires a transaction");
@@ -390,12 +455,6 @@ export class RemoteStore {
     }
     this.append(record, { type: "RemoteReceipt", key: record.request.key,
       changeSeq: ++record.changeSeq, revision, turnId, receipt });
-    // 恢复中断轮次时没有活跃的 Dialogs。与回执一起提交清空事件，不能等待 ACK。
-    if (record.pending.length) {
-      record.pending = [];
-      record.changeSeq++;
-      this.append(record, changed(record));
-    }
     this.filters.delete(turnId);
   }
 

@@ -65,16 +65,7 @@ export class Delegations {
   constructor(private readonly store: Store) {}
 
   path(session: Session) {
-    const path = [session.id];
-    while (session.delegatedFrom && !session.delegatedFrom.peerId) {
-      const { sessionId, delegationId } = session.delegatedFrom;
-      if (path.includes(sessionId)) fail("DelegationCycle", "Cyclic delegation path");
-      const { delegation } = this.store.work.get(sessionId, delegationId);
-      if (delegation.childSessionId !== session.id) fail("PermissionDenied", "Invalid delegation link");
-      path.unshift(sessionId);
-      session = this.store.session(sessionId);
-    }
-    return path;
+    return this.store.delegationPath(session);
   }
 
   // MCP 的本机可见范围在入边处截止。计算权限和层数时再接回 A 的可信路径。
@@ -159,10 +150,6 @@ export class Delegations {
 
   waiting(sessionId: string, waiting: boolean) {
     const item = this.incoming(sessionId);
-    const inbound = !item && this.store.remote.byChild(sessionId);
-    if (inbound && inbound.delegation.state === (waiting ? "running" : "awaiting_input")) {
-      this.store.remote.change(sessionId, { state: waiting ? "awaiting_input" : "running" });
-    }
     if (item && item.delegation.state === (waiting ? "running" : "awaiting_input")) {
       this.store.commit(item.delegation.parentSessionId, [update(transition(item, waiting ? "awaiting_input" : "running"))]);
       this.treeChanged(item.delegation.parentSessionId);

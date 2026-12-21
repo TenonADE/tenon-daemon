@@ -174,6 +174,7 @@ tenon delegation cancel "$ROOT" verify
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍受发起会话权限约束。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。没有项目时须先用 remote hand 同步并登记。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
+- A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。每项只含定位引用，查看和处理需直连 B。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
 - A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
 
 ## MCP 与注入量

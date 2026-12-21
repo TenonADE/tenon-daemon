@@ -6,7 +6,7 @@ import {
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
-import { Attention } from "./attention.js";
+import { ReceiptFilter } from "./receipt-filter.js";
 import { fail } from "./errors.js";
 import type { Timeline } from "./timeline.js";
 
@@ -26,7 +26,7 @@ export class Dialogs {
   private readonly controller = new AbortController();
   private readonly pending = new Map<string, Pending>();
   readonly callbacks: TurnCallbacks;
-  private readonly attention?: Attention;
+  private readonly filter?: ReceiptFilter;
 
   constructor(
     private readonly store: Store,
@@ -35,8 +35,8 @@ export class Dialogs {
     native: RuntimeSession,
     private readonly waiting?: (value: boolean) => void,
   ) {
-    const inbound = store.remote.byChild(timeline.target().sessionId);
-    if (inbound) this.attention = new Attention(store, timeline, inbound.delegation, this.pending);
+    const { sessionId, turnId } = timeline.target();
+    if (store.session(sessionId).delegatedFrom?.peerId) this.filter = new ReceiptFilter(store, turnId);
     this.callbacks = {
       signal: this.controller.signal,
       forkPoint: (nativeId, item) => {
@@ -95,7 +95,6 @@ export class Dialogs {
     this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic,
       validate: "secret" in input ? input.validate : undefined, decodeContent: "secret" in input ? input.decodeContent : undefined,
       dispose: () => signal?.removeEventListener("abort", expire) });
-    this.attention?.ask(item);
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval" && this.store.session(this.timeline.target().sessionId).unattended) {
       this.approve(sessionId, item);
@@ -105,15 +104,13 @@ export class Dialogs {
   }
 
   private changed(added = false) {
-    if (this.attention) this.attention.sync();
-    else if (this.pending.size === (added ? 1 : 0)) this.waiting?.(added);
+    if (this.pending.size === (added ? 1 : 0)) this.waiting?.(added);
   }
 
   observe(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>) {
     if (event.type === "ChildEnded") {
       for (const [id, pending] of this.pending) if (pending.route === event.id) this.expire(id);
     }
-    this.attention?.observe(event);
   }
 
   private approve(sessionId: string, item: ApprovalItem) {
@@ -158,7 +155,7 @@ export class Dialogs {
       const { mcpContent } = command.answer;
       const native = mcpContent && pending.decodeContent?.(mcpContent);
       this.timeline.protect(item, command.answer, native);
-      this.attention?.protectAnswer(item, command.answer, native);
+      this.filter?.protectAnswer(item, command.answer, native);
     }
     pending.dispose();
     this.pending.delete(id);
@@ -187,6 +184,5 @@ export class Dialogs {
   close() {
     this.controller.abort();
     for (const id of this.pending.keys()) this.expire(id);
-    this.attention?.close();
   }
 }

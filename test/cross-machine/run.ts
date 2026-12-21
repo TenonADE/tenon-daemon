@@ -308,8 +308,27 @@ await pair(async (a, b) => {
   }
   assert.equal((await receipt("dialogs")).text, "pin [redacted]");
   assert.equal((await card("dialogs")).pending?.length, 0);
+  const anchor = (await send("nested", { task: "wait", canDelegate: true, notification: "none" })).childSessionId!;
+  const grand = (await local(b, anchor, "grand", "approve")).childSessionId!;
+  const nested = () => card("nested");
+  const approval = (await until(nested, i => i.pending?.[0]?.kind === "approval")).pending![0]!;
+  assert.equal(approval.sessionId, grand);
+  assert.equal(approval.delegationId, "nested");
+  await b.request({ type: "SteerTurn", sessionId: anchor, turnId: (await last(b, anchor))!.id, text: "done" });
+  assert.deepEqual((await until(nested, i => i.delegation.state === "completed")).pending, [approval]);
+  await b.request({ type: "DecideApproval", sessionId: grand, approvalId: approval.itemId, decision: "allowOnce" });
+  await finished(b, grand);
+  await until(nested, i => i.pending?.length === 0);
+  await b.request({ type: "SendTurn", sessionId: grand, text: "ask" });
+  const question = (await until(nested, i => i.pending?.[0]?.kind === "question")).pending![0]!;
+  assert.equal(question.sessionId, grand);
+  assert.equal(question.delegationId, "nested");
+  await b.request({ type: "AnswerQuestion", sessionId: grand, questionId: question.itemId,
+    answer: { selected: ["1"], text: "" } });
+  await finished(b, grand);
+  assert.equal((await until(nested, i => i.pending?.length === 0)).delegation.revision, 1);
   assert.equal(await a.control({ op: "privacy" }), true);
-  pass("4 次 pending 仅引用，密文 [redacted]，A 帧及 SQLite/WAL 无原文");
+  pass("受托轮结束保留孙会话审批，续聊提问独立清除，密文 [redacted]，A 帧及 SQLite/WAL 无原文");
 
   const cursor = (await b.snapshot(dialogs)).cursor;
   await b.stop(true);

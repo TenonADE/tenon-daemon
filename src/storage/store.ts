@@ -74,6 +74,19 @@ export class Store {
     return session;
   }
 
+  delegationPath(session: Session) {
+    const path = [session.id];
+    while (session.delegatedFrom && !session.delegatedFrom.peerId) {
+      const { sessionId, delegationId } = session.delegatedFrom;
+      if (path.includes(sessionId)) fail("DelegationCycle", "Cyclic delegation path");
+      const { delegation } = this.work.get(sessionId, delegationId);
+      if (delegation.childSessionId !== session.id) fail("PermissionDenied", "Invalid delegation link");
+      path.unshift(sessionId);
+      session = this.session(sessionId);
+    }
+    return path;
+  }
+
   permissionBeforePlan(run: Run) {
     const { sessionId, nativeSessionId } = run;
     const { config } = this.session(sessionId);
@@ -198,6 +211,7 @@ export class Store {
         if (previous) return previous;
       }
       for (const { sessionId, drafts, remoteResult } of groups) {
+        let attentionChanged = false;
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
           for (const part of segments(sessionId, draft, id => this.item(sessionId, id))) {
@@ -205,7 +219,7 @@ export class Store {
             if (!event || event.type !== part.type) fail("InvalidEvent", "Invalid event");
             const payload = JSON.stringify(event);
             checkEventSize(payload);
-            this.project(event);
+            if (this.project(event)) attentionChanged = true;
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
             // 正常结束和 recover 补写的中断轮次走同一条事务路径。
             if (event.type === "TurnEnded") this.remote.recordTurn(event, remoteResult);
@@ -216,6 +230,7 @@ export class Store {
           if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
           append(draft);
         }
+        if (attentionChanged) this.remote.syncAttention(sessionId);
       }
       persist?.();
       if (receipt) {
@@ -291,8 +306,10 @@ export class Store {
       events.push({ type: "RunEnded", runId: String(row.run_id), status: "failed", reason });
       this.commit(String(row.session_id), events);
     }
+    this.remote.rebuildAttention();
   }
 
+  // 返回本次投影是否改变待办，整组事件落库后再发全量，避免工具和挂接对话重复计数。
   private project(event: SessionEvent) {
     const { sessionId } = event;
     const db = this.db;
@@ -345,7 +362,7 @@ export class Store {
         }
         db.prepare("INSERT INTO items(session_id, id, turn_id, status, payload) VALUES (?, ?, ?, ?, ?)")
           .run(sessionId, item.id, item.turnId ?? null, item.status, JSON.stringify(item));
-        break;
+        return item.status === "pending" && ["approval", "question", "tool"].includes(item.type);
       }
       case "ItemDelta":
       case "ItemUpdated": {
@@ -361,7 +378,8 @@ export class Store {
         }
         db.prepare("UPDATE items SET status = ?, payload = ? WHERE session_id = ? AND id = ?")
           .run(item.status, JSON.stringify(item), sessionId, id);
-        break;
+        return (before.status === "pending") !== (item.status === "pending") &&
+          ["approval", "question", "tool"].includes(item.type);
       }
       case "UsageUpdated":
         db.prepare("INSERT OR REPLACE INTO usage(session_id, payload) VALUES (?, ?)").run(sessionId, JSON.stringify(event));
