@@ -56,6 +56,9 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
 
   validate(bindings: SessionPlugin[]) {
     const manifests = bindings.map(({ pluginId }) => this.get(pluginId).info.manifest);
+    if (manifests.some(manifest => manifest.contributes.workspaceProvider)) {
+      fail("InvalidPlugin", "Workspace providers can only be selected through remote.workspaceProvider");
+    }
     if (new Set(manifests).size !== bindings.length) fail("InvalidPlugin", "Duplicate plugin binding");
     checkTools(manifests);
   }

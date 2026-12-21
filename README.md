@@ -210,6 +210,8 @@ tenon delegation cancel "$ROOT" verify
 
 ## 远端 Run 和插件跨机通道
 
+`tenon session create` 和 `tenon handoff` 同时传 `--peer <peerId>` 和 `--workspace-provider <pluginId>` 时选择远端运行机，省略两项时选择本机。声明 `contributes.workspaceProvider` 的插件只通过 `Session.remote.workspaceProvider` 生效，使用 `CreateSession.plugins` 或 `SetSessionPlugins` 显式绑定会报 `InvalidPlugin`。
+
 项目机 A 主动连接运行机 B，沿用上面的配对和机器授权。两端安装并启用相同的工作区提供者。客户端协商 `remoteRun` 后向 A 发送 `ListRemoteRuntimes`，按 `peerId`、`runtime.id` 和双方可用的 `workspaceProviders` 选目标。给 `CreateSession` 或 `Handoff` 加上 `remote: { peerId, workspaceProvider }`，交接时省略该字段就回到本机。最近一个 `RunStarted.run.peerId` 标明当前执行机。
 
 - 会话、事件、审批、提问、原生子会话和 MCP 授权都在 A。工作区提供者随远端目标自动绑定，另外指定的会话插件独立保留。打开前 A 调用 `workspace.prepare`，可取消且不限时，`progress` 更新同一条插件活动。B 用认证来源和工作区键调用 `workspace.resolve`，只接受提供者数据目录内的真实目录。B 在 SQLite 的 `hosted_runs` 保留续接记录，不创建项目会话。

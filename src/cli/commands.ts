@@ -55,6 +55,17 @@ async function watch(client: Client, sessionId: string, cursor: number) {
   }
 }
 
+function remoteOptions(command: Command) {
+  return command.option("--peer <peerId>", "运行机 ID，与 --workspace-provider 同用")
+    .option("--workspace-provider <pluginId>", "工作区提供者插件 ID，与 --peer 同用");
+}
+
+function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspaceProvider?: string }) {
+  if (peer === undefined && workspaceProvider === undefined) return;
+  if (!peer || !workspaceProvider) throw new Error("--peer 和 --workspace-provider 必须同时指定");
+  return { peerId: peer, workspaceProvider };
+}
+
 export function program() {
   const cli = new Command().name("tenon");
   const daemon = cli.command("daemon");
@@ -190,14 +201,17 @@ export function program() {
         : client.request({ type: "ListRuntimes" }));
     });
   }
-  configurable(session.command("create").option("--project <id>", "省略时创建独立的私有工作区").requiredOption("--runtime <id>")
+  const create = session.command("create").option("--project <id>", "省略时创建独立的私有工作区").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "自动批准本次或本会话许可，子会话继承")
-    .option("--no-delegation-tools", "不注入委派工具"))
-    .action(args => withClient(client => client.request({
-      type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args),
+    .option("--no-delegation-tools", "不注入委派工具");
+  remoteOptions(configurable(create)).action(args => {
+    const remote = remoteTarget(args);
+    return withClient(client => client.request({
+      type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote,
       unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
-    })));
+    }));
+  });
   configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
     withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
@@ -252,11 +266,14 @@ export function program() {
   delegation.command("status").action(() => withClient(client => client.request({ type: "GetGlobalDelegationTools" })));
   cli.command("injections <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetSessionInjections", sessionId })));
-  cli.command("handoff <sessionId>").requiredOption("--runtime <id>").option("--budget <tokens>")
-    .action((sessionId, args) => withClient(client => client.request({
-      type: "Handoff", sessionId, toRuntimeId: args.runtime,
-      replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget),
-    })));
+  remoteOptions(cli.command("handoff <sessionId>").requiredOption("--runtime <id>").option("--budget <tokens>"))
+    .action((sessionId, args) => {
+      const remote = remoteTarget(args);
+      return withClient(client => client.request({
+        type: "Handoff", sessionId, toRuntimeId: args.runtime, remote,
+        replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget),
+      }));
+    });
   cli.command("mcp").option("--session <id>").option("--run <id>").option("--remote-run <id>")
     .action(async args => {
       const { serveMcp } = await import("../mcp/server.js");

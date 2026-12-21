@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
@@ -10,7 +10,7 @@ import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { sessionProbe } from "./helpers.js";
 import { launch } from "./socket.js";
 
 const pluginId = "probe";
@@ -20,15 +20,7 @@ const outside = { text: "Session outside plugin scope" };
 async function setup(driver = new FakeRuntime(), messages = true, ...others: FakeRuntime[]) {
   const instance = await launch(driver, ...others);
   const { client, runtime, home } = instance;
-  const path = tempHome();
-  cpSync(resolve("test/fixtures/plugins/probe"), path, { recursive: true });
-  if (!messages) {
-    const file = join(path, "tenon-plugin.json");
-    const manifest = JSON.parse(readFileSync(file, "utf8"));
-    delete manifest.contributes.sessionMessages;
-    manifest.contributes.coordinator = true;
-    writeFileSync(file, JSON.stringify(manifest));
-  }
+  const path = sessionProbe(messages);
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
   const enable = (enabled: boolean) => client.request({ type: "SetPluginEnabled", pluginId, enabled });

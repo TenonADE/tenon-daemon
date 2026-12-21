@@ -8,6 +8,7 @@ import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { RuntimeEvent } from "../src/runtime/driver.js";
+import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { launch, subscribe } from "./socket.js";
@@ -70,22 +71,33 @@ async function setup(driver = new FakeRuntime()) {
     grant, connect, calls, data, peer, open };
 }
 
-it("仅汇总启用的出站目标，取工作区提供者交集。同名 Runtime 可跨机交接，清除远端位置", async () => {
-  const { client, b, remote, runtimeId, create, snap, connect, start } = await setup();
+it("创建和修改会话均拒绝显式绑定工作区提供者", async () => {
+  const { client, runtimeId, create } = await setup();
+  const plugins = [{ pluginId }];
+  const error = { detail: { code: "InvalidPlugin" } };
+  await expect(client.request({ type: "CreateSession", projectId: "work", runtimeId, plugins })).rejects.toMatchObject(error);
+  const { id: sessionId } = await create();
+  await expect(client.request({ type: "SetSessionPlugins", sessionId, plugins })).rejects.toMatchObject(error);
+});
+
+it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端创建、跨机交接同名 Runtime 和清除远端位置", async () => {
+  const { a, client, b, remote, runtimeId, snap, connect, start } = await setup();
+  const cli = useCli(a.home);
+  const args = ["--runtime", runtimeId, "--peer", remote.peerId, "--workspace-provider", pluginId];
   expect((await b.request(list)).runtimes).toEqual([]);
   expect((await client.request(list)).runtimes).toMatchObject([{ peerId: remote.peerId, workspaceProviders: [pluginId], access: "full" }]);
   await client.request(enable(false, false));
   expect((await client.request(list)).runtimes[0]!.workspaceProviders).toEqual([]);
   await client.request(enable(true));
-  const { id: sessionId } = await create();
+  const { id: sessionId } = await cli("session", "create", "--project", "work", "--permission-mode", "auto", ...args);
   expect(start.mock.calls[0]![0].project.path).toContain("/plugin-data/probe/");
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
   const handoff = { type: "Handoff", sessionId, toRuntimeId: runtimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });
-  await client.request(handoff);
+  await cli("handoff", sessionId, "--runtime", runtimeId);
   const local = (await snap(sessionId)).entities[0];
   expect(local).not.toHaveProperty("remote");
-  await client.request({ ...handoff, remote });
+  await cli("handoff", sessionId, ...args);
   const { entities } = await snap(sessionId);
   expect(entities[0]).toMatchObject({ remote });
   const stream = await subscribe(client, sessionId, 0);

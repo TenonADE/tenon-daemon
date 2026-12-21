@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "no
 import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
-import { program } from "../src/cli/commands.js";
+import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { remotePair } from "./remote-pair.js";
@@ -167,19 +167,13 @@ it("客户端重连后可看到待审批项，不能跨会话或在取消后批�
   expect(driver.replies).toEqual([]);
 });
 
-function useCli(home: string) {
-  vi.stubEnv("TENON_HOME", home);
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-    log.mockRestore();
-  });
-  return async (...args: string[]) => {
-    log.mockClear();
-    await program().parseAsync(args, { from: "user" });
-    return JSON.parse(log.mock.calls[0]![0]);
-  };
-}
+it.each([["session", "create"], ["handoff", "session-id"]])("CLI %s %s 要求运行机和工作区提供者同时指定", async (...command) => {
+  const cli = useCli(tempHome());
+  const args = [...command, "--runtime", "runtime-id"];
+  const error = "--peer 和 --workspace-provider 必须同时指定";
+  await expect(cli(...args, "--peer", "peer-id")).rejects.toThrow(error);
+  await expect(cli(...args, "--workspace-provider", "probe")).rejects.toThrow(error);
+});
 
 it("CLI 预览、链接安装、启停、查看、运行动作和移除插件", async () => {
   const { home } = await launch();

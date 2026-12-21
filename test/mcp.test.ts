@@ -12,6 +12,7 @@ import { selectReplay } from "../src/core/history.js";
 import { serveMcp } from "../src/mcp/server.js";
 import { definitions } from "../src/mcp/tools.js";
 import { FakeRuntime } from "./fake-runtime.js";
+import { sessionProbe } from "./helpers.js";
 import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
 
@@ -425,7 +426,7 @@ it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起
 
 it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数、来源与 token", async () => {
   const { client, files, start, sessionId, runtime, driver } = await fixture(false);
-  const path = process.cwd() + "/test/fixtures/plugins/probe";
+  const path = sessionProbe();
   const { digest, manifest, estimatedTokens } = await client.request({ type: "InspectPlugin", path });
   const pluginId = manifest.id;
   await client.request({ type: "InstallPlugin", path, digest });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Command, Project, Request } from "@tenonade/protocol";
 import { pino } from "pino";
@@ -14,6 +14,20 @@ export function tempHome() {
   const home = mkdtempSync(join(process.cwd(), ".tenon-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   return home;
+}
+
+export function sessionProbe(messages = true) {
+  const path = tempHome();
+  cpSync("test/fixtures/plugins/probe", path, { recursive: true });
+  const file = join(path, "tenon-plugin.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
+  delete manifest.contributes.workspaceProvider;
+  if (!messages) {
+    delete manifest.contributes.sessionMessages;
+    manifest.contributes.coordinator = true;
+  }
+  writeFileSync(file, JSON.stringify(manifest));
+  return path;
 }
 
 export function testProject(path = tempHome()): Project {
