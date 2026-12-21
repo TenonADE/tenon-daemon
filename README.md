@@ -4,7 +4,7 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。按 Tenon 的双机约定在 Mac mini 编辑，在 MacBook 编译、测试和运行。验证机上并排检出 daemon 的待测分支和 protocol 的 feat/v4，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
+使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、运行单仓测试和单机 E2E、构建项目。MacBook 只用于双机委派验收和消耗额度的真实模型用例。在验证机上并排检出 daemon 的待测分支和 protocol 的 `main` 分支，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
