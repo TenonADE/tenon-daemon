@@ -74,6 +74,10 @@ export async function call(client: Client, sessionId: string, name: string, args
   switch (name) {
     case "approve":
     case "escalate":
+      if (typeof args.approvalId !== "string" || !args.approvalId ||
+          (args.reason !== undefined && (typeof args.reason !== "string" || !args.reason.trim()))) {
+        fail("InvalidArguments", "Expected an approval ID and a nonblank reason when provided");
+      }
       return send({ type: "DecideAgentApproval", decision: name === "approve" ? "allowOnce" : "escalate", ...args });
     case "delegate": {
       const { baseRef, ...fields } = args;
