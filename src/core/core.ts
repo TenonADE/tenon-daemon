@@ -92,7 +92,7 @@ export class Core {
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerPlugins(peers, this.plugins));
     this.links = new Delegations(store);
-    this.approvals = new Approvals(this.runs, id => this.notify(id));
+    this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session));
     this.plugins.on("plugin", () => this.approvals.recheck());
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
@@ -206,8 +206,7 @@ export class Core {
       case "SetUnattended": {
         const { sessionId, enabled } = command;
         const session = this.store.session(sessionId);
-        const result = { ...session, unattended: enabled };
-        if (enabled) this.checkExecution(result);
+        if (enabled) this.checkExecution({ ...session, unattended: enabled });
         if (session.remote && enabled !== !!session.unattended) {
           const live = this.runs.live.get(sessionId);
           if (live?.native.alive) await live.native.configure!(session.config, signal, enabled);
@@ -216,7 +215,12 @@ export class Core {
             requireMode(target.access, "full-access", session.config.permissionMode, enabled, target.runtime);
           }
         }
-        this.store.commit(sessionId, (session.unattended ?? false) === enabled ? [] :
+        const latest = this.store.session(sessionId);
+        if (latest.runtimeId !== session.runtimeId || latest.remote?.peerId !== session.remote?.peerId) {
+          fail("SessionBusy", "Handoff during unattended mode change");
+        }
+        const result = { ...latest, unattended: enabled };
+        this.store.commit(sessionId, (latest.unattended ?? false) === enabled ? [] :
           [{ type: "UnattendedChanged", enabled }, { type: "SessionUpdated", session: result }], { request, result });
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
         return result;
@@ -529,7 +533,7 @@ export class Core {
           if (!bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
-        if (command.config) events.push({ type: "SessionUpdated", session: { ...session, config } });
+        if (command.config) events.push({ type: "SessionUpdated", session: { ...this.store.session(sessionId), config } });
         if (notice) {
           events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
         } else events.push(...startTurn(turn));
@@ -669,12 +673,13 @@ export class Core {
   private async deliver(id: string) {
     // 先登记任务。最后一次查空与释放占用之间不能有异步间隙。
     await Promise.resolve();
+    let review: Review | undefined;
     try {
       while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
         const live = this.runs.live.get(id);
         const active = live?.active;
-        const review = this.approvals.next(id);
-        if (review && (!this.approvals.valid(review) || active && (active.hook || !live.runtime.capabilities.steer ||
+        review = this.approvals.next(id);
+        if (review && (!this.approvals.valid(review) || active && (active.hook || active.cancel || !live.runtime.capabilities.steer ||
             live.native.capabilities?.steer === false || !live.native.steerTurn))) {
           this.approvals.dismiss(review);
           continue;
@@ -724,7 +729,6 @@ export class Core {
         }
       }
     } catch {
-      const review = this.approvals.next(id);
       if (review) this.approvals.dismiss(review);
       if (!this.shutdown.signal.aborted) this.logger.warn({ sessionId: id }, "Message delivery failed");
     } finally {

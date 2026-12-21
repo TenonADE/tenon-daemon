@@ -73,6 +73,7 @@ export async function changeRun(
     }
     if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);
+    if (store.session(id).unattended !== origin.unattended) fail("SessionBusy", "Unattended mode changed during Run setup");
     const groups = [{ sessionId: id, drafts }];
     if (live) {
       if (current) drafts.push({ type: "RunEnded", runId: current.run.id, status: "completed" });

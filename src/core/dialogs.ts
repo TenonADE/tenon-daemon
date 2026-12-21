@@ -168,6 +168,13 @@ export class Dialogs {
         !(command.type === "DecideRemoteApproval" ? pending.remote?.agentReviewable : pending.review)) {
       fail("NotPending", "No active approval");
     }
+    const current = this.store.item(pending.sessionId, approvalId);
+    if (current?.type !== "approval" || current.status !== "pending" || !current.options.includes("allowOnce")) {
+      fail("NotPending", "Approval expired");
+    }
+    if (command.type === "DecideAgentApproval" && current.reviewingSession !== sessionId) {
+      fail("PermissionDenied", "Approval belongs to another session");
+    }
     if (decision === "escalate") {
       this.escalate(approvalId);
       return { type: "Ok" as const };

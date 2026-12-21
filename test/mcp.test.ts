@@ -562,3 +562,31 @@ it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "too
   });
   if (op === "escalate") await client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" });
 });
+
+it.each([true, false])("上级忙时审批直接插入，steer 可用 %s，不可用即交给人", async steer => {
+  const driver = new FakeRuntime();
+  driver.capabilities.steer = steer;
+  const { client, create, runtime, files } = await launch(driver);
+  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  const { id: sessionId } = await create();
+  const snapshot = () => client.request({ type: "GetSnapshot", sessionId });
+  await client.request({ type: "SendTurn", sessionId, text: "warmup" });
+  await vi.waitFor(async () => expect((await snapshot()).entities.at(-1)?.type).toBe("Turn"));
+  const { id: turnId } = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await driver.ready.promise;
+  const child = await client.request({ type: "Delegate", sessionId, delegationId: "busy", canDelegate: false,
+    targetRuntimeId: runtime.id, task: "approve", notification: "after_turn" });
+  const approval = async () => (await client.request({ type: "GetSnapshot", sessionId: child.childSessionId! })).items.find(i => i.type === "approval");
+  await vi.waitFor(async () => expect(await approval()).toMatchObject({ status: "pending" }));
+  if (steer) {
+    await vi.waitFor(async () => expect((await snapshot()).items).toContainEqual(expect.objectContaining({
+      type: "userMessage", turnId, text: expect.stringContaining('<tenon-event kind="approval">'),
+    })));
+    const mcp = await stdio(files.socket, sessionId);
+    expect(await mcp.call("escalate", { approvalId: (await approval())!.id })).toEqual({ type: "Ok" });
+  } else {
+    await client.request({ type: "CancelTurn", sessionId, turnId });
+  }
+  expect(await approval()).not.toHaveProperty("reviewingSession");
+  expect((await snapshot()).entities.filter(e => e.type === "Turn")).toHaveLength(2);
+});

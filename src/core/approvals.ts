@@ -37,7 +37,8 @@ export type Review = {
 export class Approvals {
   private readonly pending = new Map<string, Review>();
 
-  constructor(private readonly runs: Runs, private readonly notify: (id: string) => void) {}
+  constructor(private readonly runs: Runs, private readonly notify: (id: string) => void,
+    private readonly checkExecution: (session: Session) => void) {}
 
   enabled(parent: Session) {
     const live = this.runs.live.get(parent.id);
@@ -56,7 +57,7 @@ export class Approvals {
   private queue(parentId: string, childId: string, delegationId: string, approvalId: string,
     preview: RemoteApprovalPreview, remote?: Review["remote"]) {
     const data = JSON.stringify({ delegationId, approvalId, ...preview });
-    const text = tenonEvent("approval", "Use approve or escalate. Escalate if scope is unclear or details may be truncated.\n" + data);
+    const text = tenonEvent("approval", "Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n" + data);
     this.pending.set(approvalId, { parentId, childId, delegationId, approvalId, text, remote, delivered: false });
     this.notify(parentId);
   }
@@ -101,6 +102,7 @@ export class Approvals {
     const review = this.pending.get(approvalId);
     if (!review) fail("NotPending", "Approval is no longer pending");
     if (review.parentId !== parent.id || !this.valid(review)) fail("PermissionDenied", "Outside approval scope");
+    this.checkExecution(parent);
     if (review.remote) {
       const { peerId, itemId } = review.remote;
       const key = { parentSessionId: parent.id, delegationId: review.delegationId };
@@ -118,7 +120,7 @@ export class Approvals {
     if (!link || link.peerId || link.sessionId !== parent.id || link.delegationId !== review.delegationId || child.unattended) {
       fail("PermissionDenied", "Not a direct child");
     }
-    this.runs.store.delegationPath(child);
+    this.checkExecution(child);
     const active = this.runs.live.get(child.id)?.active;
     if (!active || active.cancel) fail("NotPending", "Approval is no longer pending");
     return active.dialogs.decide(parent.id, command);
