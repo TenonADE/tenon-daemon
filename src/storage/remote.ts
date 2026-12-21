@@ -126,14 +126,15 @@ export class RemoteStore {
   queue(command: Delegate, request: AcceptRemoteDelegation, item: DelegationItem) {
     const { parentSessionId, delegationId } = request.key;
     const previous = this.store.work.find(command.sessionId, command.delegationId, command);
-    if (previous) return { created: false, item: previous };
+    if (previous && !(previous.id === item.id && previous.delegation.state === "queued" &&
+        previous.delegation.permissionRequest?.decision && !this.outbound(request.key))) return { created: false, item: previous };
     const { targetPeerId, parentSessionId: parent, id, revision } = item.delegation;
     if (!targetPeerId || parent !== parentSessionId || id !== delegationId || revision !== 0
       || parent !== command.sessionId || id !== command.delegationId || item.notification !== request.notification
       || (command.targetPeerId && command.targetPeerId !== targetPeerId)) fail("InvalidItem", "Invalid remote delegation");
     if (!decodeCommand(request)) fail("InvalidCommand", "Unknown remote request");
-    this.store.commitBatch([{ sessionId: parent, drafts: [{ type: "ItemAdded", item }] }], undefined, () => {
-      this.store.work.register(command, item);
+    this.store.commitBatch([{ sessionId: parent, drafts: [{ type: previous ? "ItemUpdated" : "ItemAdded", item }] }], undefined, () => {
+      if (!previous) this.store.work.register(command, item);
       this.db.prepare("INSERT INTO remote_links(session_id,id,peer_id,request) VALUES (?,?,?,?)")
         .run(parent, id, targetPeerId, JSON.stringify(request));
     });

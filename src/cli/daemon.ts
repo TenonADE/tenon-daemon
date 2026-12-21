@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +12,8 @@ export async function startForeground() {
   const { localCodexDrivers } = await import("../runtime/codex/index.js");
   const { localAcpDrivers } = await import("../runtime/acp/index.js");
   const { localPiDrivers } = await import("../runtime/pi/index.js");
-  const daemon = await startDaemon({ drivers: [
+  const builtins = fileURLToPath(new URL("../builtins/", import.meta.url));
+  const daemon = await startDaemon({ builtins, drivers: [
     ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
   ] });
   const stop = () => {

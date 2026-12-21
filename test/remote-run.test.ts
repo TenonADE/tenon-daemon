@@ -419,3 +419,22 @@ it("镜像写回失败后才交本机回执，保留模型完成提示和实际�
   const card = (await snap(sessionId)).items.find(i => i.type === "delegation");
   expect(card?.receipt).toMatchObject({ status: "failed", permissionMode: "auto", reason: expect.stringContaining("writeback is incomplete") });
 });
+
+it("镜像派给更高权限的其他 harness，授权前不准备工作区也不打开远端 Run", async () => {
+  const driver = Object.assign(new FakeRuntime(), { harness: "pi" as string });
+  driver.capabilities.permissionModes = [];
+  driver.capabilities.defaultPermissionMode = "full-access";
+  const { client, remote, runtimeId, done, calls, start, snap } = await setup(driver);
+  const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, config: { permissionMode: "auto" } });
+  const targetRuntimeId = (await client.request(list)).runtimes[0]!.runtime.id;
+  const edge = await client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
+    workspaceProvider: pluginId, task: "review", notification: "none", canDelegate: false, delegationId: "mirror-pi" });
+  expect(edge).toMatchObject({ state: "queued", permissionRequest: { harness: "pi", requestedMode: "full-access" } });
+  expect(calls("workspace.prepare")).toHaveLength(0);
+  expect(start).not.toHaveBeenCalled();
+  const accepted = await client.request({ type: "DecideDelegation", sessionId, delegationId: edge.id, decision: "allowOnce" });
+  await done(accepted.childSessionId!);
+  expect(calls("workspace.prepare")).toHaveLength(1);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect((await snap(accepted.childSessionId!)).entities[0]).toMatchObject({ remote, delegatedFrom: { sessionId, authorizedMode: "full-access" } });
+});

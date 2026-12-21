@@ -4,7 +4,7 @@ import type { Core } from "./core.js";
 import { checkCancelled, fail } from "./errors.js";
 
 export async function remoteTargets(
-  core: Core, { sessionId, peerId }: ListDelegationTargets, signal: AbortSignal, scoped = false,
+  core: Core, { sessionId, peerId, sourceProjectId }: ListDelegationTargets, signal: AbortSignal, scoped = false,
 ): Promise<DelegationTargets> {
   const parent = core.store.session(sessionId);
   if (core.links.checkPath(parent, core.deviceId).inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
@@ -15,7 +15,8 @@ export async function remoteTargets(
   if (!peers || !online?.length) return result;
 
   // 用户可显式选择其他已授权项目。MCP 只向 B 请求当前仓库的匹配项，无法识别时不查全目录。
-  const project = scoped && core.runs.projects().find(p => p.id === parent.projectId);
+  const project = (scoped || sourceProjectId) && core.runs.projects().find(p => p.id === (sourceProjectId ?? parent.projectId));
+  if (sourceProjectId && !project) fail("NotFound", "Unknown source project");
   const repositoryKey = project ? await projectRepositoryKey(project) : undefined;
   if (scoped && !repositoryKey) return result;
   checkCancelled(signal);

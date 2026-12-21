@@ -3,7 +3,7 @@ import { fail } from "../core/errors.js";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, pluginPeer: true, agentApproval: true,
+  remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true };
@@ -24,6 +24,13 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (!features.sessionCollaboration && (
+    ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||
+    command.type === "SendTurn" && command.references ||
+    (command.type === "Delegate" || command.type === "ListDelegationTargets") && command.sourceProjectId ||
+    (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||
+    command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
+  )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
   if (command.type === "PluginRequest") {

@@ -23,6 +23,6 @@ export function authorizeInbound(lan: LanAccess, inbound: Inbound, projectId: st
   if (projectId !== request.projectId) {
     access = effectivePeerAccess(access, lan.authorize(sourcePeerId, request, projectId));
   }
-  requireMode(access, request.parentContext.permissionMode, mode, unattended, runtime);
+  requireMode(access, request.parentContext.authorizedMode ?? request.parentContext.permissionMode, mode, unattended, runtime);
   return access;
 }

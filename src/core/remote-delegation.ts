@@ -211,7 +211,8 @@ export class RemoteDelegations {
   }
 
   async merge(tree: DelegationTree) {
-    const edges = tree.delegations.filter(d => d.targetPeerId && (d.childSessionId || d.state !== "failed"));
+    const edges = tree.delegations.filter(d => d.targetPeerId && (d.childSessionId ||
+      this.runs.store.remote.outbound({ parentSessionId: d.parentSessionId, delegationId: d.id })));
     const subtrees = await Promise.all(edges.map(async edge => {
       const key = { parentSessionId: edge.parentSessionId, delegationId: edge.id };
       try {
@@ -242,7 +243,9 @@ export class RemoteDelegations {
     if (edge.state === "failed" && !edge.childSessionId) return;
     const key = { parentSessionId: edge.parentSessionId, delegationId: edge.id };
     const { remote } = this.runs.store;
-    const { changeSeq } = remote.outbound(key)!;
+    const link = remote.outbound(key);
+    if (!link) return;
+    const { changeSeq } = link;
     const cancelId = `tenon:${edge.revision}:${idle(edge) ? "idle" : "active"}:${changeSeq}:${requestId}`;
     const command = { type: "CancelRemoteDelegation", key, cancelId } as const;
     if (!remote.requestCancel(command)) return;
@@ -298,21 +301,22 @@ export class RemoteDelegations {
     };
   }
 
-  async launch(parent: Session, command: Delegate, path: SessionRef[], signal: AbortSignal, turnId?: string) {
+  async launch(parent: Session, command: Delegate, path: SessionRef[], signal: AbortSignal, turnId?: string,
+    prior?: DelegationItem) {
     const { peerId, deviceId } = this.target(command);
     const problem = remoteDelegationPathError(path, parent.canDelegate, deviceId);
     if (problem) throw new RequestError(problem);
     if (deviceId === path[0]!.deviceId) fail("AmbiguousDevice", "Source and target device IDs coincide");
     const { store } = this.runs;
     const { targetRuntimeId, task, canDelegate, fetch = false } = command;
-    const initial = await this.context(parent, path, signal);
-    requireMode("full", initial.permissionMode, command.config?.permissionMode, initial.unattended);
-    const source = this.runs.projects().find(project => project.id === parent.projectId && project.kind !== "scratch");
+    const sourceId = command.sourceProjectId ?? parent.projectId;
+    const source = this.runs.projects().find(project => project.id === sourceId && project.kind !== "scratch");
     const repositoryKey = !command.projectId && source ? await projectRepositoryKey(source) : undefined;
     if (!command.projectId && !repositoryKey) fail("RemoteProjectRequired", "Select a registered target project");
-    let base = command.base;
+    let base = prior?.delegation.base ?? command.base;
     if (!base) {
-      const cwd = parent.workspaceId ? this.runs.resolveWorkspace!(parent.workspaceId, parent.projectId) : source?.path;
+      const cwd = parent.workspaceId && sourceId === parent.projectId ?
+        this.runs.resolveWorkspace!(parent.workspaceId, parent.projectId) : source?.path;
       const head = cwd && await repositoryFormat(cwd) && await git(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
       if (!head) fail("InvalidBaseRef", "Select a branch or a full commit ID");
       base = { type: "Commit", value: head };
@@ -335,24 +339,38 @@ export class RemoteDelegations {
     const { config, notification } = resolveDelegate({ ...command, projectId }, current, runtime);
     if (notification === "steer" && !parentContext.canSteer) fail("PermissionDenied", "Parent cannot steer");
     const permissionMode = permission(runtime, config);
-    requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);
+    requireMode(access, "full-access", permissionMode, parentContext.unattended, runtime);
     requireConfig(runtime, config);
+    if (prior && (prior.delegation.targetPeerId !== peerId || prior.delegation.projectId !== projectId)) {
+      fail("PermissionDenied", "Remote delegation target changed");
+    }
+    const parentRuntime = this.runs.live.get(parent.id)?.runtime ?? await this.runs.discover(current, signal);
+    checkCancelled(signal);
+    const permissionRequest = this.links.permissionRequest(parent.id, parentRuntime.harness, parentContext.permissionMode,
+      runtime, permissionMode, prior);
+    if (permissionRequest?.decision) parentContext.authorizedMode = permissionRequest.requestedMode;
+    if (!permissionRequest) requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);
     const key = { parentSessionId: parent.id, delegationId: command.delegationId };
     const request: AcceptRemoteDelegation = {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,
       task, canDelegate, config: command.config, notification, parentContext,
     };
     const item: DelegationItem = {
-      type: "delegation", id: randomUUID(), status: "pending", turnId, notification, task,
+      type: "delegation", id: prior?.id ?? randomUUID(), status: "pending", turnId, notification, task,
       delegation: {
         type: "Delegation", id: key.delegationId, parentSessionId: parent.id, parentDeviceId: parentContext.rootDeviceId,
         rootSessionId: parentContext.rootSessionId, rootDeviceId: parentContext.rootDeviceId, depth: path.length,
         deviceId, targetPeerId: peerId, projectId, base: resolved.base, runtimeId: targetRuntimeId, canDelegate,
-        effectiveAccess: access, permissionMode, state: "queued", revision: 0,
+        effectiveAccess: access, permissionMode, state: "queued", revision: 0, ...(permissionRequest && { permissionRequest }),
       },
     };
     checkCard(item);
     this.target({ ...command, targetPeerId: peerId, targetDeviceId: deviceId });
+    if (permissionRequest && !permissionRequest.decision) {
+      if (!this.peers.online(peerId).features.sessionCollaboration) fail("PeerUnsupported", "Upgrade the target daemon");
+      this.links.save(command, item);
+      return item.delegation;
+    }
     const queued = store.remote.queue(command, request, item);
     if (!queued.created) return queued.item.delegation;
     let result: RemoteDelegationStatus | undefined;
@@ -497,7 +515,8 @@ export class RemoteDelegations {
     const { lan } = this.peers;
     const { store, registry } = this.runs;
     const { key, parentContext, projectId, targetRuntimeId, task, canDelegate, base, fetch } = request;
-    const { rootDeviceId, path, permissionMode: parentMode, unattended } = parentContext;
+    const { rootDeviceId, path, unattended } = parentContext;
+    const parentMode = parentContext.authorizedMode ?? parentContext.permissionMode;
     if (lan.sources().find(peer => peer.peerId === source)?.deviceId !== rootDeviceId ||
         rootDeviceId === lan.identity.deviceId) fail("PermissionDenied", "Invalid parent device");
     const previous = store.remote.inbound(source, key, request);
@@ -536,7 +555,8 @@ export class RemoteDelegations {
       const child: Session = {
         type: "Session", id, projectId, workspaceId: workspace.id, runtimeId: runtime.id, title: delegatedTitle(task),
         kind: "main", readOnly: false, config, canDelegate, unattended,
-        delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId },
+        delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId,
+          ...(parentContext.authorizedMode && { authorizedMode: parentContext.authorizedMode }) },
       };
       live = await openDelegated(this.runs, child, runtime, request, operation);
       checkCancelled(operation);

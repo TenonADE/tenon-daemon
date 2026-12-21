@@ -52,7 +52,9 @@ async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
   const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
     items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource),
-    client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"));
+    client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
+    items.some(item => item.source === "tenon" && item.name === "list_projects"),
+    items.some(item => item.source === "tenon" && item.name === "session_reference"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools };
 }
@@ -88,15 +90,27 @@ export async function call(client: Client, sessionId: string, name: string, args
       if (!match || !remote) fail("InvalidArguments", "Expected remote target and branch:… or commit:…");
       return send({ ...command, base: { type: match[1] === "branch" ? "Branch" : "Commit", value: match[2] } });
     }
-    case "list_runtimes":
+    case "session_reference":
+      if (args.cursor !== undefined && args.text !== undefined) fail("InvalidArguments", "Choose read or reply");
+      return send({ type: args.text === undefined ? "ReadReference" : "ReplyToReference", ...args });
+    case "list_projects": {
+      const { projects } = await client.request({ type: "ListProjects" });
+      return projects.map(({ id, name }) => ({ id, name }));
+    }
+    case "list_runtimes": {
+      if (args.sourceProjectId !== undefined && (typeof args.sourceProjectId !== "string" || !args.includeRemote)) {
+        fail("InvalidArguments", "Expected a remote source project");
+      }
+      const targets = { type: "ListDelegationTargets", sessionId, sourceProjectId: args.sourceProjectId } as const;
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
       if (!args.includeRemote) return send({ type: "ListRuntimes" });
       if (builtins.some(t => Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
-        const result = await client.request({ type: "ListDelegationTargets", sessionId });
+        const result = await client.request(targets);
         const mirrors = await client.request({ type: "ListRemoteRuntimes" });
         return { ...result, mirrors: mirrors.runtimes };
       }
-      return send({ type: "ListDelegationTargets", sessionId });
+      return send(targets);
+    }
     case "list_sessions": return send({ type: "ListSessions", ...args });
     case "read_session":
       if (typeof args.sessionId !== "string" || !args.sessionId) fail("InvalidArguments", "Expected sessionId");

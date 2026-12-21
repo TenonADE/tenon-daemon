@@ -1,9 +1,9 @@
 import { tenonEvent } from "./history.js";
 import { randomUUID } from "node:crypto";
 import {
-  canTransitionDelegation, delegationItemStatus, remoteDelegationPathError, resolveDelegate, type Delegate,
+  canTransitionDelegation, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
   type Delegation, type DelegationItem, type DelegationPermissionMode, type DelegationReceipt, type DelegationState,
-  type DelegationTree, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef,
+  type DelegationTree, type DelegationPermissionRequest, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef,
 } from "@tenonade/protocol";
 import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
@@ -114,7 +114,31 @@ export class Delegations {
     return ancestry;
   }
 
-  queue(command: Delegate, parent: Session, target: Runtime, path: SessionRef[], turnId?: string) {
+  permissionRequest(parentId: string, harness: string, parentMode: DelegationPermissionMode,
+    target: Runtime, requestedMode: DelegationPermissionMode, prior?: DelegationItem): DelegationPermissionRequest | undefined {
+    const approved = prior?.delegation.permissionRequest;
+    if (approved) {
+      if (approved.harness !== target.harness || approved.requestedMode !== requestedMode) {
+        fail("PermissionDenied", "Delegation target permissions changed");
+      }
+      return approved;
+    }
+    if (harness === target.harness || !higherPermission(parentMode, requestedMode)) return;
+    return { harness: target.harness, parentMode, requestedMode,
+      ...(this.store.work.allowsHigherPermission(parentId) && { decision: "allowSession" as const }) };
+  }
+
+  save(command: Delegate, item: DelegationItem, existing = false) {
+    checkCard(item);
+    const sessionId = command.sessionId;
+    this.store.commitBatch([{ sessionId, drafts: [existing ? update(item) : { type: "ItemAdded", item }] }], undefined, () => {
+      if (!existing) this.store.work.register(command, item);
+      this.treeChanged(sessionId);
+    });
+  }
+
+  queue(command: Delegate, parent: Session, target: Runtime, path: SessionRef[], turnId?: string,
+    permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem) {
     const id = randomUUID();
     const problem = remoteDelegationPathError(path, parent.canDelegate, target.deviceId, id);
     if (problem) throw new RequestError(problem);
@@ -123,23 +147,19 @@ export class Delegations {
     const title = delegatedTitle(task);
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
       ...(parent.workspaceId && projectId === parent.projectId && { workspaceId: parent.workspaceId }),
-      readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId } };
+      readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId,
+        ...(permissionRequest?.decision && { authorizedMode: permissionRequest.requestedMode }) } };
     const item: DelegationItem = {
-      type: "delegation", id: randomUUID(), turnId, task, notification, status: "pending",
+      type: "delegation", id: prior?.id ?? randomUUID(), turnId, task, notification, status: "pending",
       delegation: {
         type: "Delegation", id: delegationId, canDelegate, depth: path.length, state: "queued", revision: 0,
         parentSessionId: parent.id, rootSessionId: path[0]!.sessionId,
         ...(path[0]!.deviceId !== target.deviceId && { rootDeviceId: path[0]!.deviceId, parentDeviceId: target.deviceId }),
         runtimeId: target.id, deviceId: target.deviceId,
-        projectId, permissionMode: permission(target, config),
+        projectId, permissionMode: permission(target, config), ...(permissionRequest && { permissionRequest }),
       },
     };
-    checkCard(item);
-    this.store.commitBatch([{ sessionId: parent.id, drafts: [{ type: "ItemAdded", item }] }], undefined,
-      () => {
-        this.store.work.register(command, item);
-        this.treeChanged(parent.id);
-      });
+    this.save(command, item, !!prior);
     return { item, child };
   }
 
@@ -197,6 +217,7 @@ export class Delegations {
     this.store.remote.recover();
     for (const item of this.store.work.unfinished()) {
       const { parentSessionId, childSessionId, state } = item.delegation;
+      if (state === "queued" && item.delegation.permissionRequest && !item.delegation.permissionRequest.decision) continue;
       if (state === "queued" || state === "accepted") {
         this.store.commit(parentSessionId, [update({ ...transition(item, "failed"), reason: "Daemon interrupted before start" })]);
         continue;

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { Command, Option } from "commander";
-import type { ApprovalDecision, DelegationBase, StreamData, StreamEnd } from "@tenonade/protocol";
+import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
@@ -53,6 +53,21 @@ async function watch(client: Client, sessionId: string, cursor: number) {
       if (!isFrameTooLarge(error)) throw error;
     }
   }
+}
+
+function bindingOptions(command: Command) {
+  return command.option("--plugin <id>", "Bind a session plugin (repeatable)", repeat)
+    .option("--managed-project <id>", "Add a Super Agent project (repeatable, includes the session project)", repeat);
+}
+
+function bindings(args: { plugin?: string[]; managedProject?: string[] }, project?: string): SessionPlugin[] {
+  const ids = new Set(args.plugin);
+  if (!args.managedProject?.length) return [...ids].map(pluginId => ({ pluginId }));
+  if (!project) throw new Error("--managed-project requires a session project");
+  ids.delete("super-agent");
+  const extra = new Set(args.managedProject);
+  extra.delete(project);
+  return [{ pluginId: "super-agent", projectIds: [project, ...extra] }, ...[...ids].map(pluginId => ({ pluginId }))];
 }
 
 function remoteOptions(command: Command) {
@@ -205,17 +220,28 @@ export function program() {
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
     .option("--no-delegation-tools", "Skip delegation tools");
-  remoteOptions(configurable(create)).action(args => {
+  bindingOptions(remoteOptions(configurable(create))).option("--title <text>").action(args => {
     const remote = remoteTarget(args);
     return withClient(client => client.request({
-      type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote,
+      type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote, title: args.title,
+      ...((args.plugin || args.managedProject) && { plugins: bindings(args, args.project) }),
       unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     }));
   });
-  configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
-    withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
+  bindingOptions(session.command("plugins <sessionId>")).option("--clear", "Unbind all session plugins")
+    .action((sessionId, args) => withClient(async client => {
+      if (!!args.clear === !!(args.plugin || args.managedProject)) throw new Error("Specify bindings or --clear");
+      const project = args.managedProject && (await client.request({ type: "ListSessions" })).sessions
+        .find(s => s.id === sessionId)?.projectId;
+      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings(args, project) });
+    }));
+  configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)
+    .action((sessionId, text, args) => withClient(client => client.request({
+      type: "SendTurn", sessionId, text, config: selection(args), references: args.reference,
+    })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
     .option("--device <deviceId>").option("--peer <peerId>", "Select a peer by pinned public key")
+    .option("--source-project <id>", "Managed source project for remote delegation")
     .addOption(new Option("--branch <name>").conflicts("commit")).option("--commit <id>")
     .option("--fetch", "Let the peer fetch a missing base from a configured remote")
     .addOption(new Option("--can-delegate <boolean>", "Allow the child session to delegate").choices(["true", "false"]).default("false"))
@@ -233,7 +259,7 @@ export function program() {
       if (!task) throw new Error("Task cannot be empty");
       return withClient(client => client.request({
         type: "Delegate", sessionId: args.from, canDelegate: args.canDelegate === "true", targetRuntimeId: args.runtime, projectId: args.project,
-        targetPeerId: args.peer, targetDeviceId: args.device, base, fetch: remote ? !!args.fetch : undefined,
+        targetPeerId: args.peer, targetDeviceId: args.device, sourceProjectId: args.sourceProject, base, fetch: remote ? !!args.fetch : undefined,
         delegationId: args.id ?? randomUUID(), task, notification: args.notify, config: selection(args),
       })).catch(error => {
         if (!args.fetch && error instanceof RequestError && error.detail.type === "CommandError" &&
@@ -251,8 +277,15 @@ export function program() {
       return withClient(client => client.request({ type: "SetAgentApproval", sessions: sessions === "on", superAgent: superAgent === "on" }));
     });
   const delegation = cli.command("delegation");
-  delegation.command("targets").requiredOption("--from <sessionId>").option("--peer <peerId>").action(({ from, peer }) =>
-    withClient(client => client.request({ type: "ListDelegationTargets", sessionId: from, peerId: peer })));
+  delegation.command("targets").requiredOption("--from <sessionId>").option("--peer <peerId>").option("--source-project <id>")
+    .action(({ from, peer, sourceProject }) => withClient(client => client.request({
+      type: "ListDelegationTargets", sessionId: from, peerId: peer, sourceProjectId: sourceProject,
+    })));
+  delegation.command("decide <sessionId> <delegationId> <decision>")
+    .action((sessionId, delegationId, decision: DelegationDecision) => {
+      if (!["allowOnce", "allowSession", "deny"].includes(decision)) throw new Error("Expected allowOnce, allowSession or deny");
+      return withClient(client => client.request({ type: "DecideDelegation", sessionId, delegationId, decision }));
+    });
   delegation.command("tree <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetDelegationTree", sessionId })));
   delegation.command("cancel <sessionId> <delegationId>").action((sessionId, delegationId) =>

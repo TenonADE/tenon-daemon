@@ -940,3 +940,20 @@ it("跨机审批只取 600 码点的题面和命令，密文、原始参数和�
   expect(protectedRef).not.toHaveProperty("approval");
   expect(JSON.stringify(card())).not.toMatch(/private-|x@9!/);
 });
+
+it("跨机派 Pi 先在来源会话获准，目标不提前建会话，来源许可不覆盖目标授权", async () => {
+  const { send, connect, piId, sessionId, client, target, card, grant, daemon } = await setup("auto");
+  await connect();
+  const calls = vi.spyOn(daemon.peers, "request");
+  const waiting = await send({ targetRuntimeId: piId });
+  expect(waiting).toMatchObject({ state: "queued", permissionRequest: { parentMode: "auto", requestedMode: "full-access" } });
+  expect(calls.mock.calls.some(([, command]) => command.type === "AcceptRemoteDelegation")).toBe(false);
+  expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(0);
+  const launched = await client.request({ type: "DecideDelegation", sessionId, delegationId: "d", decision: "allowSession" });
+  expect(launched.childSessionId).toBeTruthy();
+  expect(card().delegation.permissionRequest?.decision).toBe("allowSession");
+  expect(calls.mock.calls.find(([, command]) => command.type === "AcceptRemoteDelegation")?.[1])
+    .toMatchObject({ parentContext: { permissionMode: "auto", authorizedMode: "full-access" } });
+  await grant("full", "collaborate");
+  await expect(send({ delegationId: "blocked", targetRuntimeId: piId })).rejects.toMatchObject(denied);
+});

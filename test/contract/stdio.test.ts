@@ -181,12 +181,18 @@ it.each(["agy", "grok", "pi"])("%s 回执只取最后一条回复原文，排除
 
 it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async harness => {
   const f = fixture(harness);
-  const { registry, create, call, store } = testCore(new FakeRuntime(), f.input.project);
+  const source = new FakeRuntime();
+  source.capabilities.defaultPermissionMode = "auto";
+  const { registry, create, call, store } = testCore(source, f.input.project);
   const target = registry.register(f.driver);
   const { id: sessionId } = await create();
   const task = harness === "agy" ? "mode-changed" : "reply";
   const result = await call({ type: "Delegate", canDelegate: false, sessionId, targetRuntimeId: target.id, task, delegationId: "test" });
   expect(result).toMatchObject({ permissionMode: harness === "agy" ? "auto" : "full-access" });
+  if (harness === "pi") {
+    expect(result).toMatchObject({ state: "queued", permissionRequest: { harness, parentMode: "auto" } });
+    await call({ type: "DecideDelegation", sessionId, delegationId: "test", decision: "allowOnce" });
+  }
   const permissionMode = harness === "agy" ? "auto-accept-edits" : "full-access";
   await vi.waitFor(() => expect(store.snapshot(sessionId).items[0]).toMatchObject({
     type: "delegation", delegation: { permissionMode, state: "completed" },

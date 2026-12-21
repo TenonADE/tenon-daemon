@@ -35,7 +35,7 @@ async function removeStaleSocket(path: string) {
   unlinkSync(path);
 }
 
-export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind } = {}) {
+export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; builtins?: string } = {}) {
   const files = paths(options.home);
   const registry = new RuntimeRegistry(device.id);
   for (const driver of options.drivers ?? []) registry.register(driver);
@@ -66,7 +66,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     peers = new PeerManager(files);
     privateDirectory(files.data);
     store = new Store(files.database);
-    core = new Core(store, () => readProjects(files.config), registry, logger, files.config, peers);
+    core = new Core(store, () => readProjects(files.config), registry, logger, files.config, peers, options.builtins);
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");

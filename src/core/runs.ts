@@ -28,6 +28,7 @@ export interface ActiveTurn {
   hook?: AbortController;
   cancel?: Promise<void>;
   mute?: boolean;
+  replies?: Set<string>;
 }
 
 export interface LiveRun {
@@ -38,6 +39,8 @@ export interface LiveRun {
   tools: "on" | "off" | "unavailable";
   pluginTools: PluginManifest[];
   approval: boolean;
+  coordinator: boolean;
+  references: boolean;
   approvalSent?: boolean;
   active?: ActiveTurn;
   remoteDelegations: Set<string>;
@@ -45,7 +48,7 @@ export interface LiveRun {
 
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
-  requireTools?: boolean;
+  requireTools?: boolean; references?: boolean;
 };
 
 export class Runs {
@@ -79,8 +82,9 @@ export class Runs {
     const parentMode = origin ? permission(origin.runtime, parent.config, origin.native) :
       parent.remote ? parent.config.permissionMode ?? "runtime-default" :
       permission(this.registry.get(parent.runtimeId).runtime, parent.config);
-    requireMode("full", parentMode, permission(runtime, session.config, native), !!session.unattended, runtime);
-    return parentMode;
+    const ceiling = session.delegatedFrom.authorizedMode ?? parentMode;
+    requireMode("full", ceiling, permission(runtime, session.config, native), !!session.unattended, runtime);
+    return ceiling;
   }
 
   async discover(session: Session, signal: AbortSignal) {
@@ -100,20 +104,36 @@ export class Runs {
       fail("ProjectNotFound", "Missing plugin project");
   }
 
+  scope(session: Session) {
+    const coordinator = this.plugins.enabled(session).find(p => p.manifest.contributes.coordinator);
+    const projects = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id)?.projectIds;
+    const projectIds = projects ? this.projects().filter(p => p.kind !== "scratch" && projects.includes(p.id)).map(p => p.id)
+      : [session.projectId];
+    return { projectId: session.projectId, projectIds, coordinator: !!coordinator };
+  }
+
+  memoryScope(session: Session) {
+    const scope = this.scope(session);
+    // 停用协调插件只收回跨项目访问。不能把原本私有的默认写入悄悄转到项目共享区。
+    const bound = this.plugins.list().some(({ manifest }) => manifest.contributes.coordinator &&
+      session.plugins?.some(binding => binding.pluginId === manifest.id));
+    return { ...scope, coordinator: bound };
+  }
+
   pluginTools(session: Session) {
     return this.plugins.enabled(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
   }
 
   approvalEnabled(session: Session) {
     const config = agentApproval(this.config);
-    const coordinator = this.plugins.list().some(({ manifest }) => manifest.contributes.coordinator &&
-      session.plugins?.some(p => p.pluginId === manifest.id));
+    const coordinator = this.plugins.enabled(session).some(({ manifest }) => manifest.contributes.coordinator);
     return coordinator ? config.superAgent : config.sessions;
   }
 
   toolsChanged(session: Session, live: LiveRun) {
     const tools = this.pluginTools(session);
-    return (live.tools === "on" && live.approval !== this.approvalEnabled(session)) ||
+    return live.coordinator !== this.scope(session).coordinator ||
+      (live.tools === "on" && live.approval !== this.approvalEnabled(session)) ||
       tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i]);
   }
 
@@ -146,15 +166,16 @@ export class Runs {
 
   injections(session: Session, preference = this.preference(session.id), live = this.live.get(session.id),
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
-    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, replay, live?.pluginTools);
+    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, replay, live?.pluginTools, live?.references);
   }
 
   private catalog(session: Session, preference: boolean, loaded: boolean, replay?: Omit<Replay, "runId">,
-    pluginTools?: PluginManifest[]): SessionInjections {
+    pluginTools?: PluginManifest[], references = false): SessionInjections {
     const global = this.global().enabled;
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
-      enabled && this.remoteEnabled(), enabled && this.channels?.available(), enabled && this.approvalEnabled(session));
+      enabled && this.remoteEnabled(), enabled && this.channels?.available(), enabled && this.approvalEnabled(session),
+      this.scope(session).coordinator, references);
     for (const { manifest } of this.plugins.enabled(session)) {
       for (const item of pluginInjections(manifest)) {
         // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
@@ -188,8 +209,10 @@ export class Runs {
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
     const pluginTools = this.pluginTools(session);
-    if (remote) checkTools(pluginTools);
-    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0;
+    const { coordinator } = this.scope(session);
+    const references = !!options.references;
+    if (pluginTools.length) checkTools(pluginTools);
+    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || references;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = remote?.runtime ?? options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
@@ -203,7 +226,7 @@ export class Runs {
     const approval = requested && this.approvalEnabled(session);
     const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
       paths(dirname(this.config)).socket, id, [
-        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval),
+        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
       ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
@@ -214,7 +237,7 @@ export class Runs {
         ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
     const listed = !remote && mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
-      pluginTools, catalog: () => this.catalog(session, preference, requested, replay, pluginTools), ready: listed.resolve,
+      pluginTools, catalog: () => this.catalog(session, preference, requested, replay, pluginTools, references), ready: listed.resolve,
     });
     let native: RuntimeSession | undefined;
     try {
@@ -260,7 +283,7 @@ export class Runs {
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         peerId: session.remote?.peerId, nativeSessionId: native.nativeSessionId, status: "running" };
       const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
-      return { run, runtime, native, tools, approval: available && approval, pluginTools, remoteDelegations: new Set() };
+      return { run, runtime, native, tools, approval: available && approval, pluginTools, coordinator, references, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
       if (fork) {

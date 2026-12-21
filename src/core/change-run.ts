@@ -11,7 +11,7 @@ import type { LiveRun, Runs } from "./runs.js";
 // 原生端成功打开后才切换投影。旧会话在提交前一直可用。
 export async function changeRun(
   runs: Runs, links: Delegations, origin: Session, command: Handoff | SetDelegationTools | SetSessionPlugins,
-  signal: AbortSignal, request?: Request,
+  signal: AbortSignal, request?: Request, references = false,
 ) {
   const { store } = runs;
   const { id, runtimeId: fromRuntimeId } = origin;
@@ -33,7 +33,7 @@ export async function changeRun(
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关才强制要求注入。
   const requireTools = command.type === "SetDelegationTools" && !!request && tools;
-  const refresh = current ? runs.toolsChanged(session, current) ||
+  const refresh = current ? (references && !current.references) || runs.toolsChanged(session, current) ||
     ((requireTools || current.tools !== "unavailable") && (current.tools === "on") !== tools) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   if (handoff && store.work.hasActiveSteer(id) && !target.capabilities.steer) requireCapability(target, "steer");
@@ -69,7 +69,7 @@ export async function changeRun(
       if (saved?.runId === previous.id && (current || !saved.sent)) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references });
     }
     if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);

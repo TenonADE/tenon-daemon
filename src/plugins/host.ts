@@ -31,15 +31,28 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
   private closing = false;
 
   constructor(home: string, private readonly logger: Logger, private readonly selectable: Selector,
-    private readonly handler: (pluginId: string) => HostHandler) {
+    private readonly handler: (pluginId: string) => HostHandler, private readonly builtins?: string) {
     super();
     this.directory = join(home, "plugins");
     this.data = join(home, "plugin-data");
     this.file = join(home, "data", "plugins.json");
-    if (!existsSync(this.file)) return;
-    const saved: PluginInfo[] = JSON.parse(readFileSync(this.file, "utf8"));
+    const saved: PluginInfo[] = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
     for (const info of saved) {
+      if (info.builtin) continue;
       const { id } = decodePluginManifest(info.manifest);
+      delete info.autoBind;
+      this.plugins.set(id, { info, restarts: [] });
+    }
+    // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
+    if (builtins) for (const id of ["memory", "super-agent"]) {
+      const path = join(builtins, id, "tenon-plugin.json");
+      if (this.plugins.has(id) || !existsSync(path)) continue;
+      const manifest = decodePluginManifest(JSON.parse(readFileSync(path, "utf8")));
+      if (manifest.id !== id) fail("InvalidPlugin", "Invalid builtin plugin ID");
+      checkTools([manifest]);
+      const enabled = saved.some(info => info.builtin && info.enabled && info.manifest.id === id);
+      const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true, peer: false,
+        status: enabled ? "starting" : "disabled", ...(id === "memory" && { autoBind: true }) };
       this.plugins.set(id, { info, restarts: [] });
     }
   }
@@ -54,8 +67,21 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     return Array.from(this.plugins.values(), plugin => plugin.info);
   }
 
-  validate(bindings: SessionPlugin[]) {
-    const manifests = bindings.map(({ pluginId }) => this.get(pluginId).info.manifest);
+  validate(bindings: SessionPlugin[], projectId: string | undefined, root: boolean) {
+    let coordinator = false;
+    const manifests = bindings.map(({ pluginId, projectIds }) => {
+      const { info } = this.get(pluginId);
+      if (info.autoBind) fail("InvalidPlugin", "Builtin is enabled for all sessions");
+      if (info.manifest.contributes.coordinator) {
+        if (!root || coordinator) fail("InvalidPlugin", "Choose one coordinator for an independent session");
+        coordinator = true;
+      } else if (projectIds) fail("InvalidPlugin", "Only coordinators can manage projects");
+      if (projectIds && (!projectId || !projectIds.includes(projectId) ||
+          projectIds.some(id => !this.selectable("project", id)))) {
+        fail("InvalidPlugin", "Select registered projects including the session project");
+      }
+      return info.manifest;
+    });
     if (manifests.some(manifest => manifest.contributes.workspaceProvider)) {
       fail("InvalidPlugin", "Workspace providers can only be selected through remote.workspaceProvider");
     }
@@ -66,6 +92,7 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
   enabled(session: Session) {
     const ids = new Set(session.plugins?.map(p => p.pluginId));
     if (session.remote) ids.add(session.remote.workspaceProvider);
+    for (const { info } of this.plugins.values()) if (info.autoBind) ids.add(info.manifest.id);
     return [...ids].flatMap(pluginId => {
       const plugin = this.plugins.get(pluginId);
       return plugin?.info.enabled && !plugin.stopping ? [plugin.info] : [];
@@ -125,6 +152,7 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
 
   async remove(pluginId: string) {
     const plugin = this.get(pluginId);
+    if (plugin.info.builtin) fail("Forbidden", "Disable the builtin plugin instead");
     await this.stop(plugin);
     rmSync(join(this.directory, pluginId), { recursive: true, force: true });
     writePrivateJson(this.file, this.list().filter(info => info !== plugin.info));
@@ -140,7 +168,7 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     const dataDir = join(this.data, id);
     let rpc: PluginRpc;
     try {
-      const entry = pluginEntry(join(this.directory, id), manifest.entry);
+      const entry = pluginEntry(join(plugin.info.builtin ? this.builtins! : this.directory, id), manifest.entry);
       privateDirectory(this.data);
       privateDirectory(dataDir);
       rpc = new PluginRpc(entry, dataDir, this.logger.child({ pluginId: id }), () => {

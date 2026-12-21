@@ -1,0 +1,104 @@
+import type { Delegate, PermissionMode } from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
+import { startDaemon } from "../src/api/server.js";
+import { paths, writePrivateJson } from "../src/paths.js";
+import { useCli } from "./cli.js";
+import { FakeRuntime } from "./fake-runtime.js";
+import { tempHome } from "./helpers.js";
+
+async function setup(permissionMode: PermissionMode = "auto") {
+  const home = tempHome();
+  const files = paths(home);
+  writePrivateJson(files.config, { projects: [{ id: "a", path: home }, { id: "b", path: tempHome() }] });
+  const source = new FakeRuntime();
+  source.capabilities.permissionModes.push("full-access");
+  const pi = Object.assign(new FakeRuntime(), { harness: "pi" as string });
+  pi.capabilities.permissionModes = ["full-access"];
+  pi.capabilities.defaultPermissionMode = "full-access";
+  const other = Object.assign(new FakeRuntime(), { harness: "other" as string });
+  other.capabilities.permissionModes.push("full-access");
+  async function start() {
+    const daemon = await startDaemon({ home, drivers: [source, pi, other] });
+    onTestFinished(() => daemon.close());
+    const client = await Client.connect(files.socket);
+    onTestFinished(() => client.close());
+    return { daemon, client };
+  }
+  const { client, daemon } = await start();
+  const { runtimes } = await client.request({ type: "ListRuntimes" });
+  const runtimeId = runtimes[0]!.id;
+  const create = () => client.request({ type: "CreateSession", runtimeId, projectId: "a", config: { permissionMode } });
+  const { id: sessionId } = await create();
+  const command: Delegate = { type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtimes[1]!.id,
+    task: "hello", canDelegate: false, notification: "none" };
+  const allow = { type: "DecideDelegation", sessionId, delegationId: "d", decision: "allowOnce" } as const;
+  return { home, client, daemon, sessionId, command, allow, source, pi, other, otherId: runtimes[2]!.id, start, files, create };
+}
+
+it("auto 派 Pi 时按实际档位等待用户，允许一次不会延续，也不能由 agent 或无人值守代批", async () => {
+  const { client, pi, command, sessionId, allow, files, home } = await setup();
+  await client.request({ type: "SetUnattended", sessionId, enabled: true });
+  const edge = await client.request(command);
+  expect(edge).toMatchObject({ state: "queued", permissionRequest: { parentMode: "auto", requestedMode: "full-access", harness: "pi" } });
+  expect(edge.childSessionId).toBeUndefined();
+  expect(await client.request(command)).toEqual(edge);
+  const mcp = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  await expect(mcp.request(allow)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  expect(pi.started).toHaveLength(0);
+  const granted = await useCli(home)("delegation", "decide", sessionId, "d", "allowOnce");
+  expect(granted).toMatchObject({ state: "running", childSessionId: expect.any(String), permissionRequest: { decision: "allowOnce" } });
+  await expect(client.request(allow)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+  expect((await client.request({ ...command, delegationId: "next" })).state).toBe("queued");
+  expect(pi.started).toHaveLength(1);
+});
+
+it("同权限、降权限或同 harness 不拦截，明确不支持的档位直接报错", async () => {
+  const { client, command, otherId } = await setup("full-access");
+  expect((await client.request(command)).permissionRequest).toBeUndefined();
+  expect((await client.request({ ...command, delegationId: "other", targetRuntimeId: otherId })).permissionRequest).toBeUndefined();
+  await expect(client.request({ ...command, delegationId: "bad", config: { permissionMode: "auto" } }))
+    .rejects.toMatchObject({ detail: { type: "UnsupportedCapability" } });
+  const normal = await setup();
+  const targetRuntimeId = (await normal.client.request({ type: "ListRuntimes" })).runtimes[0]!.id;
+  expect((await normal.client.request({ ...normal.command, targetRuntimeId, config: { permissionMode: "full-access" } }))
+    .permissionRequest).toBeUndefined();
+});
+
+it("待授权卡和本会话许可跨重启，换项目、harness 后仍有效，别的会话不继承，原档位不变", async () => {
+  const { client, daemon, command, allow, sessionId, otherId, start, create } = await setup();
+  const other = await create();
+  await client.request(command);
+  await daemon.close();
+  const resumed = await start();
+  await resumed.client.request({ ...allow, decision: "allowSession" });
+  await resumed.daemon.close();
+  const again = await start();
+  const next = await again.client.request({ ...command, delegationId: "other", projectId: "b", targetRuntimeId: otherId,
+    config: { permissionMode: "full-access" } });
+  expect(next).toMatchObject({ state: "running", permissionRequest: { decision: "allowSession" } });
+  expect((await again.client.request({ ...command, sessionId: other.id })).state).toBe("queued");
+  expect((await again.client.request({ type: "GetSnapshot", sessionId })).entities.find(e => e.type === "Session")?.config.permissionMode).toBe("auto");
+});
+
+it("拒绝或取消未决委派均不创建会话，迟到的同意无效", async () => {
+  const { client, command, sessionId, allow, pi } = await setup();
+  await client.request(command);
+  expect((await client.request({ ...allow, decision: "deny" })).state).toBe("cancelled");
+  await expect(client.request(allow)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+  await client.request({ ...command, delegationId: "next" });
+  await client.request({ type: "CancelSession", sessionId });
+  await expect(client.request({ ...allow, delegationId: "next" })).rejects.toMatchObject({ detail: { code: "NotPending" } });
+  expect(pi.started).toHaveLength(0);
+});
+
+it("拒绝时只告知上级结果，不伪造用户消息或启动子会话", async () => {
+  const { client, command, sessionId, allow, source, pi } = await setup();
+  await client.request({ ...command, notification: "after_turn" });
+  await client.request({ ...allow, decision: "deny" });
+  await vi.waitFor(() => expect(source.turns.at(-1)?.text).toContain("User declined delegation"));
+  const { items } = await client.request({ type: "GetSnapshot", sessionId });
+  expect(items.some(item => item.type === "userMessage")).toBe(false);
+  expect(pi.started).toHaveLength(0);
+});

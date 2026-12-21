@@ -12,7 +12,8 @@ import { selectReplay } from "../src/core/history.js";
 import { serveMcp } from "../src/mcp/server.js";
 import { definitions } from "../src/mcp/tools.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { sessionProbe } from "./helpers.js";
+import { sessionProbe, tempHome } from "./helpers.js";
+import { writePrivateJson } from "../src/paths.js";
 import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
 
@@ -590,4 +591,103 @@ it.each([true, false])("上级忙时审批直接插入，steer 可用 %s，不�
   }
   expect(await approval()).not.toHaveProperty("reviewingSession");
   expect((await snapshot()).entities.filter(e => e.type === "Turn")).toHaveLength(2);
+});
+
+it("@ 只授权当轮所选会话，委派和记忆关闭时可读原文和回一条消息，回复保留来源", async () => {
+  const { client, files, sessionId, driver, create } = await fixture(false);
+  const old = await create();
+  const other = await create();
+  const id = old.id;
+  await client.request({ type: "SendTurn", sessionId: id, text: "选择哪一项？" });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: id })).items).toHaveLength(2));
+  await expect(client.request({ type: "ReadReference", sessionId: id })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  const active = await client.request({ type: "SendTurn", sessionId, text: "wait", references: [id] });
+  expect(active.references).toEqual([id]);
+  const mcp = await stdio(files.socket, sessionId, active.runId);
+  expect((await mcp.list()).map(t => t.name)).toEqual(["session_reference"]);
+  expect(driver.turns.at(-1)?.text).toContain(id);
+  expect(driver.turns.at(-1)?.text).not.toContain("选择哪一项");
+  const tool = "session_reference";
+  const read = await mcp.call(tool, { sessionId: id });
+  expect(read.messages).toMatchObject([{ role: "user", text: "选择哪一项？" }, { role: "assistant", text: "选择哪一项？" }]);
+  expect(await mcp.call(tool, { sessionId: other.id }, true)).toMatchObject({ code: "PermissionDenied" });
+  expect(await mcp.call(tool, { sessionId: other.id, text: "deny" }, true)).toMatchObject({ code: "PermissionDenied" });
+  const reply = await mcp.call(tool, { sessionId: id, text: "按第二项继续" });
+  expect(reply.replyFrom).toBe(sessionId);
+  expect(driver.turns.at(-1)?.text).toContain('<tenon-event kind="reply">');
+  expect((await client.request({ type: "GetSnapshot", sessionId: id })).items[2])
+    .toMatchObject({ type: "userMessage", text: "按第二项继续", replyFrom: sessionId });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({ references: [id], text: "wait" });
+  expect(await mcp.call(tool, { sessionId: id, text: "重复" }, true)).toMatchObject({ code: "AlreadyReplied" });
+  await client.request({ type: "SteerTurn", sessionId, turnId: active.id, text: "done" });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId })).items).toHaveLength(3));
+  expect(await mcp.call(tool, { sessionId: id }, true)).toMatchObject({ code: "PermissionDenied" });
+  expect((await client.request({ type: "GetDelegationTree", sessionId })).delegations).toEqual([]);
+});
+
+it("模型不能在给下级发消息时自行附加 @ 授权，也不能通过正文伪造", async () => {
+  const { client, files, sessionId, runtime, create } = await fixture();
+  const old = await create();
+  const { childSessionId } = await client.request({ type: "Delegate", sessionId, delegationId: "d",
+    targetRuntimeId: runtime.id, task: "test", canDelegate: false, notification: "none" });
+  const agent = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => agent.close());
+  await expect(agent.request({ type: "SendTurn", sessionId: childSessionId!, references: [old.id], text: "spoof" }))
+    .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  await client.request({ type: "SendTurn", sessionId, text: "@" + old.id });
+  await expect(agent.request({ type: "ReadReference", sessionId: old.id }))
+    .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+});
+
+it("@ 会话首页包含最后的问题，向前分页拼回长文本，其他引用不能复用游标", async () => {
+  const { client, files, sessionId, create } = await fixture(false);
+  const old = await create();
+  const other = await create();
+  const long = "🦊".repeat(14_000) + " 选哪项？";
+  await client.request({ type: "SendTurn", sessionId: old.id, text: long });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: old.id })).items).toHaveLength(2));
+  const active = await client.request({ type: "SendTurn", sessionId, text: "wait", references: [old.id, other.id] });
+  const mcp = await stdio(files.socket, sessionId, active.runId);
+  const read = (cursor?: string) => mcp.call("session_reference", { sessionId: old.id, cursor });
+  let page = await read();
+  expect(page.messages.at(-1).text).toMatch(/选哪项？$/);
+  expect(page.nextCursor).toBeTruthy();
+  expect(await mcp.call("session_reference", { sessionId: other.id, cursor: page.nextCursor }, true))
+    .toMatchObject({ code: "InvalidHistoryCursor" });
+  const history = [...page.messages];
+  while (page.nextCursor) {
+    page = await read(page.nextCursor);
+    history.unshift(...page.messages);
+  }
+  expect(history.map(m => m.text).join("")).toBe(long + long);
+  expect(history.every(m => m.text.isWellFormed())).toBe(true);
+  await client.request({ type: "CancelTurn", sessionId, turnId: active.id });
+});
+
+it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标和 HEAD", async () => {
+  const { a, b, invitation, peerId, runtimeId, head, online } = await remotePair();
+  writePrivateJson(a.files.config, { projects: [
+    { id: "work", path: a.home }, { id: "primary", path: tempHome() }, { id: "outside", path: tempHome() },
+  ] });
+  const path = sessionProbe(false);
+  const { digest } = await a.client.request({ type: "InspectPlugin", path });
+  await a.client.request({ type: "InstallPlugin", path, digest });
+  await a.client.request({ type: "SetPluginEnabled", pluginId: "probe", enabled: true });
+  await a.client.request({ type: "PairPeer", link: invitation });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "collaborate" });
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
+  await online();
+  const { id } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id, projectId: "primary",
+    plugins: [{ pluginId: "probe", projectIds: ["primary", "work"] }], config: { permissionMode: "auto" } });
+  const mcp = await stdio(a.files.socket, id);
+  expect((await mcp.call("list_runtimes", { includeRemote: true })).targets).toEqual([]);
+  const match = { includeRemote: true, sourceProjectId: "work" };
+  expect((await mcp.call("list_runtimes", match)).targets).toMatchObject([{ peerId, projectId: "match" }]);
+  expect(await mcp.call("list_runtimes", { ...match, sourceProjectId: "outside" }, true)).toMatchObject({ code: "PermissionDenied" });
+  const job = { delegationId: "check", targetPeerId: peerId, targetRuntimeId: runtimeId, projectId: "match",
+    canDelegate: false, notification: "none", task: "check" };
+  expect(await mcp.call("delegate", { ...job, sourceProjectId: "outside" }, true)).toMatchObject({ code: "PermissionDenied" });
+  expect(await mcp.call("delegate", { ...job, sourceProjectId: "work" })).toMatchObject({
+    projectId: "match", base: { type: "Commit", value: head }, childSessionId: expect.any(String),
+  });
 });

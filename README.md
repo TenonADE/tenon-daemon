@@ -4,18 +4,23 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、运行单仓测试和单机 E2E、构建项目。MacBook 只用于双机委派验收和消耗额度的真实模型用例。在验证机上并排检出 daemon 的待测分支和 protocol 的 `main` 分支，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
+使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、运行单仓测试和单机 E2E、构建项目。MacBook 只用于双机委派验收和消耗额度的真实模型用例。在验证机上并排检出同一功能分支的 daemon、protocol、plugins/memory 和 plugins/super-agent，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
 pnpm install && pnpm gen:check && pnpm test && pnpm build
-cd ../daemon
+cd ..
+(cd plugins/memory && pnpm install)
+(cd plugins/super-agent && pnpm install)
+cd daemon
 pnpm install
 pnpm lint
 pnpm typecheck
+pnpm build:bundled
 pnpm test
-pnpm build
 ```
+
+`pnpm build` 会同时构建已检出的内置插件。单仓开发未检出插件时仍可编译 daemon。`pnpm build:bundled` 必须同时构建两个插件，发行目录在 `dist/builtins/`。构建后运行测试会包含内置插件集成用例。
 
 本仓库使用 `"@tenonade/protocol": "link:../protocol/ts"`。已在 MacBook 用 Node 24、pnpm 12 实测模块导入和 TypeScript 类型解析。协议包的 exports 指向构建产物，改过协议后也要在 protocol 根目录重新构建。线上类型和解码都由这个包提供。版本协商、结果配对和兼容规则见同级 protocol 的 `docs/compatibility.md`。
 
@@ -102,6 +107,23 @@ tenon plugin remove probe
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
+### 内置记忆与 Super Agent
+
+两者默认关闭，启停操作仅在本机执行。内置插件不能移除。已有独立安装的同名插件继续使用原安装。
+
+```sh
+tenon plugin enable memory
+tenon plugin enable super-agent
+tenon session create --project "$APP" --runtime "$RUNTIME_ID" --title "发布检查" \
+  --plugin super-agent --managed-project "$API"
+tenon session plugins "$SESSION_ID" --managed-project "$API" --managed-project "$DOCS"
+tenon session plugins "$SESSION_ID" --clear
+```
+
+- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，`--clear` 清除显式绑定。
+- 启用记忆后，支持会话级 MCP 的会话自动获得三个工具。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。
+
 ### Runtime 与会话
 
 `runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
@@ -166,7 +188,8 @@ tenon session cancel "$ROOT"
 
 - `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，标题取任务首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
-- 缺省优先 `auto`。目标不支持时使用该 Runtime 的原生默认权限，委派记录和每轮回执的 `permissionMode` 写入实际档位。**Pi 只支持 `full-access`，委派给 Pi 会完全放开权限。** 原生端无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- 跨 harness 需要更高权限时，先返回 `queued` 且 `permissionRequest` 尚无决定的委派。比如从 `auto` 派给只有 `full-access` 的 Pi。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可跟随发起会话 ID，跨项目、机器、harness 和重启保留。不会改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
 
@@ -202,7 +225,7 @@ tenon delegation cancel "$ROOT" verify
 ```
 
 - 配对后两端默认关闭。`peer grant` 只带来源公钥时查看授权。机器级 `--access` 同时开启入站授权，可加 `--enabled false` 保持关闭。只用 `--enabled true` 会沿用已保存档位，首次为 **full**。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
-- `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍受发起会话权限约束。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
+- `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
@@ -231,7 +254,7 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
+本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
 
 会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
@@ -242,7 +265,9 @@ tenon mcp --session "$ROOT"
 | 工具 | 范围 |
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
-| `list_sessions`、`read_session` | 当前项目的本人会话及后代。读取单个会话的主线和子任务卡片，不展开其他会话、工具或思考 |
+| `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
+| `session_reference` | 仅限用户在活跃轮引用的会话。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。读取单个会话的主线和子任务卡片，不展开其他会话、工具或思考 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 仅交接或分叉且有省略历史时提供，独立于委派开关 |
@@ -252,6 +277,8 @@ tenon mcp --session "$ROOT"
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，支持 `workspaceProvider` 时 718 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+
+同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 55 tokens，开启跨机后增加 79 tokens，另计插件的 `task` 和说明共 160 tokens。内置记忆启用后增加约 279 tokens，默认关闭时为 0。以上均为定义估算，实际加载取决于 harness。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 

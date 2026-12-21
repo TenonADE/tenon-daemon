@@ -22,13 +22,14 @@ function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
 }
 
 async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const { manifest } of core.plugins.enabled(session)) {
+  for (const { manifest, autoBind } of core.plugins.enabled(session)) {
     if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
     if (!validateTool(tool)(command.arguments)) fail("InvalidArguments", "Invalid plugin tool arguments");
     const { rpc } = core.plugins.running(manifest.id);
-    const params = { sessionId: session.id, projectRoot: core.runs.projectRoot(session), name: tool.name, arguments: command.arguments };
+    const params = { sessionId: session.id, projectRoot: core.runs.projectRoot(session), name: tool.name,
+      arguments: command.arguments, ...(autoBind && { scope: core.runs.memoryScope(session) }) };
     try {
       return await rpc.request({ method: "tool.call", params }, signal) as PluginToolResult;
     } catch (error) {
@@ -71,18 +72,29 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;
   }
+  if (command.type === "ReadReference" || command.type === "ReplyToReference") {
+    if (!live.references || !live.active?.turn.references?.includes(command.sessionId)) deny();
+    return core.reference(live, command, signal);
+  }
+  const scope = runs.scope(parent);
+  const allowed = (id: string) => scope.projectIds.includes(id);
+  if (command.type === "ListProjects") {
+    if (!live.coordinator || !scope.coordinator) deny();
+    return { type: "ListProjectsResult", projects: runs.projects().filter(p => allowed(p.id)) };
+  }
   if (live.tools !== "on" || !runs.enabled(parent)) deny();
   if (command.type === "DecideAgentApproval") {
     if (!live.approval || !runs.approvalEnabled(parent)) deny();
     return core.approvals.decide(parent, command);
   }
-  const matches = async (peerId?: string) => {
-    const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId }, signal, true);
+  const matches = async (peerId?: string, sourceProjectId?: string) => {
+    if (sourceProjectId && !allowed(sourceProjectId)) deny();
+    const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId, sourceProjectId }, signal, true);
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
   };
   const inside = (session: Session) => {
-    if (session.projectId !== parent.projectId) return false;
+    if (!allowed(session.projectId)) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
     return core.links.path(session).includes(sessionId);
   };
@@ -92,14 +104,15 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       return;
     case "ListDelegationTargets":
       if (command.sessionId !== sessionId) deny();
-      return matches(command.peerId);
+      return matches(command.peerId, command.sourceProjectId);
     case "ListRuntimes":
     case "Unsubscribe": return;
     case "ListSessions":
-      if (command.projectId && command.projectId !== parent.projectId) deny();
-      return { type: "ListSessionsResult", sessions: store.listSessions(parent.projectId).filter(inside) };
+      if (command.projectId && !allowed(command.projectId)) deny();
+      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(inside) };
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
+      if (command.sourceProjectId && !allowed(command.sourceProjectId)) deny();
       if (command.workspaceProvider) {
         if (command.projectId && command.projectId !== parent.projectId) deny();
         return;
@@ -112,7 +125,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         const dispatch = async () => {
           // 省略项目时 launch 自行按来源仓库解析。显式项目须先验证匹配。
           if (projectId) {
-            const { targets } = await matches(command.targetPeerId);
+            const { targets } = await matches(command.targetPeerId, command.sourceProjectId);
             if (!targets.some(t => (!targetDeviceId || t.deviceId === targetDeviceId) &&
               t.runtime.id === targetRuntimeId && t.projectId === projectId)) deny();
           }
@@ -129,7 +142,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         };
         return dispatch();
       }
-      if (command.projectId && command.projectId !== parent.projectId) deny();
+      if (command.projectId && !allowed(command.projectId)) deny();
       return;
     }
     case "CancelDelegation":
@@ -158,7 +171,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         if (command.type === "CancelSession") deny();
         fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
       }
-      if ((command.type === "SendTurn" && command.config) || !inside(store.session(command.sessionId))) deny();
+      if ((command.type === "SendTurn" && (command.config || command.references)) || !inside(store.session(command.sessionId))) deny();
       return;
     default: deny();
   }

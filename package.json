@@ -10,7 +10,8 @@
     "lint": "oxlint src test",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json && node build-plugins.mjs",
+    "build:bundled": "tsc -p tsconfig.json && node build-plugins.mjs --required"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.353",

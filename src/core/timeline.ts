@@ -18,6 +18,7 @@ interface Child extends Target {
 export function startTurn(turn: Turn): NewEvent[] {
   return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
     type: "userMessage", id: randomUUID(), turnId: turn.id, status: "completed", text: turn.text,
+    ...(turn.references && { references: turn.references }), ...(turn.replyFrom && { replyFrom: turn.replyFrom }),
   } }];
 }
 

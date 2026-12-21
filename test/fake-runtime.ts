@@ -73,7 +73,7 @@ class FakeSession implements RuntimeSession {
       yield { type: "TurnEnded", status: "failed", reason: "Process exited" };
       return;
     }
-    if (text === "wait") {
+    if (text === "wait" || (turn.references && text.endsWith("\nwait"))) {
       this.waiting = Promise.withResolvers<string | null>();
       driver.ready.resolve();
       const result = await this.waiting.promise;

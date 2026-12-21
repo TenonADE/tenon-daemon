@@ -55,6 +55,19 @@ export class CollaborationStore {
     return this.find(sessionId, id) ?? fail("NotFound", "Unknown delegation");
   }
 
+  command(sessionId: string, id: string): Delegate {
+    const row = this.db.prepare("SELECT command FROM delegation_keys WHERE session_id = ? AND id = ?").get(sessionId, id);
+    if (!row) fail("NotFound", "Unknown delegation");
+    return JSON.parse(String(row.command));
+  }
+
+  // 授权记录随委派卡持久化。会话换 Run 后仍有效，分叉和子会话各有自己的 ID。
+  allowsHigherPermission(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id
+      AND i.id = k.item_id WHERE k.session_id = ?
+      AND json_extract(i.payload, '$.delegation.permissionRequest.decision') = 'allowSession' LIMIT 1`).get(sessionId);
+  }
+
   children(sessionId: string): Delegation[] {
     return this.db.prepare(`SELECT json_extract(i.payload, '$.delegation') AS node
       FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
@@ -190,13 +203,14 @@ export class CollaborationStore {
 
   private *localMessages(sessionId: string, reverse: boolean, after: number, through: number, count: number) {
     const rows = this.db.prepare(`SELECT rowid, id, json_extract(payload, '$.type') AS type,
-      json_extract(payload, '$.text') AS text FROM items
+      json_extract(payload, '$.text') AS text, json_extract(payload, '$.replyFrom') AS reply_from FROM items
       WHERE session_id = ? AND rowid > ? AND rowid <= ? AND json_extract(payload, '$.parentItemId') IS NULL
       AND json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
       ORDER BY rowid ${reverse ? "DESC" : "ASC"}`).iterate(sessionId, after - count, through - count);
     for (const row of rows) {
       const message: HistoryMessage = {
-        role: row.type === "userMessage" ? "user" : "assistant", itemId: String(row.id), text: String(row.text),
+        // 把会话间的回复作为模型产生的内容回放，不能归到用户发言。
+        role: row.type === "userMessage" && !row.reply_from ? "user" : "assistant", itemId: String(row.id), text: String(row.text),
       };
       yield { index: count + Number(row.rowid), message };
     }
