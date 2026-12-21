@@ -8,10 +8,10 @@ export function repeat(value: string, list: string[] = []) {
 }
 
 export function configurable(command: Command) {
-  return command.option("--model <id>").option("--option <key=value>", "模型选项，可重复", repeat)
+  return command.option("--model <id>").option("--option <key=value>", "Model option (repeatable)", repeat)
     .addOption(new Option("--permission-mode <mode>").choices(["approval-required", "auto-accept-edits", "auto", "full-access"]))
-    .option("--plan", "开启计划模式").option("--no-plan", "关闭计划模式")
-    .option("--reset-config", "清空会话选择，恢复原生默认值");
+    .option("--plan", "Enable plan mode").option("--no-plan", "Disable plan mode")
+    .option("--reset-config", "Reset session settings to native defaults");
 }
 
 export function selection(args: {
@@ -22,28 +22,28 @@ export function selection(args: {
   if (args.permissionMode !== undefined) config.permissionMode = args.permissionMode;
   if (args.plan !== undefined) config.planMode = args.plan;
   if (args.option) {
-    if (!args.model) throw new Error("--option 需要 --model");
+    if (!args.model) throw new Error("--option requires --model");
     config.options = Object.fromEntries(args.option.map(pair => {
       const i = pair.indexOf("=");
-      if (i < 1 || i === pair.length - 1) throw new Error("模型选项格式为 key=value");
+      if (i < 1 || i === pair.length - 1) throw new Error("Expected a model option in key=value format");
       const value = pair.slice(i + 1);
       return [pair.slice(0, i), value === "true" ? true : value === "false" ? false : value];
     }));
   }
   if (!Object.keys(config).length) return args.resetConfig ? {} : undefined;
-  if (args.resetConfig) throw new Error("--reset-config 不能与其他配置同用");
+  if (args.resetConfig) throw new Error("Cannot combine --reset-config with other settings");
   return config;
 }
 
 export async function answerInput(questionId: string, args: { select?: string[]; text?: string; stdin?: boolean; stdinJson?: boolean }) {
   const selected = args.select ?? [];
   const secret = questionId.split(":")[1] === "secret";
-  if (args.text !== undefined && (secret || args.stdin || args.stdinJson)) throw new Error("请只通过标准输入提交答案");
-  if (secret && selected.length) throw new Error("密文选项请从标准输入提交 JSON");
+  if (args.text !== undefined && (secret || args.stdin || args.stdinJson)) throw new Error("Submit the answer via stdin only");
+  if (secret && selected.length) throw new Error("Submit secret selections as JSON via stdin");
   if (!secret && !args.stdin && !args.stdinJson && (selected.length || args.text)) return { selected, text: args.text ?? "" };
 
   const text = await privateInput();
-  if (!text) throw new Error("答案不能为空");
+  if (!text) throw new Error("Answer cannot be empty");
   if (args.stdinJson) {
     try {
       const answer = JSON.parse(text);
@@ -53,7 +53,7 @@ export async function answerInput(questionId: string, args: { select?: string[];
     } catch {
       // JSON.parse 的错误会摘录输入。
     }
-    throw new Error("标准输入需要包含 selected 和 text 的 JSON");
+    throw new Error("Expected JSON with selected and text on stdin");
   }
   return { selected, text };
 }
@@ -88,5 +88,5 @@ export async function pairingInput(): Promise<string> {
   } catch {
     // 解析错误可能含有一次性邀请。
   }
-  throw new Error("请从标准输入提供配对链接或 tenon pair 输出");
+  throw new Error("Provide a pairing link or tenon pair output via stdin");
 }

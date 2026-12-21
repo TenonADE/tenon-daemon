@@ -78,7 +78,7 @@ it("Grok 原生检查只带 --check 和 --json，外部安装返回手动说明"
   `);
   const { call, runtime } = testCore(driver);
   expect(await call({ type: "CheckRuntimeUpdate", runtimeId: runtime.id })).toMatchObject({
-    canUpdate: false, method: "manual", instructions: expect.stringContaining("手动"),
+    canUpdate: false, method: "manual", instructions: expect.stringContaining("Update grok manually"),
   });
   await expect(call({ type: "UpdateRuntime", runtimeId: runtime.id })).rejects.toMatchObject({ detail: { capability: "updateCli" } });
   await call({ type: "RefreshRuntime", runtimeId: runtime.id });

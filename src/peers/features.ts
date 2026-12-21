@@ -46,7 +46,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   switch (command.type) {
     case "GetPeerIdentity": case "PairPeer": case "RegisterPeerTarget": case "ListPeers":
     case "SetPeerEnabled": case "GetPeerGrant": case "SetPeerGrant": case "ForgetPeer": case "BindDelegationPeer":
-      if (!features.peerBinding) fail("PeerUnsupported", "请升级 daemon 以支持配对关联");
+      if (!features.peerBinding) fail("PeerUnsupported", "Upgrade the daemon to support peer binding");
       return;
   }
   if ((peerCommand(command) || command.type === "ListDelegationTargets" || remoteIntent(command, deviceId)) &&

@@ -75,25 +75,25 @@ function plist({ node, cli, path, home }: Environment, name: string, log: string
 
 export async function service(action: "install" | "status" | "uninstall", env = environment()) {
   const { platform, uid, run, home } = env;
-  if (platform !== "linux" && platform !== "darwin") throw new Error(`tenon service 不支持 ${platform}，仅支持 Linux 和 macOS`);
-  if (uid === 0) throw new Error("tenon service 不支持 root，请以普通用户运行");
+  if (platform !== "linux" && platform !== "darwin") throw new Error(`tenon service supports only Linux and macOS (current platform: ${platform})`);
+  if (uid === 0) throw new Error("Run tenon service as a non-root user");
   const config = location(env);
   const { mac, name, file, marker, domain, log } = config;
   const target = `${domain}/${name}`;
   const manager = (...args: string[]) => mac ? run("launchctl", ...args) : run("systemctl", "--user", ...args);
   function requireSuccess(...args: string[]) {
     const result = manager(...args);
-    if (result.code !== 0) throw new Error(`${args.join(" ")} 失败: ${result.error || result.code}`);
+    if (result.code !== 0) throw new Error(`${args.join(" ")} failed: ${result.error || result.code}`);
   }
   if (!mac && manager("show", "--property=Version").code !== 0) {
-    throw new Error("systemd 用户服务不可用，请用 tenon daemon start 前台运行");
+    throw new Error("systemd user services unavailable. Run tenon daemon start in the foreground");
   }
   const exists = installed(config);
-  if (exists === false) throw new Error(`不是 tenon service 生成的文件：${file}`);
+  if (exists === false) throw new Error(`File not created by tenon service: ${file}`);
   const launchJob = () => {
     const result = manager("print", target);
     if (result.code === 113) return undefined;
-    if (result.code !== 0) throw new Error(`launchctl print 失败: ${result.error}`);
+    if (result.code !== 0) throw new Error(`launchctl print failed: ${result.error}`);
     return result.output;
   };
   if (action === "status") {
@@ -105,7 +105,7 @@ export async function service(action: "install" | "status" | "uninstall", env = 
     // bootout 返回时旧进程可能仍在退出，等标签释放后再加载。
     const deadline = Date.now() + 10_000;
     while (launchJob() !== undefined) {
-      if (Date.now() >= deadline) throw new Error(`等待 ${target} 停止超时`);
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${target} to stop`);
       await delay(100);
     }
   }
@@ -130,7 +130,7 @@ export async function service(action: "install" | "status" | "uninstall", env = 
     if (exists) requireSuccess("restart", name);
     requireSuccess("enable", "--now", name);
     const linger = run("loginctl", "show-user", String(uid), "--property=Linger", "--value");
-    if (linger.output !== "yes") console.warn("如需开机运行并在退出登录后保留服务，请执行 loginctl enable-linger $USER");
+    if (linger.output !== "yes") console.warn("Run loginctl enable-linger $USER to start at boot and keep the service running after logout");
   }
   return { installed: true, file };
 }

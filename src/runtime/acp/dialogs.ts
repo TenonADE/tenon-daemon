@@ -37,7 +37,7 @@ export async function approve(params: Fields, tool: RuntimeTool, callbacks: Turn
   if (!first) return cancelled;
   const prompt = [tool.title, tool.command, tool.cwd,
     ...Array.from(decisions, ([decision, option]) =>
-      `${decision}  ${option.name}${option.kind === "reject_always" ? "（记住拒绝）" : ""}`),
+      `${decision}  ${option.name}${option.kind === "reject_always" ? " (remember denial)" : ""}`),
   ].filter(Boolean).join("\n");
   const mcpServerName = string(params.serverName ?? object(params.toolCall).serverName);
   const reply = await callbacks.requestPermission({ tool, signal, prompt, mcpServerName, options: [first, ...rest] });

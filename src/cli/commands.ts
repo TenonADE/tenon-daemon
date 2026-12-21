@@ -56,20 +56,20 @@ async function watch(client: Client, sessionId: string, cursor: number) {
 }
 
 function remoteOptions(command: Command) {
-  return command.option("--peer <peerId>", "运行机 ID，与 --workspace-provider 同用")
-    .option("--workspace-provider <pluginId>", "工作区提供者插件 ID，与 --peer 同用");
+  return command.option("--peer <peerId>", "Peer ID (requires --workspace-provider)")
+    .option("--workspace-provider <pluginId>", "Workspace provider plugin ID (requires --peer)");
 }
 
 function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspaceProvider?: string }) {
   if (peer === undefined && workspaceProvider === undefined) return;
-  if (!peer || !workspaceProvider) throw new Error("--peer 和 --workspace-provider 必须同时指定");
+  if (!peer || !workspaceProvider) throw new Error("Specify --peer and --workspace-provider together");
   return { peerId: peer, workspaceProvider };
 }
 
 export function program() {
   const cli = new Command().name("tenon");
   const daemon = cli.command("daemon");
-  daemon.command("start").option("--detach", "在后台运行").action(async ({ detach }) => {
+  daemon.command("start").option("--detach", "Run in the background").action(async ({ detach }) => {
     if (detach) print(await startDetached());
     else await startForeground();
   });
@@ -85,9 +85,9 @@ export function program() {
   const configure = (enabled: boolean, port?: string) => {
     if (port !== undefined && !/^\d+$/.test(port)) throw new Error("Expected a numeric port");
     const config = setLan(paths().config, enabled, port === undefined ? undefined : Number(port));
-    print({ ...config, message: "重启 daemon 后生效" });
+    print({ ...config, message: "Restart the daemon to apply changes" });
   };
-  lan.command("enable").option("--port <N>", "监听端口").action(({ port }) => configure(true, port));
+  lan.command("enable").option("--port <N>", "Listening port").action(({ port }) => configure(true, port));
   lan.command("disable").action(() => configure(false));
   lan.command("status").action(() => print(readLan(paths().config)));
   cli.command("pair").action(() => withClient(async client => {
@@ -101,7 +101,7 @@ export function program() {
 
   const peer = cli.command("peer");
   peer.command("identity").action(() => withClient(client => client.request({ type: "GetPeerIdentity" })));
-  peer.command("pair").requiredOption("--stdin", "从标准输入读取一次性邀请").action(async () => {
+  peer.command("pair").requiredOption("--stdin", "Read a single-use invitation from stdin").action(async () => {
     const link = await pairingInput();
     return withClient(client => client.request({ type: "PairPeer", link }));
   });
@@ -110,13 +110,13 @@ export function program() {
     peer.command(action + " <peerId>").action(peerId =>
       withClient(client => client.request({ type: "SetPeerEnabled", peerId, enabled: action === "enable" })));
   }
-  peer.command("grant <peerId>").description("查看或修改本机给来源机器的授权")
-    .addOption(new Option("--enabled <boolean>", "开启或关闭入站授权").choices(["true", "false"]))
+  peer.command("grant <peerId>").description("View or change access granted to a peer")
+    .addOption(new Option("--enabled <boolean>", "Enable or disable inbound access").choices(["true", "false"]))
     .addOption(new Option("--access <level>").choices(["read-only", "collaborate", "full"]))
-    .option("--project <id>", "只调整此项目的档位")
+    .option("--project <id>", "Set access for this project only")
     .action((peerId, { enabled, access, project }) => withClient(async client => {
       if (project !== undefined) {
-        if (!project || !access || enabled !== undefined) throw new Error("--project 需单独搭配 --access");
+        if (!project || !access || enabled !== undefined) throw new Error("Use --project with --access only");
         const { projectOverrides } = await client.request({ type: "GetPeerGrant", peerId });
         return client.request({ type: "SetPeerGrant", peerId, projectOverrides: [
           ...projectOverrides.filter(item => item.projectId !== project), { projectId: project, access },
@@ -130,17 +130,17 @@ export function program() {
   const plugin = cli.command("plugin");
   plugin.command("inspect <dir>").action(dir =>
     withClient(client => client.request({ type: "InspectPlugin", path: resolve(dir) })));
-  plugin.command("install <dir>").option("--link", "链接到源目录，修改源文件会影响下次启动")
-    .option("-y, --yes", "信任此目录，跳过确认").action((dir, { link, yes }) => withClient(async client => {
+  plugin.command("install <dir>").option("--link", "Link the source directory to pick up changes on restart")
+    .option("-y, --yes", "Trust this directory and skip confirmation").action((dir, { link, yes }) => withClient(async client => {
       const path = resolve(dir);
       const preview = await client.request({ type: "InspectPlugin", path });
       console.error(JSON.stringify(preview, null, 2));
       if (!yes) {
         const reader = createInterface({ input: process.stdin, output: process.stderr });
         try {
-          process.stderr.write("插件将以当前用户身份运行，信任并安装？[y/N] ");
+          process.stderr.write("This plugin will run as your user. Trust and install it? [y/N] ");
           const answer = await reader[Symbol.asyncIterator]().next();
-          if (answer.done || !/^y(es)?$/i.test(answer.value.trim())) throw new Error("已取消安装");
+          if (answer.done || !/^y(es)?$/i.test(answer.value.trim())) throw new Error("Installation cancelled");
         } finally {
           reader.close();
         }
@@ -149,14 +149,14 @@ export function program() {
     }));
   plugin.command("list").action(() => withClient(client => client.request({ type: "ListPlugins" })));
   for (const action of ["enable", "disable"]) {
-    plugin.command(action + " <pluginId>").addOption(new Option("--peer <enabled>", "跨机开关").choices(["true", "false"]))
+    plugin.command(action + " <pluginId>").addOption(new Option("--peer <enabled>", "Enable or disable peer access").choices(["true", "false"]))
       .action((pluginId, { peer }) => withClient(client => client.request({
         type: "SetPluginEnabled", pluginId, enabled: action === "enable", peer: peer === undefined ? undefined : peer === "true",
       })));
   }
   plugin.command("remove <pluginId>").action(pluginId =>
     withClient(client => client.request({ type: "RemovePlugin", pluginId })));
-  plugin.command("run <pluginId> <actionId>").option("--values <json>", "按字段 ID 传入 JSON 对象", "{}")
+  plugin.command("run <pluginId> <actionId>").option("--values <json>", "JSON object keyed by field ID", "{}")
     .action((pluginId, actionId, { values }) => withClient(client =>
       client.request({ type: "InvokePluginAction", pluginId, actionId, values: JSON.parse(values) })));
 
@@ -174,7 +174,7 @@ export function program() {
   const session = cli.command("session");
   session.command("fork <sessionId>").option("--turn <id>").option("--item <id>").option("--title <title>")
     .option("--budget <tokens>").action((sessionId, args) => {
-      if (!!args.turn === !!args.item) throw new Error("请选择 --turn 或 --item 之一");
+      if (!!args.turn === !!args.item) throw new Error("Specify either --turn or --item");
       return withClient(client => client.request({ type: "ForkSession", sessionId, title: args.title,
         at: args.turn ? { kind: "turn", id: args.turn } : { kind: "item", id: args.item },
         replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget) }));
@@ -196,15 +196,15 @@ export function program() {
   runtime.command("refresh <runtimeId>").action(runtimeId => withClient(client => client.request({ type: "RefreshRuntime", runtimeId })));
   for (const list of [runtime.command("list"), cli.command("runtimes")]) {
     list.option("--include-remote").option("--from <sessionId>").action(({ includeRemote, from }) => {
-      if (includeRemote && !from) throw new Error("--include-remote 需要 --from");
+      if (includeRemote && !from) throw new Error("--include-remote requires --from");
       return withClient(client => includeRemote ? client.request({ type: "ListDelegationTargets", sessionId: from })
         : client.request({ type: "ListRuntimes" }));
     });
   }
-  const create = session.command("create").option("--project <id>", "省略时创建独立的私有工作区").requiredOption("--runtime <id>")
+  const create = session.command("create").option("--project <id>", "Omit to create a private workspace").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
-    .option("--unattended", "自动批准本次或本会话许可，子会话继承")
-    .option("--no-delegation-tools", "不注入委派工具");
+    .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
+    .option("--no-delegation-tools", "Skip delegation tools");
   remoteOptions(configurable(create)).action(args => {
     const remote = remoteTarget(args);
     return withClient(client => client.request({
@@ -215,22 +215,22 @@ export function program() {
   configurable(cli.command("send <sessionId> <text>")).action((sessionId, text, args) =>
     withClient(client => client.request({ type: "SendTurn", sessionId, text, config: selection(args) })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
-    .option("--device <deviceId>").option("--peer <peerId>", "按固定公钥选择目标机")
+    .option("--device <deviceId>").option("--peer <peerId>", "Select a peer by pinned public key")
     .addOption(new Option("--branch <name>").conflicts("commit")).option("--commit <id>")
-    .option("--fetch", "允许目标机从已配置的 remote 拉取缺失的基线")
-    .addOption(new Option("--can-delegate <boolean>", "允许子会话继续委派").choices(["true", "false"]).default("false"))
-    .option("--id <delegationId>", "重试时传相同 ID").option("--project <id>").option("--task <text>")
-    .option("--stdin", "从标准输入读任务原文")
+    .option("--fetch", "Let the peer fetch a missing base from a configured remote")
+    .addOption(new Option("--can-delegate <boolean>", "Allow the child session to delegate").choices(["true", "false"]).default("false"))
+    .option("--id <delegationId>", "Reuse this ID on retry").option("--project <id>").option("--task <text>")
+    .option("--stdin", "Read the task verbatim from stdin")
     .addOption(new Option("--notify <mode>").choices(["after_turn", "steer", "none"])))
     .action(async args => {
-      if (args.task !== undefined && args.stdin) throw new Error("--task 与 --stdin 只能选一个");
+      if (args.task !== undefined && args.stdin) throw new Error("Cannot combine --task and --stdin");
       const remote = args.peer !== undefined || args.device !== undefined;
       const base: DelegationBase | undefined = args.branch !== undefined ? { type: "Branch", value: args.branch }
         : args.commit !== undefined ? { type: "Commit", value: args.commit } : undefined;
-      if (!remote && (base || args.fetch)) throw new Error("跨机基线和拉取需要 --peer 或 --device");
-      if (args.task === undefined && !args.stdin && process.stdin.isTTY) throw new Error("需要 --task 或标准输入");
+      if (!remote && (base || args.fetch)) throw new Error("Remote base and fetch require --peer or --device");
+      if (args.task === undefined && !args.stdin && process.stdin.isTTY) throw new Error("Provide a task via --task or stdin");
       const task = args.task ?? await text(process.stdin);
-      if (!task) throw new Error("任务不能为空");
+      if (!task) throw new Error("Task cannot be empty");
       return withClient(client => client.request({
         type: "Delegate", sessionId: args.from, canDelegate: args.canDelegate === "true", targetRuntimeId: args.runtime, projectId: args.project,
         targetPeerId: args.peer, targetDeviceId: args.device, base, fetch: remote ? !!args.fetch : undefined,
@@ -238,7 +238,7 @@ export function program() {
       })).catch(error => {
         if (!args.fetch && error instanceof RequestError && error.detail.type === "CommandError" &&
             ["RemoteCommitMissing", "RemoteBranchMissing"].includes(error.detail.code)) {
-          throw new RequestError({ ...error.detail, message: "目标机缺少基线，请先推送，再加 --fetch 拉取后重试，或用 remote hand 同步" });
+          throw new RequestError({ ...error.detail, message: "Peer lacks the base commit. Push it and retry with --fetch, or sync with remote hand" });
         }
         throw error;
       });
@@ -291,10 +291,10 @@ export function program() {
     return withClient(client => client.request({ type: "DecideApproval", sessionId, approvalId, decision }));
   });
   cli.command("answer <questionId>")
-    .option("--select <optionId>", "选择选项，可重复", repeat)
-    .option("--text <text>", "补充非密文答案")
-    .option("--stdin", "从标准输入读取文本")
-    .option("--stdin-json", "从标准输入读取包含 selected 和 text 的 JSON")
+    .option("--select <optionId>", "Select an option (repeatable)", repeat)
+    .option("--text <text>", "Add a non-secret answer")
+    .option("--stdin", "Read text from stdin")
+    .option("--stdin-json", "Read JSON with selected and text from stdin")
     .action(async (questionId: string, args) => {
       const [sessionId, id] = questionId.split(":");
       if (!sessionId || !id) throw new Error("Invalid question ID");

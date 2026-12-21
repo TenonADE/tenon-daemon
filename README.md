@@ -249,7 +249,7 @@ tenon mcp --session "$ROOT"
 
 有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
 
-工具定义、回执和回放模板用英文，用户任务和消息原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
+daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，支持 `workspaceProvider` 时 718 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 

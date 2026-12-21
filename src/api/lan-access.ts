@@ -49,11 +49,11 @@ export class LanAccess {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config };
       case "CreatePairingOffer": {
-        if (!this.config.enabled) fail("LanDisabled", "请先运行 tenon lan enable 并重启 daemon");
+        if (!this.config.enabled) fail("LanDisabled", "Run tenon lan enable and restart the daemon");
         const addresses = Object.values(networkInterfaces()).flatMap(items => items ?? [])
           .filter(item => !item.internal && item.family === "IPv4")
           .map(item => `${item.address}:${this.config.port}`);
-        if (!addresses.length) fail("NoLanAddress", "没有可用的局域网 IPv4 地址");
+        if (!addresses.length) fail("NoLanAddress", "No LAN IPv4 address available");
         this.offer = new PairingOffer({
           deviceId: device.id, publicKey: publicKeyOf(this.secretKey), addresses,
         });

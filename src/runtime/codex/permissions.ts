@@ -62,8 +62,8 @@ export async function approve(
     params.cwd && `cwd: ${params.cwd}`, patch && JSON.stringify(tool.rawInput),
     params.grantRoot && `grantRoot: ${params.grantRoot}`, params.networkApprovalContext && JSON.stringify(params.networkApprovalContext),
     params.additionalPermissions && JSON.stringify(params.additionalPermissions), params.reason,
-    proposals.has("allowSession") && "allowSession 仅授权当前原生会话",
-    proposals.has("allowAlways") && `allowAlways 写入 Codex 规则 ${JSON.stringify(proposals.get("allowAlways"))}`,
+    proposals.has("allowSession") && "allowSession applies only to this native session",
+    proposals.has("allowAlways") && `allowAlways saves a Codex rule: ${JSON.stringify(proposals.get("allowAlways"))}`,
   ].filter(Boolean).join("\n");
   const choice = await callbacks.requestPermission({ route, signal, tool, prompt, options: [first, ...rest] });
   if (!proposals.has(choice)) throw new Error("Invalid Codex decision");
@@ -75,7 +75,7 @@ export async function requestPermissions(
 ) {
   const permissions = fields(params.permissions);
   const prompt = [params.reason, params.cwd && "cwd: " + params.cwd, JSON.stringify(permissions),
-    "本次授权限当前轮次，允许本会话则持续到会话结束。"].filter(Boolean).join("\n");
+    "allowOnce applies to this turn. allowSession lasts until the session ends."].filter(Boolean).join("\n");
   const decision = await callbacks.requestPermission({
     tool, signal, route, prompt, mcpServerName: typeof params.serverName === "string" ? params.serverName : "codex",
     options: ["allowOnce", "allowSession", "deny"],

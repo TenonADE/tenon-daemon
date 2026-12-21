@@ -170,7 +170,7 @@ it("客户端重连后可看到待审批项，不能跨会话或在取消后批�
 it.each([["session", "create"], ["handoff", "session-id"]])("CLI %s %s 要求运行机和工作区提供者同时指定", async (...command) => {
   const cli = useCli(tempHome());
   const args = [...command, "--runtime", "runtime-id"];
-  const error = "--peer 和 --workspace-provider 必须同时指定";
+  const error = "Specify --peer and --workspace-provider together";
   await expect(cli(...args, "--peer", "peer-id")).rejects.toThrow(error);
   await expect(cli(...args, "--workspace-provider", "probe")).rejects.toThrow(error);
 });
@@ -319,7 +319,7 @@ it("密文只从 stdin 进入回调，CLI、工具回显、事件、SQLite 与 W
   const item = (await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)!;
   expect(item).toMatchObject({ type: "question", secret: true });
   const value = "private-凭据-" + randomUUID();
-  await expect(cli("answer", item.id, "--text", value)).rejects.toThrow("标准输入");
+  await expect(cli("answer", item.id, "--text", value)).rejects.toThrow("stdin");
   const input = Readable.from([value + "\n"]);
   const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(input as typeof process.stdin);
   try {

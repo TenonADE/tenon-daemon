@@ -74,8 +74,8 @@ it("LaunchAgent 按 TENON_HOME 隔离并在重装前卸载", async () => {
   await service("uninstall", env);
   expect(await service("status", env)).toMatchObject({ installed: false, running: false });
   writeFileSync(file, "unrelated");
-  await expect(service("uninstall", env)).rejects.toThrow("不是 tenon");
-  await expect(service("install", env)).rejects.toThrow("不是 tenon");
+  await expect(service("uninstall", env)).rejects.toThrow("File not created by tenon service");
+  await expect(service("install", env)).rejects.toThrow("File not created by tenon service");
   expect(readFileSync(file, "utf8")).toBe("unrelated");
 });
 

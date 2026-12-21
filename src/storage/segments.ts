@@ -39,7 +39,7 @@ function compactTool(item: ToolItem, canFit: (tool: ToolItem) => boolean): ToolI
   const compact = { ...item, content };
   if (canFit(compact)) return compact;
   compact.content = content.filter(block => block.type === "diff");
-  compact.content.push({ type: "markdown", text: "工具详情超过单帧上限，已省略超长内容。" });
+  compact.content.push({ type: "markdown", text: "Tool details exceeded the frame limit. Oversized content omitted." });
   if (!canFit(compact)) compact.rawInput = null;
   return compact;
 }

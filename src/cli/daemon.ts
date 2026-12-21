@@ -78,7 +78,7 @@ export async function status() {
 }
 
 export async function stop() {
-  if (serviceInstalled()) throw new Error("已由系统服务管理，请用 tenon service status 查看或 tenon service uninstall 停止并移除");
+  if (serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
   process.kill(current.pid, "SIGTERM");

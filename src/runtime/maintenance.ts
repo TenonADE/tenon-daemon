@@ -69,7 +69,7 @@ export async function checkUpdate(runtime: Runtime, binary: string, signal: Abor
     const args = manual ? undefined : updateArgs(harness);
     return { type: "RuntimeUpdateInfo", runtimeId, currentVersion, latestVersion,
       canUpdate: !!args && available, method: args ? "native" : "manual",
-      instructions: args ? [harness, ...args].join(" ") : "请使用安装 " + harness + " 时的包管理器手动更新。" };
+      instructions: args ? [harness, ...args].join(" ") : `Update ${harness} manually with the package manager used to install it.` };
   } catch {
     fail("RuntimeUpdateCheckFailed", "Could not determine current and latest " + harness + " versions");
   }

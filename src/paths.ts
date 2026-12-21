@@ -40,7 +40,7 @@ export function createScratch(file: string, sessionId: string): Project {
   } catch {
     fail("WorkspaceUnavailable", "Could not create a private workspace");
   }
-  return { type: "Project", id: "scratch:" + sessionId, deviceId: device.id, kind: "scratch", path, name: "无项目" };
+  return { type: "Project", id: "scratch:" + sessionId, deviceId: device.id, kind: "scratch", path, name: "No project" };
 }
 
 // 重开时拒绝目录被移走、替换为链接或放宽权限，不替用户重建空目录。

@@ -11,7 +11,7 @@ type Binding = {
   format?: string;
 };
 const actions: QuestionOption[] = [
-  { id: "accept", label: "确认" }, { id: "decline", label: "拒绝" }, { id: "cancel", label: "取消" },
+  { id: "accept", label: "Accept" }, { id: "decline", label: "Decline" }, { id: "cancel", label: "Cancel" },
 ];
 
 function safeUrl(raw: unknown) {
@@ -179,7 +179,7 @@ export async function elicit(
       if (persist.includes("always")) options.push("allowAlways");
       options.push("deny", "cancel");
       const scope = [prompt, string(meta.tool_name), string(params.description),
-        options.includes("allowAlways") && "总是允许会保存到原生规则"].filter(Boolean).join("\n");
+        options.includes("allowAlways") && "allowAlways saves a native rule"].filter(Boolean).join("\n");
       const decision = await callbacks.requestPermission({ ...base, prompt: scope, mcpServerName: serverName, options });
       if (decision === "cancel" || decision === "deny") return { action: decision === "cancel" ? "cancel" : "decline" };
       const duration = decision === "allowAlways" ? "always" : decision === "allowSession" ? "session" : undefined;
