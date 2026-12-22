@@ -91,6 +91,10 @@ for await (const frame of frames(process.stdin)) {
   }
   else if (method === "session/prompt") {
     const input = params.prompt[0].text;
+    if (input === "native-title") update("session_info_update", { title: "ACP title" });
+    if (input === "summary") send({ method: "_x.ai/session_notification", params: {
+      sessionId, update: { sessionUpdate: "session_summary_generated", session_summary: "Long summary" },
+    } });
     if (prompt !== undefined) {
       if (input === "reject-steer") {
         send({ id, error: { code: -32000, message: "Busy waiting for input" } });

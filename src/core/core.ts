@@ -7,7 +7,7 @@ import type {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { approvalPrompt } from "../mcp/tools.js";
-import { addProject, agentApproval, createScratch, device } from "../paths.js";
+import { addProject, agentApproval, assistSettings, createScratch, device, listDirectory } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -16,6 +16,7 @@ import { HostedRuns } from "./hosted-runs.js";
 import { PeerPlugins } from "../peers/plugins.js";
 import { PluginHost } from "../plugins/host.js";
 import { workspaceResolver } from "../workspaces/index.js";
+import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
@@ -23,6 +24,7 @@ import type { RuntimeEvent, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
+import { finishTitle, promptTitle } from "./titles.js";
 import { Approvals, type Review } from "./approvals.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
@@ -147,11 +149,12 @@ export class Core {
     switch (command.type) {
       case "ListRemoteRuntimes": return this.runs.channels?.list(signal) ?? { type: "RemoteRuntimes", runtimes: [] };
       case "ListDelegationTargets": return remoteTargets(this, command, signal);
-      case "ListProjects": return { type: "ListProjectsResult", projects: this.runs.projects() };
+      case "ListDirectory": return listDirectory(command.path);
+      case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
-      case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId, command.includeArchived) };
+      case "ListSessions": return { type: "ListSessionsResult", sessions: sessionList(this.store.listSessions(command.projectId, command.includeArchived)) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
       case "GetDelegationTree": {
         const session = this.store.session(command.sessionId);
@@ -159,6 +162,7 @@ export class Core {
         return this.remote ? this.remote.merge(tree) : tree;
       }
       case "GetAgentApproval": return agentApproval(this.runs.config);
+      case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
       case "ReadHistory":
@@ -229,6 +233,14 @@ export class Core {
         return result;
       }
       case "UpdateSession": return this.store.updateSession(request, command);
+      case "SetAssistSettings": {
+        if (command.title.mode === "model" && !this.registry.get(command.title.runtimeId!).driver.generateTitle) {
+          fail("InvalidArguments", "This Runtime does not support isolated title generation");
+        }
+        const result = assistSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
       case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
         const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);
@@ -299,7 +311,8 @@ export class Core {
     const scratch = command.projectId === undefined ? createScratch(this.runs.config, id) : undefined;
     const projectId = command.projectId ?? scratch!.id;
     const session: Session = {
-      type: "Session", id, projectId, runtimeId, title, remote: command.remote, ...(command.plugins && { plugins: command.plugins }),
+      type: "Session", id, projectId, runtimeId, title, titleSource: title ? "user" : undefined,
+      remote: command.remote, ...(command.plugins && { plugins: command.plugins }),
       kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
     const live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
@@ -382,7 +395,7 @@ export class Core {
       fail("InvalidArguments", (error as Error).message);
     }
     this.store.lists.emit("changed", "projects");
-    return project;
+    return { ...project, repository: repository(project.path) };
   }
 
   pendingDelegation(sessionId: string, delegationId: string) {
@@ -654,7 +667,13 @@ export class Core {
           if (!bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
-        if (command.config) events.push({ type: "SessionUpdated", session: { ...this.store.session(sessionId), config } });
+        const latest = this.store.session(sessionId);
+        const first = !!request && !latest.titleSource && !latest.title && !latest.delegatedFrom;
+        if (first) {
+          latest.title = promptTitle(text) ?? attachments?.[0].name;
+          latest.titleSource = "prompt";
+        }
+        if (command.config || first) events.push({ type: "SessionUpdated", session: { ...latest, config } });
         if (notice) {
           events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
         } else if (delivery && !("approvalId" in delivery) && !pluginId) {
@@ -686,7 +705,7 @@ export class Core {
         if (references) prompt += tenonEvent("references", JSON.stringify(references)) + "\n";
         const input = turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
           : this.store.attachments.describe(text, attachments);
-        this.begin(live, { ...turn, text: prompt + input, images: this.images(live, attachments) }, plugins);
+        this.begin(live, { ...turn, text: prompt + input, images: this.images(live, attachments) }, plugins, first ? text : undefined);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -711,17 +730,17 @@ export class Core {
     return images.length ? images : undefined;
   }
 
-  private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = []) {
+  private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = [], titleText?: string) {
     const { sessionId } = live.run;
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
     live.active = { turn, dialogs, timeline };
-    void this.consume(live, live.active, plugins).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
+    void this.consume(live, live.active, plugins, titleText).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
   }
 
-  private async consume(live: LiveRun, active: ActiveTurn, plugins: PluginManifest[]) {
+  private async consume(live: LiveRun, active: ActiveTurn, plugins: PluginManifest[], titleText?: string) {
     const { run, native } = live;
     const { turn, dialogs, timeline } = active;
     const turnId = turn.id;
@@ -756,6 +775,11 @@ export class Core {
     }
     live.active = undefined;
     dialogs.close();
+    if (titleText !== undefined && end.status === "completed") {
+      const task = finishTitle(this.runs, live, titleText, this.shutdown.signal);
+      this.watching.add(task);
+      void task.finally(() => this.watching.delete(task));
+    }
     if (parent) this.notify(parent);
     if (end.status === "failed" || native.alive === false) {
       this.runs.live.delete(run.sessionId);
@@ -797,6 +821,14 @@ export class Core {
     const turnId = active.turn.id;
     const error = status === "failed" ? end.error ?? turnError(reason ?? "") : undefined;
     const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason, error }];
+    const session = this.store.session(run.sessionId);
+    if (!closing && session.workspace) {
+      const next = workspace(session.workspace.path, session.projectId);
+      if (next.branch !== session.workspace.branch || next.worktree !== session.workspace.worktree) {
+        events.push({ type: "SessionUpdated", session: { ...session, workspace: next } });
+        this.store.lists.emit("changed", "projects");
+      }
+    }
     if (closing || status === "failed" || native.alive === false) {
       events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : status, reason });
     }

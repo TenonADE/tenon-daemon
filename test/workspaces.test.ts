@@ -8,6 +8,7 @@ import {
 } from "../src/workspaces/index.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
+import { repository as readRepository, sessionList } from "../src/workspaces/metadata.js";
 
 function repository(name = "local project") {
   const home = tempHome();
@@ -157,6 +158,36 @@ it("分支移动后仍从已预检的提交并发创建独立 detached worktree�
   expect(snapshot()).toEqual(before);
 });
 
+it("同仓多工作树共用仓库 ID，嵌套目录取各自分支，列表同一路径只解析一次", async () => {
+  const { path, git, project, root } = repository();
+  const sub = join(path, "dir");
+  mkdirSync(sub);
+  git("worktree", "add", "-b", "feat/demo", root);
+  const main = readRepository(sub)!;
+  expect(main).toMatchObject({ root: path, branch: "main", worktree: false });
+  expect(readRepository(sub, true)).toBeUndefined();
+  expect(readRepository(root)).toEqual({ ...main, root, branch: "feat/demo", worktree: true });
+  const { create, call, store } = testCore(new FakeRuntime(), project);
+  const session = await create();
+  expect(session.workspace).toEqual({ path, branch: "main", worktree: false });
+  git("switch", "-c", "review");
+  const list = sessionList(Array.from({ length: 500 }, () => ({ ...session })));
+  expect(new Set(list.map(s => s.workspace)).size).toBe(1);
+  expect(await call({ type: "ListProjects" })).toMatchObject({ projects: [{ repository: { branch: "review" } }] });
+  expect(await call({ type: "ListSessions" })).toMatchObject({ sessions: [{ workspace: { branch: "review" } }] });
+  expect(store.snapshot(session.id).entities[0]).toMatchObject({ workspace: { branch: "review" } });
+  const changes = vi.fn();
+  store.lists.on("changed", changes);
+  await call({ type: "SendTurn", sessionId: session.id, text: "hello" });
+  await vi.waitFor(() => expect(store.session(session.id).workspace?.branch).toBe("review"));
+  expect(changes).toHaveBeenCalledWith("projects");
+  expect(changes).toHaveBeenCalledWith("sessions");
+  git("switch", "--detach");
+  expect(readRepository(sub)).toEqual({ id: main.id, root: path, worktree: false });
+  expect((await call({ type: "ListSessions" }))).toMatchObject({ sessions: [{ workspace: { path, worktree: false } }] });
+  expect(store.snapshot(session.id).entities[0]).not.toHaveProperty("workspace.branch");
+});
+
 it("打开、重启续聊、交接和分叉使用同一工作区，记录或目录丢失时拒绝回退", async () => {
   const { project, head, root, home } = repository();
   const db = join(home, "sessions.db");
@@ -178,6 +209,8 @@ it("打开、重启续聊、交接和分叉使用同一工作区，记录或目�
     .rejects.toMatchObject(unavailable);
   expect(start).not.toHaveBeenCalled();
   const live = await open();
+  expect(session.workspace).toEqual({ path: record.path, worktree: true });
+  expect(session.workspace?.branch).toBeUndefined();
   const input = { session: { workspaceId: record.id, projectId: project.id }, project: { id: project.id, path: record.path } };
   expect(start.mock.calls[0]![0]).toMatchObject(input);
   f.store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run: live.run }]);

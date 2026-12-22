@@ -10,6 +10,7 @@ import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
+import { projectList, repository } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
@@ -117,14 +118,23 @@ export function program() {
   }
 
   const lan = cli.command("lan");
-  const configure = (enabled: boolean, port?: string) => {
-    if (port !== undefined && !/^\d+$/.test(port)) throw new Error("Expected a numeric port");
-    const config = setLan(paths().config, enabled, port === undefined ? undefined : Number(port));
-    print({ ...config, message: "Restart the daemon to apply changes" });
+  const configure = async (enabled?: boolean, value?: string) => {
+    const port = value === undefined ? undefined : Number(value);
+    if (port !== undefined && (!/^\d+$/.test(value!) || port < 1 || port > 65535)) throw new Error("Expected a port from 1 to 65535");
+    try {
+      return await withClient(async client => {
+        const result = enabled === undefined ? await client.request({ type: "GetLanStatus" })
+          : await client.request({ type: "SetLanEnabled", enabled, port });
+        return { enabled: result.enabled, port: result.port };
+      });
+    } catch (error) {
+      if (!offline(error)) throw error;
+      print(enabled === undefined ? readLan(paths().config) : setLan(paths().config, enabled, port));
+    }
   };
   lan.command("enable").option("--port <N>", "Listening port").action(({ port }) => configure(true, port));
   lan.command("disable").action(() => configure(false));
-  lan.command("status").action(() => print(readLan(paths().config)));
+  lan.command("status").action(() => configure());
   cli.command("pair").action(() => withClient(async client => {
     const { link, expiresAt } = await client.request({ type: "CreatePairingOffer" });
     return { link, expiresAt: new Date(expiresAt).toISOString() };
@@ -158,7 +168,7 @@ export function program() {
         ] });
       }
       if (enabled === undefined && !access) return client.request({ type: "GetPeerGrant", peerId });
-      return client.request({ type: "SetPeerGrant", peerId, access, enabled: enabled !== "false" });
+      return client.request({ type: "SetPeerGrant", peerId, access, enabled: enabled === undefined ? undefined : enabled === "true" });
     }));
   peer.command("forget <peerId>").action(peerId => withClient(client => client.request({ type: "ForgetPeer", peerId })));
 
@@ -201,7 +211,8 @@ export function program() {
       return await withClient(client => client.request({ type: "AddProject", path: resolve(path) }));
     } catch (error) {
       if (!offline(error)) throw error;
-      print(addProject(paths().config, path));
+      const project = addProject(paths().config, path);
+      print({ ...project, repository: repository(project.path) });
     }
   });
   project.command("list").action(async () => {
@@ -209,7 +220,7 @@ export function program() {
       return await withClient(client => client.request({ type: "ListProjects" }));
     } catch (error) {
       if (!offline(error)) throw error;
-      print({ type: "ListProjectsResult", projects: readProjects(paths().config) });
+      print({ type: "ListProjectsResult", projects: projectList(readProjects(paths().config)) });
     }
   });
 
@@ -303,6 +314,16 @@ export function program() {
         }
         throw error;
       });
+    });
+  const assist = cli.command("assist");
+  assist.command("status").action(() => withClient(client => client.request({ type: "GetAssistSettings" })));
+  assist.command("set").addOption(new Option("--title <mode>").choices(["auto", "model", "off"]).makeOptionMandatory())
+    .option("--runtime <id>").option("--model <id>")
+    .action(({ title: mode, runtime, model }) => {
+      if (mode === "model" ? !runtime || !model : runtime !== undefined || model !== undefined) {
+        throw new Error("Use --runtime and --model together with --title model only");
+      }
+      return withClient(client => client.request({ type: "SetAssistSettings", title: { mode, runtimeId: runtime, model } }));
     });
   const approval = cli.command("agent-approval");
   approval.command("status").action(() => withClient(client => client.request({ type: "GetAgentApproval" })));

@@ -89,6 +89,25 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
 
   return {
     harness: "claude", accountId: "default",
+    async generateTitle({ model, instructions, data, signal, cwd }) {
+      const abortController = new AbortController();
+      const abort = () => abortController.abort();
+      signal.throwIfAborted();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const sdk = query({ prompt: data, options: {
+          pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), abortController,
+          model, systemPrompt: instructions, maxTurns: 1, title: "Title", persistSession: false,
+          tools: [], permissionMode: "dontAsk", strictMcpConfig: true, settingSources: [],
+          extraArgs: { "safe-mode": null }, settings: { disableAllHooks: true }, settingsDelivery: "initialize",
+        } });
+        for await (const frame of sdk) {
+          if (frame.type === "result") return frame.subtype === "success" && !frame.is_error ? frame.result : undefined;
+        }
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
     capabilities: {
       quotaReport: true, refreshQuota: false,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
@@ -199,6 +218,13 @@ class ClaudeSession implements RuntimeSession {
 
   get alive() {
     return !this.closed && !this.retired && (!this.child || this.child.exitCode === null && this.child.signalCode === null);
+  }
+
+  async readTitle() {
+    const info = await getSessionInfo(this.nativeSessionId, { dir: this.cwd });
+    if (info?.sessionId !== this.nativeSessionId) return;
+    // summary 会回退到首条输入，不能把这条回退当成生成的标题。
+    return info.customTitle ?? (info.summary !== info.firstPrompt ? info.summary : undefined);
   }
 
   get permissionMode() {

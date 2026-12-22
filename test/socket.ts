@@ -1,4 +1,5 @@
-import { on } from "node:events";
+import { on, once } from "node:events";
+import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";
 import { expect, onTestFinished } from "vitest";
 import type { StreamData, StreamEnd } from "@tenonade/protocol";
@@ -7,6 +8,16 @@ import { startDaemon } from "../src/api/server.js";
 import { paths } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
+
+export async function sparePort() {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  server.close();
+  await once(server, "close");
+  if (!address || typeof address === "string") throw new Error("Missing port");
+  return address.port;
+}
 
 export async function launch(driver = new FakeRuntime(), ...others: FakeRuntime[]) {
   const home = tempHome();

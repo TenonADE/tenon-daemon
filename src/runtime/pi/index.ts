@@ -63,6 +63,31 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   return {
     harness: "pi", accountId: "default", waitForMcpTools: true,
+    async generateTitle({ model, instructions, data, cwd, signal }) {
+      const rpc = start(cwd, ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
+        "--no-prompt-templates", "--no-context-files", "--no-approve", "--no-themes", "--offline",
+        "--model", model, "--system-prompt", instructions], probeEnv("pi"));
+      const result = Promise.withResolvers<string | undefined>();
+      rpc.disconnected = () => result.resolve(undefined);
+      rpc.incoming = frame => {
+        const message = object(frame.message);
+        if (frame.type === "message_end" && message.role === "assistant") {
+          const text = message.stopReason === "stop" && Array.isArray(message.content) &&
+            message.content.find(block => block.type === "text")?.text;
+          result.resolve(string(text));
+        }
+      };
+      try {
+        const state = await untilAbort(rpc.request("get_state"), signal);
+        const actual = object(state.model);
+        // --model 支持模糊匹配，发出正文前复核实际选择和无持久化状态。
+        if (state.sessionFile || `${actual.provider}/${actual.id}` !== model) return;
+        await untilAbort(rpc.request("prompt", { message: data }), signal);
+        return await untilAbort(result.promise, signal);
+      } finally {
+        await rpc.close();
+      }
+    },
     capabilities: {
       quotaReport: false, refreshQuota: false,
       resume: true, steer: true, permissionRequest: false, usageReport: true,
@@ -141,6 +166,12 @@ class PiSession implements RuntimeSession {
 
   get capabilities() { return { subagents: !!this.children, subSessions: !!this.children }; }
   get alive() { return !this.closed && this.rpc.alive; }
+  get modelId() { return this.settings.modelId; }
+
+  async readTitle(signal: AbortSignal) {
+    const state = await untilAbort(this.rpc.request("get_state", {}, 2000), signal);
+    if (state.sessionId === this.nativeSessionId) return string(state.sessionName);
+  }
 
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);

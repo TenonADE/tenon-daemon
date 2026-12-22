@@ -17,6 +17,7 @@ import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
 import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
+import { workspace } from "../workspaces/metadata.js";
 import type { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { Timeline } from "./timeline.js";
@@ -208,6 +209,7 @@ export class Runs {
     if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
+    session.workspace = workspace(project.path, project.id);
     const pluginTools = this.pluginTools(session);
     const { coordinator } = this.scope(session);
     const references = !!options.references;

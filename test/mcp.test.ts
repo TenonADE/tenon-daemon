@@ -351,8 +351,8 @@ it("创建时显式拒绝委派，工具始终为空，不能用开关提权", a
     targetRuntimeId: runtime.id, canDelegate: true })).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
 });
 
-it("跨机 tools/list 与实际注入量一致，配对和关闭出站不改变原七个工具", async () => {
-  const { a, invitation, peerId, sessionId } = await remotePair();
+it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站恢复原七个工具", async () => {
+  const { a, b, invitation, peerId, sessionId } = await remotePair();
   const mcp = await stdio(a.files.socket, sessionId);
   const measure = async (expected: number) => {
     const tools = await mcp.list();
@@ -366,11 +366,12 @@ it("跨机 tools/list 与实际注入量一致，配对和关闭出站不改变�
   const original = await measure(615);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
   expect(createHash("sha256").update(original).digest("hex")).toBe("d648d9bd188fd2c4b56b4483833a2e7118ffb485b9083b22b8ef39c1395af79e");
-  await a.client.request({ type: "PairPeer", link: invitation });
-  expect(await measure(615)).toBe(original);
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
+  await a.client.request({ type: "PairPeer", link: invitation });
+  await measure(690);
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
-  await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"));
+  await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
   await measure(690);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
@@ -386,6 +387,7 @@ it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起
   const raw = { type: "Delegate", sessionId, delegationId: "d", canDelegate: false,
     targetPeerId: peerId, targetRuntimeId: runtimeId, task: "wait" } as const;
   const denied = { detail: { code: "PermissionDenied" } };
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
   await expect(scoped.request(raw)).rejects.toMatchObject({ detail: { code: "RemoteDelegationDisabled" } });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await online();
@@ -598,6 +600,7 @@ it("@ 只授权当轮所选会话，委派和记忆关闭时可读原文和回�
   const old = await create();
   const other = await create();
   const id = old.id;
+  await client.request({ type: "UpdateSession", sessionId: id, title: "配置确认" });
   await client.request({ type: "SendTurn", sessionId: id, text: "选择哪一项？" });
   await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: id })).items).toHaveLength(2));
   await expect(client.request({ type: "ReadReference", sessionId: id })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
@@ -606,6 +609,7 @@ it("@ 只授权当轮所选会话，委派和记忆关闭时可读原文和回�
   const mcp = await stdio(files.socket, sessionId, active.runId);
   expect((await mcp.list()).map(t => t.name)).toEqual(["session_reference"]);
   expect(driver.turns.at(-1)?.text).toContain(id);
+  expect(driver.turns.at(-1)?.text).toContain("配置确认");
   expect(driver.turns.at(-1)?.text).not.toContain("选择哪一项");
   const tool = "session_reference";
   const read = await mcp.call(tool, { sessionId: id });

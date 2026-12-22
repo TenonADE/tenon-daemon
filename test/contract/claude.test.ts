@@ -117,6 +117,27 @@ async function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = 
   return events;
 }
 
+it("Claude 只认原生标题，独立命名禁用工具、用户配置和会话存档", async () => {
+  const { session, input, driver } = await open(async function* () { yield result; });
+  const base = { sessionId: session.nativeSessionId, firstPrompt: "first", lastModified: 0 };
+  vi.mocked(getSessionInfo).mockResolvedValueOnce({ ...base, summary: "first" })
+    .mockResolvedValueOnce({ ...base, summary: "Native title" })
+    .mockResolvedValueOnce({ ...base, customTitle: "Custom", summary: "first" });
+  expect(await session.readTitle!(input.signal)).toBeUndefined();
+  expect(await session.readTitle!(input.signal)).toBe("Native title");
+  expect(await session.readTitle!(input.signal)).toBe("Custom");
+  vi.mocked(query).mockImplementationOnce(() => (async function* () { yield result; })() as unknown as Query);
+  const cwd = testProject().path;
+  expect(await driver.generateTitle!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
+  const { prompt, options } = vi.mocked(query).mock.calls.at(-1)![0];
+  expect(prompt).toBe('"sample"');
+  expect(options).toMatchObject({ cwd, model: "haiku", systemPrompt: "Title", tools: [], maxTurns: 1, persistSession: false,
+    strictMcpConfig: true, settingSources: [], extraArgs: { "safe-mode": null }, settings: { disableAllHooks: true },
+    env: { DISABLE_AUTOUPDATER: "1" } });
+  expect(options).not.toHaveProperty("resume");
+  expect(options).not.toHaveProperty("mcpServers");
+});
+
 it("Claude 空闲退出后首条输入直接续接，只发送一次", async () => {
   const sent: unknown[] = [];
   const sdk = mockSdk(async function* (prompts, options) {

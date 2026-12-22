@@ -6,6 +6,8 @@ import { localDriver, probeEnv } from "../discovery.js";
 import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import { object, string } from "../stdio.js";
+import { generateTitle } from "./title.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { receivers } from "./children.js";
@@ -13,15 +15,20 @@ import { CodexTurn } from "./turn.js";
 import { Commands } from "./commands.js";
 
 interface Options {
-  launch?: (env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
+  launch?: (env?: NodeJS.ProcessEnv, cwd?: string) => ChildProcessWithoutNullStreams;
 }
 
-function launchCodex(env?: NodeJS.ProcessEnv, binary = "codex") {
-  return spawn(binary, ["app-server", "--stdio"], { env });
+function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
+  const args = ["app-server", "--stdio"];
+  if (cwd) {
+    args.push("--disable", "hooks", "-c", "mcp_servers={}", "--log-dir", cwd);
+    env = { ...env, CODEX_SQLITE_HOME: cwd };
+  }
+  return spawn(binary, args, { env, cwd });
 }
 
 export function localCodexDrivers(path?: string): RuntimeDriver[] {
-  return [localDriver("codex", binary => createCodexDriver({ launch: env => launchCodex(env, binary) }), path)];
+  return [localDriver("codex", binary => createCodexDriver({ launch: (env, cwd) => launchCodex(env, cwd, binary) }), path)];
 }
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
@@ -36,6 +43,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
 
   return {
     harness: "codex", accountId: "default",
+    generateTitle: input => generateTitle((options.launch ?? launchCodex)(probeEnv("codex"), input.cwd), input),
     capabilities: {
       quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
@@ -226,6 +234,7 @@ class CodexRuntime {
           await this.closeIfIdle();
         }
       });
+      session.title = string(fields(result.thread).name);
       this.sessions.set(id, session);
       return session;
     } finally {
@@ -236,6 +245,7 @@ class CodexRuntime {
 }
 
 class CodexSession implements RuntimeSession {
+  title?: string;
   private readonly commands: Commands;
   private retired = false;
   private active?: CodexTurn;
@@ -253,6 +263,14 @@ class CodexSession implements RuntimeSession {
 
   get alive() { return !this.closing && !this.retired && this.server.alive && this.settings.valid; }
 
+  async readTitle(signal: AbortSignal) {
+    if (this.title) return this.title;
+    const { thread } = await untilAbort(this.server.request("thread/read", {
+      threadId: this.nativeSessionId, includeTurns: false,
+    }, 2000), signal);
+    if (object(thread).id === this.nativeSessionId) return this.title ?? string(object(thread).name);
+  }
+
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);
   }
@@ -263,6 +281,10 @@ class CodexSession implements RuntimeSession {
 
   receive(message: Incoming | Error) {
     if (!(message instanceof Error)) {
+      if (message.method === "thread/name/updated") {
+        if (message.params.threadId === this.nativeSessionId) this.title = string(message.params.threadName);
+        return;
+      }
       if (message.method === "thread/closed" && message.params.threadId === this.nativeSessionId) this.retired = true;
       this.commands.receive(message);
     }

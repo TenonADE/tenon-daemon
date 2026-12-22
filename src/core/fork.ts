@@ -68,7 +68,8 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
   const preference = runs.preference(sessionId);
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
-    remote: source.remote, config: source.config, title, canDelegate: source.canDelegate, unattended: false,
+    remote: source.remote, config: source.config, title, titleSource: title ? "user" : undefined,
+    canDelegate: source.canDelegate, unattended: false,
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
     forkedFrom: { sessionId, at, throughSeq, method: "native", replayedTokens: 0 },
   };

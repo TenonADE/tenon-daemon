@@ -1,8 +1,15 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
+} from "node:fs";
+import { readdir } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
-import { decodeEntity, type SetAgentApproval, type AgentApproval, type Device, type Project } from "@tenonade/protocol";
+import {
+  decodeCommand, decodeEntity, type SetAgentApproval, type AgentApproval, type AssistSettings,
+  type Device, type ListDirectoryResult, type Project, type SetAssistSettings,
+} from "@tenonade/protocol";
+import { repository } from "./workspaces/metadata.js";
 
 export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")) {
   const root = resolve(home);
@@ -91,6 +98,18 @@ export function readProjects(file: string) {
   return projectsFrom(readConfig(file).projects);
 }
 
+export function assistSettings(file: string, change?: SetAssistSettings): AssistSettings {
+  const config = readConfig(file);
+  if (change) {
+    config.assist = { title: change.title };
+    writePrivateJson(file, config);
+  }
+  if (config.assist === undefined) return { type: "AssistSettings", title: { mode: "auto" } };
+  const settings = decodeCommand({ type: "SetAssistSettings", title: config.assist.title });
+  if (settings?.type !== "SetAssistSettings") throw new Error("Invalid assist configuration");
+  return { type: "AssistSettings", title: settings.title };
+}
+
 export function agentApproval(file: string, change?: SetAgentApproval): AgentApproval {
   const config = readConfig(file);
   if (change) {
@@ -141,11 +160,44 @@ export function setLan(file: string, enabled: boolean, port?: number) {
   return config.lan;
 }
 
-export function addProject(file: string, directory: string) {
-  const path = resolve(directory);
+function readableDirectory(directory: string) {
+  const path = realpathSync.native(directory);
   if (!statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
+  accessSync(path, constants.R_OK | constants.X_OK);
+  return path;
+}
+
+export async function listDirectory(directory = homedir()): Promise<ListDirectoryResult> {
+  if (!isAbsolute(directory)) fail("InvalidArguments", "Directory path must be absolute");
+  try {
+    const path = readableDirectory(directory);
+    const parent = dirname(path);
+    const directories: ListDirectoryResult["directories"] = [];
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || !(entry.isDirectory() || entry.isSymbolicLink())) continue;
+      const child = join(path, entry.name);
+      try {
+        const target = readableDirectory(child);
+        directories.push({ name: entry.name, path: child, isGitRepository: !!repository(target, true) });
+      } catch {
+        // 无权访问、链接已断开或遍历中被移除的子项不影响其他目录。
+      }
+    }
+    directories.sort((a, b) => a.name.localeCompare(b.name));
+    return { type: "ListDirectoryResult", path, ...(parent !== path && { parent }), directories };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    fail(code === "EACCES" || code === "EPERM" ? "PermissionDenied" : "InvalidArguments", (error as Error).message);
+  }
+}
+
+export function addProject(file: string, directory: string) {
+  const path = readableDirectory(directory);
   const config = readConfig(file);
-  const existing = projectsFrom(config.projects).find(project => resolve(project.path) === path);
+  const existing = projectsFrom(config.projects).find(project => {
+    if (resolve(project.path) === path) return true;
+    try { return realpathSync.native(project.path) === path; } catch { return false; }
+  });
   if (existing) return existing;
   config.projects.push(path);
   const project = projectsFrom(config.projects).at(-1)!;

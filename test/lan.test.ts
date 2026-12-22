@@ -1,6 +1,7 @@
 import { EventEmitter, on, once } from "node:events";
-import { readFileSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -8,8 +9,8 @@ import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "../src/api/client.js";
 import { decodeFrame } from "../src/api/frames.js";
 import { startDaemon } from "../src/api/server.js";
-import { addProject, device, paths, setLan, writePrivateJson } from "../src/paths.js";
-import { peerFeatures } from "../src/peers/features.js";
+import { addProject, device, paths, readLan, setLan, writePrivateJson } from "../src/paths.js";
+import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, tempHome } from "./helpers.js";
 
@@ -144,6 +145,64 @@ it("受信远端同样需要 Hello，配对管理请求均拒绝，业务连接�
   expect(await remote.call({ type: "ListProjects" })).toMatchObject({ type: "Response" });
 });
 
+it("已配对用户协商目录能力后能浏览和登记项目，管理操作仍只限本机", async () => {
+  const { home, local, dial, pair } = await launchLan();
+  const root = join(home, "projects");
+  const repo = join(root, "repo");
+  const alias = join(root, "alias");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  mkdirSync(join(root, ".hidden"));
+  mkdirSync(join(root, "other"));
+  const denied = join(root, "private");
+  mkdirSync(denied);
+  chmodSync(denied, 0);
+  onTestFinished(() => chmodSync(denied, 0o700));
+  writeFileSync(join(root, "file"), "");
+  symlinkSync(repo, alias);
+  symlinkSync("missing", join(root, "broken"));
+  symlinkSync("loop", join(root, "loop"));
+  symlinkSync("file", join(root, "file-link"));
+  const { link } = await pair();
+  const old = await dial(link);
+  await old.hello({ sessionManagement: true });
+  const add = { type: "AddProject" as const, path: alias };
+  const read = { type: "ListDirectory" as const, path: root };
+  for (const command of [add, read]) expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const remote = await dial(parsePairingLink(link).publicKey);
+  await remote.hello(clientFeatures);
+  const result = await local.request(read);
+  vi.stubEnv("HOME", root);
+  try {
+    expect(await local.request({ type: "ListDirectory" })).toEqual(result);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(result).toMatchObject({ path: root, parent: home, directories: [
+    { name: "alias", path: alias, isGitRepository: true },
+    { name: "other", path: join(root, "other"), isGitRepository: false },
+    { name: "repo", path: repo, isGitRepository: true },
+  ] });
+  expect(await remote.call(read)).toMatchObject({ type: "Response", result });
+  const top = await remote.call({ ...read, path: "/" });
+  expect(top).toMatchObject({ type: "Response", result: { path: "/" } });
+  expect(top).not.toHaveProperty("result.parent");
+  expect(await remote.call({ ...read, path: alias })).toMatchObject({ result: { path: repo, directories: [] } });
+  for (const path of ["relative", join(root, "missing"), join(root, "file"), denied, join(root, "loop")]) {
+    expect(await remote.call({ ...read, path })).toMatchObject({ type: "Error", error: {
+      code: path === denied ? "PermissionDenied" : "InvalidArguments",
+    } });
+    expect(await remote.call({ ...add, path })).toMatchObject({ type: "Error" });
+  }
+  expect(await remote.call(add)).toMatchObject({ result: { path: repo, repository: { branch: "main" } } });
+  await local.request({ ...add, path: repo });
+  expect((await local.request({ type: "ListProjects" })).projects.map(p => p.path)).toEqual([home, repo]);
+  expect(await remote.call({ type: "GetPeerIdentity" })).toMatchObject({ error: { code: "Forbidden" } });
+  expect(await remote.call({ type: "GetAssistSettings" })).toMatchObject({ result: { title: { mode: "auto" } } });
+  expect(await remote.call({ type: "SetAssistSettings", title: { mode: "off" } })).toMatchObject({ result: { title: { mode: "off" } } });
+  expect(await local.request({ type: "GetAssistSettings" })).toMatchObject({ title: { mode: "off" } });
+});
+
 it("已配对用户能订阅插件列表和变更，不能远端预览、安装、启停或移除", async () => {
   const { local, dial, pair } = await launchLan();
   const remote = await dial((await pair()).link);
@@ -202,11 +261,11 @@ it("加密订阅按 Credit 送达，断线后从 cursor 补推跨分片事件", 
   const text = "远".repeat(30_000);
   await local.request({ type: "SendTurn", sessionId, text });
   const next = await subscribe(parsePairingLink(link).publicKey, 1);
-  next.credit(8);
-  for (let seq = 2; seq <= 9; seq++) {
+  next.credit(9);
+  for (let seq = 2; seq <= 10; seq++) {
     const frame = await next.next();
     expect(frame).toMatchObject({ type: "StreamData", event: { sessionId, seq } });
-    if (seq === 7) expect(frame).toMatchObject({ event: { type: "ItemUpdated", item: { type: "agentMessage", text } } });
+    if (seq === 8) expect(frame).toMatchObject({ event: { type: "ItemUpdated", item: { type: "agentMessage", text } } });
   }
 });
 
@@ -257,6 +316,10 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },
     approvalId: "a", decision: "escalate" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "ListSessions" })).toMatchObject({ error: { code: "PermissionDenied" } });
+  for (const command of [
+    { type: "AddProject", path: "/" }, { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: false },
+    { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
+  ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();
   daemon.peers.handleRequest = async caller => {
@@ -279,7 +342,7 @@ async function paired() {
   const home = tempHome();
   const files = paths(home);
   async function start() {
-    const daemon = await startDaemon({ home });
+    const daemon = await startDaemon({ home, lanBind: { host: "127.0.0.1", port: 0 } });
     onTestFinished(() => daemon.close());
     const client = await Client.connect(files.socket);
     onTestFinished(() => client.close());
@@ -299,14 +362,16 @@ async function paired() {
   return { b, client, daemon, files, source, target, peerId, localLink, start, enable, grant, wait };
 }
 
-it("一份邀请关联两把密钥，两端默认关闭，只开出站不能派发，授权后退避重连", async () => {
-  const { b, client, daemon, files, source, target, peerId, localLink, enable, grant, wait } = await paired();
-  expect(target).toMatchObject({ state: "disabled", outboundEnabled: false });
+it("一份邀请关联两把密钥，默认单向完全档，关闭授权后退避重连", async () => {
+  const { b, client, daemon, files, source, target, peerId, localLink, grant, wait } = await paired();
+  expect(target).toMatchObject({ state: "connecting", outboundEnabled: true });
+  await wait({ state: "online" });
   expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false });
   expect(await b.local.request({ type: "GetPeerIdentity" })).toMatchObject({ peerId });
   expect((await b.local.request({ type: "ListPeers" })).peers).toMatchObject([{ peerId: source, outboundEnabled: false }]);
   expect(await b.local.request({ type: "GetPeerGrant", peerId: source }))
-    .toMatchObject({ enabled: false, policyRevision: 0 });
+    .toMatchObject({ enabled: true, access: "full", policyRevision: 0 });
+  await expect(client.request({ type: "GetPeerGrant", peerId })).rejects.toMatchObject({ detail: { code: "NotFound" } });
   await expect(client.request({ type: "PairPeer", link: localLink })).rejects.toMatchObject({ detail: { code: "PairingUsed" } });
   expect(readFileSync(files.peerTargets, "utf8")).not.toContain("secret");
   for (const file of [files.hostKey, files.peerClientKey, files.peerTargets]) expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -314,11 +379,11 @@ it("一份邀请关联两把密钥，两端默认关闭，只开出站不能派�
   const updates: PeerTarget[] = [];
   client.on("peer", peer => updates.push(peer));
   await client.request({ type: "ListPeers", subscribe: true });
-  await enable();
+  await b.local.request({ type: "SetPeerGrant", peerId: source, enabled: false });
   await wait({ state: "error", error: "RemoteDelegationDisabled" });
   await expect(daemon.peers.request(peerId, { type: "ResolveDelegationTarget" }))
     .rejects.toMatchObject({ detail: { code: "RemoteDelegationDisabled" } });
-  expect(await grant()).toMatchObject({ enabled: true, access: "full", policyRevision: 1 });
+  expect(await grant()).toMatchObject({ enabled: true, access: "full", policyRevision: 2 });
   await wait({ state: "online", features: peerFeatures });
   await vi.waitFor(() => expect(updates.at(-1)).toMatchObject({ peerId, state: "online" }));
   const { clients } = await b.local.request({ type: "ListTrustedClients" });
@@ -330,10 +395,100 @@ it("一份邀请关联两把密钥，两端默认关闭，只开出站不能派�
   expect((await client.request({ type: "ListPeers" })).peers).toEqual([]);
 });
 
+it("重启和重复关联保留两端禁用与降档，撤销后新邀请才恢复默认授权", async () => {
+  const { b, client, daemon, source, peerId, start, wait } = await paired();
+  await wait({ state: "online" });
+  await client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  const grant = await b.local.request({ type: "SetPeerGrant", peerId: source, enabled: false, access: "collaborate",
+    projectOverrides: [{ projectId: b.home, access: "read-only" }] });
+  await daemon.close();
+  await b.daemon.close();
+  const a2 = await start();
+  const b2 = await b.start();
+  const pair = async () => {
+    const { link } = await b2.local.request({ type: "CreatePairingOffer" });
+    return a2.client.request({ type: "PairPeer", link: encodePairingLink({
+      ...parsePairingLink(link), addresses: ["127.0.0.1:" + b.port],
+    }) });
+  };
+  expect(await pair()).toMatchObject({ outboundEnabled: false });
+  expect(await b2.local.request({ type: "GetPeerGrant", peerId: source })).toEqual(grant);
+  const { clients } = await b2.local.request({ type: "ListTrustedClients" });
+  await b2.local.request({ type: "RevokeTrustedClient", clientId: clients[0]!.clientId });
+  await a2.client.request({ type: "ForgetPeer", peerId });
+  expect(await pair()).toMatchObject({ outboundEnabled: true });
+  expect(await b2.local.request({ type: "GetPeerGrant", peerId: source })).toMatchObject({
+    enabled: true, access: "full", projectOverrides: [], policyRevision: 0,
+  });
+});
+
+it("热关闭断开入站用户和 peer，保留本机 socket、信任和出站，旧邀请失效", async () => {
+  const { b, daemon, client, wait, peerId, files } = await paired();
+  await wait({ state: "online" });
+  const outbound = daemon.peers.online(peerId);
+  const set = (enabled: boolean) => ({ type: "SetLanEnabled" as const, enabled });
+  const remote = await b.dial((await b.pair()).link);
+  await remote.hello(clientFeatures);
+  const old = await b.pair();
+  expect(await remote.call(set(false))).toMatchObject({ error: { code: "PeerUnsupported" } });
+  await b.local.request(set(false));
+  await remote.closed;
+  await wait({ state: "offline" });
+  expect(readLan(b.files.config)).toEqual({ enabled: false, port: b.port });
+  await expect(b.pair()).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
+  expect((await b.local.request({ type: "ListTrustedClients" })).clients).toHaveLength(2);
+  await b.local.request(set(true));
+  await expect(b.dial(old.link)).rejects.toThrow("Disconnected");
+  await wait({ state: "online" });
+  expect(daemon.peers.online(peerId)).not.toBe(outbound);
+  const current = daemon.peers.online(peerId);
+  const enabled = await client.request(set(true));
+  expect(enabled.port).toBeGreaterThan(0);
+  expect(readLan(files.config)).toEqual({ enabled: true, port: enabled.port });
+  await client.request(set(false));
+  expect(daemon.peers.online(peerId)).toBe(current);
+});
+
+it("离线启用的端口在启动时被占用，关闭监听并保留本机管理入口", async () => {
+  const { port } = await launchLan();
+  const home = tempHome();
+  const files = paths(home);
+  setLan(files.config, true, port);
+  const daemon = await startDaemon({ home, lanBind: { host: "127.0.0.1", port } });
+  onTestFinished(() => daemon.close());
+  const client = await Client.connect(files.socket);
+  onTestFinished(() => client.close());
+  expect(readLan(files.config)).toEqual({ enabled: false, port });
+  expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false, port });
+});
+
+it("端口占用或配置写失败不替换监听，连续开关按请求顺序提交", async () => {
+  const { local, files, port, dial, pair } = await launchLan();
+  const other = await launchLan();
+  const set = (enabled: boolean, port?: number) => local.request({ type: "SetLanEnabled", enabled, port });
+  const initial = readLan(files.config);
+  await expect(set(true, other.port)).rejects.toMatchObject({ detail: { code: "LanListenFailed",
+    message: expect.stringContaining("EADDRINUSE") } });
+  expect(readLan(files.config)).toEqual(initial);
+  expect(await local.request({ type: "GetLanStatus" })).toMatchObject({ enabled: true, port });
+  const remote = await dial((await pair()).link);
+  await remote.hello();
+  await Promise.all([set(false), set(true), set(false)]);
+  expect(readLan(files.config)).toEqual({ enabled: false, port });
+  await expect(set(true, other.port)).rejects.toMatchObject({ detail: { code: "LanListenFailed" } });
+  expect(readLan(files.config)).toEqual({ enabled: false, port });
+  expect(await local.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false, port });
+  writeFileSync(`${files.config}.${process.pid}.tmp`, "");
+  await expect(set(true)).rejects.toMatchObject({ detail: { code: "LanConfigFailed" } });
+  expect(readLan(files.config)).toEqual({ enabled: false, port });
+  expect(await local.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false, port });
+});
+
 it("并发请求和推送共用一条认证连接，按请求复核机器和项目权限，禁用即断开", async () => {
   const { b, daemon, source, peerId, enable, grant, wait } = await paired();
   await grant();
-  const track = vi.spyOn(b.daemon.peers.lan, "track");
+  await wait({ state: "online" });
+  const original = daemon.peers.online(peerId);
   const seen = vi.fn();
   b.daemon.peers.handleRequest = async (caller, { command }, _, sink) => {
     seen(caller);
@@ -355,7 +510,7 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
     type: "WatchRemoteDelegation", key: { parentSessionId: "parent", delegationId: "one" }, afterRevision: 0,
   })]);
   expect(await frame).toMatchObject([peerId, { type: "PeerStreamData", streamId: "stream" }]);
-  expect(track).toHaveBeenCalledTimes(1);
+  expect(daemon.peers.online(peerId)).toBe(original);
   expect(seen).toHaveBeenCalledTimes(3);
   for (const command of [
     { type: "ListTrustedClients" }, { type: "SetPeerGrant", peerId: source, enabled: true },
@@ -467,7 +622,6 @@ it("旧 v4 daemon 没有协商能力，连接池报告 PeerUnsupported 且不试
   if (!address || typeof address === "string") throw new Error("Missing port");
   await local.request({ type: "RegisterPeerTarget", peerId: old.id, deviceId: "old", name: "old",
     pairedClientId: "old", addresses: ["127.0.0.1:" + address.port] });
-  await local.request({ type: "SetPeerEnabled", peerId: old.id, enabled: true });
   await vi.waitFor(() => expect(daemon.peers.status(old.id)?.error).toBe("PeerUnsupported"));
   await expect(daemon.peers.request(old.id, { type: "ResolveDelegationTarget" }))
     .rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });

@@ -152,6 +152,8 @@ it("任务和项目变化推给订阅者，轮次起止不推，重启后保留"
   await client.request({ type: "SendTurn", sessionId: id, text: "hi" });
   await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: id })).entities)
     .toContainEqual(expect.objectContaining({ type: "Turn", status: "completed" })));
+  await pushed("sessions");
+  await client.request({ type: "SendTurn", sessionId: id, text: "next" });
   expect(changes).toEqual([]);
 
   const path = join(home, "added");
@@ -191,6 +193,11 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
   for (const command of [{ type: "UpdateSession", sessionId: child, archived: false }, { type: "AddProject", path: tempHome() }] as Command[]) {
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
+  expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, lanControl: false });
+  for (const command of [
+    { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
+    { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
+  ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });
 

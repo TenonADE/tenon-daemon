@@ -44,6 +44,15 @@ export interface NativeFork {
   latest: boolean;
 }
 
+/** 独立的无工具调用。只提供首条消息片段，不传会话、历史和项目路径。 */
+export interface TitleInput {
+  model: string;
+  instructions: string;
+  data: string;
+  cwd: string;
+  signal: AbortSignal;
+}
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
@@ -51,6 +60,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
+  generateTitle?(input: TitleInput): Promise<string | undefined>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
@@ -96,6 +106,9 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
+  /** 仅读取 harness 已有的标题，不发起模型请求。 */
+  readTitle?(signal: AbortSignal): Promise<string | undefined>;
+  readonly modelId?: string;
   /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
   readonly alive?: boolean;
   /** 原生端确认的当前实际权限，尤其用于未指定配置的受托会话。 */

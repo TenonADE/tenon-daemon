@@ -553,7 +553,7 @@ export class RemoteDelegations {
       store.remote.bindWorkspace(id, workspace.id);
       const child: Session = {
         type: "Session", id, projectId, workspaceId: workspace.id, runtimeId: runtime.id, title: delegatedTitle(task),
-        kind: "main", readOnly: false, config, canDelegate, unattended,
+        kind: "main", titleSource: "delegation", readOnly: false, config, canDelegate, unattended,
         delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId,
           ...(parentContext.authorizedMode && { authorizedMode: parentContext.authorizedMode }) },
       };

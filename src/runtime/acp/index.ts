@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
@@ -34,6 +34,23 @@ const initialize = {
 
 function fullAccess(options: Options, config: SessionConfig) {
   return options.harness === "agy" && config.permissionMode === "full-access" && !config.planMode;
+}
+
+// Grok 的 session_summary 是摘要，标题单独保存在当前会话的 summary.json。
+async function grokTitle(cwd: string, id: string) {
+  if (!/^[\w-]+$/.test(id)) return;
+  const root = join(process.env.GROK_HOME || join(homedir(), ".grok"), "sessions");
+  let group = encodeURIComponent(cwd);
+  if (group.length > 255) {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && (await readFile(join(root, entry.name, ".cwd"), "utf8").catch(() => "")).trimEnd() === cwd) {
+        group = entry.name;
+        break;
+      }
+    }
+  }
+  const summary = JSON.parse(await readFile(join(root, group, id, "summary.json"), "utf8"));
+  return string(summary.generated_title);
 }
 
 function atLeast(version: unknown, minor: number, patch: number) {
@@ -208,6 +225,7 @@ class AcpSession implements RuntimeSession {
   private prompts?: AcpPrompts;
   private readonly pending = new Map<string | number, AbortController>();
   private readonly usage = new AcpUsage();
+  private readonly title = Promise.withResolvers<string | undefined>();
   private closing?: Promise<void>;
 
   constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string) {
@@ -215,6 +233,13 @@ class AcpSession implements RuntimeSession {
   }
 
   get nativeSessionId() { return this.connection.id; }
+  async readTitle(signal: AbortSignal) {
+    // 部分 ACP 宿主在 session/prompt 回执后才推送标题。
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(1500)]);
+    const title = await untilAbort(this.title.promise, deadline).catch(() => undefined);
+    if (title || this.options.harness !== "grok" || signal.aborted) return title;
+    return grokTitle(this.cwd, this.nativeSessionId).catch(() => undefined);
+  }
   get alive() { return !this.closing && this.connection.rpc.alive; }
   get permissionMode(): RuntimeSession["permissionMode"] {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
@@ -230,6 +255,14 @@ class AcpSession implements RuntimeSession {
       if (frame.method === "$/cancel_request" && this.active) return this.active.push(frame);
       if (params.sessionId === id) {
         const update = object(params.update);
+        if (frame.method === "session/update" && update.sessionUpdate === "session_info_update" && string(update.title)) {
+          this.title.resolve(String(update.title));
+          return;
+        }
+        if (frame.method === "_x.ai/session_notification" && update.sessionUpdate === "session_summary_generated") {
+          this.title.resolve(undefined);
+          return;
+        }
         if (frame.method === "session/update" &&
             (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update")) {
           settings.update(update);

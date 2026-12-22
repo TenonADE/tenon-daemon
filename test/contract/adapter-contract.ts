@@ -198,8 +198,9 @@ export function runtimeContract(name: string, setup: Setup) {
         const child = sequence.findIndex(e => e.type === "ItemAdded" && e.item.id === pending.id);
         expect(parent).toBeGreaterThan(0);
         expect(child).toBeGreaterThan(parent);
-        expect(sequence.slice(0, 4)).toMatchObject([
-          { type: "SessionCreated" }, { type: "RunStarted" }, { type: "TurnStarted" },
+        expect(sequence.slice(0, 5)).toMatchObject([
+          { type: "SessionCreated" }, { type: "RunStarted" },
+          { type: "SessionUpdated", session: { titleSource: "prompt" } }, { type: "TurnStarted" },
           { type: "ItemAdded", item: { type: "userMessage" } },
         ]);
         expect(decisions).toHaveLength(1);

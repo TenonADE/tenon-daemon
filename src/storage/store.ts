@@ -17,6 +17,7 @@ import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
 import { RemoteStore, type RemoteResult } from "./remote.js";
 import type { WorkspaceRecord } from "../workspaces/index.js";
+import { workspace } from "../workspaces/metadata.js";
 
 type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
@@ -101,14 +102,17 @@ export class Store {
   keepListFields(session: Session) {
     const current = this.find(session.id);
     if (!current) return;
-    const { title, archived, pinned } = current;
-    Object.assign(session, { title, archived, pinned });
+    const { title, titleSource, archived, pinned } = current;
+    Object.assign(session, { title, titleSource, archived, pinned });
   }
 
   updateSession(request: Request, { sessionId, title, archived, pinned }: UpdateSession) {
     const session = this.session(sessionId);
     if (archived && !session.archived && this.busy(sessionId)) fail("SessionBusy", "Session or a descendant is still active");
-    if (title !== undefined) session.title = title.trim();
+    if (title !== undefined) {
+      session.title = title.trim();
+      session.titleSource = "user";
+    }
     if (archived !== undefined) session.archived = archived || undefined;
     if (pinned !== undefined) session.pinned = pinned || undefined;
     const parents = archived === false ? this.archived(session) : [];
@@ -218,6 +222,7 @@ export class Store {
   snapshot(sessionId: string): Snapshot {
     // 单写者，读取期间没有异步间隙。所有投影与 cursor 对应同一水位。
     const session = this.session(sessionId);
+    if (session.workspace) session.workspace = workspace(session.workspace.path, session.projectId);
     const cursor = this.highWater(sessionId);
     const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor, entities: [session], items: [] };
     let size = Buffer.byteLength(JSON.stringify(snapshot));

@@ -97,7 +97,7 @@ export class PeerManager extends EventEmitter<{
   register(command: RegisterPeerTarget) {
     if (command.peerId === this.lan.identity.peerId) fail("PeerIdentityMismatch", "Cannot register self");
     const previous = this.targets.find(item => item.peerId === command.peerId);
-    return this.save({ ...command, outboundEnabled: previous?.outboundEnabled ?? false });
+    return this.save({ ...command, outboundEnabled: previous?.outboundEnabled ?? true });
   }
 
   enable(peerId: string, enabled: boolean) {

@@ -77,6 +77,24 @@ function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallb
   return { turn, events };
 }
 
+it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离前不发正文", async () => {
+  const { driver, input, requests, children } = fixture();
+  const session = await driver.startSession(input);
+  onTestFinished(() => session.close());
+  await run(session, "native-title").events;
+  expect(await session.readTitle!(input.signal)).toBe("Codex title");
+  const params = { cwd: testProject().path, instructions: "Title", data: '"sample"', signal: input.signal };
+  expect(await driver.generateTitle!({ ...params, model: "first" })).toBeUndefined();
+  expect(requests("turn/start")).toHaveLength(1);
+  expect(await driver.generateTitle!({ ...params, model: "demo-mini" })).toBe(params.data);
+  expect(requests("thread/start").at(-1)?.params).toMatchObject({ cwd: params.cwd, model: "demo-mini", ephemeral: true,
+    isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only" });
+  expect(requests("turn/start").at(-1)?.params?.threadId).not.toBe(session.nativeSessionId);
+  expect(requests("turn/start").at(-1)?.params?.input).toEqual([{ type: "text", text: params.data, text_elements: [] }]);
+  expect(children).toHaveLength(3);
+  expect(session.alive).toBe(true);
+});
+
 it("缺少可执行的 codex 也登记，注册不启动进程", () => {
   const { path } = testProject();
   const binary = join(path, "codex");
@@ -484,7 +502,10 @@ it("两个原生子线程独立消费同名事件，wait 不重复建卡，回�
     { status: "completed", task: "Check all lines\nwithout summarizing", result: "first result\nraw" },
     { status: "completed", result: "second result from history" },
   ]);
-  expect(f.requests("thread/read")).toMatchObject([{ params: { threadId: "second", includeTurns: true } }]);
+  await vi.waitFor(() => expect(f.requests("thread/read")).toMatchObject([
+    { params: { threadId: "second", includeTurns: true } },
+    { params: { threadId: store.lastRun(sessionId).nativeSessionId, includeTurns: false } },
+  ]));
   for (const [index, card] of cards.entries()) {
     const child = store.snapshot(card.childSessionId);
     const id = index === 0 ? "first" : "second";

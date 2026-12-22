@@ -6,7 +6,7 @@ import {
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
-import { device, type paths, privateDirectory, readLan, readProjects, writePrivateJson } from "../paths.js";
+import { device, type paths, privateDirectory, readLan, readProjects, setLan, writePrivateJson } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 
 type Binding = {
@@ -18,7 +18,7 @@ type ClientRecord = TrustedClient & { binding?: Binding };
 export type LanCaller = { clientId: string } | { sourcePeerId: string };
 
 export class LanAccess {
-  readonly config;
+  config;
   private key?: Uint8Array;
   private host?: PeerIdentity;
   private offer?: PairingOffer;
@@ -45,11 +45,16 @@ export class LanAccess {
     return this.host ??= { type: "PeerIdentity", peerId: keyId(this.secretKey), deviceId: device.id, name: device.name };
   }
 
+  configure(enabled: boolean, port: number) {
+    this.config = setLan(this.files.config, enabled, port);
+    this.offer = undefined;
+  }
+
   request(command: GetLanStatus | CreatePairingOffer | ListTrustedClients | RevokeTrustedClient): CommandResult {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config };
       case "CreatePairingOffer": {
-        if (!this.config.enabled) fail("LanDisabled", "Run tenon lan enable and restart the daemon");
+        if (!this.config.enabled) fail("LanDisabled", "Run tenon lan enable");
         const addresses = Object.values(networkInterfaces()).flatMap(items => items ?? [])
           .filter(item => !item.internal && item.family === "IPv4")
           .map(item => `${item.address}:${this.config.port}`);
@@ -115,7 +120,7 @@ export class LanAccess {
     // 显式换钥时撤销旧授权。同一公钥补绑或改名不改变策略。
     const binding: Binding = previous && owner ? { ...previous, identity } : {
       identity, projects: [],
-      grant: { type: "PeerGrant", peerId, enabled: false, access: "full", projectOverrides: [], policyRevision: 0 },
+      grant: { type: "PeerGrant", peerId, enabled: !previous, access: "full", projectOverrides: [], policyRevision: 0 },
     };
     this.replace(client, binding);
     if (previous && !owner) this.removeBinding(previous);

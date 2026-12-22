@@ -10,7 +10,7 @@ import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { remotePair } from "./remote-pair.js";
-import { launch, subscribe } from "./socket.js";
+import { launch, sparePort, subscribe } from "./socket.js";
 
 it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async () => {
   const { driver, files, create, client, connect, home, runtime } = await launch();
@@ -30,8 +30,8 @@ it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async
   const send = { type: "SendTurn", sessionId, text: "中文🦊" } as const;
   const turn = await client.request(send, "send-once");
   expect(received).toHaveBeenCalledTimes(1);
-  first.credit(5);
-  for (let i = 0; i < 5; i++) events.push(await first.event());
+  first.credit(6);
+  for (let i = 0; i < 6; i++) events.push(await first.event());
   expect(events.at(-1)).toMatchObject({ type: "ItemDelta", field: "text", delta: send.text });
   client.close();
 
@@ -42,13 +42,13 @@ it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async
   stream.credit(3);
   events.push(await stream.event(), await stream.event(), await stream.event());
   expect(events.map(e => e.type)).toEqual([
-    "SessionCreated", "RunStarted", "TurnStarted", "ItemAdded", "ItemAdded", "ItemDelta", "ItemUpdated", "UsageUpdated", "TurnEnded",
+    "SessionCreated", "RunStarted", "SessionUpdated", "TurnStarted", "ItemAdded", "ItemAdded", "ItemDelta", "ItemUpdated", "UsageUpdated", "TurnEnded",
   ]);
-  expect(events.map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  expect(events.map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   expect(events.every(event => event.sessionId === sessionId)).toBe(true);
   await next.request({ type: "Unsubscribe", streamId: stream.streamId });
   expect(await stream.next()).toEqual({ type: "StreamEnd", streamId: stream.streamId });
-  await expect(next.request({ type: "Subscribe", sessionId, cursor: 10 })).rejects.toMatchObject({
+  await expect(next.request({ type: "Subscribe", sessionId, cursor: 11 })).rejects.toMatchObject({
     detail: { code: "InvalidCursor" },
   });
 });
@@ -86,13 +86,13 @@ it("紧凑快照也超过 1 MiB 时按额度回放完整日志，避免反复索
   });
   const stream = await subscribe(client, sessionId, 0);
   const seqs: number[] = [];
-  stream.credit(5007);
+  stream.credit(5008);
   for (;;) {
     const event = await stream.event();
     seqs.push(event.seq);
     if (event.type === "TurnEnded") break;
   }
-  expect(seqs).toEqual(Array.from({ length: 5007 }, (_, index) => index + 1));
+  expect(seqs).toEqual(Array.from({ length: 5008 }, (_, index) => index + 1));
 }, 20_000);
 
 it("重启后保留历史和幂等记录，下一轮用原生 ID 启动新 Run", async () => {
@@ -228,18 +228,24 @@ it("CLI 保留已有配置，运行中同一连接能立即列出并使用新增
     .toMatchObject({ projectId: path });
 });
 
-it("局域网默认关闭，CLI 保留项目和端口，运行状态只随重启改变", async () => {
-  const { home, files, client } = await launch();
+it("局域网默认关闭，CLI 热切换端口和监听，离线配置也保留项目", async () => {
+  const { home, files, client, daemon } = await launch();
   const cli = useCli(home);
   expect(await cli("lan", "status")).toEqual({ enabled: false, port: 43127 });
   expect(existsSync(files.hostKey)).toBe(false);
   await expect(cli("pair")).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
   expect((await cli("clients", "list")).clients).toEqual([]);
   await expect(cli("lan", "enable", "--port", "65536")).rejects.toThrow("port");
-  expect(await cli("lan", "enable", "--port", "43210")).toMatchObject({ enabled: true, port: 43210 });
-  expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false });
-  expect(await cli("lan", "disable")).toMatchObject({ enabled: false, port: 43210 });
-  expect(await cli("lan", "enable")).toMatchObject({ enabled: true, port: 43210 });
+  const first = await sparePort();
+  expect(await cli("lan", "enable", "--port", String(first))).toEqual({ enabled: true, port: first });
+  const port = await sparePort();
+  expect(await cli("lan", "enable", "--port", String(port))).toEqual({ enabled: true, port });
+  expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: true, port });
+  expect(await cli("lan", "disable")).toEqual({ enabled: false, port });
+  expect(await cli("lan", "enable")).toEqual({ enabled: true, port });
+  await daemon.close();
+  expect(await cli("lan", "status")).toEqual({ enabled: true, port });
+  expect(await cli("lan", "disable")).toEqual({ enabled: false, port });
   expect((await cli("project", "list")).projects).toMatchObject([{ id: "work", path: home }]);
 });
 
@@ -251,6 +257,7 @@ it("CLI 经 socket 创建、列出、发送并按 approvalId 审批", async () =
   const stream = await subscribe(client, session.id, 2);
   stream.credit(10);
   expect(await cli("send", session.id, "approve")).toMatchObject({ type: "Turn" });
+  expect(await stream.event()).toMatchObject({ type: "SessionUpdated", session: { title: "approve", titleSource: "prompt" } });
   expect((await stream.event()).type).toBe("TurnStarted");
   expect(await stream.event()).toMatchObject({ type: "ItemAdded", item: { type: "userMessage", text: "approve" } });
   expect(await stream.event()).toMatchObject({ type: "ItemAdded", item: { type: "tool" } });
@@ -279,7 +286,8 @@ it("CLI 按整份配置创建、沿用、替换和清空，拒绝未声明的权
   const first = await cli("send", session.id, "one");
   expect(first.config).toEqual(session.config);
   const stream = await subscribe(client, session.id, 2);
-  stream.credit(1);
+  stream.credit(2);
+  expect(await stream.event()).toMatchObject({ type: "SessionUpdated", session: { title: "one", config: session.config } });
   expect(await stream.event()).toMatchObject({ type: "TurnStarted", turn: first });
   await expect(cli("send", session.id, "fail", "--permission-mode", "full-access")).rejects.toMatchObject({
     detail: { type: "UnsupportedCapability", capability: "permissionModes", permissionMode: "full-access", runtimeId: runtime.id },
@@ -344,7 +352,7 @@ it("包含转义和 Unicode 的超长文本按整帧分段，断点续传直达�
   const { client, create, connect } = await launch();
   const { id: sessionId } = await create();
   await client.request({ type: "SendTurn", sessionId, text: "huge" });
-  const first = await subscribe(client, sessionId, 4);
+  const first = await subscribe(client, sessionId, 5);
   first.credit(2);
   const start = await first.event();
   const delta = await first.event();
@@ -444,21 +452,24 @@ it("CLI 只从 stdin 配对，双向开关独立，跨机派发默认不拉取�
   const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(input as typeof process.stdin);
   try {
     const paired = await cli("peer", "pair", "--stdin");
-    expect(paired).toMatchObject({ peerId, outboundEnabled: false, state: "disabled" });
+    expect(paired).toMatchObject({ peerId, outboundEnabled: true, state: "connecting" });
     expect(JSON.stringify(paired)).not.toContain(invitation);
   } finally {
     stdin.mockRestore();
   }
   const targets = () => cli("delegation", "targets", "--from", sessionId, "--peer", peerId);
+  await cli("peer", "disable", "--", peerId);
   expect((await targets()).targets).toEqual([]);
   vi.stubEnv("TENON_HOME", targetHome);
   const grant = (...args: string[]) => cli("peer", "grant", ...args, "--", source);
-  expect(await grant()).toMatchObject({ enabled: false, access: "full" });
+  expect(await grant()).toMatchObject({ enabled: true, access: "full" });
+  await grant("--enabled", "false");
   await grant("--project", "other", "--access", "read-only");
   expect(await grant("--project", "match", "--access", "collaborate")).toMatchObject({ enabled: false });
-  expect(await grant("--access", "full")).toMatchObject({ enabled: true, projectOverrides: [
+  expect(await grant("--access", "full")).toMatchObject({ enabled: false, projectOverrides: [
     { projectId: "other", access: "read-only" }, { projectId: "match", access: "collaborate" },
   ] });
+  await grant("--enabled", "true");
   vi.stubEnv("TENON_HOME", a.home);
   await cli("peer", "enable", "--", peerId);
   await online();

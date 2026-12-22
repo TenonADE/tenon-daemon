@@ -40,6 +40,8 @@ export class PiConfig {
     return typeof window === "number" ? window : undefined;
   }
 
+  get modelId() { return modelId(object(this.state.model)); }
+
   async apply(config: SessionConfig, signal: AbortSignal) {
     signal.throwIfAborted();
     const { permissionMode, planMode } = config;

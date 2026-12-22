@@ -92,6 +92,42 @@ function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => v
   return { id, finished, signal };
 }
 
+it.each(["agy", "grok", "pi"])("%s 读取当前会话实际返回的原生标题", async harness => {
+  const f = fixture(harness);
+  const native = await f.open();
+  const { finished, signal } = run(native, "native-title");
+  await finished;
+  expect(await native.readTitle!(signal)).toBe(harness === "pi" ? "Pi title" : "ACP title");
+  if (harness !== "pi") expect(f.driver.generateTitle).toBeUndefined();
+});
+
+it("Grok 只读当前会话生成的标题，不把摘要当标题", async () => {
+  const home = testProject().path;
+  vi.stubEnv("GROK_HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const f = fixture("grok");
+  const native = await f.open();
+  const dir = join(home, "sessions", encodeURIComponent(f.input.project.path), native.nativeSessionId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "summary.json"), JSON.stringify({ generated_title: "Short title", session_summary: "Long summary" }));
+  const { finished, signal } = run(native, "summary");
+  await finished;
+  expect(await native.readTitle!(signal)).toBe("Short title");
+});
+
+it("Pi 命名进程隔离工具和存档，模型不匹配时不发送提示", async () => {
+  const f = fixture("pi");
+  const params = { cwd: testProject().path, signal: f.input.signal, instructions: "Title", data: '"sample"' };
+  expect(await f.driver.generateTitle!({ ...params, model: "two/b" })).toBeUndefined();
+  expect(f.sent("prompt")).toHaveLength(0);
+  expect(await f.driver.generateTitle!({ ...params, model: "one/a" })).toBe(params.data);
+  expect(f.sent("prompt")).toMatchObject([{ message: params.data }]);
+  expect(f.launches[1]!.args).toEqual(expect.arrayContaining(["--no-session", "--no-tools", "--no-extensions",
+    "--no-mcp", "--no-skills", "--no-context-files", "--no-approve", "--no-prompt-templates", "--offline"]));
+  expect(f.envs[1]?.PI_SKIP_VERSION_CHECK).toBe("1");
+  expect(f.launches[1]!.servers).toBeUndefined();
+});
+
 const mcpServers = {
   tenon: { command: "/node", args: ["cli.js", "mcp", "--run", "one"], env: { TENON_HOME: "/a b", ELECTRON_RUN_AS_NODE: "1" } },
 };

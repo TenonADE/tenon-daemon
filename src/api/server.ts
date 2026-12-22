@@ -15,7 +15,7 @@ import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
-import { listenLan, type LanBind } from "./lan-server.js";
+import { startLan, type LanBind } from "./lan-server.js";
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -46,15 +46,15 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   let ready = false;
   let core: Core;
   let peers: PeerManager;
-  let closeLan: (() => Promise<void>) | undefined;
+  let lan: Awaited<ReturnType<typeof startLan>> | undefined;
   const server = createServer(socket => {
-    if (!ready) return socket.destroy();
+    if (!ready || !lan) return socket.destroy();
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logger, peers);
+    }, core, logger, peers, lan);
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -72,14 +72,14 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
       unlinkSync(files.pid);
     }
-    closeLan = await listenLan(peers, core, logger, options.lanBind);
+    lan = await startLan(peers, core, logger, options.lanBind);
     writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
     peers.start();
     core.plugins.start();
     ready = true;
   } catch (err) {
     server.close();
-    await closeLan?.();
+    await lan?.close();
     store?.close();
     throw err;
   }
@@ -91,7 +91,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     peers.close();
     for (const socket of clients) socket.destroy();
     try {
-      await closeLan?.();
+      await lan?.close();
       await core.close();
     } finally {
       store?.close();

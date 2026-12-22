@@ -101,9 +101,11 @@ async function setup(mode: PermissionMode = "full-access") {
     command, send, grant, enable, connect, online, head, commit, repo, clone, a, b, startA, startB };
 }
 
-it("双端默认关闭，拒绝离线、设备不符和缺提交，不落本机或排队", async () => {
-  const { send, daemon, target, client, command, peerId, enable, connect, driver, origin, commit } = await setup();
+it("双端独立关闭，拒绝离线、设备不符和缺提交，不落本机或排队", async () => {
+  const { send, daemon, target, client, command, peerId, source, offline, enable, connect, driver, origin, commit } = await setup();
+  await offline();
   await expect(send()).rejects.toMatchObject(error("RemoteDelegationDisabled"));
+  await target.client.request({ type: "SetPeerGrant", peerId: source.peerId, enabled: false });
   await enable();
   await vi.waitFor(() => expect(daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"));
   await expect(send()).rejects.toMatchObject(error("RemoteDelegationDisabled"));
@@ -137,14 +139,17 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
   } });
   const child = open.mock.calls[0]![0];
   expect(child.session).toMatchObject({ id: first.childSessionId, kind: "main", readOnly: false, projectId: "b",
-    workspaceId: expect.any(String), title: "首轮任务", config: { permissionMode: "auto" }, delegatedFrom: {
+    workspaceId: expect.any(String), title: "首轮任务", titleSource: "delegation", config: { permissionMode: "auto" }, delegatedFrom: {
       sessionId: command.sessionId, delegationId: "d", deviceId: "source", peerId: source.peerId,
     } });
   expect(child.project.path).not.toBe(clone);
   expect(git(child.project.path, "rev-parse", "HEAD")).toBe(head);
   expect(git(child.project.path, "branch", "--show-current")).toBe("");
   expect((await client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
-  expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
+  const sessions = (await target.client.request({ type: "ListSessions" })).sessions;
+  expect(sessions).toMatchObject([{ workspace: { path: child.project.path, worktree: true }, titleSource: "delegation" }]);
+  expect(sessions[0]!.workspace).not.toHaveProperty("branch");
+  expect((await target.client.request({ type: "ListProjects" })).projects[0]!.repository).toMatchObject({ branch: "main", worktree: false });
   commit();
   await vi.waitFor(async () => expect(await send(fields)).toEqual({ ...first, state: "completed", revision: 1 }));
   await expect(send({ ...fields, task: "different" })).rejects.toMatchObject(error("DelegationConflict"));

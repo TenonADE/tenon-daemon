@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { Writable } from "node:stream";
+import type { LanStatus, SetLanEnabled } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
@@ -7,6 +8,7 @@ import Bonjour from "bonjour-service";
 import type { Logger } from "pino";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Core } from "../core/core.js";
+import { fail } from "../core/errors.js";
 import { device } from "../paths.js";
 import { encodeFrame } from "../wire.js";
 import { serveConnection } from "./connection.js";
@@ -87,12 +89,10 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
 
 export type LanBind = { host: string; port: number };
 
-export async function listenLan(peers: PeerManager, core: Core, logger: Logger, bind?: LanBind) {
-  const access = peers.lan;
-  if (!access.config.enabled) return;
-  const pk = access.identity.peerId;
+async function listen(peers: PeerManager, core: Core, logger: Logger, port: number, host?: string) {
+  const pk = peers.lan.identity.peerId;
   const server = new WebSocketServer({
-    host: bind?.host, port: bind?.port ?? access.config.port,
+    host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
   server.on("connection", ws => accept(ws, peers, core, logger));
@@ -101,20 +101,72 @@ export async function listenLan(peers: PeerManager, core: Core, logger: Logger, 
   // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing LAN address");
-  const { port } = address;
-  access.config.port = port;
+  port = address.port;
   const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
   bonjour.publish({
     name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true,
     txt: { v: "1", id: device.id, name: device.name, pk },
   });
   logger.info({ port }, "Encrypted LAN listener ready");
-  return async () => {
+  async function close() {
     const closed = once(server, "close");
     server.close();
     for (const ws of server.clients) ws.terminate();
     await Promise.all([closed, new Promise<void>(resolve => {
       bonjour.unpublishAll(() => bonjour.destroy(resolve));
     })]);
+  }
+  return { port, close };
+}
+
+export async function startLan(peers: PeerManager, core: Core, logger: Logger, bind?: LanBind) {
+  const access = peers.lan;
+  let listener: Awaited<ReturnType<typeof listen>> | undefined;
+  let initialPort = bind?.port;
+
+  async function change({ enabled, port }: SetLanEnabled): Promise<LanStatus> {
+    const current = access.config;
+    if (enabled === !!listener && (port === undefined || port === current.port)) return { type: "LanStatus", ...current };
+    // 先占新端口，再原子写配置。两步都成功才替换旧监听，不碰出站连接。
+    const number = port ?? initialPort ?? current.port;
+    const next = enabled ? await listen(peers, core, logger, number, bind?.host).catch(error => {
+      fail("LanListenFailed", `Cannot listen on LAN port ${number}: ${error.message}`);
+    }) : undefined;
+    const actual = next?.port ?? port ?? current.port;
+    try {
+      if (current.enabled !== enabled || current.port !== actual) access.configure(enabled, actual);
+    } catch (error) {
+      await next?.close();
+      fail("LanConfigFailed", "Cannot save LAN configuration: " + (error as Error).message);
+    }
+    const old = listener;
+    listener = next;
+    initialPort = undefined;
+    await old?.close();
+    return { type: "LanStatus", ...access.config };
+  }
+
+  if (access.config.enabled) {
+    try {
+      await change({ type: "SetLanEnabled", enabled: true });
+    } catch (err) {
+      // 开机时原端口可能已被其他程序占用，保留本机管理入口。
+      logger.error({ err }, "LAN disabled during startup");
+      access.configure(false, access.config.port);
+    }
+  }
+
+  // 不同 socket 可能同时发来开关请求，关闭 daemon 也要等在途的绑定完成。
+  let pending = Promise.resolve();
+  return {
+    setLan(command: SetLanEnabled) {
+      const result = pending.then(() => change(command));
+      pending = result.then(() => {}, () => {});
+      return result;
+    },
+    async close() {
+      await pending;
+      await listener?.close();
+    },
   };
 }

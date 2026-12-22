@@ -40,6 +40,10 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "native-title":
+      notify("thread/name/updated", { threadName: "Codex title" });
+      finish(text);
+      break;
     case "mcp-form":
       ask("mcpServer/elicitation/request", { turnId: null, serverName: "reports", mode: "form", message: "Export",
         requestedSchema: { type: "object", required: ["count", "share", "title", "parts"], properties: {
@@ -188,6 +192,9 @@ function receive(frame) {
       if (p.cwd && p.environments === undefined) workspaces.set(p.threadId, p.cwd);
       return reply({});
     case "thread/start":
+      if (p.isolatedDynamicTools && p.model === "demo-mini") return reply({
+        thread: { id: randomUUID(), ephemeral: true }, isolatedDynamicTools: true, ...settings,
+      });
       return reply({ thread: { id: randomUUID() }, ...settings });
     case "thread/read":
       if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)

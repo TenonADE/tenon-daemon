@@ -145,7 +145,7 @@ export class Delegations {
     const { projectId, config, notification, task, delegationId, canDelegate, unattended } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
     const title = delegatedTitle(task);
-    const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, config, kind: "main",
+    const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, titleSource: "delegation", config, kind: "main",
       ...(parent.workspaceId && projectId === parent.projectId && { workspaceId: parent.workspaceId }),
       readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId,
         ...(permissionRequest?.decision && { authorizedMode: permissionRequest.requestedMode }) } };

@@ -69,6 +69,7 @@ for await (const frame of frames(process.stdin)) {
     state.thinkingLevel = frame.level;
     reply();
   } else if (type === "prompt") {
+    if (message === "native-title") state.sessionName = "Pi title";
     reply({ disposition: "started" });
     user(message);
     if (message === "background") {

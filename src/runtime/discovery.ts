@@ -5,7 +5,7 @@ import { executable } from "./stdio.js";
 
 export const runCli = promisify(execFile);
 
-// 只给 Tenon 后台探测、版本与登录检查、额度查询和更新检查禁用自动更新。
+// 只给 Tenon 后台探测、版本与登录检查、额度查询、更新检查和命名禁用自动更新。
 // 真实会话和用户显式发起的安装继承原环境。agy 的只读子命令也可能启动后台更新。
 export function probeEnv(harness: string): NodeJS.ProcessEnv {
   const flags: Record<string, string> = {
@@ -34,6 +34,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
       return driver.discover!(signal);
     },
     refreshQuota: driver.refreshQuota && (signal => driver.refreshQuota!(signal)),
+    generateTitle: driver.generateTitle && (input => driver.generateTitle!(input)),
     forkSession: driver.forkSession && ((input, point) => driver.forkSession!(input, point)),
     startSession: input => driver.startSession(input),
     resumeSession: (input, id) => driver.resumeSession!(input, id),

@@ -50,6 +50,10 @@ pnpm test
 
 `TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
 
+本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览或添加项目。
+
+`Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
+
 省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
 
 ```json
@@ -152,6 +156,31 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。重启后仍沿用原工作区，原生分叉即使没有新输入也必须续接已经复制的上下文。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
 - 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
 
+### 自动命名
+
+每台 daemon 在自己的 `config.json` 保存 `assist.title`。本机和已配对的用户客户端协商 `assistSettings` 后可读写，peer 和 MCP 不可用。
+
+```sh
+tenon assist status
+tenon assist set --title auto
+tenon assist set --title model --runtime "$RUNTIME_ID" --model "$MODEL_ID"
+tenon assist set --title off
+```
+
+创建普通会话时省略 `--title`。首次 `send` 立即显示首个非空行的前 40 个 Unicode 码点（`titleSource: "prompt"`）。首轮正常完成后优先采用原生标题，缺少标题时才考虑额外生成。结果以 `SessionUpdated` 和列表变化通知交付，来源为 `generated`。创建或分叉时指定的标题和 `session rename` 均为 `user`，委派标题为 `delegation`，都不会被覆盖。
+
+- 默认 `auto` 从当前 Runtime 实际目录中选轻量模型。Pi 限当前 provider。镜像 Run 不自动调用项目机上的模型。缺少可用模型、调用失败或 20 秒超时都保留首句，不重试。
+- `model` 使用指定的本机 Runtime 和模型。**选择其他提供方会把首条消息的片段发送给该提供方。** 额外调用只取最前面的 2000 个 Unicode 码点，不带历史、附件、工具、用户 MCP 和 hooks，使用独立临时目录和无存档会话。标题去掉外层引号、合并换行并限制为 60 个码点。
+- `off` 关闭 Tenon 额外的模型调用，首句和 harness 自带标题仍显示。
+
+| harness | 原生标题来源 | 没有原生标题时 |
+| --- | --- | --- |
+| Claude | Agent SDK `getSessionInfo` 的 `customTitle` 或与 `firstPrompt` 不同的 `summary` | 独立 `query`，安全模式、空工具、`persistSession: false`，自动选择 Haiku |
+| Codex | `thread.name` 和 `thread/name/updated.threadName` | 独立 app-server 确认 `ephemeral`、`isolatedDynamicTools` 后发送一轮。优先按目录顺序选 Luna、mini 或 nano |
+| Pi | `get_state.sessionName`，包括扩展设置的名称 | 单独启动 RPC，使用 `--no-session --no-tools --no-extensions --no-mcp` 等隔离选项，复核模型和无存档状态 |
+| agy | ACP `session_info_update.title` | 无可靠的无工具、无存档调用，保留首句 |
+| Grok | ACP 标题或该会话 `summary.json` 的 `generated_title` | 同样保留首句 |
+
 ## MCP 表单与链接
 
 Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片处理。表单通过 `tenon answer "$QUESTION_ID" --stdin-json` 提交，输入例如 `{"selected":["accept"],"text":"","mcpContent":{"count":0,"share":false}}`。即使是空表单也要传 `{}`。拒绝、取消和确认 URL 只传 `selected` 与空 `text`。多选提交选项 ID 数组，字段名保留原文。非法回答不会消耗回调。
@@ -198,7 +227,7 @@ tenon session cancel "$ROOT"
 
 [双机验收脚本](test/cross-machine/README.md) 覆盖 E01–E15，E16 真实驱动需单独开启。
 
-A 发起委派，B 执行。B 先按下文[局域网直连](#局域网直连)的步骤开启监听、重启 daemon，登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
+A 发起委派，B 执行。B 先按下文[局域网直连](#局域网直连)的步骤开启监听，登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
 
 ```sh
 # A 查看本机身份，运行 pair 后粘贴链接或完整邀请 JSON，按回车。终端不回显。
@@ -206,14 +235,13 @@ tenon peer identity
 tenon peer pair --stdin
 tenon peer list
 
-# B 核对 A 的固定公钥，查看授权，先按项目设限，再允许 A 发起委派
+# B 核对 A 的固定公钥，按需要调低项目或整机授权
 tenon peer list
 tenon peer grant -- "$A_PEER"
 tenon peer grant --project "$B_PROJECT" --access read-only -- "$A_PEER"
 tenon peer grant --access collaborate -- "$A_PEER"
 
-# A 开启出站，等 B 状态变为 online，列出 B 授权的项目和 Runtime
-tenon peer enable -- "$B_PEER"
+# A 等 B 状态变为 online，列出 B 授权的项目和 Runtime
 tenon peer list
 tenon delegation targets --from "$ROOT" --peer "$B_PEER"
 tenon runtimes --include-remote --from "$ROOT"
@@ -225,7 +253,8 @@ tenon delegation tree "$ROOT"
 tenon delegation cancel "$ROOT" verify
 ```
 
-- 配对后两端默认关闭。`peer grant` 只带来源公钥时查看授权。机器级 `--access` 同时开启入站授权，可加 `--enabled false` 保持关闭。只用 `--enabled true` 会沿用已保存档位，首次为 **full**。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
+- 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。B 撤销客户端后，再接受新邀请会建立新授权。仅更换 daemon 公钥时需重新启用入站授权。
+- `peer grant` 只带来源公钥时查看授权。`--access` 调整档位，`--enabled true|false` 单独改变开关。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
@@ -335,20 +364,20 @@ tenon service uninstall
 在主机上执行以下命令。源码检出时用 `node dist/cli.js` 代替 `tenon`。先登记可信项目并确认主机有可用的 Runtime。
 
 ```sh
+tenon daemon start --detach   # 仅在 daemon 尚未运行时执行
 tenon lan enable              # 可加 --port 43127
-tenon daemon stop
-tenon daemon start --detach
 tenon lan status
 tenon pair
 tenon clients list
 tenon clients revoke <clientId>
 ```
 
-- `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。启用和关闭只改配置，`lan status` 读配置。执行 `tenon lan disable` 后同样需要重启 daemon。关闭监听保留信任列表。
+- `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
+- daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。
-- `tenon pair` 输出含 `link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以在本机项目上聊天、运行工具和审批。
+- `tenon pair` 输出含 `link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
-- 只有 Unix socket 可以执行 `GetLanStatus`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。端口和实际启用状态以运行中的 `GetLanStatus` 为准。协议内的到期和配对时间为 Unix 毫秒数。
+- 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 失败和原生重试
 
@@ -364,7 +393,7 @@ tenon clients revoke <clientId>
 
 `tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。
 
-Tenon 只在后台探测、版本和登录检查、额度查询及更新检查时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
+Tenon 只在后台探测、版本和登录检查、额度查询、更新检查和独立命名时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
 
 `Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。
 

@@ -1,0 +1,66 @@
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import type { Project, ProjectRepository, Session, SessionWorkspace } from "@tenonade/protocol";
+
+// 只读 Git 的短文本元数据。目录可能来自未受信任的项目，不打开管道或设备。
+function metadata(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat?.isFile() && stat.size <= 16_384) return readFileSync(path, "utf8").trimEnd();
+}
+
+function atRoot(root: string, marker: string): ProjectRepository | undefined {
+  const entry = statSync(marker, { throwIfNoEntry: false });
+  if (!entry) return;
+  const target = entry.isDirectory() ? marker : /^gitdir: (.+)$/.exec(metadata(marker) ?? "")?.[1];
+  if (!target) return;
+  const git = realpathSync.native(resolve(root, target));
+  const head = metadata(join(git, "HEAD"));
+  if (!head) return;
+  const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+  if (!branch && !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(head)) return;
+  // 附加工作树的 HEAD 独立，commondir 可能是相对路径。子模块的 .git 也可能是文件。
+  const common = metadata(join(git, "commondir"));
+  const id = common ? realpathSync.native(resolve(git, common)) : git;
+  return { id, root, worktree: id !== git, ...(branch && { branch }) };
+}
+
+export function repository(path: string, rootOnly = false) {
+  try {
+    let root = realpathSync.native(path);
+    for (;;) {
+      const marker = join(root, ".git");
+      if (lstatSync(marker, { throwIfNoEntry: false })) return atRoot(root, marker);
+      const parent = dirname(root);
+      if (rootOnly || parent === root) return;
+      root = parent;
+    }
+  } catch {
+    // 工作区被移动、无权限或 Git 元数据不可读时，仍可列出项目和历史会话。
+    return;
+  }
+}
+
+export function projectList(projects: Project[]) {
+  const cache = new Map<string, ProjectRepository | undefined>();
+  for (const project of projects) {
+    if (!cache.has(project.path)) cache.set(project.path, repository(project.path, project.kind === "scratch"));
+    project.repository = cache.get(project.path);
+  }
+  return projects;
+}
+
+export function workspace(path: string, projectId: string): SessionWorkspace {
+  const repo = repository(path, projectId.startsWith("scratch:"));
+  return { path, ...(repo && { worktree: repo.worktree }), ...(repo?.branch && { branch: repo.branch }) };
+}
+
+export function sessionList(sessions: Session[]) {
+  const cache = new Map<string, SessionWorkspace>();
+  for (const session of sessions) {
+    const path = session.workspace?.path;
+    if (!path) continue;
+    if (!cache.has(path)) cache.set(path, workspace(path, session.projectId));
+    session.workspace = cache.get(path);
+  }
+  return sessions;
+}

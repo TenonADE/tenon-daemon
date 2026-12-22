@@ -89,10 +89,14 @@ await pair(async (a, b) => {
   };
   const disabled = { code: "RemoteDelegationDisabled" };
   const denied = { code: "PermissionDenied" };
-  assert.equal(outboundEnabled, false);
-  assert.equal((await b.request({ type: "GetPeerGrant", peerId: source })).enabled, false);
+  assert.equal(outboundEnabled, true);
+  const initial = await b.request({ type: "GetPeerGrant", peerId: source });
+  assert.equal(initial.enabled, true);
+  assert.equal(initial.access, "full");
   if (!real) {
+    await enable(false);
     await assert.rejects(send("off"), disabled);
+    await b.request({ type: "SetPeerGrant", peerId: source, enabled: false });
     await enable();
     await until(peer, p => p.error === disabled.code);
     await assert.rejects(send("no-grant"), disabled);
@@ -149,7 +153,7 @@ await pair(async (a, b) => {
   await grant("full");
   await enable();
   await online();
-  pass("双端默认关闭、反向、撤销 RemoteDelegationDisabled；项目只读 PermissionDenied");
+  pass("默认单向完全档，关闭、反向、撤销 RemoteDelegationDisabled；项目只读 PermissionDenied");
 
   const read = await send("read");
   assert.equal(read.base?.resolvedCommit, b.head);

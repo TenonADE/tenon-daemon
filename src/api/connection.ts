@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type Message, type PeerTarget, type Request,
+  type CommandResult, type LanStatus, type Message, type PeerTarget, type Request, type SetLanEnabled,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
@@ -14,8 +14,10 @@ import type { PeerManager } from "../peers/manager.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
-export function serveConnection(sink: FrameSink, core: Core, logger: Logger, peers: PeerManager, caller?: LanCaller) {
-  const local = !caller;
+type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus> };
+
+export function serveConnection(sink: FrameSink, core: Core, logger: Logger, peers: PeerManager, caller: Caller) {
+  const local = "setLan" in caller;
   const { lan } = peers;
   let features = negotiatePeerFeatures();
   const { output, send } = sink;
@@ -63,7 +65,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
 
   async function route(request: Request, signal: AbortSignal): Promise<CommandResult> {
     const { command } = request;
-    if (caller && "sourcePeerId" in caller) {
+    if ("sourcePeerId" in caller) {
       const { sourcePeerId } = caller;
       requireFeatures(command, features, core.deviceId);
       if (command.type === "Unsubscribe") {
@@ -109,7 +111,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "DecideAgentApproval":
       case "CallPluginTool": fail("PermissionDenied", "Requires an MCP connection");
       case "BindDelegationPeer":
-        if (!caller) fail("Forbidden", "Requires a paired user");
+        if (local) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
       case "GetPeerIdentity": case "PairPeer": case "RegisterPeerTarget": case "ListPeers":
       case "SetPeerEnabled": case "GetPeerGrant": case "SetPeerGrant": case "ForgetPeer":
@@ -134,15 +136,17 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             peers.forget(command.peerId);
             return { type: "Ok" };
         }
+      case "SetLanEnabled":
       case "GetLanStatus":
       case "CreatePairingOffer":
       case "ListTrustedClients":
       case "RevokeTrustedClient":
         // 只有 Unix socket 入口持有管理权限。邀请不进入业务回执或事件日志。
-        if (!local) fail("Forbidden", "Requires the local Unix socket");
+        if (!local || mcp) fail("Forbidden", "Requires the local Unix socket");
+        if (command.type === "SetLanEnabled") return caller.setLan(command);
         return lan.request(command);
       case "AddProject":
-        if (!local) fail("Forbidden", "Requires the local Unix socket");
+        if (!local && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the client to add remote projects");
         return core.addProject(command.path);
       case "ListProjects":
       case "ListSessions":
@@ -205,9 +209,11 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
           return reject("invalid-mcp-session");
         }
       }
-      const offered = caller && "sourcePeerId" in caller ? peerFeatures : clientFeatures;
+      const offered = "sourcePeerId" in caller ? peerFeatures : {
+        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp,
+      };
       features = negotiatePeerFeatures(offered, message.features);
-      if (caller && "sourcePeerId" in caller) {
+      if ("sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
       }
