@@ -529,6 +529,21 @@ it("ACP 单独撤回 RPC 请求，原审批失效且轮次继续", async () => {
   expect(f.frames.filter(frame => frame.error)).toMatchObject([{ error: { code: -32800 } }]);
 });
 
+it("Pi 入队前拒绝的扩展命令可以排队，输入处理器已消费的不能自动重发", async () => {
+  const f = fixture("pi");
+  const { core, create, call } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  await f.whenRunning();
+  const steer = (text: string) => call({ type: "SteerTurn", sessionId, turnId: turn.id, text });
+  await expect(steer("handled")).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  const result = steer("/demo").catch(e => e);
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  f.children.at(-1)!.send("release");
+  expect(await result).toMatchObject({ detail: { code: "SessionBusy" } });
+});
+
 it("Pi 调整模型和强度后可恢复原值，不支持审批和计划，未收到回显的引导在中断后失败", async () => {
   const f = fixture("pi");
   const native = await f.open({ modelId: "two/b", options: { thinking: "max" } });

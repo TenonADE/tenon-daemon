@@ -191,7 +191,7 @@ Claude 独立命名从用户设置读取 `env` 和 `apiKeyHelper` 等认证配�
 
 独立命名和建议每次都在 `TENON_HOME/run/assist` 下新建私有工作目录，调用结束即删除。daemon 取得监听权后清理上次异常退出的残留，正常关闭时也会清理。
 
-Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化本次调用的 SQLite 索引，避免回填已有会话。随后用用户原有的配置和认证启动独立进程。关闭向上查找项目配置，临时线程跳过 API 模型目录探测，仍要核对实际模型和隔离状态。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
+Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化本次调用的 SQLite 索引，避免回填已有会话。随后用用户原有的配置和认证启动独立进程。两个进程都用 CLI 参数将 `sqlite_home` 指向本次临时目录，防止用户配置覆盖环境变量。关闭向上查找项目配置，临时线程跳过 API 模型目录探测，仍要核对实际模型和隔离状态。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
 
 独立调用失败时，daemon 的 `Title generation failed` 信息日志只附带 `harness`、`model` 和失败类别 `kind`，不包含消息、标题、凭据或原始错误。正常取消不记录失败。
 
@@ -446,7 +446,8 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 - macOS 上的 0.177.4 会同步注册技能目录监听。daemon 先以空环境列表建线程，再用项目目录选回默认环境。回读确认线程 ID 和工作目录后才接受输入。该版本新建的线程可能要重新打开才能发现中途新增的技能。
 - 该版本的 `thread/resume` 不能延后选择环境。续接 30 秒未返回时，daemon 用 `thread/loaded/list` 在 2 秒内核对进度。仅当目标线程已载入才继续等同一回执，最多再等 30 秒。不重复续接，仍须核对原生 ID 和权限后才发送输入。
 - 启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
-- `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
+- `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。轮次先结束时仍等 RPC 响应。明确未提交时返回 `TurnNotActive` 或 `SessionBusy`，可以转为排队。内部错误、未知错误或成功后缺少回显时返回 `SteerUnconfirmed`，避免重复提交。
+- 阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
 
 ### ACP、Antigravity 和 Grok
@@ -479,6 +480,8 @@ Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` �
 使用 `pi --mode rpc`，每个会话一个进程。模型 ID 是 `provider/id`，`thinking` 可选值来自该模型的推理能力。通过 `set_model` 和 `set_thinking_level` 切换并用 `get_state` 复核。Pi 1.10 在整轮结束时记住 `get_entries.leafId`。分叉从独立进程沿当前分支核对边界，下一条是用户消息时以它的 ID 调用 `fork`，位于末尾时调用 `clone`。核对新 ID 和截止点，找不到精确边界时回放。续接用 `--session <id>`，不使用会自动新建缺失记录的 `--session-id`。
 
 Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束本轮，避免重试时提前收尾。
+
+Pi 1.11.0 在入队前明确拒绝扩展斜杠命令时，Tenon 返回 `SessionBusy`，桌面端可转为排队。输入处理器已消费的 `handled` 不自动重发。
 
 ### 只读子会话
 

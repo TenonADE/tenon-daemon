@@ -21,7 +21,9 @@ interface Options {
 function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
   const args = ["app-server", "--stdio"];
   if (cwd) {
-    args.push("--disable", "hooks", "-c", "mcp_servers={}", "-c", "project_root_markers=[]", "--log-dir", cwd);
+    // 用户配置里的 sqlite_home 优先于环境变量，建空索引和实际调用都要显式覆盖。
+    args.push("--disable", "hooks", "-c", "mcp_servers={}", "-c", "project_root_markers=[]",
+      "-c", "sqlite_home=" + JSON.stringify(cwd), "--log-dir", cwd);
     env = { ...env, CODEX_SQLITE_HOME: cwd };
   }
   return spawn(binary, args, { env, cwd });

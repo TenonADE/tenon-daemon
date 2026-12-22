@@ -100,15 +100,20 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
 it("Codex 独立调用在各自目录初始化空索引，日志分开，不加载上层项目配置", async () => {
   const { path } = testProject();
   // 只检查传给 CLI 的启动参数，记录后直接退出。
-  writeFileSync(join(path, "codex"), '#!/bin/sh\nprintf "%s\\n" "$CODEX_SQLITE_HOME" "$@" > launch\n', { mode: 0o700 });
+  writeFileSync(join(path, "codex"), '#!/bin/sh\nprintf "%s\\n" "$CODEX_SQLITE_HOME" "$@" "" >> launch\n', { mode: 0o700 });
   const driver = localCodexDrivers(path)[0]!;
   for (const kind of ["title", "suggestion"]) {
-    const cwd = mkdtempSync(join(path, "tenon-" + kind + "-"));
+    const cwd = mkdtempSync(join(path, 'tenon "' + kind + '"-'));
     await expect(driver.generateAssist!({ cwd, model: "demo", instructions: "", data: "", signal: AbortSignal.timeout(5000) })).rejects.toThrow();
-    const [index, ...args] = readFileSync(join(cwd, "launch"), "utf8").split("\n");
-    expect(index).toBe(cwd);
-    expect(args).toContain("project_root_markers=[]");
-    expect(args[args.indexOf("--log-dir") + 1]).toBe(cwd);
+    const calls = readFileSync(join(cwd, "launch"), "utf8").trimEnd().split("\n\n");
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      const [index, ...args] = call.split("\n");
+      expect(index).toBe(cwd);
+      expect(args[args.indexOf("sqlite_home=" + JSON.stringify(cwd)) - 1]).toBe("-c");
+      expect(args).toContain("project_root_markers=[]");
+      expect(args[args.indexOf("--log-dir") + 1]).toBe(cwd);
+    }
   }
 });
 
@@ -368,6 +373,41 @@ it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时
     else await expect(steer).rejects.toThrow("not delivered");
     expect((await events).filter(event => event.type === "ItemUpdated" && event.item.type === "agentMessage")).toHaveLength(1);
   }
+});
+
+it.each([
+  [{ code: -32600, message: "no active turn to steer" }, "TurnNotActive"],
+  [{ code: -32600, message: "expected active turn id `a` but found `b`" }, "TurnNotActive"],
+  [{ code: -32600, message: "thread not found: a" }, "TurnNotActive"],
+  [{ code: -32600, message: "cannot steer a review turn" }, "SessionBusy"],
+  [{ code: -32600, message: "Server is draining", data: { reason: "serverShuttingDown" } }, "SessionBusy"],
+  [{ code: -32602, message: "Invalid params" }, "SessionBusy"],
+  [{ code: -32603, message: "failed to steer turn: agent died" }, "SteerUnconfirmed"],
+  [{ code: -32600, message: "unknown failure" }, "SteerUnconfirmed"],
+  [false, "SteerUnconfirmed"],
+] as const)("Codex 轮次先结束时仍以迟到的插话 RPC 区分拒收和送达不明 %#", async (error, code) => {
+  const f = fixture();
+  const { core, create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "wait", sessionId });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  const settled = vi.fn();
+  const result = call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "late-steer" }).catch(e => e).finally(settled);
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  expect(settled).not.toHaveBeenCalled();
+  f.children[0]!.send(error);
+  expect(await result).toMatchObject({ detail: { code } });
+  expect(store.snapshot(sessionId).items.filter(item => item.type === "userMessage")).toHaveLength(1);
+});
+
+it("Codex 明确拒绝给压缩轮次插话时立即报忙，原轮仍可继续", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const { turn, events } = run(session, "wait");
+  await expect(session.steerTurn!(turn.id, "compact", f.input.signal)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await session.steerTurn!(turn.id, "last", f.input.signal);
+  expect((await events).at(-1)).toMatchObject({ status: "completed" });
 });
 
 it("原生消息紧接轮次结束时，内核仍记入一次已送达的引导输入", async () => {

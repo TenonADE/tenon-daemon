@@ -226,6 +226,12 @@ function receive(frame) {
       const active = turns.get(p.threadId);
       if (!active || p.expectedTurnId !== active.turnId || !p.clientUserMessageId) return fail("Wrong turn");
       const text = p.input[0].text;
+      if (text === "compact") return send({ id, error: { code: -32600, message: "cannot steer a compact turn" } });
+      if (text === "late-steer") {
+        active.end();
+        // 等测试确认内核已处理轮次结束，再回原请求。
+        return process.once("message", error => error ? send({ id, error }) : reply({ turnId: active.turnId }));
+      }
       const message = { type: "userMessage", id: randomUUID(), clientId: p.clientUserMessageId };
       if (text === "early") active.item("started", message);
       reply({ turnId: active.turnId });

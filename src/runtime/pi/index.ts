@@ -141,7 +141,7 @@ async function missingLogin(binary: string, provider: string, signal: AbortSigna
 
 interface Steering {
   text: string;
-  receipt: PromiseWithResolvers<void>;
+  receipt: PromiseWithResolvers<boolean>;
 }
 
 function piImages(images?: RuntimeImage[]) {
@@ -237,7 +237,7 @@ class PiSession implements RuntimeSession {
           const text = Array.isArray(message.content) ? message.content.map(block => block.text).join("") : message.content;
           if (!initial) {
             const match = [...this.pending].find(row => row.text === text);
-            match?.receipt.resolve();
+            match?.receipt.resolve(true);
             if (match) this.pending.delete(match);
           }
           initial = false;
@@ -252,7 +252,7 @@ class PiSession implements RuntimeSession {
       await this.cancelling;
       this.cancelling = undefined;
       this.active = undefined;
-      for (const message of this.pending) message.receipt.reject(new Error("Pi steer was not delivered"));
+      for (const message of this.pending) message.receipt.resolve(false);
       this.pending.clear();
     }
     const status = active.cancelled ? "cancelled" : failure ? "failed" : "completed";
@@ -277,13 +277,19 @@ class PiSession implements RuntimeSession {
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
     if (this.current(turnId).cancelled) fail("TurnNotActive", "Pi turn is stopping");
-    const message = { text, receipt: Promise.withResolvers<void>() };
+    const message = { text, receipt: Promise.withResolvers<boolean>() };
     this.pending.add(message);
     try {
-      const queued = this.rpc.request("steer", { message: text, images: piImages(images) }).then(result => {
-        if (result.disposition === "handled") throw new Error("Pi steer consumed by input handler");
-      });
-      await untilAbort(Promise.all([queued, message.receipt.promise]), signal);
+      const result = await untilAbort(this.rpc.request("steer", { message: text, images: piImages(images) }), signal);
+      if (result.disposition === "handled") throw new Error("Pi steer consumed by input handler");
+      if (!await untilAbort(message.receipt.promise, signal)) throw new Error("Pi steer was not delivered");
+    } catch (error) {
+      // Pi 在调用输入处理器和入队之前拒绝扩展命令。其他扩展错误不能证明输入未被消费。
+      if (text.startsWith("/") && error instanceof Error && error.cause instanceof Error &&
+          error.cause.message.startsWith(`Extension command "${text.split(" ", 1)[0]}" cannot be queued.`)) {
+        fail("SessionBusy", "Pi cannot queue an extension command");
+      }
+      throw error;
     } finally {
       this.pending.delete(message);
     }

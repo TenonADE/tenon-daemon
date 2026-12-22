@@ -8,6 +8,7 @@ import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
 import { turnError } from "../failure.js";
 import { tool } from "../items.js";
+import { object } from "../stdio.js";
 import { Children } from "./children.js";
 import type { Commands } from "./commands.js";
 import { CodexItems, turnEnded } from "./events.js";
@@ -18,9 +19,24 @@ function input(text: string, images: RuntimeImage[] = []) {
   return [{ type: "text", text, text_elements: [] }, ...images.map(({ path }) => ({ type: "localImage", path }))];
 }
 
+// 只认 app-server 明确未提交的响应。入队后也可能丢失内部回执，不能把任意 RPC 错误都转成排队。
+function steerError(error: unknown): never {
+  if (!(error instanceof Error && error.cause instanceof Error)) throw error;
+  const { code, message, data } = object(error.cause.cause);
+  if (typeof message !== "string") throw error;
+  if (code === -32601 || code === -32602) fail("SessionBusy", message);
+  if (code !== -32600) throw error;
+  if (message === "no active turn to steer" || message.startsWith("thread not found: ") ||
+      /^expected active turn id `[^`]+` but found `[^`]+`$/.test(message)) fail("TurnNotActive", message);
+  if (object(data).reason === "serverShuttingDown" || [
+    "cannot steer a review turn", "cannot steer a compact turn", "input must not be empty", "active turn uses a different output schema",
+  ].includes(message)) fail("SessionBusy", message);
+  throw error;
+}
+
 export class CodexTurn {
   private readonly started: Promise<string>;
-  private readonly receipts = new Map<string, PromiseWithResolvers<void>>();
+  private readonly receipts = new Map<string, PromiseWithResolvers<boolean>>();
   private readonly root = new CodexItems();
   private readonly children: Children;
   private readonly requests = new Map<string | number, AbortController>();
@@ -64,15 +80,15 @@ export class CodexTurn {
     if (this.ended || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
-    const receipt = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
     this.receipts.set(clientUserMessageId, receipt);
     try {
-      const accepted = this.server.request("turn/steer", {
+      // 轮次可能先结束。回显缺失只在 RPC 成功后才表示送达不明。
+      const result = await untilAbort(this.server.request("turn/steer", {
         threadId: this.threadId, expectedTurnId, clientUserMessageId, input: input(text, images),
-      }).then(result => {
-        if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
-      });
-      await untilAbort(Promise.all([accepted, receipt.promise]), signal);
+      }).catch(steerError), signal);
+      if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
+      if (!await untilAbort(receipt.promise, signal)) throw new Error("Codex steer was not delivered");
     } finally {
       this.receipts.delete(clientUserMessageId);
     }
@@ -214,7 +230,7 @@ export class CodexTurn {
         }
         if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
-          if (item.type === "userMessage" && !child && typeof item.clientId === "string") this.receipts.get(item.clientId)?.resolve();
+          if (item.type === "userMessage" && !child && typeof item.clientId === "string") this.receipts.get(item.clientId)?.resolve(true);
           if (item.type === "subAgentActivity" || item.type === "collabAgentToolCall") {
             yield* this.children.activity(item, lane.route);
             continue;
@@ -243,7 +259,7 @@ export class CodexTurn {
       this.deadline.stop();
       this.ended = true;
       for (const pending of this.requests.values()) pending.abort();
-      for (const receipt of this.receipts.values()) receipt.reject(new Error("Codex steer was not delivered"));
+      for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
     if (this.cancelling) {
       await this.commands.drain();

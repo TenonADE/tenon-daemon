@@ -119,6 +119,16 @@ for await (const frame of frames(process.stdin)) {
       if (message !== "wait") finish(message);
     }
   } else if (type === "steer") {
+    if (message === "/demo") {
+      finish("done");
+      process.once("message", () => send({ type: "response", id, command: type, success: false,
+        error: 'Extension command "/demo" cannot be queued. Use prompt() or execute the command when not streaming.' }));
+      continue;
+    }
+    if (message === "handled") {
+      reply({ disposition: "handled" });
+      continue;
+    }
     reply({ disposition: "queued" });
     user("unrelated");
     if (message !== "missing") {
