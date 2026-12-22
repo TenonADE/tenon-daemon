@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
@@ -93,6 +93,43 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
   expect(requests("turn/start").at(-1)?.params?.input).toEqual([{ type: "text", text: params.data, text_elements: [] }]);
   expect(children).toHaveLength(3);
   expect(session.alive).toBe(true);
+});
+
+it("Codex 仍在运行时只采用第一条原生改名通知", async () => {
+  const f = fixture();
+  const { core, call, create, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "wait-native-title" });
+  await vi.waitFor(() => expect(store.session(sessionId)).toMatchObject({ title: "First title", titleSource: "generated" }));
+  const live = core.runs.live.get(sessionId)!;
+  await call({ type: "SteerTurn", sessionId, turnId: live.active!.turn.id, text: "finish" });
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  expect(store.session(sessionId).title).toBe("First title");
+  expect(f.requests("thread/read")).toHaveLength(0);
+});
+
+it.each(["取消首轮", "关闭 daemon"])("%s后回收独立的 Codex 命名进程和工作目录", async action => {
+  const f = fixture();
+  const { core, call, create, store, runtime } = testCore(f.driver, f.input.project);
+  await call({ type: "SetAssistSettings", title: { mode: "model", runtimeId: runtime.id, model: "demo-mini" } });
+  const { id: sessionId } = await create();
+  const live = core.runs.live.get(sessionId)!;
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await vi.waitFor(() => expect(f.requests("turn/start")).toHaveLength(2));
+  const cwd = f.requests("thread/start").find(frame => frame.params?.ephemeral)?.params?.cwd as string;
+  const child = f.children.at(-1)!;
+  expect(existsSync(cwd)).toBe(true);
+  expect(child.exitCode).toBeNull();
+  if (action === "取消首轮") {
+    await call({ type: "CancelTurn", sessionId, turnId: live.active!.turn.id });
+    await vi.waitFor(() => expect(existsSync(cwd)).toBe(false));
+    expect(live.native.alive).toBe(true);
+  } else {
+    await core.close();
+    expect(existsSync(cwd)).toBe(false);
+  }
+  expect(child.exitCode).toBe(0);
+  expect(store.session(sessionId)).toMatchObject({ title: "wait", titleSource: "prompt" });
 });
 
 it("缺少可执行的 codex 也登记，注册不启动进程", () => {

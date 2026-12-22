@@ -40,31 +40,62 @@ async function generate(runs: Runs, live: LiveRun, session: Session, text: strin
     signal.throwIfAborted();
     if (runs.store.session(session.id).titleSource !== "prompt") return;
     const data = JSON.stringify(text.match(/^.{0,2000}/su)![0]);
-    return await untilAbort(driver.generateTitle({ model, instructions, data, cwd, signal }), signal);
+    const result = driver.generateTitle({ model, instructions, data, cwd, signal });
+    try {
+      return await untilAbort(result, signal);
+    } catch (error) {
+      // 驱动取消后还要回收子进程。stdio 最迟在 2 秒时强制结束，不能先删工作目录或退出 daemon。
+      if (signal.aborted) await untilAbort(result, AbortSignal.timeout(2500)).catch(() => {});
+      throw error;
+    }
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
 }
 
-/** 仅首轮结束时启动，后台结果不阻塞续聊。每次异步返回后重新读取，保留期间的人工修改。 */
-export async function finishTitle(runs: Runs, live: LiveRun, text: string, shutdown: AbortSignal) {
-  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(20_000)]);
+/** 首轮开始时并行接收原生标题和生成短标题。只有额外调用受 20 秒限制。 */
+export function startTitle(runs: Runs, live: LiveRun, text: string, shutdown: AbortSignal) {
+  const stop = new AbortController();
+  const model = new AbortController();
+  const completed = Promise.withResolvers<void>();
+  const signal = AbortSignal.any([shutdown, stop.signal]);
+  const generation = AbortSignal.any([signal, model.signal, AbortSignal.timeout(20_000)]);
   const { sessionId } = live.run;
-  const latest = () => {
-    signal.throwIfAborted();
-    return runs.store.session(sessionId);
-  };
-  try {
-    const session = latest();
-    if (session.titleSource !== "prompt") return;
-    let title = live.native.readTitle && clean(await untilAbort(live.native.readTitle(signal), signal));
-    if (!title && latest().titleSource === "prompt") title = clean(await generate(runs, live, session, text, signal));
-    if (!title) return;
-    const current = latest();
-    if (current.titleSource === "prompt") runs.store.commit(sessionId, [
+
+  function save(title: string, native: boolean) {
+    if ((native ? signal : generation).aborted) return;
+    const current = runs.store.session(sessionId);
+    if (current.titleSource !== "prompt" && !(native && current.titleSource === "generated")) return;
+    if (current.titleSource !== "generated" || title !== current.title) runs.store.commit(sessionId, [
       { type: "SessionUpdated", session: { ...current, title, titleSource: "generated" } },
     ]);
-  } catch {
-    // 命名是可选的，超时、驱动失败或关闭 daemon 均保留首句，不把消息或错误写入会话。
+    if (native) stop.abort();
   }
+
+  async function receive() {
+    const { native } = live;
+    if (!native.readTitle) return;
+    // 推送型驱动可一直等到首轮结束。只支持快照的驱动在首尾各读一次。
+    const first = untilAbort(native.readTitle(signal, true), signal).then(clean).catch(() => undefined);
+    const end = untilAbort(completed.promise, signal);
+    const title = await Promise.race([first, end]);
+    if (title) return save(title, true);
+    await end;
+    signal.throwIfAborted();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+    const last = clean(await untilAbort(native.readTitle(deadline), deadline));
+    if (last) save(last, true);
+  }
+
+  async function suggest() {
+    const title = clean(await generate(runs, live, runs.store.session(sessionId), text, generation));
+    if (title) save(title, false);
+  }
+
+  // 两个来源独立失败，均不向会话写入错误，也不重试。
+  const done = Promise.resolve().then(async () => {
+    if (!signal.aborted) await Promise.allSettled([receive(), suggest()]);
+    stop.abort();
+  });
+  return { done, complete: completed.resolve, cancel: () => stop.abort(), disable: () => model.abort() };
 }

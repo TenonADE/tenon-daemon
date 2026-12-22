@@ -24,7 +24,7 @@ import type { RuntimeEvent, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
-import { finishTitle, promptTitle } from "./titles.js";
+import { promptTitle, startTitle } from "./titles.js";
 import { Approvals, type Review } from "./approvals.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
@@ -52,6 +52,7 @@ export class Core {
   private readonly messages = new Map<string, PluginMessage[]>();
   private readonly notifying = new Map<string, Promise<void>>();
   private readonly watching = new Set<Promise<void>>();
+  private readonly titles = new Map<string, ReturnType<typeof startTitle>>();
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
@@ -232,12 +233,17 @@ export class Core {
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
         return result;
       }
-      case "UpdateSession": return this.store.updateSession(request, command);
+      case "UpdateSession": {
+        const result = this.store.updateSession(request, command);
+        if (command.title !== undefined) this.titles.get(command.sessionId)?.cancel();
+        return result;
+      }
       case "SetAssistSettings": {
         if (command.title.mode === "model" && !this.registry.get(command.title.runtimeId!).driver.generateTitle) {
           fail("InvalidArguments", "This Runtime does not support isolated title generation");
         }
         const result = assistSettings(this.runs.config, command);
+        if (command.title.mode === "off") for (const task of this.titles.values()) task.disable();
         this.store.commitBatch([], { request, result });
         return result;
       }
@@ -293,6 +299,7 @@ export class Core {
           this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId,
             status: "completed", text: command.text, ...(attachments && { attachments }) } }], receipt);
         } else {
+          active.title?.cancel();
           if (active.hook) active.hook.abort();
           else await native.cancelTurn(turnId, signal);
           this.store.commit(sessionId, [], receipt);
@@ -736,11 +743,19 @@ export class Core {
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
-    live.active = { turn, dialogs, timeline };
-    void this.consume(live, live.active, plugins, titleText).catch(err => this.logger.error({ err, sessionId }, "Turn failed"));
+    const active: ActiveTurn = live.active = { turn, dialogs, timeline };
+    if (titleText !== undefined) {
+      const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal);
+      this.titles.set(sessionId, title);
+      void title.done.then(() => this.titles.delete(sessionId));
+    }
+    void this.consume(live, active, plugins).catch(err => {
+      active.title?.cancel();
+      this.logger.error({ err, sessionId }, "Turn failed");
+    });
   }
 
-  private async consume(live: LiveRun, active: ActiveTurn, plugins: PluginManifest[], titleText?: string) {
+  private async consume(live: LiveRun, active: ActiveTurn, plugins: PluginManifest[]) {
     const { run, native } = live;
     const { turn, dialogs, timeline } = active;
     const turnId = turn.id;
@@ -759,6 +774,7 @@ export class Core {
     }
     end ??= await this.drive(live, active);
     if (live.active !== active) return;
+    if (end.status !== "completed") active.title?.cancel();
     timeline.close(end.status);
     if (ending.length && !(run.peerId && native.alive === false)) {
       end = await runHooks(this, active, ending, end.status) ?? end;
@@ -775,11 +791,8 @@ export class Core {
     }
     live.active = undefined;
     dialogs.close();
-    if (titleText !== undefined && end.status === "completed") {
-      const task = finishTitle(this.runs, live, titleText, this.shutdown.signal);
-      this.watching.add(task);
-      void task.finally(() => this.watching.delete(task));
-    }
+    if (end.status === "completed") active.title?.complete();
+    else active.title?.cancel();
     if (parent) this.notify(parent);
     if (end.status === "failed" || native.alive === false) {
       this.runs.live.delete(run.sessionId);
@@ -942,6 +955,7 @@ export class Core {
       this.store.work.mute(id);
       this.messages.delete(id);
       const active = this.runs.live.get(id)?.active;
+      active?.title?.cancel();
       if (active && id !== start) active.mute = true;
     }
     for (const launch of launches) launch.controller.abort();
@@ -995,6 +1009,6 @@ export class Core {
       closing.push(native.close());
     }
     this.runs.live.clear();
-    await Promise.all([...closing, ...this.watching]);
+    await Promise.all([...closing, ...this.watching, ...Array.from(this.titles.values(), task => task.done)]);
   }
 }

@@ -21,11 +21,13 @@ import { workspace } from "../workspaces/metadata.js";
 import type { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { Timeline } from "./timeline.js";
+import type { startTitle } from "./titles.js";
 
 export interface ActiveTurn {
   turn: RuntimeTurn;
   dialogs: Dialogs;
   timeline: Timeline;
+  title?: ReturnType<typeof startTitle>;
   hook?: AbortController;
   cancel?: Promise<void>;
   mute?: boolean;

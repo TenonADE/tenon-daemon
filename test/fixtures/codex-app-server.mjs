@@ -40,6 +40,10 @@ function turn(threadId, text, id) {
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
   switch (text) {
+    case "wait-native-title":
+      notify("thread/name/updated", { threadName: "First title" });
+      notify("thread/name/updated", { threadName: "Second title" });
+      break;
     case "native-title":
       notify("thread/name/updated", { threadName: "Codex title" });
       finish(text);
@@ -96,6 +100,7 @@ function turn(threadId, text, id) {
       break;
     }
     case "unresponsive":
+    case '"wait"':
     case "wait":
     case "approval":
       break;

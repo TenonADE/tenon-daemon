@@ -106,8 +106,8 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
-  /** 仅读取 harness 已有的标题，不发起模型请求。 */
-  readTitle?(signal: AbortSignal): Promise<string | undefined>;
+  /** 仅读取原生标题。首轮中可以等待推送，结束时读取最终快照。 */
+  readTitle?(signal: AbortSignal, duringTurn?: boolean): Promise<string | undefined>;
   readonly modelId?: string;
   /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
   readonly alive?: boolean;

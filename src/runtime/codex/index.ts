@@ -246,6 +246,7 @@ class CodexRuntime {
 
 class CodexSession implements RuntimeSession {
   title?: string;
+  private readonly renamed = Promise.withResolvers<string>();
   private readonly commands: Commands;
   private retired = false;
   private active?: CodexTurn;
@@ -263,8 +264,9 @@ class CodexSession implements RuntimeSession {
 
   get alive() { return !this.closing && !this.retired && this.server.alive && this.settings.valid; }
 
-  async readTitle(signal: AbortSignal) {
+  async readTitle(signal: AbortSignal, duringTurn = false) {
     if (this.title) return this.title;
+    if (duringTurn) return untilAbort(this.renamed.promise, signal);
     const { thread } = await untilAbort(this.server.request("thread/read", {
       threadId: this.nativeSessionId, includeTurns: false,
     }, 2000), signal);
@@ -282,7 +284,10 @@ class CodexSession implements RuntimeSession {
   receive(message: Incoming | Error) {
     if (!(message instanceof Error)) {
       if (message.method === "thread/name/updated") {
-        if (message.params.threadId === this.nativeSessionId) this.title = string(message.params.threadName);
+        if (message.params.threadId === this.nativeSessionId) {
+          this.title = string(message.params.threadName);
+          if (this.title) this.renamed.resolve(this.title);
+        }
         return;
       }
       if (message.method === "thread/closed" && message.params.threadId === this.nativeSessionId) this.retired = true;

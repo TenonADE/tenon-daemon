@@ -91,7 +91,7 @@ for await (const frame of frames(process.stdin)) {
   }
   else if (method === "session/prompt") {
     const input = params.prompt[0].text;
-    if (input === "native-title") update("session_info_update", { title: "ACP title" });
+    if (input === "native-title" || input === "wait-native-title") update("session_info_update", { title: "ACP title" });
     if (input === "summary") send({ method: "_x.ai/session_notification", params: {
       sessionId, update: { sessionUpdate: "session_summary_generated", session_summary: "Long summary" },
     } });
@@ -112,7 +112,7 @@ for await (const frame of frames(process.stdin)) {
       }
     }
     prompt = id;
-    if (input === "wait") {
+    if (input === "wait" || input === "wait-native-title") {
       if (flavor === "hung") {
         // 工具可能为自己的 shell 另建进程组。
         const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore", detached: true });

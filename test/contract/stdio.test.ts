@@ -101,6 +101,18 @@ it.each(["agy", "grok", "pi"])("%s 读取当前会话实际返回的原生标题
   if (harness !== "pi") expect(f.driver.generateTitle).toBeUndefined();
 });
 
+it.each(["agy", "grok"])("%s 在首轮结束前采用 ACP 推送的标题", async harness => {
+  const f = fixture(harness);
+  const { core, call, create, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "wait-native-title" });
+  await vi.waitFor(() => expect(store.session(sessionId)).toMatchObject({ title: "ACP title", titleSource: "generated" }));
+  const live = core.runs.live.get(sessionId)!;
+  await call({ type: "CancelTurn", sessionId, turnId: live.active!.turn.id });
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  expect(store.session(sessionId).title).toBe("ACP title");
+});
+
 it("Grok 只读当前会话生成的标题，不把摘要当标题", async () => {
   const home = testProject().path;
   vi.stubEnv("GROK_HOME", home);

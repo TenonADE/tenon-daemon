@@ -233,9 +233,9 @@ class AcpSession implements RuntimeSession {
   }
 
   get nativeSessionId() { return this.connection.id; }
-  async readTitle(signal: AbortSignal) {
+  async readTitle(signal: AbortSignal, duringTurn = false) {
     // 部分 ACP 宿主在 session/prompt 回执后才推送标题。
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(1500)]);
+    const deadline = duringTurn ? signal : AbortSignal.any([signal, AbortSignal.timeout(1500)]);
     const title = await untilAbort(this.title.promise, deadline).catch(() => undefined);
     if (title || this.options.harness !== "grok" || signal.aborted) return title;
     return grokTitle(this.cwd, this.nativeSessionId).catch(() => undefined);

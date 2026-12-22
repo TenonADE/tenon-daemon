@@ -52,6 +52,80 @@ it("首条输入立即取首行的 40 个码点，生成只收 2000 个码点，
   expect(changes.at(-1)).toMatchObject({ session: { title: "任务 名称", titleSource: "generated" } });
 });
 
+it.each(["首轮中", "首轮结束时"])("%s收到原生标题，只替换一次已经显示的小模型标题", async when => {
+  const driver = titles("小模型标题");
+  const { core, call, store, create } = testCore(driver);
+  const { id: sessionId } = await create();
+  const live = core.runs.live.get(sessionId)!;
+  const pushed = Promise.withResolvers<string>();
+  const readTitle = live.native.readTitle = vi.fn(async (_signal, duringTurn) => {
+    if (duringTurn) return when === "首轮中" ? pushed.promise : undefined;
+    return when === "首轮中" ? "再次改名" : "原生标题";
+  });
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await driver.ready.promise;
+  await vi.waitFor(() => expect(store.session(sessionId)).toMatchObject({ title: "小模型标题", titleSource: "generated" }));
+  const turnId = live.active!.turn.id;
+  if (when === "首轮中") {
+    pushed.resolve("原生标题");
+    await vi.waitFor(() => expect(store.session(sessionId).title).toBe("原生标题"));
+    expect(live.active?.turn.id).toBe(turnId);
+  }
+  await call({ type: "SteerTurn", sessionId, turnId, text: "finish" });
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  await vi.waitFor(() => expect(store.session(sessionId).title).toBe("原生标题"));
+  await call({ type: "SendTurn", sessionId, text: "next" });
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  const changes = store.events(sessionId, 0, store.highWater(sessionId)).flatMap(event =>
+    event.type === "SessionUpdated" && event.session.titleSource === "generated" ? [event.session.title] : []);
+  expect(changes).toEqual(["小模型标题", "原生标题"]);
+  expect(readTitle).toHaveBeenCalledTimes(when === "首轮中" ? 1 : 2);
+  expect(driver.generateTitle).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["原生标题", "原生标题", "generated"],
+  ["用户改名", "用户标题", "user"],
+  ["关闭设置", "原生标题", "generated"],
+  ["取消会话", "wait", "prompt"],
+  ["首轮失败", "wait", "prompt"],
+] as const)("%s中止一次性命名，丢弃迟到结果", async (reason, title, titleSource) => {
+  const driver = titles();
+  const pending = Promise.withResolvers<string>();
+  driver.generateTitle.mockReturnValueOnce(pending.promise);
+  const { core, call, store, create } = testCore(driver);
+  const { id: sessionId } = await create();
+  const live = core.runs.live.get(sessionId)!;
+  const pushed = Promise.withResolvers<string>();
+  live.native.readTitle = () => pushed.promise;
+  const fail = Promise.withResolvers<void>();
+  if (reason === "首轮失败") live.native.sendTurn = async function* () {
+    await fail.promise;
+    yield { type: "TurnEnded", status: "failed", reason: "Failed" };
+  };
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await vi.waitFor(() => expect(driver.generateTitle).toHaveBeenCalledOnce());
+  const { signal, cwd } = driver.generateTitle.mock.calls[0]![0];
+  switch (reason) {
+    case "原生标题": pushed.resolve("原生标题"); break;
+    case "用户改名": await call({ type: "UpdateSession", sessionId, title: "用户标题" }); break;
+    case "关闭设置": await call({ type: "SetAssistSettings", title: { mode: "off" } }); break;
+    case "取消会话": await call({ type: "CancelSession", sessionId }); break;
+    case "首轮失败": fail.resolve(); break;
+  }
+  await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  pending.resolve("迟到的模型标题");
+  await vi.waitFor(() => expect(existsSync(cwd)).toBe(false));
+  if (reason === "关闭设置") expect(store.session(sessionId).titleSource).toBe("prompt");
+  pushed.resolve("原生标题");
+  await vi.waitFor(() => expect(store.session(sessionId)).toMatchObject({ title, titleSource }));
+  if (reason !== "首轮失败" && reason !== "取消会话") {
+    await call({ type: "SteerTurn", sessionId, turnId: live.active!.turn.id, text: "finish" });
+  }
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  expect(store.session(sessionId)).toMatchObject({ title, titleSource });
+});
+
 it("用户在等待模型时改名，即使改回首句也丢弃迟到的结果", async () => {
   const driver = titles();
   const done = Promise.withResolvers<string>();
@@ -61,6 +135,7 @@ it("用户在等待模型时改名，即使改回首句也丢弃迟到的结果"
   await call({ type: "SendTurn", sessionId, text: "自己起的名字" });
   await vi.waitFor(() => expect(driver.generateTitle).toHaveBeenCalledOnce());
   await call({ type: "UpdateSession", sessionId, title: "自己起的名字" });
+  expect(driver.generateTitle.mock.calls[0]![0].signal.aborted).toBe(true);
   done.resolve("迟到的标题");
   await vi.waitFor(() => expect(existsSync(driver.generateTitle.mock.calls[0]![0].cwd)).toBe(false));
   expect(store.session(sessionId)).toMatchObject({ title: "自己起的名字", titleSource: "user" });
@@ -104,25 +179,34 @@ it("Pi 自动命名只使用当前 provider 的轻量模型，找不到时保留
   expect(driver.generateTitle).toHaveBeenCalledOnce();
 });
 
-it("超时会取消一次性调用，迟到结果不改标题，不影响下一轮", async () => {
+it("模型超时后丢弃迟到结果，原生标题仍可在首轮到达，下一轮不重试", async () => {
   const driver = titles();
   const pending = Promise.withResolvers<string>();
   driver.generateTitle.mockReturnValueOnce(pending.promise);
-  const { call, store, create } = testCore(driver);
+  const { core, call, store, create } = testCore(driver);
   const { id: sessionId } = await create();
+  const live = core.runs.live.get(sessionId)!;
+  const pushed = Promise.withResolvers<string>();
+  live.native.readTitle = () => pushed.promise;
   const deadline = new AbortController();
   const timeout = AbortSignal.timeout;
   const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 20_000 ? deadline.signal : timeout(ms));
   try {
-    await call({ type: "SendTurn", sessionId, text: "start" });
+    await call({ type: "SendTurn", sessionId, text: "wait" });
     await vi.waitFor(() => expect(driver.generateTitle).toHaveBeenCalledOnce());
     const { signal, cwd } = driver.generateTitle.mock.calls[0]![0];
     deadline.abort();
     expect(signal.aborted).toBe(true);
-    await vi.waitFor(() => expect(existsSync(cwd)).toBe(false));
+    // 假驱动故意忽略取消，超过真实子进程的回收期限也不能一直等。
+    await vi.waitFor(() => expect(existsSync(cwd)).toBe(false), { timeout: 3500 });
     pending.resolve("Too late");
+    expect(store.session(sessionId)).toMatchObject({ title: "wait", titleSource: "prompt" });
+    pushed.resolve("原生标题");
+    await vi.waitFor(() => expect(store.session(sessionId).title).toBe("原生标题"));
+    await call({ type: "SteerTurn", sessionId, turnId: live.active!.turn.id, text: "finish" });
+    await vi.waitFor(() => expect(live.active).toBeUndefined());
     await call({ type: "SendTurn", sessionId, text: "again" });
-    expect(store.session(sessionId)).toMatchObject({ title: "start", titleSource: "prompt" });
+    expect(store.session(sessionId)).toMatchObject({ title: "原生标题", titleSource: "generated" });
     expect(driver.generateTitle).toHaveBeenCalledOnce();
   } finally {
     spy.mockRestore();

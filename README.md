@@ -167,19 +167,21 @@ tenon assist set --title model --runtime "$RUNTIME_ID" --model "$MODEL_ID"
 tenon assist set --title off
 ```
 
-创建普通会话时省略 `--title`。首次 `send` 立即显示首个非空行的前 40 个 Unicode 码点（`titleSource: "prompt"`）。首轮正常完成后优先采用原生标题，缺少标题时才考虑额外生成。结果以 `SessionUpdated` 和列表变化通知交付，来源为 `generated`。创建或分叉时指定的标题和 `session rename` 均为 `user`，委派标题为 `delegation`，都不会被覆盖。
+创建普通会话时省略 `--title`。首次 `send` 立即显示首个非空行的前 40 个 Unicode 码点（`titleSource: "prompt"`）。首轮启动后，daemon 在后台同时接收原生标题和尝试一次独立命名，不阻塞首轮或续聊。结果通过 `SessionUpdated` 和列表变化通知交付，来源为 `generated`。
 
-- 默认 `auto` 从当前 Runtime 实际目录中选轻量模型。Pi 限当前 provider。镜像 Run 不自动调用项目机上的模型。缺少可用模型、调用失败或 20 秒超时都保留首句，不重试。
+原生标题先到就停止独立命名。若模型先返回，立即显示它的标题，首轮中或结束时取得的原生标题可以替换它一次。之后不再自动改名。首轮失败、取消、daemon 关闭或用户改名都会停止未完成的命名。创建或分叉时指定的标题和 `session rename` 均为 `user`，委派标题为 `delegation`，都不会被覆盖。
+
+- 默认 `auto` 从当前 Runtime 实际目录中选轻量模型。Pi 限当前 provider。镜像 Run 不自动调用项目机上的模型。缺少可用模型、调用失败或 20 秒超时都不重试，仍接收首轮的原生标题。两者都没有时保留首句。
 - `model` 使用指定的本机 Runtime 和模型。**选择其他提供方会把首条消息的片段发送给该提供方。** 额外调用只取最前面的 2000 个 Unicode 码点，不带历史、附件、工具、用户 MCP 和 hooks，使用独立临时目录和无存档会话。标题去掉外层引号、合并换行并限制为 60 个码点。
-- `off` 关闭 Tenon 额外的模型调用，首句和 harness 自带标题仍显示。
+- `off` 关闭 Tenon 额外的模型调用，同时取消正在进行的独立命名。首句和 harness 自带标题仍显示，重新开启不会补发。
 
-| harness | 原生标题来源 | 没有原生标题时 |
+| harness | 原生标题来源 | 首轮期间的额外调用（`auto`） |
 | --- | --- | --- |
 | Claude | Agent SDK `getSessionInfo` 的 `customTitle` 或与 `firstPrompt` 不同的 `summary` | 独立 `query`，安全模式、空工具、`persistSession: false`，自动选择 Haiku |
 | Codex | `thread.name` 和 `thread/name/updated.threadName` | 独立 app-server 确认 `ephemeral`、`isolatedDynamicTools` 后发送一轮。优先按目录顺序选 Luna、mini 或 nano |
 | Pi | `get_state.sessionName`，包括扩展设置的名称 | 单独启动 RPC，使用 `--no-session --no-tools --no-extensions --no-mcp` 等隔离选项，复核模型和无存档状态 |
-| agy | ACP `session_info_update.title` | 无可靠的无工具、无存档调用，保留首句 |
-| Grok | ACP 标题或该会话 `summary.json` 的 `generated_title` | 同样保留首句 |
+| agy | ACP `session_info_update.title` | 无 |
+| Grok | ACP 标题或该会话 `summary.json` 的 `generated_title` | 无 |
 
 ## MCP 表单与链接
 
