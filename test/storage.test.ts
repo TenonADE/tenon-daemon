@@ -37,6 +37,10 @@ it("最后一步失败回滚事件和投影，不留回执或通知，重试不�
 it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未决审批", () => {
   const path = join(tempHome(), "test.db");
   const first = new Store(path);
+  // 让创建和轮次开始稳定落在不同毫秒。
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+  onTestFinished(() => { clock.mockRestore(); });
   first.commit(session.id, [
     { type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
     { type: "ItemAdded", item: { type: "tool", id: "tool", turnId: turn.id, kind: "read", status: "pending",
@@ -49,9 +53,14 @@ it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未
   onTestFinished(() => next.close());
   next.recover();
   next.recover();
+  // 创建回执保持创建时刻，投影的最后一次活动是 TurnStarted。恢复不刷新活动时间。
+  expect(session.updatedAt).toBe(session.createdAt);
+  expect(turn.startedAt).toBeGreaterThan(session.createdAt!);
   expect(next.receipt(receipt.request)).toEqual(session);
   const snapshot = next.snapshot(session.id);
-  expect(snapshot.entities).toMatchObject([session, { status: "failed" }, { status: "failed" }]);
+  expect(snapshot.entities).toMatchObject([
+    { ...session, updatedAt: turn.startedAt }, { status: "failed" }, { status: "failed", startedAt: turn.startedAt },
+  ]);
   expect(snapshot.cursor).toBe(10);
   expect(snapshot.items).toMatchObject([{ status: "cancelled" }, { status: "expired" }, { type: "error" }]);
   expect(next.events(session.id, 8, 10)).toMatchObject([

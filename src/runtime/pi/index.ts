@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TitleResult, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
@@ -67,12 +67,13 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       const rpc = start(cwd, ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
         "--no-prompt-templates", "--no-context-files", "--no-approve", "--no-themes", "--offline",
         "--model", model, "--system-prompt", instructions], probeEnv("pi"));
-      const result = Promise.withResolvers<string | undefined>();
-      rpc.disconnected = () => result.resolve(undefined);
+      const result = Promise.withResolvers<TitleResult>();
+      rpc.disconnected = () => result.resolve({ kind: "transport" });
       rpc.incoming = frame => {
         const message = object(frame.message);
         if (frame.type === "message_end" && message.role === "assistant") {
-          const text = message.stopReason === "stop" && Array.isArray(message.content) &&
+          if (message.stopReason !== "stop") return result.resolve(turnError(string(message.errorMessage) ?? "", message.error));
+          const text = Array.isArray(message.content) &&
             message.content.find(block => block.type === "text")?.text;
           result.resolve(string(text));
         }
@@ -81,7 +82,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
         const state = await untilAbort(rpc.request("get_state"), signal);
         const actual = object(state.model);
         // --model 支持模糊匹配，发出正文前复核实际选择和无持久化状态。
-        if (state.sessionFile || `${actual.provider}/${actual.id}` !== model) return;
+        if (state.sessionFile || `${actual.provider}/${actual.id}` !== model) return { kind: "isolation_failed" };
         await untilAbort(rpc.request("prompt", { message: data }), signal);
         return await untilAbort(result.promise, signal);
       } finally {

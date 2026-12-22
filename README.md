@@ -183,6 +183,12 @@ tenon assist set --title off
 | agy | ACP `session_info_update.title` | 无 |
 | Grok | ACP 标题或该会话 `summary.json` 的 `generated_title` | 无 |
 
+Claude 独立命名从用户设置读取 `env` 和 `apiKeyHelper` 等认证配置。`--safe-mode` 关闭用户的 CLAUDE.md、插件、hooks、MCP 和技能，`verbatimPrompts` 阻止展开文件引用和命令。CLI 仍执行管理员策略和强制插件的 hooks。
+
+Codex 沿用 `CODEX_HOME` 下的用户配置和认证。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
+
+独立调用失败时，daemon 的 `Title generation failed` 信息日志只附带 `harness`、`model` 和失败类别 `kind`，不包含消息、标题、凭据或原始错误。正常取消不记录失败。
+
 ## MCP 表单与链接
 
 Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片处理。表单通过 `tenon answer "$QUESTION_ID" --stdin-json` 提交，输入例如 `{"selected":["accept"],"text":"","mcpContent":{"count":0,"share":false}}`。即使是空表单也要传 `{}`。拒绝、取消和确认 URL 只传 `selected` 与空 `text`。多选提交选项 ID 数组，字段名保留原文。非法回答不会消耗回调。

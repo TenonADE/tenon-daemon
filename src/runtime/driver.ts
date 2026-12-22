@@ -3,7 +3,7 @@
 import type {
   ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
-  Turn, TurnEnded, UsageUpdated,
+  Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
 
 export interface RuntimeImage {
@@ -53,6 +53,9 @@ export interface TitleInput {
   signal: AbortSignal;
 }
 
+/** 命名失败只上报分类，不透传可能含提示词或凭据的原生错误。 */
+export type TitleResult = string | { kind: TurnError["kind"] | "isolation_failed" } | undefined;
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
@@ -60,7 +63,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
-  generateTitle?(input: TitleInput): Promise<string | undefined>;
+  generateTitle?(input: TitleInput): Promise<TitleResult>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   startSession(input: OpenSession): Promise<RuntimeSession>;

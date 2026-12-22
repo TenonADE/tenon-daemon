@@ -745,7 +745,7 @@ export class Core {
       waiting => this.links.waiting(sessionId, waiting));
     const active: ActiveTurn = live.active = { turn, dialogs, timeline };
     if (titleText !== undefined) {
-      const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal);
+      const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal, this.logger);
       this.titles.set(sessionId, title);
       void title.done.then(() => this.titles.delete(sessionId));
     }

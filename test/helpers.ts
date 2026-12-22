@@ -42,7 +42,8 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   const registry = new RuntimeRegistry(device.id);
   const runtime = registry.register(driver);
   const store = new Store(db);
-  const core = new Core(store, () => [project], registry, pino({ level: "silent" }), join(project.path, "config.json"));
+  const logger = pino({ level: "silent" });
+  const core = new Core(store, () => [project], registry, logger, join(project.path, "config.json"));
   onTestFinished(async () => {
     await core.close();
     store.close();
@@ -54,7 +55,7 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
     if (session.type !== "Session") throw new Error("Expected session");
     return session;
   }
-  return { core, store, registry, runtime, call, create };
+  return { core, store, registry, runtime, call, create, logger };
 }
 
 /** 去掉 Store 写入的时间，用于比较其余字段。 */

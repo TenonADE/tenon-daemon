@@ -2,7 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Session } from "@tenonade/protocol";
+import type { Logger } from "pino";
 import { assistSettings } from "../paths.js";
+import type { TitleResult } from "../runtime/driver.js";
+import { turnError } from "../runtime/failure.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { LiveRun, Runs } from "./runs.js";
 
@@ -27,34 +30,44 @@ function smallModel(live: LiveRun, session: Session) {
   })?.id;
 }
 
-async function generate(runs: Runs, live: LiveRun, session: Session, text: string, signal: AbortSignal) {
+async function generate(runs: Runs, live: LiveRun, text: string, signal: AbortSignal, logger: Logger) {
   const { title } = assistSettings(runs.config);
   if (title.mode === "off" || !text.trim()) return;
+  const session = runs.store.session(live.run.sessionId);
   if (title.mode === "auto" && session.remote) return;
   const model = title.mode === "model" ? title.model : smallModel(live, session);
   if (!model) return;
   const { driver } = runs.registry.get(title.mode === "model" ? title.runtimeId! : live.runtime.id);
   if (!driver.generateTitle) return;
-  const cwd = await mkdtemp(join(tmpdir(), "tenon-title-"));
+  // 原生错误可能回显消息、标题或认证信息，只记录分类。正常取消无需告警。
+  function failed(kind: string) {
+    if (signal.aborted && signal.reason?.name !== "TimeoutError") return;
+    logger.info({ harness: driver.harness, model, kind: signal.aborted ? "timeout" : kind }, "Title generation failed");
+  }
+  let cwd: string | undefined;
+  let result: Promise<TitleResult> | undefined;
   try {
+    cwd = await mkdtemp(join(tmpdir(), "tenon-title-"));
     signal.throwIfAborted();
     if (runs.store.session(session.id).titleSource !== "prompt") return;
     const data = JSON.stringify(text.match(/^.{0,2000}/su)![0]);
-    const result = driver.generateTitle({ model, instructions, data, cwd, signal });
-    try {
-      return await untilAbort(result, signal);
-    } catch (error) {
-      // 驱动取消后还要回收子进程。stdio 最迟在 2 秒时强制结束，不能先删工作目录或退出 daemon。
-      if (signal.aborted) await untilAbort(result, AbortSignal.timeout(2500)).catch(() => {});
-      throw error;
-    }
+    result = driver.generateTitle({ model, instructions, data, cwd, signal });
+    const reply = await untilAbort(result, signal);
+    if (reply && typeof reply !== "string") return failed(reply.kind);
+    const value = clean(reply);
+    if (!value) return failed("empty_result");
+    return value;
+  } catch (error) {
+    // 驱动取消后还要回收子进程。stdio 最迟在 2 秒时强制结束，不能先删工作目录或退出 daemon。
+    if (signal.aborted && result) await untilAbort(result, AbortSignal.timeout(2500)).catch(() => {});
+    failed(turnError(error instanceof Error ? error.message : String(error), error).kind);
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    if (cwd) await rm(cwd, { recursive: true, force: true });
   }
 }
 
 /** 首轮开始时并行接收原生标题和生成短标题。只有额外调用受 20 秒限制。 */
-export function startTitle(runs: Runs, live: LiveRun, text: string, shutdown: AbortSignal) {
+export function startTitle(runs: Runs, live: LiveRun, text: string, shutdown: AbortSignal, logger: Logger) {
   const stop = new AbortController();
   const model = new AbortController();
   const completed = Promise.withResolvers<void>();
@@ -88,7 +101,7 @@ export function startTitle(runs: Runs, live: LiveRun, text: string, shutdown: Ab
   }
 
   async function suggest() {
-    const title = clean(await generate(runs, live, runs.store.session(sessionId), text, generation));
+    const title = await generate(runs, live, text, generation, logger);
     if (title) save(title, false);
   }
 

@@ -18,11 +18,11 @@ interface Frame {
 
 function fixture(project = testProject(), ...host: string[]) {
   const frames: Frame[] = [];
-  const probes: boolean[] = [];
+  const envs: (NodeJS.ProcessEnv | undefined)[] = [];
   const children: ChildProcessWithoutNullStreams[] = [];
   const driver = createCodexDriver({
     launch(env) {
-      probes.push(env?.TENON_TEST_PROBE === "1");
+      envs.push(env);
       const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), host, {
         silent: true,
       }) as ChildProcessWithoutNullStreams;
@@ -43,7 +43,7 @@ function fixture(project = testProject(), ...host: string[]) {
   const whenRunning = async () => {
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
   };
-  return { driver, input, requests, replies, children, whenRunning, probes };
+  return { driver, input, requests, replies, children, whenRunning, envs };
 }
 
 const prompts = {
@@ -84,15 +84,28 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
   await run(session, "native-title").events;
   expect(await session.readTitle!(input.signal)).toBe("Codex title");
   const params = { cwd: testProject().path, instructions: "Title", data: '"sample"', signal: input.signal };
-  expect(await driver.generateTitle!({ ...params, model: "first" })).toBeUndefined();
+  expect(await driver.generateTitle!({ ...params, model: "first" })).toEqual({ kind: "isolation_failed" });
   expect(requests("turn/start")).toHaveLength(1);
   expect(await driver.generateTitle!({ ...params, model: "demo-mini" })).toBe(params.data);
   expect(requests("thread/start").at(-1)?.params).toMatchObject({ cwd: params.cwd, model: "demo-mini", ephemeral: true,
-    isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only" });
+    isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only",
+    allowProviderModelFallback: false });
   expect(requests("turn/start").at(-1)?.params?.threadId).not.toBe(session.nativeSessionId);
   expect(requests("turn/start").at(-1)?.params?.input).toEqual([{ type: "text", text: params.data, text_elements: [] }]);
   expect(children).toHaveLength(3);
   expect(session.alive).toBe(true);
+});
+
+it("Codex 命名保留 provider 配置和认证环境，只返回失败分类", async () => {
+  const home = testProject().path;
+  vi.stubEnv("CODEX_HOME", home);
+  vi.stubEnv("TENON_TEST_PROVIDER_KEY", "fake");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { driver, envs } = fixture();
+  const input = { model: "demo-mini", instructions: "Title", data: "quota-error", cwd: testProject().path, signal: AbortSignal.timeout(5000) };
+  expect(await driver.generateTitle!(input)).toMatchObject({ kind: "quota_exhausted" });
+  expect(envs[0]?.CODEX_HOME).toBe(home);
+  expect(envs[0]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
 });
 
 it("Codex 仍在运行时只采用第一条原生改名通知", async () => {
@@ -670,7 +683,7 @@ it("Codex 后台探测和额度查询的环境不会进入共享会话进程", a
   const first = await f.driver.startSession(f.input);
   await f.driver.refreshQuota!(f.input.signal);
   const second = await f.driver.startSession(f.input);
-  expect(f.probes).toEqual([true, false, true]);
+  expect(f.envs.map(env => env?.TENON_TEST_PROBE === "1")).toEqual([true, false, true]);
   await first.close();
   await second.close();
 });

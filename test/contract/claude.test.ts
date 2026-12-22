@@ -117,7 +117,7 @@ async function run(session: RuntimeSession, callbacks: Partial<TurnCallbacks> = 
   return events;
 }
 
-it("Claude 只认原生标题，独立命名禁用工具、用户配置和会话存档", async () => {
+it("Claude 只认原生标题，独立命名保留用户认证，禁用自定义内容、工具和会话存档", async () => {
   const { session, input, driver } = await open(async function* () { yield result; });
   const base = { sessionId: session.nativeSessionId, firstPrompt: "first", lastModified: 0 };
   vi.mocked(getSessionInfo).mockResolvedValueOnce({ ...base, summary: "first" })
@@ -131,11 +131,22 @@ it("Claude 只认原生标题，独立命名禁用工具、用户配置和会话
   expect(await driver.generateTitle!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
   const { prompt, options } = vi.mocked(query).mock.calls.at(-1)![0];
   expect(prompt).toBe('"sample"');
-  expect(options).toMatchObject({ cwd, model: "haiku", systemPrompt: "Title", tools: [], maxTurns: 1, persistSession: false,
-    strictMcpConfig: true, settingSources: [], extraArgs: { "safe-mode": null }, settings: { disableAllHooks: true },
-    env: { DISABLE_AUTOUPDATER: "1" } });
-  expect(options).not.toHaveProperty("resume");
-  expect(options).not.toHaveProperty("mcpServers");
+  const { env, ...settings } = options!;
+  expect(env?.DISABLE_AUTOUPDATER).toBe("1");
+  expect(settings).toEqual({ cwd, pathToClaudeCodeExecutable: "claude", abortController: expect.any(AbortController),
+    model: "haiku", systemPrompt: "Title", title: "Title", maxTurns: 1, persistSession: false, verbatimPrompts: true,
+    tools: [], permissionMode: "dontAsk", strictMcpConfig: true, settingSources: ["user"],
+    extraArgs: { "safe-mode": null, "disable-slash-commands": null },
+    settings: { disableAllHooks: true }, settingsDelivery: "initialize" });
+});
+
+it("Claude 命名失败只返回分类，错误正文不能当作标题", async () => {
+  const driver = createClaudeDriver();
+  vi.mocked(query).mockImplementationOnce(() => (async function* () {
+    yield { ...result, is_error: true, result: "Not logged in · private" };
+  })() as unknown as Query);
+  const input = { model: "haiku", instructions: "Title", data: '"sample"', cwd: testProject().path, signal: AbortSignal.timeout(5000) };
+  expect(await driver.generateTitle!(input)).toEqual({ kind: "authentication_failed" });
 });
 
 it("Claude 空闲退出后首条输入直接续接，只发送一次", async () => {

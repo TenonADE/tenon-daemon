@@ -128,16 +128,23 @@ it("Grok 只读当前会话生成的标题，不把摘要当标题", async () =>
 });
 
 it("Pi 命名进程隔离工具和存档，模型不匹配时不发送提示", async () => {
+  const home = testProject().path;
+  vi.stubEnv("PI_CODING_AGENT_DIR", home);
+  vi.stubEnv("TENON_TEST_PROVIDER_KEY", "fake");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
   const f = fixture("pi");
   const params = { cwd: testProject().path, signal: f.input.signal, instructions: "Title", data: '"sample"' };
-  expect(await f.driver.generateTitle!({ ...params, model: "two/b" })).toBeUndefined();
+  expect(await f.driver.generateTitle!({ ...params, model: "two/b" })).toEqual({ kind: "isolation_failed" });
   expect(f.sent("prompt")).toHaveLength(0);
   expect(await f.driver.generateTitle!({ ...params, model: "one/a" })).toBe(params.data);
   expect(f.sent("prompt")).toMatchObject([{ message: params.data }]);
   expect(f.launches[1]!.args).toEqual(expect.arrayContaining(["--no-session", "--no-tools", "--no-extensions",
     "--no-mcp", "--no-skills", "--no-context-files", "--no-approve", "--no-prompt-templates", "--offline"]));
   expect(f.envs[1]?.PI_SKIP_VERSION_CHECK).toBe("1");
+  expect(f.envs[1]?.PI_CODING_AGENT_DIR).toBe(home);
+  expect(f.envs[1]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
   expect(f.launches[1]!.servers).toBeUndefined();
+  expect(await f.driver.generateTitle!({ ...params, model: "one/a", data: "quota-error" })).toMatchObject({ kind: "quota_exhausted" });
 });
 
 const mcpServers = {

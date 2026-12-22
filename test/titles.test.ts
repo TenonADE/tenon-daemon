@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
-import type { TitleInput } from "../src/runtime/driver.js";
+import type { TitleInput, TitleResult } from "../src/runtime/driver.js";
 import { assistSettings } from "../src/paths.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -9,7 +9,7 @@ import { testCore } from "./helpers.js";
 import { launch } from "./socket.js";
 
 function titles(answer = "Generated") {
-  const generateTitle = vi.fn<(input: TitleInput) => Promise<string | undefined>>().mockResolvedValue(answer);
+  const generateTitle = vi.fn<(input: TitleInput) => Promise<TitleResult>>().mockResolvedValue(answer);
   const driver = Object.assign(new FakeRuntime(), { generateTitle });
   const discover = driver.discover.bind(driver);
   vi.spyOn(driver, "discover").mockImplementation(async () => {
@@ -93,7 +93,8 @@ it.each([
   const driver = titles();
   const pending = Promise.withResolvers<string>();
   driver.generateTitle.mockReturnValueOnce(pending.promise);
-  const { core, call, store, create } = testCore(driver);
+  const { core, call, store, create, logger } = testCore(driver);
+  const info = vi.spyOn(logger, "info");
   const { id: sessionId } = await create();
   const live = core.runs.live.get(sessionId)!;
   const pushed = Promise.withResolvers<string>();
@@ -116,6 +117,7 @@ it.each([
   await vi.waitFor(() => expect(signal.aborted).toBe(true));
   pending.resolve("迟到的模型标题");
   await vi.waitFor(() => expect(existsSync(cwd)).toBe(false));
+  expect(info).not.toHaveBeenCalled();
   if (reason === "关闭设置") expect(store.session(sessionId).titleSource).toBe("prompt");
   pushed.resolve("原生标题");
   await vi.waitFor(() => expect(store.session(sessionId)).toMatchObject({ title, titleSource }));
@@ -183,7 +185,8 @@ it("模型超时后丢弃迟到结果，原生标题仍可在首轮到达，下�
   const driver = titles();
   const pending = Promise.withResolvers<string>();
   driver.generateTitle.mockReturnValueOnce(pending.promise);
-  const { core, call, store, create } = testCore(driver);
+  const { core, call, store, create, logger } = testCore(driver);
+  const info = vi.spyOn(logger, "info");
   const { id: sessionId } = await create();
   const live = core.runs.live.get(sessionId)!;
   const pushed = Promise.withResolvers<string>();
@@ -195,10 +198,11 @@ it("模型超时后丢弃迟到结果，原生标题仍可在首轮到达，下�
     await call({ type: "SendTurn", sessionId, text: "wait" });
     await vi.waitFor(() => expect(driver.generateTitle).toHaveBeenCalledOnce());
     const { signal, cwd } = driver.generateTitle.mock.calls[0]![0];
-    deadline.abort();
+    deadline.abort(new DOMException("Timed out", "TimeoutError"));
     expect(signal.aborted).toBe(true);
     // 假驱动故意忽略取消，超过真实子进程的回收期限也不能一直等。
     await vi.waitFor(() => expect(existsSync(cwd)).toBe(false), { timeout: 3500 });
+    expect(info).toHaveBeenCalledExactlyOnceWith({ harness: "fake", model: "demo-mini", kind: "timeout" }, "Title generation failed");
     pending.resolve("Too late");
     expect(store.session(sessionId)).toMatchObject({ title: "wait", titleSource: "prompt" });
     pushed.resolve("原生标题");
@@ -211,6 +215,20 @@ it("模型超时后丢弃迟到结果，原生标题仍可在首轮到达，下�
   } finally {
     spy.mockRestore();
   }
+});
+
+it.each(["authentication_failed", "quota_exhausted", "empty_result"] as const)("独立命名日志只包含实际驱动、模型和分类 %s", async kind => {
+  const { registry, call, store, create, logger } = testCore(titles());
+  const info = vi.spyOn(logger, "info");
+  const target = Object.assign(titles(), { harness: "claude" as string });
+  const runtime = registry.register(target);
+  if (kind === "authentication_failed") target.generateTitle.mockRejectedValueOnce(new Error("Not logged in: private message, title and key"));
+  else target.generateTitle.mockResolvedValueOnce(kind === "empty_result" ? "  " : { kind });
+  await call({ type: "SetAssistSettings", title: { mode: "model", runtimeId: runtime.id, model: "haiku" } });
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "private message" });
+  await vi.waitFor(() => expect(info).toHaveBeenCalledExactlyOnceWith({ harness: "claude", model: "haiku", kind }, "Title generation failed"));
+  expect(store.session(sessionId)).toMatchObject({ title: "private message", titleSource: "prompt" });
 });
 
 it("生成失败保留首句，不向会话报错，下一轮和重启都不重试", async () => {

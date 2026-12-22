@@ -98,11 +98,18 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const sdk = query({ prompt: data, options: {
           pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), abortController,
           model, systemPrompt: instructions, maxTurns: 1, title: "Title", persistSession: false,
-          tools: [], permissionMode: "dontAsk", strictMcpConfig: true, settingSources: [],
-          extraArgs: { "safe-mode": null }, settings: { disableAllHooks: true }, settingsDelivery: "initialize",
+          // 保留用户 env 和 apiKeyHelper 认证。安全模式关闭用户定制，正文不展开文件引用或命令。
+          settingSources: ["user"], verbatimPrompts: true, tools: [], permissionMode: "dontAsk", strictMcpConfig: true,
+          extraArgs: { "safe-mode": null, "disable-slash-commands": null },
+          settings: { disableAllHooks: true }, settingsDelivery: "initialize",
         } });
+        let code: string | undefined;
         for await (const frame of sdk) {
-          if (frame.type === "result") return frame.subtype === "success" && !frame.is_error ? frame.result : undefined;
+          if (frame.type === "assistant") code = frame.error;
+          if (frame.type === "result") {
+            if (frame.subtype === "success" && !frame.is_error) return frame.result;
+            return endOfTurn(frame, code).error;
+          }
         }
       } finally {
         signal.removeEventListener("abort", abort);
