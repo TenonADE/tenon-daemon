@@ -676,11 +676,11 @@ it("agy 缺回显时 RPC 成功不写用户消息，原生拒绝不结束首条 
   const steer = await send();
   await f.whenRunning();
   await expect(steer("reject-steer")).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
-  await expect(steer("no-ack")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
+  await expect(steer("no-ack")).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
   await vi.waitFor(() => expect(c.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   const next = await send();
   await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(4));
-  const result = expect(next("waiting-no-ack")).rejects.toMatchObject({ detail: { code: "TurnNotActive" } });
+  const result = expect(next("waiting-no-ack")).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
   await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(5));
   await c.call({ type: "CancelSession", sessionId });
   await result;

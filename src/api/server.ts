@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { once } from "node:events";
 import {
-  chmodSync, lstatSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { pino } from "pino";
@@ -61,6 +61,8 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   let store: Store | undefined;
   try {
     chmodSync(files.socket, 0o600);
+    // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
+    rmSync(files.assist, { recursive: true, force: true });
     const device = loadDevice(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
@@ -94,6 +96,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     try {
       await lan?.close();
       await core.close();
+      rmSync(files.assist, { recursive: true, force: true });
     } finally {
       store?.close();
       unlinkSync(files.pid);

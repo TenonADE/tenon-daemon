@@ -29,6 +29,8 @@ export async function generateAssist(child: ChildProcessWithoutNullStreams, { mo
     const started = await untilAbort(server.request("thread/start", {
       cwd, model, ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], environments: [],
       sandbox: "read-only", approvalPolicy: "never", baseInstructions: instructions,
+      // 独立调用已经选好模型，不再为这个临时线程联网拉取模型目录。
+      config: { "features.api_key_model_discovery": false },
       developerInstructions: "", allowProviderModelFallback: false,
     }), signal);
     const thread = object(started.thread);

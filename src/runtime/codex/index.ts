@@ -6,7 +6,7 @@ import { localDriver, probeEnv } from "../discovery.js";
 import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
-import { object, string } from "../stdio.js";
+import { object, Stdio, string } from "../stdio.js";
 import { generateAssist } from "./assist.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
@@ -21,7 +21,7 @@ interface Options {
 function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
   const args = ["app-server", "--stdio"];
   if (cwd) {
-    args.push("--disable", "hooks", "-c", "mcp_servers={}", "--log-dir", cwd);
+    args.push("--disable", "hooks", "-c", "mcp_servers={}", "-c", "project_root_markers=[]", "--log-dir", cwd);
     env = { ...env, CODEX_SQLITE_HOME: cwd };
   }
   return spawn(binary, args, { env, cwd });
@@ -43,7 +43,16 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
 
   return {
     harness: "codex", accountId: "default",
-    generateAssist: input => generateAssist((options.launch ?? launchCodex)(probeEnv("codex"), input.cwd), input),
+    async generateAssist(input) {
+      const launch = options.launch ?? launchCodex;
+      const env = probeEnv("codex");
+      // Codex 初始化新索引时会回填历史会话。先用空目录建库，不发请求，实际调用仍沿用用户配置和认证。
+      const init = launch({ ...env, CODEX_HOME: input.cwd }, input.cwd);
+      await new Stdio(init, "Codex").close();
+      input.signal.throwIfAborted();
+      if (init.exitCode !== 0) return { kind: "isolation_failed" };
+      return generateAssist(launch(env, input.cwd), input);
+    },
     capabilities: {
       quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
@@ -309,7 +318,7 @@ class CodexSession implements RuntimeSession {
   }
 
   private current(id: string) {
-    if (this.closing || this.active?.turn.id !== id) throw new Error("No matching Codex turn");
+    if (this.closing || this.active?.turn.id !== id) fail("TurnNotActive", "No matching Codex turn");
     return this.active;
   }
 

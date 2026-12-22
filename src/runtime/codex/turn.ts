@@ -2,6 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { fail } from "../../core/errors.js";
 import type { RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
@@ -60,7 +61,7 @@ export class CodexTurn {
 
   async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     const expectedTurnId = await untilAbort(this.started, signal);
-    if (this.ended || this.deadline.requested) throw new Error("Codex turn ended");
+    if (this.ended || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
     const receipt = Promise.withResolvers<void>();

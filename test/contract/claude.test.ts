@@ -10,7 +10,7 @@ import {
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
-import { testCore, testProject } from "../helpers.js";
+import { request, testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract } from "./adapter-contract.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), forkSession: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
@@ -297,6 +297,44 @@ it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果
   expect((await finished).filter(event => event.type === "TurnEnded")).toEqual([
     { type: "TurnEnded", status: "completed", finalText: "ok" },
   ]);
+});
+
+it("Claude 收到插话后客户端断线，重试沿用原生回执，不再提交一次", async () => {
+  const running = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  const confirm = Promise.withResolvers<void>();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      received.resolve();
+      await confirm.promise;
+      yield { ...prompt, isReplay: true };
+      yield { ...result, user_message_uuid: prompt.uuid };
+    }
+  });
+  const { core, store, call, create } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "one" });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  await running.promise;
+  const steer = vi.spyOn(core.runs.live.get(sessionId)!.native, "steerTurn");
+  const req = request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "two" });
+  const connection = new AbortController();
+  const first = core.request(req, connection.signal).catch(error => error);
+  await received.promise;
+  connection.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = call(req.command, req.requestId).catch(error => error);
+  confirm.resolve();
+  const results = await Promise.all([first, retry]);
+  expect(steer).toHaveBeenCalledOnce();
+  expect(results).toEqual([{ type: "Ok" }, { type: "Ok" }]);
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  expect(await call(req.command, req.requestId)).toEqual({ type: "Ok" });
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["one", "two"]);
 });
 
 it("已确认的引导还在排队时，收完第二段回复再结束这一轮", async () => {

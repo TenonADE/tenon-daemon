@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AssistModel, Runtime, Session } from "@tenonade/protocol";
 import type { Logger } from "pino";
+import { paths, privateDirectory } from "../paths.js";
 import type { AssistResult, RuntimeSession } from "../runtime/driver.js";
 import { turnError } from "../runtime/failure.js";
 import { untilAbort } from "../runtime/stdio.js";
@@ -51,7 +51,9 @@ export async function generate(runs: Runs, session: Session, setting: AssistMode
   let cwd: string | undefined;
   let result: Promise<AssistResult> | undefined;
   try {
-    cwd = await mkdtemp(join(tmpdir(), "tenon-" + prompt.kind + "-"));
+    const { assist } = paths(dirname(runs.config));
+    privateDirectory(assist);
+    cwd = await mkdtemp(join(assist, "tenon-" + prompt.kind + "-"));
     signal.throwIfAborted();
     if (prompt.kind === "title" && runs.store.session(session.id).titleSource !== "prompt") return;
     result = driver.generateAssist({ model, instructions: prompt.instructions, data: prompt.data, cwd, signal });

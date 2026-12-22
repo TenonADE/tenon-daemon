@@ -270,13 +270,13 @@ class PiSession implements RuntimeSession {
   }
 
   private current(turnId: string) {
-    if (this.closed || !this.active || turnId !== this.active.id) throw new Error("No matching Pi turn");
+    if (this.closed || !this.active || turnId !== this.active.id) fail("TurnNotActive", "No matching Pi turn");
     return this.active;
   }
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
-    if (this.current(turnId).cancelled) throw new Error("Pi turn is stopping");
+    if (this.current(turnId).cancelled) fail("TurnNotActive", "Pi turn is stopping");
     const message = { text, receipt: Promise.withResolvers<void>() };
     this.pending.add(message);
     try {

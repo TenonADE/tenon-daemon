@@ -189,7 +189,9 @@ tenon assist set --title auto --suggestion off
 
 Claude 独立命名从用户设置读取 `env` 和 `apiKeyHelper` 等认证配置。`--safe-mode` 关闭用户的 CLAUDE.md、插件、hooks、MCP 和技能，`verbatimPrompts` 阻止展开文件引用和命令。CLI 仍执行管理员策略和强制插件的 hooks。
 
-Codex 沿用 `CODEX_HOME` 下的用户配置和认证。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
+独立命名和建议每次都在 `TENON_HOME/run/assist` 下新建私有工作目录，调用结束即删除。daemon 取得监听权后清理上次异常退出的残留，正常关闭时也会清理。
+
+Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化本次调用的 SQLite 索引，避免回填已有会话。随后用用户原有的配置和认证启动独立进程。关闭向上查找项目配置，临时线程跳过 API 模型目录探测，仍要核对实际模型和隔离状态。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
 
 独立调用失败时，daemon 的 `Title generation failed` 信息日志只附带 `harness`、`model` 和失败类别 `kind`，不包含消息、标题、凭据或原始错误。正常取消不记录失败。
 
@@ -197,7 +199,7 @@ Codex 沿用 `CODEX_HOME` 下的用户配置和认证。Pi 沿用 `PI_CODING_AGE
 
 - Claude 的普通会话启用 SDK 的 `promptSuggestions`，沿用 Claude 的用户设置、环境变量和额度限制。SDK 在 `result` 后才可能给出建议，读取最多等 3 秒，不影响轮次结束。首轮、计划模式等情况下可能没有建议。自动模式下 Claude 没给就不补调。关闭 Tenon 生成仍接收原生建议。
 - 没有原生建议时，`auto` 对 Codex 和 Pi 沿用自动命名的小模型选择规则，镜像 Run、agy 和 Grok 不自动调用。当前 agy、Grok 的 ACP 接口没有提供下一句建议。指定 `model` 可以让其他本机 Runtime 代为生成。
-- Tenon 仅在用户客户端请求后调用独立模型，限时约 10 秒。只从同一轮取最后一次用户输入的前 2000 个码点和最终回复的末 2000 个码点，排除工具、思考、附件及注入内容。**指定其他提供方会把这些片段发送给它。** 空、多行或超过 200 个码点的结果不显示。建议失败日志只记分类，不记对话和输出。
+- Tenon 仅在用户客户端请求后调用独立模型，限时约 20 秒。只从同一轮取最后一次用户输入的前 2000 个码点和最终回复的末 2000 个码点，排除工具、思考、附件及注入内容。**指定其他提供方会把这些片段发送给它。** 空、多行或超过 200 个码点的结果不显示。建议失败日志只记分类，不记对话和输出。超时记为 `timeout`，没有可用文本记为 `empty_result`。
 
 ## MCP 表单与链接
 
@@ -532,6 +534,7 @@ node test/record/native.mjs codex plan-mode
 
 1. 本机使用 UTF-8 NDJSON，一行一条 protocol Message。远端先完成 Noise 握手，每条 WebSocket 二进制消息承载一帧密文，解密后为一条 UTF-8 JSON 消息。明文最多 1 MiB。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。远端从 WebSocket 建立到 Hello 的超时为 10 秒。
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
+   插话交给原生端后，断线或撤回请求不会取消送达确认。同 ID 重试共用这次执行，确认后按原 turnId 写入用户消息和成功回执。无法确认送达时返回 `SteerUnconfirmed`，客户端不得自动改发新轮次。该错误只在当前 daemon 进程内去重，重启后只能恢复已写入的成功回执。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
 4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。
 5. 快照 `items` 按首次出现排序，含委派的最新卡片和交接条目。`entities` 包含会话、运行和轮次状态，`usage` 为最新用量。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出、子任务原文和委派回执按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。单次回读大快照时用 `Subscribed.highWater` 判断何时退订。

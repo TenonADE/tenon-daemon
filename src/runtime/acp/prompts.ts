@@ -117,7 +117,7 @@ export class AcpPrompts {
   close() {
     clearInterval(this.timer);
     for (const receipt of this.receipts) {
-      receipt.ack.reject(new RequestError({ type: "CommandError", code: "TurnNotActive", message: "Input delivery not confirmed" }));
+      receipt.ack.reject(new Error("Input delivery not confirmed"));
     }
     this.receipts.clear();
   }

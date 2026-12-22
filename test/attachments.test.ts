@@ -5,6 +5,8 @@ import type { AttachmentUpload, Command } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { clientFeatures, requireFeatures } from "../src/peers/features.js";
+import type { RuntimeSession } from "../src/runtime/driver.js";
+import { untilAbort } from "../src/runtime/stdio.js";
 import { Store } from "../src/storage/store.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -107,6 +109,39 @@ it("插话带附件，助手不支持图片时只给路径", async () => {
   await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "more", attachments: [image.id] });
   expect(steer).toHaveBeenLastCalledWith(turn.id, "more\n\n" + line, expect.anything(), undefined);
   expect(store.snapshot(sessionId).items).toContainEqual(expect.objectContaining({ type: "userMessage", text: "more", attachments: [image] }));
+});
+
+it("带附件的插话在原生确认前断开 socket，重连接续同一条命令", async () => {
+  const { client, driver, create, connect } = await launch();
+  const open = vi.spyOn(driver, "startSession");
+  const { id: sessionId } = await create();
+  const native: RuntimeSession = await open.mock.results[0]!.value;
+  const confirm = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  const submit = vi.spyOn(native, "steerTurn").mockImplementation(async (_turn, _text, signal) => {
+    received.resolve();
+    await untilAbort(confirm.promise, signal);
+  });
+  const attachmentId = randomUUID();
+  const { attachment } = await client.request({ type: "UploadAttachment", attachmentId, name: "a", size: 1, offset: 0, data: "YQ==" });
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await driver.ready.promise;
+  const command = { type: "SteerTurn", sessionId, turnId: turn.id, text: "", attachments: [attachmentId] } satisfies Command;
+  const requestId = randomUUID();
+  const lost = expect(client.request(command, requestId)).rejects.toThrow(/disconnect/i);
+  await received.promise;
+  client.close();
+  await lost;
+  const next = await connect();
+  const retry = next.request(command, requestId);
+  // 同一连接上后发的读请求已返回，说明重试已抵达。
+  await next.request({ type: "GetSnapshot", sessionId });
+  confirm.resolve();
+  expect(await retry).toEqual({ type: "Ok" });
+  expect(await next.request(command, requestId)).toEqual({ type: "Ok" });
+  expect(submit).toHaveBeenCalledOnce();
+  const snapshot = await next.request({ type: "GetSnapshot", sessionId });
+  expect(snapshot.items.filter(i => i.type === "userMessage")).toMatchObject([{ text: "wait" }, { text: "", attachments: [attachment] }]);
 });
 
 it("未传完或已丢失的附件整条拒绝，不产生轮次", async () => {

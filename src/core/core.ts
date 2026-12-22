@@ -1,5 +1,5 @@
 import { dirname, isAbsolute } from "node:path";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
@@ -58,6 +58,8 @@ export class Core {
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
+  // 送达不明的插话只在本次运行中保留请求指纹，不保留正文或原生错误。
+  private readonly unconfirmed = new Map<string, string>();
 
   constructor(
     readonly store: Store,
@@ -188,7 +190,13 @@ export class Core {
     const previous = this.store.receipt(request);
     if (previous) return command.type === "DecideDelegation"
       ? this.store.work.get(command.sessionId, command.delegationId).delegation : previous;
-    const operation = AbortSignal.any([signal, this.shutdown.signal]);
+    const uncertain = this.unconfirmed.get(requestId);
+    if (uncertain) {
+      if (uncertain !== hash("sha256", key)) fail("RequestConflict", "Request ID already used");
+      fail("SteerUnconfirmed", "Input delivery not confirmed");
+    }
+    // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
+    const operation = command.type === "SteerTurn" ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
     const result = this.execute(request, operation).catch(error => {
       checkCancelled(operation);
       throw error;
@@ -300,11 +308,19 @@ export class Core {
           if (active.hook) fail("TurnBusy", "Waiting for a plugin");
           requireCapability(runtime, "steer", native);
           const attachments = this.attached(sessionId, command.attachments);
-          await native.steerTurn!(turnId, this.store.attachments.describe(command.text, attachments), signal,
-            this.images(live, attachments));
-          if (live.active !== active) fail("TurnNotActive", "Turn ended before steer acknowledgement");
-          this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId,
-            status: "completed", text: command.text, ...(attachments && { attachments }) } }], receipt);
+          const text = this.store.attachments.describe(command.text, attachments);
+          const images = this.images(live, attachments);
+          try {
+            await native.steerTurn!(turnId, text, signal, images);
+            // 原轮可能已经结束，迟到的确认仍属于提交时的那一轮。
+            this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId,
+              status: "completed", text: command.text, ...(attachments && { attachments }) } }], receipt);
+          } catch (error) {
+            if (error instanceof RequestError && (error.detail.type === "UnsupportedCapability" ||
+                error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code))) throw error;
+            this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(command)));
+            fail("SteerUnconfirmed", "Input delivery not confirmed");
+          }
         } else {
           active.title?.cancel();
           if (active.hook) active.hook.abort();

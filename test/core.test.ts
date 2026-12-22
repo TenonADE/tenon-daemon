@@ -59,6 +59,52 @@ it("活动轮次互斥，steer 与取消必须命中正确的轮次", async () =
   }));
 });
 
+it("原生端已执行的插话晚于轮次结束才确认，回执和消息仍归原轮", async () => {
+  const driver = new FakeRuntime();
+  const { core, call, create, store } = testCore(driver);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  await driver.ready.promise;
+  const live = core.runs.live.get(sessionId)!;
+  const steer = live.native.steerTurn!.bind(live.native);
+  const confirm = Promise.withResolvers<void>();
+  const submit = vi.spyOn(live.native, "steerTurn").mockImplementation(async (...args) => {
+    await steer(...args);
+    await confirm.promise;
+  });
+  const command = { type: "SteerTurn", sessionId, turnId: turn.id, text: "once" } as const;
+  const pending = call(command, "same");
+  await vi.waitFor(() => expect(live.active).toBeUndefined());
+  confirm.resolve();
+  await expect(pending).resolves.toEqual({ type: "Ok" });
+  expect(await call(command, "same")).toEqual({ type: "Ok" });
+  expect(submit).toHaveBeenCalledOnce();
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage")).toMatchObject([
+    { text: "wait" }, { text: "once", turnId: turn.id },
+  ]);
+});
+
+it("原生插话确认丢失后，同 ID 稍后重试仍返回送达不明，不重复交给驱动", async () => {
+  const driver = new FakeRuntime();
+  const { core, call, create } = testCore(driver);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  await driver.ready.promise;
+  const native = core.runs.live.get(sessionId)!.native;
+  const submit = vi.spyOn(native, "steerTurn").mockRejectedValue(new Error("Missing confirmation"));
+  const command = { type: "SteerTurn", sessionId, turnId: turn.id, text: "once" } as const;
+  const missing = { detail: { code: "SteerUnconfirmed" } };
+  await expect(call(command, "same")).rejects.toMatchObject(missing);
+  await expect(call(command, "same")).rejects.toMatchObject(missing);
+  expect(submit).toHaveBeenCalledOnce();
+  await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  await expect(call(command, "same")).rejects.toMatchObject(missing);
+  await expect(call({ ...command, text: "different" }, "same")).rejects.toMatchObject({ detail: { code: "RequestConflict" } });
+});
+
 it.each(["driver", "session"])("检查 %s 的 steer 能力位，不伪装成普通发言", async scope => {
   const driver = new FakeRuntime();
   if (scope === "driver") driver.capabilities.steer = false;

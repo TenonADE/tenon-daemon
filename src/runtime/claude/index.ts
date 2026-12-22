@@ -194,7 +194,7 @@ function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
     if (frame.state === "started") confirm(id);
     if (frame.state === "cancelled" || frame.state === "discarded" || frame.state === "refused") {
       if (id === active.promptId) return frame.state;
-      active.steers.get(id)?.reject(new Error(`Claude steer ${frame.state}`));
+      active.steers.get(id)?.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: `Claude steer ${frame.state}` }));
       active.steers.delete(id);
     }
   }
@@ -508,13 +508,13 @@ class ClaudeSession implements RuntimeSession {
   }
 
   private current(turnId: string) {
-    if (this.closed || !this.active || this.active.id !== turnId) throw new Error("Claude turn is not active");
+    if (this.closed || !this.active || this.active.id !== turnId) fail("TurnNotActive", "Claude turn is not active");
     return this.active;
   }
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     const active = this.current(turnId);
-    if (active.interrupt) throw new Error("Claude turn is stopping");
+    if (active.interrupt) fail("TurnNotActive", "Claude turn is stopping");
     const uuid = randomUUID();
     await withSignal(AbortSignal.any([signal, active.done.signal]), () => {
       const ack = Promise.withResolvers<void>();

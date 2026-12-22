@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
@@ -89,12 +89,27 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
   expect(await driver.generateAssist!({ ...params, model: "demo-mini" })).toBe(params.data);
   expect(requests("thread/start").at(-1)?.params).toMatchObject({ cwd: params.cwd, model: "demo-mini", ephemeral: true,
     isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only",
-    allowProviderModelFallback: false });
+    allowProviderModelFallback: false, config: { "features.api_key_model_discovery": false } });
   expect(requests("turn/start").at(-1)?.params?.threadId).not.toBe(session.nativeSessionId);
   expect(requests("turn/start").at(-1)?.params?.effort).toBe("low");
   expect(requests("turn/start").at(-1)?.params?.input).toEqual([{ type: "text", text: params.data, text_elements: [] }]);
-  expect(children).toHaveLength(3);
+  expect(children).toHaveLength(5);
   expect(session.alive).toBe(true);
+});
+
+it("Codex 独立调用在各自目录初始化空索引，日志分开，不加载上层项目配置", async () => {
+  const { path } = testProject();
+  // 只检查传给 CLI 的启动参数，记录后直接退出。
+  writeFileSync(join(path, "codex"), '#!/bin/sh\nprintf "%s\\n" "$CODEX_SQLITE_HOME" "$@" > launch\n', { mode: 0o700 });
+  const driver = localCodexDrivers(path)[0]!;
+  for (const kind of ["title", "suggestion"]) {
+    const cwd = mkdtempSync(join(path, "tenon-" + kind + "-"));
+    await expect(driver.generateAssist!({ cwd, model: "demo", instructions: "", data: "", signal: AbortSignal.timeout(5000) })).rejects.toThrow();
+    const [index, ...args] = readFileSync(join(cwd, "launch"), "utf8").split("\n");
+    expect(index).toBe(cwd);
+    expect(args).toContain("project_root_markers=[]");
+    expect(args[args.indexOf("--log-dir") + 1]).toBe(cwd);
+  }
 });
 
 it("Codex 命名保留 provider 配置和认证环境，只返回失败分类", async () => {
@@ -105,8 +120,9 @@ it("Codex 命名保留 provider 配置和认证环境，只返回失败分类", 
   const { driver, envs } = fixture();
   const input = { model: "demo-mini", instructions: "Title", data: "quota-error", cwd: testProject().path, signal: AbortSignal.timeout(5000) };
   expect(await driver.generateAssist!(input)).toMatchObject({ kind: "quota_exhausted" });
-  expect(envs[0]?.CODEX_HOME).toBe(home);
-  expect(envs[0]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
+  expect(envs[0]?.CODEX_HOME).toBe(input.cwd);
+  expect(envs[1]?.CODEX_HOME).toBe(home);
+  expect(envs[1]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
 });
 
 it("Codex 仍在运行时只采用第一条原生改名通知", async () => {

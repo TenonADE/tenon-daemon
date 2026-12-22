@@ -63,7 +63,7 @@ export class Suggestions {
     if (task?.turnId !== turnId) {
       this.clear(sessionId);
       const stop = new AbortController();
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]);
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)]);
       const result = suggest(this.runs, session, turnId, signal, this.logger).catch(() => undefined);
       this.pending.add(result);
       void result.then(() => this.pending.delete(result));
