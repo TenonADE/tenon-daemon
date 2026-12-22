@@ -7,7 +7,7 @@ import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connecti
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
-import { device, paths, setLan, writePrivateJson } from "../src/paths.js";
+import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
@@ -52,20 +52,13 @@ async function setup(mode: PermissionMode = "full-access") {
     onTestFinished(() => client.close());
     return { daemon, client };
   }
-  // 同一进程内启动两个 daemon，分别在初始化时固定各自的设备和密钥身份。
-  const deviceB = device.id;
   const startA = async () => {
-    device.id = "source";
-    try {
-      const daemon = await startDaemon({ home: a, drivers: [origin] });
-      onTestFinished(() => daemon.close());
-      const client = await Client.connect(paths(a).socket);
-      onTestFinished(() => client.close());
-      const source = await client.request({ type: "GetPeerIdentity" });
-      return { daemon, client, source };
-    } finally {
-      device.id = deviceB;
-    }
+    const daemon = await startDaemon({ home: a, drivers: [origin] });
+    onTestFinished(() => daemon.close());
+    const client = await Client.connect(paths(a).socket);
+    onTestFinished(() => client.close());
+    const source = await client.request({ type: "GetPeerIdentity" });
+    return { daemon, client, source };
   };
   const { daemon, client, source } = await startA();
   const target = await startB();
@@ -73,6 +66,7 @@ async function setup(mode: PermissionMode = "full-access") {
   const local = encodePairingLink({ ...parsePairingLink(link), addresses: ["127.0.0.1:" + port] });
   const { peerId } = await client.request({ type: "PairPeer", link: local });
   const { runtimes } = await target.client.request({ type: "ListRuntimes" });
+  const deviceB = runtimes[0]!.deviceId;
   const runtimeId = (await client.request({ type: "ListRuntimes" })).runtimes[0]!.id;
   const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId, projectId: "a",
     config: { permissionMode: mode } });
@@ -130,17 +124,17 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
     parentContext: { rootSessionId: "forged", unattended: true }, sourcePeerId: "forged" };
   const [first, retry] = await Promise.all([send(fields), send({ ...fields, fetch: false })]);
   expect(retry).toEqual(first);
-  expect(first).toMatchObject({ state: "running", depth: 1, rootDeviceId: "source", parentDeviceId: "source",
+  expect(first).toMatchObject({ state: "running", depth: 1, rootDeviceId: source.deviceId, parentDeviceId: source.deviceId,
     deviceId: deviceB, targetPeerId: peerId, base: { type: "Commit", value: head, resolvedCommit: head } });
   const accept = calls.mock.calls[1]![1] as AcceptRemoteDelegation;
   expect(accept).toMatchObject({ type: "AcceptRemoteDelegation", fetch: false, projectId: "b", parentContext: {
-    rootSessionId: command.sessionId, rootDeviceId: "source", permissionMode: "full-access", unattended: false,
-    canSteer: true, path: [{ deviceId: "source", sessionId: command.sessionId }],
+    rootSessionId: command.sessionId, rootDeviceId: source.deviceId, permissionMode: "full-access", unattended: false,
+    canSteer: true, path: [{ deviceId: source.deviceId, sessionId: command.sessionId }],
   } });
   const child = open.mock.calls[0]![0];
   expect(child.session).toMatchObject({ id: first.childSessionId, kind: "main", readOnly: false, projectId: "b",
     workspaceId: expect.any(String), title: "首轮任务", titleSource: "delegation", config: { permissionMode: "auto" }, delegatedFrom: {
-      sessionId: command.sessionId, delegationId: "d", deviceId: "source", peerId: source.peerId,
+      sessionId: command.sessionId, delegationId: "d", deviceId: source.deviceId, peerId: source.peerId,
     } });
   expect(child.project.path).not.toBe(clone);
   expect(git(child.project.path, "rev-parse", "HEAD")).toBe(head);
@@ -244,7 +238,7 @@ it("混合路径五层，B 及本机后代不能派回 A 或转派 C，也不能
     await expect(target.client.request({ ...local, sessionId, config: { permissionMode: "full-access" } }))
       .rejects.toMatchObject(denied);
     const next = await target.client.request({ ...local, sessionId });
-    expect(next).toMatchObject({ depth, rootDeviceId: "source", rootSessionId: command.sessionId, parentDeviceId: deviceB });
+    expect(next).toMatchObject({ depth, rootDeviceId: source.deviceId, rootSessionId: command.sessionId, parentDeviceId: deviceB });
     sessionId = next.childSessionId!;
   }
   await expect(target.client.request({ ...local, sessionId })).rejects.toMatchObject(error("DelegationDepthExceeded"));
@@ -257,8 +251,8 @@ it("B 核对认证来源，拒绝伪造路径，同键并发只接受一次，�
     type: "AcceptRemoteDelegation", task: "original", targetRuntimeId: command.targetRuntimeId,
     key: { parentSessionId: "parent", delegationId: "test" }, projectId: "b", canDelegate: false,
     base: { type: "Commit", value: head }, notification: "none",
-    parentContext: { rootSessionId: "parent", rootDeviceId: "source", permissionMode: "full-access",
-      path: [{ sessionId: "parent", deviceId: "source" }], unattended: false, canSteer: false },
+    parentContext: { rootSessionId: "parent", rootDeviceId: source.deviceId, permissionMode: "full-access",
+      path: [{ sessionId: "parent", deviceId: source.deviceId }], unattended: false, canSteer: false },
   };
   await expect(target.client.request(accept)).rejects.toMatchObject(denied);
   const call = (request: AcceptRemoteDelegation) => daemon.peers.request(peerId, request);
@@ -417,18 +411,18 @@ it("丢 ACK 后双方重启，重放已保存的回执不重复通知，继续�
 }, 10000);
 
 it("B 受理后首轮前崩溃，重启标明失败且相同请求不重跑", async () => {
-  const { connect, command, head, source, target, b, startB, daemon, peerId, online, driver } = await setup();
+  const { connect, command, head, source, target, b, startB, daemon, peerId, online, driver, deviceB } = await setup();
   await connect();
   await target.daemon.close();
   const db = new Store(paths(b).database);
   const request: AcceptRemoteDelegation = {
     type: "AcceptRemoteDelegation", key: { parentSessionId: "root", delegationId: "d" }, projectId: "b",
     base: { type: "Commit", value: head }, targetRuntimeId: command.targetRuntimeId, task: "never",
-    canDelegate: false, notification: "none", parentContext: { rootDeviceId: "source", rootSessionId: "root",
-      path: [{ deviceId: "source", sessionId: "root" }], unattended: false, canSteer: true, permissionMode: "auto" },
+    canDelegate: false, notification: "none", parentContext: { rootDeviceId: source.deviceId, rootSessionId: "root",
+      path: [{ deviceId: source.deviceId, sessionId: "root" }], unattended: false, canSteer: true, permissionMode: "auto" },
   };
   try {
-    db.remote.accept(source.peerId, request, { childSessionId: "child", deviceId: device.id,
+    db.remote.accept(source.peerId, request, { childSessionId: "child", deviceId: deviceB,
       config: {}, permissionMode: "auto", effectiveAccess: "full" });
   } finally { db.close(); }
   await startB();

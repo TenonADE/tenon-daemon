@@ -25,7 +25,7 @@ export class RuntimeRegistry {
   private readonly manual = new Set<string>();
   private readonly shutdown = new AbortController();
 
-  constructor(private readonly deviceId: string) {}
+  constructor(readonly deviceId: string) {}
 
   register(driver: RuntimeDriver): Runtime {
     const { deviceId } = this;

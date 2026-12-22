@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
@@ -5,6 +6,7 @@ import { readdir } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
+import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type AgentApproval, type AssistSettings,
   type Device, type ListDirectoryResult, type Project, type SetAssistSettings,
@@ -22,14 +24,26 @@ export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")
     throw new Error("TENON_HOME is too long for a Unix socket");
   }
   return {
-    run, data, socket, pid: join(run, "daemon.pid"),
+    root, run, data, socket, pid: join(run, "daemon.pid"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
     peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),
     database: join(data, "tenon.db"), config: join(root, "config.json"),
   };
 }
 
-export const device: Device = { type: "Device", id: hostname(), name: hostname() };
+// 设备 ID 只标识数据目录，不能用于授权。主机名随网络变化，每次启动重新取。
+export function loadDevice(home: string): Device {
+  const file = join(home, "device-id");
+  let id = readPrivate(file)?.toString("utf8").trim();
+  if (id === undefined) {
+    id = randomUUID();
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    writeFileSync(file, id + "\n", { flag: "wx", mode: 0o600 });
+  } else if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+    throw new Error("Invalid device ID");
+  }
+  return { type: "Device", id, name: hostname() };
+}
 
 export function privateDirectory(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -38,7 +52,7 @@ export function privateDirectory(path: string) {
   chmodSync(path, 0o700);
 }
 
-export function createScratch(file: string, sessionId: string): Project {
+export function createScratch(file: string, sessionId: string, deviceId: string): Project {
   const root = join(dirname(file), "scratch");
   const path = join(root, sessionId);
   try {
@@ -47,7 +61,7 @@ export function createScratch(file: string, sessionId: string): Project {
   } catch {
     fail("WorkspaceUnavailable", "Could not create a private workspace");
   }
-  return { type: "Project", id: "scratch:" + sessionId, deviceId: device.id, kind: "scratch", path, name: "No project" };
+  return { type: "Project", id: "scratch:" + sessionId, deviceId, kind: "scratch", path, name: "No project" };
 }
 
 // 重开时拒绝目录被移走、替换为链接或放宽权限，不替用户重建空目录。
@@ -78,14 +92,14 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | { id?: string; name?: string; path: string })[]): Project[] {
+function projectsFrom(entries: (string | { id?: string; name?: string; path: string })[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
     const path = item.path;
     if (!isAbsolute(path)) throw new Error("Project path must be absolute");
     const project = decodeEntity({
-      type: "Project", id: item.id ?? path, deviceId: device.id, path,
+      type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path),
     });
     if (project?.type !== "Project" || ids.has(project.id)) throw new Error("Invalid or duplicate project");
@@ -94,8 +108,8 @@ function projectsFrom(entries: (string | { id?: string; name?: string; path: str
   });
 }
 
-export function readProjects(file: string) {
-  return projectsFrom(readConfig(file).projects);
+export function readProjects(file: string, deviceId = loadDevice(dirname(file)).id) {
+  return projectsFrom(readConfig(file).projects, deviceId);
 }
 
 export function assistSettings(file: string, change?: SetAssistSettings): AssistSettings {
@@ -191,16 +205,16 @@ export async function listDirectory(directory = homedir()): Promise<ListDirector
   }
 }
 
-export function addProject(file: string, directory: string) {
+export function addProject(file: string, directory: string, deviceId = loadDevice(dirname(file)).id) {
   const path = readableDirectory(directory);
   const config = readConfig(file);
-  const existing = projectsFrom(config.projects).find(project => {
+  const existing = projectsFrom(config.projects, deviceId).find(project => {
     if (resolve(project.path) === path) return true;
     try { return realpathSync.native(project.path) === path; } catch { return false; }
   });
   if (existing) return existing;
   config.projects.push(path);
-  const project = projectsFrom(config.projects).at(-1)!;
+  const project = projectsFrom(config.projects, deviceId).at(-1)!;
   writePrivateJson(file, config);
   return project;
 }

@@ -29,7 +29,7 @@ export async function generateTitle(child: ChildProcessWithoutNullStreams, { mod
     const started = await untilAbort(server.request("thread/start", {
       cwd, model, ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], environments: [],
       sandbox: "read-only", approvalPolicy: "never", baseInstructions: instructions,
-      developerInstructions: "Return only the title.", allowProviderModelFallback: false,
+      developerInstructions: "", allowProviderModelFallback: false,
     }), signal);
     const thread = object(started.thread);
     // 旧版本可能忽略新字段。没有明确确认隔离时绝不发送用户片段。
@@ -37,7 +37,8 @@ export async function generateTitle(child: ChildProcessWithoutNullStreams, { mod
     if (!threadId || started.isolatedDynamicTools !== true || thread.ephemeral !== true || started.model !== model) {
       return { kind: "isolation_failed" };
     }
-    await untilAbort(server.request("turn/start", { threadId, input: [{ type: "text", text: data, text_elements: [] }] }), signal);
+    // 独立命名不沿用主会话的高推理档位，避免短标题耗尽整轮超时。
+    await untilAbort(server.request("turn/start", { threadId, effort: "low", input: [{ type: "text", text: data, text_elements: [] }] }), signal);
     return await untilAbort(result.promise, signal);
   } finally {
     await server.close();

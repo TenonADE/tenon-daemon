@@ -9,7 +9,6 @@ import type { Logger } from "pino";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Core } from "../core/core.js";
 import { fail } from "../core/errors.js";
-import { device } from "../paths.js";
 import { encodeFrame } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { decodeFrame } from "./frames.js";
@@ -34,7 +33,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
       return () => ws.off("message", message);
     },
   }, {
-    role: "host", deviceId: device.id, name: device.name, staticSecretKey: access.secretKey,
+    role: "host", deviceId: access.device.id, name: access.device.name, staticSecretKey: access.secretKey,
     pairing: access.pairing,
     isTrusted: peer => !!access.authenticate(peer),
     onReady(peer) {
@@ -90,7 +89,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
 export type LanBind = { host: string; port: number };
 
 async function listen(peers: PeerManager, core: Core, logger: Logger, port: number, host?: string) {
-  const pk = peers.lan.identity.peerId;
+  const { peerId: pk, deviceId, name } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
@@ -105,7 +104,7 @@ async function listen(peers: PeerManager, core: Core, logger: Logger, port: numb
   const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
   bonjour.publish({
     name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true,
-    txt: { v: "1", id: device.id, name: device.name, pk },
+    txt: { v: "1", id: deviceId, name, pk },
   });
   logger.info({ port }, "Encrypted LAN listener ready");
   async function close() {

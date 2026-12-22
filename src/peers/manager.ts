@@ -1,7 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  decodeCommand, type Command, type CommandResult, type PeerAccess, type PeerStreamData, type PeerTarget,
+  decodeCommand, type Command, type CommandResult, type Device, type PeerAccess, type PeerStreamData, type PeerTarget,
   type RegisterPeerTarget, type Request, type StreamEnd,
 } from "@tenonade/protocol";
 import { parsePairingLink } from "@tenonade/protocol/connection";
@@ -23,7 +23,7 @@ export type PeerHandler = (
 ) => Promise<CommandResult>;
 
 function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarget {
-  return { type: "PeerTarget", peerId, deviceId, name, outboundEnabled, state: outboundEnabled ? "connecting" : "disabled" };
+  return { type: "PeerTarget", peerId, deviceId, name, outboundRegistered: true, outboundEnabled, state: outboundEnabled ? "connecting" : "disabled" };
 }
 
 export class PeerManager extends EventEmitter<{
@@ -35,9 +35,9 @@ export class PeerManager extends EventEmitter<{
   private readonly links = new Map<string, Link>();
   private readonly shutdown = new AbortController();
 
-  constructor(private readonly files: ReturnType<typeof paths>) {
+  constructor(private readonly files: ReturnType<typeof paths>, device: Device) {
     super();
-    this.lan = new LanAccess(files, peer => this.emit("update", this.links.get(peer.peerId)?.status ?? peer));
+    this.lan = new LanAccess(files, device, peer => this.emit("update", this.links.get(peer.peerId)?.status ?? peer));
     const saved = readPrivate(files.peerTargets);
     if (saved) {
       const entries: Target[] = JSON.parse(saved.toString("utf8"));
@@ -126,7 +126,7 @@ export class PeerManager extends EventEmitter<{
     }
     if (!this.lan.forget(peerId)) {
       if (!previous) fail("NotFound", "Unknown peer");
-      this.emit("update", { ...previous, state: "disabled", outboundEnabled: false, features: undefined, error: undefined });
+      this.emit("update", { ...previous, state: "disabled", outboundRegistered: false, outboundEnabled: false, features: undefined, error: undefined });
     }
   }
 

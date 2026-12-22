@@ -6,7 +6,7 @@ import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connecti
 import { expect, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
-import { device, paths, setLan, writePrivateJson } from "../src/paths.js";
+import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -17,18 +17,8 @@ const git = (cwd: string, ...args: string[]) =>
 export async function remotePair() {
   const targetHome = tempHome();
   const target = paths(targetHome);
-  const deviceId = device.id;
-  async function source() {
-    device.id = "source";
-    try {
-      const a = await launch();
-      const identity = await a.client.request({ type: "GetPeerIdentity" });
-      return { ...a, identity };
-    } finally {
-      device.id = deviceId;
-    }
-  }
-  const a = await source();
+  const source = await launch();
+  const a = { ...source, identity: await source.client.request({ type: "GetPeerIdentity" }) };
   const repo = join(targetHome, "repo");
   git(a.home, "init", "-b", "main");
   git(a.home, "-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
@@ -55,7 +45,7 @@ export async function remotePair() {
   const { id: sessionId } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     projectId: "work", config: { permissionMode: "auto" } });
   const runtimeId = (await b.request({ type: "ListRuntimes" })).runtimes[0]!.id;
-  const { peerId } = await b.request({ type: "GetPeerIdentity" });
+  const { peerId, deviceId } = await b.request({ type: "GetPeerIdentity" });
   const online = () => vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.state).toBe("online"), { timeout: 4000 });
   return { a, b, targetHome, driver, invitation, deviceId, peerId, head, sessionId, runtimeId, online };
 }

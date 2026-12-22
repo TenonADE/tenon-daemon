@@ -50,8 +50,9 @@ async function setup(driver = new FakeRuntime()) {
   await connect(true);
   const remote = { peerId, workspaceProvider: pluginId };
   const runtimeId = a.runtime.id;
+  const targetRuntimeId = (await b.request({ type: "ListRuntimes" })).runtimes[0]!.id;
   const config = { permissionMode: "auto" as const };
-  const create = (unattended = false) => client.request({ type: "CreateSession", projectId: "work", runtimeId,
+  const create = (unattended = false) => client.request({ type: "CreateSession", projectId: "work", runtimeId: targetRuntimeId,
     remote, config, unattended });
   const snap = (sessionId: string) => client.request({ type: "GetSnapshot", sessionId });
   const send = (sessionId: string, text: string) => client.request({ type: "SendTurn", sessionId, text });
@@ -65,10 +66,10 @@ async function setup(driver = new FakeRuntime()) {
   const calls = (method: string, dir = a.home) => readFileSync(join(data(dir), "calls.ndjson"), "utf8")
     .trim().split("\n").map(line => JSON.parse(line)).filter(c => c.method === method);
   const peer = daemon.peers.online(peerId);
-  const open: OpenRemoteRun = { type: "OpenRemoteRun", sessionId: "s", runId: "r", runtimeId, config,
+  const open: OpenRemoteRun = { type: "OpenRemoteRun", sessionId: "s", runId: "r", runtimeId: targetRuntimeId, config,
     workspaceProvider: pluginId, workspaceKey: "key", tools: [], unattended: false };
   return { a, client, driver, home, files, b, start, target, remote, runtimeId, create, send, snap, done, settings,
-    grant, connect, calls, data, peer, open };
+    grant, connect, calls, data, peer, open, targetRuntimeId };
 }
 
 it("创建和修改会话均拒绝显式绑定工作区提供者", async () => {
@@ -81,9 +82,10 @@ it("创建和修改会话均拒绝显式绑定工作区提供者", async () => {
 });
 
 it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端创建、跨机交接同名 Runtime 和清除远端位置", async () => {
-  const { a, client, b, remote, runtimeId, snap, connect, start } = await setup();
+  const { a, client, b, remote, runtimeId, targetRuntimeId, snap, connect, start } = await setup();
   const cli = useCli(a.home);
-  const args = ["--runtime", runtimeId, "--peer", remote.peerId, "--workspace-provider", pluginId];
+  const args = ["--runtime", targetRuntimeId, "--peer", remote.peerId, "--workspace-provider", pluginId];
+  expect(targetRuntimeId).not.toBe(runtimeId);
   expect((await b.request(list)).runtimes).toEqual([]);
   expect((await client.request(list)).runtimes).toMatchObject([{ peerId: remote.peerId, workspaceProviders: [pluginId], access: "full" }]);
   await client.request(enable(false, false));
@@ -92,7 +94,7 @@ it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端
   const { id: sessionId } = await cli("session", "create", "--project", "work", "--permission-mode", "auto", ...args);
   expect(start.mock.calls[0]![0].project.path).toContain("/plugin-data/probe/");
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
-  const handoff = { type: "Handoff", sessionId, toRuntimeId: runtimeId } as const;
+  const handoff = { type: "Handoff", sessionId, toRuntimeId: targetRuntimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });
   await cli("handoff", sessionId, "--runtime", runtimeId);
   const local = (await snap(sessionId)).entities[0];
@@ -229,10 +231,10 @@ it("A 处理远端审批、密文问答和无人值守，协作档不允许中�
 });
 
 it("同档镜像委派在 A 计一层并走本机回执", async () => {
-  const { client, remote, runtimeId, a, snap, done, send } = await setup();
+  const { client, remote, runtimeId, targetRuntimeId, a, snap, done, send } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
     config: { permissionMode: "auto" } });
-  const command = { type: "Delegate", sessionId, targetRuntimeId: runtimeId, targetPeerId: remote.peerId,
+  const command = { type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
     workspaceProvider: pluginId, task: "first", notification: "none", canDelegate: true, delegationId: "mirror" } as const;
   const child = await client.request(command);
   expect(child.permissionRequest).toBeUndefined();
@@ -325,11 +327,11 @@ it("远端会话打开期间改的名字和置顶不被写回覆盖", async () =
 });
 
 it("工作区准备期间可撤销，镜像委派保持 accepted 并在准备失败时结算", async () => {
-  const { client, a, settings, calls, remote, runtimeId, snap, start } = await setup();
+  const { client, a, settings, calls, remote, runtimeId, targetRuntimeId, snap, start } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
     config: { permissionMode: "auto" } });
   settings({ prepare: "hang" }, a.home);
-  const command = { type: "Delegate", sessionId, targetRuntimeId: runtimeId, targetPeerId: remote.peerId,
+  const command = { type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
     workspaceProvider: pluginId, task: "first", canDelegate: false, delegationId: "pending" } as const;
   const pending = client.request(command);
   await wait(async () => expect(calls("workspace.prepare")).toHaveLength(1));
@@ -419,11 +421,11 @@ it("B 重启后按同一来源的持久记录续接，不接受换会话的 resu
 });
 
 it("镜像写回失败后才交本机回执，保留模型完成提示和实际权限", async () => {
-  const { a, settings, client, snap, done, remote, runtimeId } = await setup();
+  const { a, settings, client, snap, done, remote, runtimeId, targetRuntimeId } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
     config: { permissionMode: "auto" } });
   settings({ "turn.ending": { fail: true } }, a.home);
-  const child = await client.request({ type: "Delegate", sessionId, targetRuntimeId: runtimeId,
+  const child = await client.request({ type: "Delegate", sessionId, targetRuntimeId,
     targetPeerId: remote.peerId, workspaceProvider: pluginId, task: "work", canDelegate: false, delegationId: "report" });
   await done(child.childSessionId!, 1, "failed");
   const card = (await snap(sessionId)).items.find(i => i.type === "delegation");

@@ -5,7 +5,6 @@ import type { Command, Project, Request } from "@tenonade/protocol";
 import { pino } from "pino";
 import { onTestFinished } from "vitest";
 import { Core } from "../src/core/core.js";
-import { device } from "../src/paths.js";
 import type { RuntimeDriver } from "../src/runtime/driver.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import { Store } from "../src/storage/store.js";
@@ -31,7 +30,7 @@ export function sessionProbe(messages = true) {
 }
 
 export function testProject(path = tempHome()): Project {
-  return { type: "Project", id: "work", deviceId: device.id, name: "Work", path };
+  return { type: "Project", id: "work", deviceId: "test", name: "Work", path };
 }
 
 export function request(command: Command, requestId: string = randomUUID()): Request {
@@ -39,7 +38,7 @@ export function request(command: Command, requestId: string = randomUUID()): Req
 }
 
 export function testCore(driver: RuntimeDriver, project = testProject(), db = ":memory:") {
-  const registry = new RuntimeRegistry(device.id);
+  const registry = new RuntimeRegistry(project.deviceId);
   const runtime = registry.register(driver);
   const store = new Store(db);
   const logger = pino({ level: "silent" });

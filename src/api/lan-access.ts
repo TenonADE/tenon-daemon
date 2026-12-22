@@ -1,12 +1,12 @@
 import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, effectivePeerAccess, type BindDelegationPeer, type Command, type CommandResult,
-  type CreatePairingOffer, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
+  type CreatePairingOffer, type Device, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
   type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type TrustedClient,
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
-import { device, type paths, privateDirectory, readLan, readProjects, setLan, writePrivateJson } from "../paths.js";
+import { type paths, privateDirectory, readLan, readProjects, setLan, writePrivateJson } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 
 type Binding = {
@@ -25,7 +25,7 @@ export class LanAccess {
   private clients: ClientRecord[];
   private readonly connections = new Map<() => void, LanCaller>();
 
-  constructor(private readonly files: ReturnType<typeof paths>, private readonly changed: (peer: PeerTarget) => void) {
+  constructor(private readonly files: ReturnType<typeof paths>, readonly device: Device, private readonly changed: (peer: PeerTarget) => void) {
     this.config = readLan(files.config);
     const saved = readPrivate(files.trustedClients);
     this.clients = saved ? JSON.parse(saved.toString("utf8")) : [];
@@ -42,7 +42,7 @@ export class LanAccess {
   }
 
   get identity(): PeerIdentity {
-    return this.host ??= { type: "PeerIdentity", peerId: keyId(this.secretKey), deviceId: device.id, name: device.name };
+    return this.host ??= { type: "PeerIdentity", peerId: keyId(this.secretKey), deviceId: this.device.id, name: this.device.name };
   }
 
   configure(enabled: boolean, port: number) {
@@ -60,7 +60,7 @@ export class LanAccess {
           .map(item => `${item.address}:${this.config.port}`);
         if (!addresses.length) fail("NoLanAddress", "No LAN IPv4 address available");
         this.offer = new PairingOffer({
-          deviceId: device.id, publicKey: publicKeyOf(this.secretKey), addresses,
+          deviceId: this.device.id, publicKey: publicKeyOf(this.secretKey), addresses,
         });
         return { type: "PairingOfferResult", link: this.offer.link, expiresAt: this.offer.expiresAt };
       }
@@ -128,7 +128,7 @@ export class LanAccess {
   }
 
   private summary({ identity, grant }: Binding): PeerTarget {
-    return { ...identity, type: "PeerTarget", state: "disabled", outboundEnabled: false,
+    return { ...identity, type: "PeerTarget", state: "disabled", outboundRegistered: false, outboundEnabled: false,
       access: grant.enabled ? grant.access : undefined };
   }
 
@@ -176,7 +176,7 @@ export class LanAccess {
     };
     let pins = projects;
     if (projectOverrides) {
-      const registered = readProjects(this.files.config);
+      const registered = readProjects(this.files.config, this.device.id);
       pins = projectOverrides.map(({ projectId }) => {
         const project = registered.find(item => item.id === projectId);
         if (!project) fail("NotFound", "Unknown project");
@@ -196,7 +196,7 @@ export class LanAccess {
     const override = grant.projectOverrides.find(item => item.projectId === projectId);
     if (override) {
       const pin = projects.find(item => item.id === projectId);
-      const current = readProjects(this.files.config).find(item => item.id === projectId);
+      const current = readProjects(this.files.config, this.device.id).find(item => item.id === projectId);
       if (!pin || pin.path !== current?.path) fail("PermissionDenied", "Project registration changed");
     }
     const access = effectivePeerAccess(grant.access, override?.access);

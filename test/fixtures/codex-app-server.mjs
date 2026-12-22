@@ -39,6 +39,8 @@ function turn(threadId, text, id) {
     ask("item/commandExecution/requestApproval", { command: "touch marker", reason: "Create marker" });
   }
   send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+  // 命名请求把首条消息作为单独一行 JSON 引用。保持在途直到测试取消。
+  if (text.includes('\n"wait"\n')) return;
   switch (text) {
     case "wait-native-title":
       notify("thread/name/updated", { threadName: "First title" });
@@ -100,7 +102,6 @@ function turn(threadId, text, id) {
       break;
     }
     case "unresponsive":
-    case '"wait"':
     case "wait":
     case "approval":
       break;

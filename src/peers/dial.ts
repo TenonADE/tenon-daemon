@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { supportsRemoteDelegation } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel, type HostPeer,
@@ -6,7 +7,6 @@ import WebSocket from "ws";
 import { Client } from "../api/client.js";
 import { decodeFrame } from "../api/frames.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
-import { device } from "../paths.js";
 import { encodeFrame } from "../wire.js";
 import { keyId } from "./keys.js";
 
@@ -38,7 +38,7 @@ async function dial(address: string, secretKey: Uint8Array, target: Target, sign
       return () => ws.off("message", message);
     },
   }, {
-    role: "client", staticSecretKey: secretKey, name: device.name, clientId: keyId(secretKey), ...target,
+    role: "client", staticSecretKey: secretKey, name: hostname(), clientId: keyId(secretKey), ...target,
     onReady(host) {
       error = failure("TargetOffline");
       const link = new Client(message => channel.sendFrame(Buffer.from(encodeFrame(message))), terminate);

@@ -5,7 +5,6 @@ import {
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
-import { device } from "../paths.js";
 import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
 import { inspect } from "../plugins/install.js";
@@ -217,7 +216,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
       }
-      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device, features });
+      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, features });
       ready = true;
       return;
     }

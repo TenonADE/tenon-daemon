@@ -7,7 +7,7 @@ import type {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { approvalPrompt } from "../mcp/tools.js";
-import { addProject, agentApproval, assistSettings, createScratch, device, listDirectory } from "../paths.js";
+import { addProject, agentApproval, assistSettings, createScratch, listDirectory } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -46,7 +46,7 @@ export class Core {
   readonly approvals: Approvals;
   readonly remote?: RemoteDelegations;
   readonly hosted?: HostedRuns;
-  readonly deviceId = device.id;
+  get deviceId() { return this.registry.deviceId; }
   private readonly opening = new Map<string, AbortController>();
   private readonly launching = new Map<string, Launch>();
   private readonly messages = new Map<string, PluginMessage[]>();
@@ -315,7 +315,7 @@ export class Core {
     const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
     if (command.plugins) this.plugins.validate(command.plugins, command.projectId, true);
     const id = randomUUID();
-    const scratch = command.projectId === undefined ? createScratch(this.runs.config, id) : undefined;
+    const scratch = command.projectId === undefined ? createScratch(this.runs.config, id, this.deviceId) : undefined;
     const projectId = command.projectId ?? scratch!.id;
     const session: Session = {
       type: "Session", id, projectId, runtimeId, title, titleSource: title ? "user" : undefined,
@@ -397,7 +397,7 @@ export class Core {
     if (!isAbsolute(path)) fail("InvalidArguments", "Project path must be absolute");
     let project: Project;
     try {
-      project = addProject(this.runs.config, path);
+      project = addProject(this.runs.config, path, this.deviceId);
     } catch (error) {
       fail("InvalidArguments", (error as Error).message);
     }

@@ -4,7 +4,7 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、运行单仓测试和单机 E2E、构建项目。MacBook 只用于双机委派验收和消耗额度的真实模型用例。在验证机上并排检出同一功能分支的 daemon、protocol、plugins/memory 和 plugins/super-agent，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
+使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、构建项目，运行单仓测试、单机 E2E 和真实模型用例。双机委派验收使用 Mac mini 和 jasontan。在验证机上并排检出同一功能分支的 daemon、protocol、plugins/memory 和 plugins/super-agent，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
@@ -49,6 +49,8 @@ pnpm test
 ## 运行与配置
 
 `TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
+
+首次启动 daemon 或首次离线读取、登记项目时，在 `$TENON_HOME/device-id` 保存随机设备 ID。不同数据目录独立生成，主机名只作显示。换网络或重启后，Runtime、会话和项目仍使用同一设备 ID。跨机授权校验固定公钥，设备 ID 不授予权限。
 
 本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览或添加项目。
 
@@ -172,13 +174,13 @@ tenon assist set --title off
 原生标题先到就停止独立命名。若模型先返回，立即显示它的标题，首轮中或结束时取得的原生标题可以替换它一次。之后不再自动改名。首轮失败、取消、daemon 关闭或用户改名都会停止未完成的命名。创建或分叉时指定的标题和 `session rename` 均为 `user`，委派标题为 `delegation`，都不会被覆盖。
 
 - 默认 `auto` 从当前 Runtime 实际目录中选轻量模型。Pi 限当前 provider。镜像 Run 不自动调用项目机上的模型。缺少可用模型、调用失败或 20 秒超时都不重试，仍接收首轮的原生标题。两者都没有时保留首句。
-- `model` 使用指定的本机 Runtime 和模型。**选择其他提供方会把首条消息的片段发送给该提供方。** 额外调用只取最前面的 2000 个 Unicode 码点，不带历史、附件、工具、用户 MCP 和 hooks，使用独立临时目录和无存档会话。标题去掉外层引号、合并换行并限制为 60 个码点。
+- `model` 使用指定的本机 Runtime 和模型。**选择其他提供方会把首条消息的片段发送给该提供方。** 额外调用只取最前面的 2000 个 Unicode 码点，不带历史、附件、工具、用户 MCP 和 hooks，使用独立临时目录和无存档会话。消息经过转义并放在命名请求的分隔标签内。模型返回多行或整段回答时保留原标题。有效标题去掉外层引号并限制为 60 个码点。
 - `off` 关闭 Tenon 额外的模型调用，同时取消正在进行的独立命名。首句和 harness 自带标题仍显示，重新开启不会补发。
 
 | harness | 原生标题来源 | 首轮期间的额外调用（`auto`） |
 | --- | --- | --- |
 | Claude | Agent SDK `getSessionInfo` 的 `customTitle` 或与 `firstPrompt` 不同的 `summary` | 独立 `query`，安全模式、空工具、`persistSession: false`，自动选择 Haiku |
-| Codex | `thread.name` 和 `thread/name/updated.threadName` | 独立 app-server 确认 `ephemeral`、`isolatedDynamicTools` 后发送一轮。优先按目录顺序选 Luna、mini 或 nano |
+| Codex | `thread.name` 和 `thread/name/updated.threadName` | 独立 app-server 确认 `ephemeral`、`isolatedDynamicTools` 后用低推理档发送一轮。优先按目录顺序选 Luna、mini 或 nano |
 | Pi | `get_state.sessionName`，包括扩展设置的名称 | 单独启动 RPC，使用 `--no-session --no-tools --no-extensions --no-mcp` 等隔离选项，复核模型和无存档状态 |
 | agy | ACP `session_info_update.title` | 无 |
 | Grok | ACP 标题或该会话 `summary.json` 的 `generated_title` | 无 |
@@ -499,7 +501,7 @@ Claude 读取 SDK 初始化结果，Codex 初始化后检查 `account/read` 并�
 
 agy 1.6.0 回放覆盖多段正文、重启续接、本次允许和拒绝、待审批时取消、自动审批及权限和计划模式切换。带握手的录制用每次 `initialize` 标识新进程，同行的 `args` 校验启动参数。`session/prompt` 行可附 Tenon 的 `config` 来触发原生模式切换。两者都在 ACP 帧外。可单独运行 `pnpm exec vitest run test/contract/replay.test.ts -t agy`。
 
-以下命令会使用当前账号额度并留下原生记录。只在 MacBook 的隔离检出里手动执行。脚本使用临时项目与 `TENON_HOME`。冒烟测试验证真实流式回复、重启续接和一次受限文件操作的人工审批。录制脚本拒绝覆盖已有文件，新增场景需先定义录制输入并检查脱敏结果。
+以下命令会使用当前账号额度并留下原生记录。只在 Mac mini 的隔离检出里手动执行。脚本使用临时项目与 `TENON_HOME`。冒烟测试验证真实流式回复、重启续接和一次受限文件操作的人工审批。录制脚本拒绝覆盖已有文件，新增场景需先定义录制输入并检查脱敏结果。
 
 ```sh
 TENON_SMOKE_CLAUDE=1 node --test test/smoke/claude.mjs

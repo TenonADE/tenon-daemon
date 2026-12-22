@@ -9,7 +9,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "../src/api/client.js";
 import { decodeFrame } from "../src/api/frames.js";
 import { startDaemon } from "../src/api/server.js";
-import { addProject, device, paths, readLan, setLan, writePrivateJson } from "../src/paths.js";
+import { addProject, paths, readLan, setLan, writePrivateJson } from "../src/paths.js";
 import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, tempHome } from "./helpers.js";
@@ -30,6 +30,7 @@ async function launchLan() {
     return { daemon, local };
   }
   const { daemon, local } = await start();
+  const { device } = daemon.peers.lan;
   const pair = () => local.request({ type: "CreatePairingOffer" });
   const { secretKey } = generateKeyPair();
   const url = `ws://127.0.0.1:${port}`;
@@ -295,7 +296,7 @@ it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能�
   const user = await dial(link);
   await user.hello(peerFeatures);
   const bind = (daemonPublicKey: string) => ({
-    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: device.id, name: device.name,
+    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: "source", name: "Source",
   });
   const first = key().id;
   expect(await user.call(bind(first))).toMatchObject({ result: { peerId: first } });
@@ -321,7 +322,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   await user.hello(peerFeatures);
   const { clients } = await local.request({ type: "ListTrustedClients" });
   const bind = (daemonPublicKey: string) => ({
-    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: device.id, name: device.name,
+    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: "source", name: "Source",
   });
   const first = key();
   await expect(local.request(bind(first.id))).rejects.toMatchObject({ detail: { code: "Forbidden" } });
@@ -391,11 +392,11 @@ async function paired() {
 
 it("一份邀请关联两把密钥，默认单向完全档，关闭授权后退避重连", async () => {
   const { b, client, daemon, files, source, target, peerId, localLink, grant, wait } = await paired();
-  expect(target).toMatchObject({ state: "connecting", outboundEnabled: true });
+  expect(target).toMatchObject({ state: "connecting", outboundRegistered: true, outboundEnabled: true });
   await wait({ state: "online" });
   expect(await client.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false });
   expect(await b.local.request({ type: "GetPeerIdentity" })).toMatchObject({ peerId });
-  expect((await b.local.request({ type: "ListPeers" })).peers).toMatchObject([{ peerId: source, outboundEnabled: false }]);
+  expect((await b.local.request({ type: "ListPeers" })).peers).toMatchObject([{ peerId: source, outboundRegistered: false, outboundEnabled: false }]);
   expect(await b.local.request({ type: "GetPeerGrant", peerId: source }))
     .toMatchObject({ enabled: true, access: "full", policyRevision: 0 });
   await expect(client.request({ type: "GetPeerGrant", peerId })).rejects.toMatchObject({ detail: { code: "NotFound" } });
@@ -420,6 +421,7 @@ it("一份邀请关联两把密钥，默认单向完全档，关闭授权后退�
   await wait({ error: "PeerIdentityMismatch" });
   await client.request({ type: "ForgetPeer", peerId });
   expect((await client.request({ type: "ListPeers" })).peers).toEqual([]);
+  expect(updates.at(-1)).toMatchObject({ peerId, outboundRegistered: false, outboundEnabled: false });
 });
 
 it("重启和重复关联保留两端禁用与降档，撤销后新邀请才恢复默认授权", async () => {
@@ -432,6 +434,10 @@ it("重启和重复关联保留两端禁用与降档，撤销后新邀请才恢�
   await b.daemon.close();
   const a2 = await start();
   const b2 = await b.start();
+  expect((await a2.client.request({ type: "ListPeers" })).peers)
+    .toMatchObject([{ peerId, outboundRegistered: true, outboundEnabled: false }]);
+  expect((await b2.local.request({ type: "ListPeers" })).peers)
+    .toMatchObject([{ peerId: source, outboundRegistered: false, outboundEnabled: false }]);
   const pair = async () => {
     const { link } = await b2.local.request({ type: "CreatePairingOffer" });
     return a2.client.request({ type: "PairPeer", link: encodePairingLink({
@@ -602,6 +608,7 @@ it("端口变化后按固定公钥重新登记，重启恢复出站，忘记目�
   const { port } = restarted.daemon.peers.lan.config;
   expect(port).not.toBe(b.port);
   const { clients } = await restarted.local.request({ type: "ListTrustedClients" });
+  const { device } = restarted.daemon.peers.lan;
   const register = { type: "RegisterPeerTarget" as const, deviceId: device.id, name: device.name,
     addresses: ["127.0.0.1:" + port] as [string], pairedClientId: clients[0]!.clientId };
   const wrong = key().id;

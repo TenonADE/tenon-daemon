@@ -91,6 +91,7 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
     isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only",
     allowProviderModelFallback: false });
   expect(requests("turn/start").at(-1)?.params?.threadId).not.toBe(session.nativeSessionId);
+  expect(requests("turn/start").at(-1)?.params?.effort).toBe("low");
   expect(requests("turn/start").at(-1)?.params?.input).toEqual([{ type: "text", text: params.data, text_elements: [] }]);
   expect(children).toHaveLength(3);
   expect(session.alive).toBe(true);

@@ -7,7 +7,7 @@ import {
 import { connect, createServer, type Socket } from "node:net";
 import { pino } from "pino";
 import { Core } from "../core/core.js";
-import { device, paths, privateDirectory, readProjects } from "../paths.js";
+import { loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
 import { Store } from "../storage/store.js";
@@ -37,8 +37,6 @@ async function removeStaleSocket(path: string) {
 
 export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; builtins?: string } = {}) {
   const files = paths(options.home);
-  const registry = new RuntimeRegistry(device.id);
-  for (const driver of options.drivers ?? []) registry.register(driver);
   const logger = pino({ name: "tenon-daemon" }, process.stderr);
   privateDirectory(files.run);
   await removeStaleSocket(files.socket);
@@ -63,10 +61,13 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
   let store: Store | undefined;
   try {
     chmodSync(files.socket, 0o600);
-    peers = new PeerManager(files);
+    const device = loadDevice(files.root);
+    const registry = new RuntimeRegistry(device.id);
+    for (const driver of options.drivers ?? []) registry.register(driver);
+    peers = new PeerManager(files, device);
     privateDirectory(files.data);
     store = new Store(files.database);
-    core = new Core(store, () => readProjects(files.config), registry, logger, files.config, peers, options.builtins);
+    core = new Core(store, () => readProjects(files.config, device.id), registry, logger, files.config, peers, options.builtins);
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
