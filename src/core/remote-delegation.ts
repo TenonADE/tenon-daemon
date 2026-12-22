@@ -344,9 +344,8 @@ export class RemoteDelegations {
     if (prior && (prior.delegation.targetPeerId !== peerId || prior.delegation.projectId !== projectId)) {
       fail("PermissionDenied", "Remote delegation target changed");
     }
-    const parentRuntime = this.runs.live.get(parent.id)?.runtime ?? await this.runs.discover(current, signal);
     checkCancelled(signal);
-    const permissionRequest = this.links.permissionRequest(parent.id, parentRuntime.harness, parentContext.permissionMode,
+    const permissionRequest = this.links.permissionRequest(parent.id, parentContext.permissionMode,
       runtime, permissionMode, prior);
     if (permissionRequest?.decision) parentContext.authorizedMode = permissionRequest.requestedMode;
     if (!permissionRequest) requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);

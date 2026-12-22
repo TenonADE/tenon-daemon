@@ -474,12 +474,9 @@ export class Core {
     checkCancelled(signal);
     const checkChild = (config: Session["config"], live?: LiveRun) => {
       if (!inbound) return;
-      const parentRuntime = this.registry.get(parent.runtimeId).runtime;
-      const parentMode = permission(parentRuntime, parent.config, origin?.native);
       const mode = permission(target, config, live?.native);
-      const access = authorizeInbound(this.remote!.peers.lan, inbound, command.projectId ?? parent.projectId,
+      authorizeInbound(this.remote!.peers.lan, inbound, command.projectId ?? parent.projectId,
         target, mode, !!parent.unattended);
-      if (target.harness === parentRuntime.harness) requireMode(access, parentMode, mode, !!parent.unattended, target);
     };
     if (inbound) {
       this.checkExecution(parent);
@@ -494,7 +491,7 @@ export class Core {
     requireConfig(target, config);
     const mode = permission(target, config);
     if (destination) requireMode(destination.access, "full-access", mode, !!current.unattended, target);
-    const ask = this.links.permissionRequest(parent.id, sourceRuntime.harness, parentMode, target, mode, prior);
+    const ask = this.links.permissionRequest(parent.id, parentMode, target, mode, prior);
     const { item, child } = this.links.queue(command, current, mirror ? { ...target, deviceId: this.deviceId } : target,
       path, turnId, ask, prior);
     if (ask && !ask.decision) return item.delegation;
@@ -510,11 +507,11 @@ export class Core {
       checkCancelled(signal);
       checkChild(child.config, live);
       const actual = permission(target, child.config, live.native);
-      if (target.harness !== sourceRuntime.harness && higherPermission(ask?.requestedMode ?? parentMode, actual)) {
+      if (higherPermission(ask?.requestedMode ?? parentMode, actual)) {
         fail("PermissionDenied", "Runtime opened with higher permissions than authorized");
       }
       const accepted = transition(pending, "accepted", {
-        childSessionId: child.id, permissionMode: permission(target, child.config, live.native),
+        childSessionId: child.id, permissionMode: actual,
       });
       const running = transition(accepted, "running");
       this.startChild(child, live, task, { sessionId: parent.id, drafts: [update(accepted), update(running)] });

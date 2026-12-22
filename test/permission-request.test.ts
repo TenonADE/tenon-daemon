@@ -33,7 +33,7 @@ async function setup(permissionMode: PermissionMode = "auto") {
   const command: Delegate = { type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtimes[1]!.id,
     task: "hello", canDelegate: false, notification: "none" };
   const allow = { type: "DecideDelegation", sessionId, delegationId: "d", decision: "allowOnce" } as const;
-  return { home, client, daemon, sessionId, command, allow, source, pi, other, otherId: runtimes[2]!.id, start, files, create };
+  return { home, client, daemon, runtimeId, sessionId, command, allow, source, pi, other, otherId: runtimes[2]!.id, start, files, create };
 }
 
 it("auto 派 Pi 时按实际档位等待用户，允许一次不会延续，也不能由 agent 或无人值守代批", async () => {
@@ -54,16 +54,38 @@ it("auto 派 Pi 时按实际档位等待用户，允许一次不会延续，也�
   expect(pi.started).toHaveLength(1);
 });
 
-it("同权限、降权限或同 harness 不拦截，明确不支持的档位直接报错", async () => {
-  const { client, command, otherId } = await setup("full-access");
+it("同档和降档均不拦截，明确不支持的档位直接报错", async () => {
+  const { client, command, runtimeId, otherId } = await setup("full-access");
   expect((await client.request(command)).permissionRequest).toBeUndefined();
   expect((await client.request({ ...command, delegationId: "other", targetRuntimeId: otherId })).permissionRequest).toBeUndefined();
+  for (const permissionMode of ["full-access", "auto"] as const) {
+    const edge = await client.request({ ...command, delegationId: permissionMode, targetRuntimeId: runtimeId, config: { permissionMode } });
+    expect(edge.state).toBe("running");
+    expect(edge.permissionRequest).toBeUndefined();
+  }
   await expect(client.request({ ...command, delegationId: "bad", config: { permissionMode: "auto" } }))
     .rejects.toMatchObject({ detail: { type: "UnsupportedCapability" } });
-  const normal = await setup();
-  const targetRuntimeId = (await normal.client.request({ type: "ListRuntimes" })).runtimes[0]!.id;
-  expect((await normal.client.request({ ...normal.command, targetRuntimeId, config: { permissionMode: "full-access" } }))
-    .permissionRequest).toBeUndefined();
+});
+
+it("本机同 harness 默认升到 auto 也要等用户，允许本会话后再升到完全权限自动获准", async () => {
+  const { client, command, runtimeId, allow, source } = await setup("approval-required");
+  const local = { ...command, targetRuntimeId: runtimeId };
+  const edge = await client.request(local);
+  expect(edge.state).toBe("queued");
+  expect(edge.permissionRequest).toEqual({ harness: source.harness, parentMode: "approval-required", requestedMode: "auto" });
+  expect(edge.childSessionId).toBeUndefined();
+  expect(source.started).toHaveLength(1);
+  expect(await client.request({ ...allow, decision: "allowSession" })).toMatchObject({ state: "running", permissionMode: "auto" });
+  const next = await client.request({ ...local, delegationId: "next", config: { permissionMode: "full-access" } });
+  expect(next).toMatchObject({ state: "running", permissionMode: "full-access", permissionRequest: { decision: "allowSession" } });
+});
+
+it("同 harness 打开 Run 后实际权限超出授权，拒绝首轮", async () => {
+  const { client, command, runtimeId, source } = await setup();
+  vi.spyOn(source, "startSession").mockImplementationOnce(async input =>
+    Object.assign(await FakeRuntime.prototype.startSession.call(source, input), { permissionMode: "full-access" as const }));
+  await expect(client.request({ ...command, targetRuntimeId: runtimeId })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  expect(source.turns).toHaveLength(0);
 });
 
 it("待授权卡和本会话许可跨重启，换项目、harness 后仍有效，别的会话不继承，原档位不变", async () => {

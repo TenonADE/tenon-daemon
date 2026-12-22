@@ -197,7 +197,10 @@ it("父会话限制不能伪造，B 在首轮前复核原生实际权限", async
   const { connect, driver, open, send, target } = await setup("auto");
   await connect();
   const fields = { config: { permissionMode: "full-access" as const }, parentContext: { permissionMode: "full-access" } };
-  await expect(send(fields)).rejects.toMatchObject(denied);
+  const waiting = await send({ ...fields, delegationId: "forged" });
+  expect(waiting).toMatchObject({ state: "queued", permissionRequest: { parentMode: "auto", requestedMode: "full-access" } });
+  expect(waiting.permissionRequest?.decision).toBeUndefined();
+  expect(open).not.toHaveBeenCalled();
   const original = open.getMockImplementation() ?? FakeRuntime.prototype.startSession;
   open.mockImplementationOnce(async input => Object.assign(await original.call(driver, input), {
     permissionMode: "full-access" as const,
@@ -208,7 +211,21 @@ it("父会话限制不能伪造，B 在首轮前复核原生实际权限", async
   expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(0);
 });
 
-it("混合路径五层，B 及本机后代不能派回 A 或转派 C，也不能提升权限", async () => {
+it("B 的受托会话在入站授权范围内向同 harness 升档委派也要等用户", async () => {
+  const { connect, send, command, target, open } = await setup("full-access");
+  await connect();
+  const parent = await send();
+  expect(parent.permissionMode).toBe("auto");
+  const sessionId = parent.childSessionId!;
+  const child = await target.client.request({ ...command, sessionId, targetPeerId: undefined, config: { permissionMode: "full-access" } });
+  expect(child.state).toBe("queued");
+  expect(child.permissionRequest).toEqual({ harness: "fake", parentMode: "auto", requestedMode: "full-access" });
+  expect(open).toHaveBeenCalledTimes(1);
+  const granted = await target.client.request({ type: "DecideDelegation", sessionId, delegationId: child.id, decision: "allowOnce" });
+  expect(granted).toMatchObject({ state: "running", permissionMode: "full-access" });
+});
+
+it("混合路径五层，B 及本机后代不能派回 A 或转派 C，也不能超过协作档", async () => {
   const { connect, send, runtimeId, client, command, target, source, deviceB } = await setup();
   await connect("collaborate");
   const local = { ...command, task: "nested", targetPeerId: undefined };
@@ -941,12 +958,15 @@ it("跨机审批只取 600 码点的题面和命令，密文、原始参数和�
   expect(JSON.stringify(card())).not.toMatch(/private-|x@9!/);
 });
 
-it("跨机派 Pi 先在来源会话获准，目标不提前建会话，来源许可不覆盖目标授权", async () => {
-  const { send, connect, piId, sessionId, client, target, card, grant, daemon } = await setup("auto");
+it.each(["fake", "pi"])("跨机派 %s 先在来源会话获准，目标不提前建会话，来源许可不覆盖目标授权", async harness => {
+  const { send, connect, piId, sessionId, client, target, card, grant, daemon, runtimeId } = await setup("auto");
   await connect();
   const calls = vi.spyOn(daemon.peers, "request");
-  const waiting = await send({ targetRuntimeId: piId });
-  expect(waiting).toMatchObject({ state: "queued", permissionRequest: { parentMode: "auto", requestedMode: "full-access" } });
+  const fields = harness === "pi" ? { targetRuntimeId: piId } : { config: { permissionMode: "full-access" as const } };
+  const waiting = await send(fields);
+  expect(waiting.state).toBe("queued");
+  expect(waiting.permissionRequest).toEqual({ harness, parentMode: "auto", requestedMode: "full-access" });
+  expect(waiting.childSessionId).toBeUndefined();
   expect(calls.mock.calls.some(([, command]) => command.type === "AcceptRemoteDelegation")).toBe(false);
   expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(0);
   const launched = await client.request({ type: "DecideDelegation", sessionId, delegationId: "d", decision: "allowSession" });
@@ -954,6 +974,9 @@ it("跨机派 Pi 先在来源会话获准，目标不提前建会话，来源许
   expect(card().delegation.permissionRequest?.decision).toBe("allowSession");
   expect(calls.mock.calls.find(([, command]) => command.type === "AcceptRemoteDelegation")?.[1])
     .toMatchObject({ parentContext: { permissionMode: "auto", authorizedMode: "full-access" } });
+  const local = await send({ delegationId: "local", targetPeerId: undefined, targetRuntimeId: runtimeId,
+    config: { permissionMode: "full-access" } });
+  expect(local).toMatchObject({ state: "running", permissionRequest: { decision: "allowSession" } });
   await grant("full", "collaborate");
-  await expect(send({ delegationId: "blocked", targetRuntimeId: piId })).rejects.toMatchObject(denied);
+  await expect(send({ delegationId: "blocked", ...fields })).rejects.toMatchObject(denied);
 });

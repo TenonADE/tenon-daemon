@@ -228,14 +228,14 @@ it("A 处理远端审批、密文问答和无人值守，协作档不允许中�
   expect(JSON.stringify(await snap(sessionId))).not.toContain(text);
 });
 
-it("镜像委派在 A 计一层并走本机回执，父权限限制显式越档", async () => {
+it("同档镜像委派在 A 计一层并走本机回执", async () => {
   const { client, remote, runtimeId, a, snap, done, send } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
     config: { permissionMode: "auto" } });
   const command = { type: "Delegate", sessionId, targetRuntimeId: runtimeId, targetPeerId: remote.peerId,
     workspaceProvider: pluginId, task: "first", notification: "none", canDelegate: true, delegationId: "mirror" } as const;
-  await expect(client.request({ ...command, delegationId: "over", config: { permissionMode: "full-access" } })).rejects.toMatchObject(denied);
   const child = await client.request(command);
+  expect(child.permissionRequest).toBeUndefined();
   expect(child).toMatchObject({ depth: 1, deviceId: a.runtime.deviceId, permissionMode: "auto" });
   expect(child.targetPeerId).toBeUndefined();
   const id = child.childSessionId!;
@@ -420,16 +420,21 @@ it("镜像写回失败后才交本机回执，保留模型完成提示和实际�
   expect(card?.receipt).toMatchObject({ status: "failed", permissionMode: "auto", reason: expect.stringContaining("writeback is incomplete") });
 });
 
-it("镜像派给更高权限的其他 harness，授权前不准备工作区也不打开远端 Run", async () => {
-  const driver = Object.assign(new FakeRuntime(), { harness: "pi" as string });
-  driver.capabilities.permissionModes = [];
-  driver.capabilities.defaultPermissionMode = "full-access";
+it.each(["fake", "pi"])("镜像派给更高权限的 %s，授权前不准备工作区也不打开远端 Run", async harness => {
+  const driver = Object.assign(new FakeRuntime(), { harness });
+  if (harness === "pi") {
+    driver.capabilities.permissionModes = [];
+    driver.capabilities.defaultPermissionMode = "full-access";
+  }
   const { client, remote, runtimeId, done, calls, start, snap } = await setup(driver);
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, config: { permissionMode: "auto" } });
   const targetRuntimeId = (await client.request(list)).runtimes[0]!.runtime.id;
   const edge = await client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
-    workspaceProvider: pluginId, task: "review", notification: "none", canDelegate: false, delegationId: "mirror-pi" });
-  expect(edge).toMatchObject({ state: "queued", permissionRequest: { harness: "pi", requestedMode: "full-access" } });
+    config: harness === "pi" ? undefined : { permissionMode: "full-access" },
+    workspaceProvider: pluginId, task: "review", notification: "none", canDelegate: false, delegationId: "mirror" });
+  expect(edge.state).toBe("queued");
+  expect(edge.permissionRequest).toEqual({ harness, parentMode: "auto", requestedMode: "full-access" });
+  expect(edge.childSessionId).toBeUndefined();
   expect(calls("workspace.prepare")).toHaveLength(0);
   expect(start).not.toHaveBeenCalled();
   const accepted = await client.request({ type: "DecideDelegation", sessionId, delegationId: edge.id, decision: "allowOnce" });

@@ -14,7 +14,7 @@ export class FakeRuntime implements RuntimeDriver {
     resume: true, steer: true, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, permissionRequest: true, subSessions: true, usageReport: true,
     reasoning: true, plan: true, planMode: true, subagents: true, fork: false,
-    contextCompaction: true, imageInput: false, permissionModes: ["approval-required", "auto"],
+    contextCompaction: true, imageInput: false, permissionModes: ["approval-required", "auto"], defaultPermissionMode: "auto",
   };
   readonly ready = Promise.withResolvers<void>();
   readonly replies: string[] = [];

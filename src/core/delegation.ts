@@ -114,7 +114,7 @@ export class Delegations {
     return ancestry;
   }
 
-  permissionRequest(parentId: string, harness: string, parentMode: DelegationPermissionMode,
+  permissionRequest(parentId: string, parentMode: DelegationPermissionMode,
     target: Runtime, requestedMode: DelegationPermissionMode, prior?: DelegationItem): DelegationPermissionRequest | undefined {
     const approved = prior?.delegation.permissionRequest;
     if (approved) {
@@ -123,7 +123,7 @@ export class Delegations {
       }
       return approved;
     }
-    if (harness === target.harness || !higherPermission(parentMode, requestedMode)) return;
+    if (!higherPermission(parentMode, requestedMode)) return;
     return { harness: target.harness, parentMode, requestedMode,
       ...(this.store.work.allowsHigherPermission(parentId) && { decision: "allowSession" as const }) };
   }
