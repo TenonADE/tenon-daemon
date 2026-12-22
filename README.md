@@ -255,7 +255,7 @@ tenon delegation tree "$ROOT"
 tenon delegation cancel "$ROOT" verify
 ```
 
-- 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。B 撤销客户端后，再接受新邀请会建立新授权。仅更换 daemon 公钥时需重新启用入站授权。
+- 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。自动授权只随新客户端配对生效一次。B 忘记来源或 A 更换 daemon 公钥后，重新关联保持关闭，需 B 本机用户手动启用。B 撤销客户端后，再接受新邀请会建立新授权。
 - `peer grant` 只带来源公钥时查看授权。`--access` 调整档位，`--enabled true|false` 单独改变开关。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。

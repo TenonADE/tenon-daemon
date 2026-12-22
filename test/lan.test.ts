@@ -100,7 +100,8 @@ it("配对只用一次，信任与主机密钥重启保留，撤销断开所有�
   expect(clients).toMatchObject([{ clientId: "desktop", name: "Workstation", pairedAt: expect.any(Number) }]);
   expect(statSync(files.keys).mode & 0o777).toBe(0o700);
   for (const path of [files.hostKey, files.trustedClients]) expect(statSync(path).mode & 0o777).toBe(0o600);
-  expect(JSON.parse(readFileSync(files.trustedClients, "utf8"))).toEqual(clients);
+  expect(clients[0]).not.toHaveProperty("initialGrant");
+  expect(JSON.parse(readFileSync(files.trustedClients, "utf8"))).toEqual([{ ...clients[0], initialGrant: true }]);
   await daemon.close();
   const restarted = await start();
   const one = await dial(publicKey);
@@ -286,6 +287,32 @@ function key() {
   const pair = generateKeyPair();
   return { ...pair, id: Buffer.from(pair.publicKey).toString("base64url") };
 }
+
+it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能重新取得授权", async () => {
+  const { dial, pair, local, daemon, start, home } = await launchLan();
+  const { link } = await pair();
+  const { publicKey } = parsePairingLink(link);
+  const user = await dial(link);
+  await user.hello(peerFeatures);
+  const bind = (daemonPublicKey: string) => ({
+    type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: device.id, name: device.name,
+  });
+  const first = key().id;
+  expect(await user.call(bind(first))).toMatchObject({ result: { peerId: first } });
+  expect(await local.request({ type: "GetPeerGrant", peerId: first })).toMatchObject({ enabled: true, access: "full" });
+  await local.request({ type: "SetPeerGrant", peerId: first, enabled: false, access: "collaborate",
+    projectOverrides: [{ projectId: home, access: "read-only" }] });
+  await local.request({ type: "ForgetPeer", peerId: first });
+  await daemon.close();
+  const next = await start();
+  const again = await dial(publicKey);
+  await again.hello(peerFeatures);
+  for (const peerId of [first, key().id]) {
+    expect(await again.call(bind(peerId))).toMatchObject({ result: { peerId } });
+    expect(await next.local.request({ type: "GetPeerGrant", peerId })).toMatchObject({ enabled: false });
+    await next.local.request({ type: "ForgetPeer", peerId });
+  }
+});
 
 it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承授权", async () => {
   const { dial, pair, local, daemon } = await launchLan();

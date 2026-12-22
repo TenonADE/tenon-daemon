@@ -14,7 +14,7 @@ type Binding = {
   grant: PeerGrant;
   projects: { id: string; path: string }[];
 };
-type ClientRecord = TrustedClient & { binding?: Binding };
+type ClientRecord = TrustedClient & { initialGrant?: true; binding?: Binding };
 export type LanCaller = { clientId: string } | { sourcePeerId: string };
 
 export class LanAccess {
@@ -104,7 +104,7 @@ export class LanAccess {
       if (this.bound(publicKey) || publicKey === this.identity.peerId) return false;
       if (this.authenticate(peer)) return true;
       if (this.clients.some(item => item.clientId === clientId || item.publicKey === publicKey)) return false;
-      this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now() }]);
+      this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now(), initialGrant: true }]);
       return true;
     },
   };
@@ -117,10 +117,10 @@ export class LanAccess {
         (owner && owner !== client)) fail("PeerIdentityMismatch", "Public key already in use");
     const previous = client.binding;
     const identity: PeerIdentity = { type: "PeerIdentity", peerId, deviceId, name };
-    // 显式换钥时撤销旧授权。同一公钥补绑或改名不改变策略。
+    // 只有新配对自带一次授权。忘记来源、换钥都不能重新领取，同钥补绑保留现有策略。
     const binding: Binding = previous && owner ? { ...previous, identity } : {
       identity, projects: [],
-      grant: { type: "PeerGrant", peerId, enabled: !previous, access: "full", projectOverrides: [], policyRevision: 0 },
+      grant: { type: "PeerGrant", peerId, enabled: client.initialGrant === true, access: "full", projectOverrides: [], policyRevision: 0 },
     };
     this.replace(client, binding);
     if (previous && !owner) this.removeBinding(previous);
@@ -137,7 +137,7 @@ export class LanAccess {
   }
 
   private replace(client: ClientRecord, binding?: Binding) {
-    this.save(this.clients.map(item => item === client ? { ...item, binding } : item));
+    this.save(this.clients.map(item => item === client ? { ...item, initialGrant: undefined, binding } : item));
     if (binding) this.changed(this.summary(binding));
   }
 
