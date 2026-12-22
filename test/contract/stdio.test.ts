@@ -7,7 +7,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createAcpDriver, createAgyDriver, createGrokDriver, localAcpDrivers } from "../../src/runtime/acp/index.js";
 import { agyLog } from "../../src/runtime/acp/agy-log.js";
 import { offered } from "../../src/runtime/acp/dialogs.js";
-import type { OpenSession, RuntimeEvent, RuntimeSession } from "../../src/runtime/driver.js";
+import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession } from "../../src/runtime/driver.js";
 import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
 import registerMcp from "../../src/runtime/pi/mcp.js";
 import { TurnInbox, type Fields, type Launch } from "../../src/runtime/stdio.js";
@@ -79,13 +79,13 @@ for (const harness of ["acp", "agy", "grok", "pi"]) {
   });
 }
 
-function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => void) {
+function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => void, images?: RuntimeImage[]) {
   const id = randomUUID();
   const signal = new AbortController().signal;
   const reject = async (): Promise<never> => { throw new Error("Unexpected dialog"); };
   const finished = (async () => {
     const events: RuntimeEvent[] = [];
-    for await (const event of native.sendTurn({ id, type: "Turn", runId: "run", config: {}, status: "running", text },
+    for await (const event of native.sendTurn({ id, type: "Turn", runId: "run", config: {}, status: "running", text, images },
       { signal, requestPermission: reject, askQuestion: reject, forkPoint })) events.push(event);
     return events;
   })();
@@ -783,4 +783,25 @@ it("daemon 关停中止 Pi 观察，后台卡片与只读轮次一同结束", as
   await core.close();
   expect(cards()).toMatchObject([{ status: "failed", reason: expect.any(String) }]);
   expect(store.snapshot(child).entities.at(-1)).toMatchObject({ status: "failed" });
+});
+
+it.each(["agy", "grok", "pi"])("%s 首条输入附带图片，支持引导时同样附带", async harness => {
+  const f = fixture(harness);
+  const path = join(f.input.project.path, "a.png");
+  writeFileSync(path, "png");
+  const images = [{ path, mimeType: "image/png" }];
+  const image = { type: "image", mimeType: "image/png", data: Buffer.from("png").toString("base64") };
+  const native = await f.open();
+  const steer = harness !== "grok";
+  const { id, finished, signal } = run(native, steer ? "wait" : "one", undefined, images);
+  await f.whenRunning();
+  if (steer) await native.steerTurn!(id, "more", signal, images);
+  await finished;
+  if (harness === "pi") {
+    expect(f.sent("prompt")[0]).toMatchObject({ message: "wait", images: [image] });
+    expect(f.sent("steer")[0]).toMatchObject({ message: "more", images: [image] });
+  } else {
+    expect(f.sent("session/prompt").map(row => (row.params as Fields).prompt)).toEqual(
+      (steer ? ["wait", "more"] : ["one"]).map(text => [{ type: "text", text }, image]));
+  }
 });

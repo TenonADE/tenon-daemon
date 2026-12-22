@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { Command, Option } from "commander";
@@ -8,6 +9,7 @@ import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugi
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
+import { attachmentChunk } from "../storage/attachments.js";
 import { answerInput, configurable, pairingInput, repeat, selection } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
@@ -24,6 +26,22 @@ async function withClient(use: (client: Client) => Promise<unknown>) {
   } finally {
     client.close();
   }
+}
+
+async function upload(client: Client, files: string[]) {
+  const ids: string[] = [];
+  for (const file of files) {
+    const content = await readFile(file);
+    const attachmentId = randomUUID();
+    let received = 0;
+    do {
+      const data = content.subarray(received, received + attachmentChunk).toString("base64");
+      ({ received } = await client.request({ type: "UploadAttachment", attachmentId, name: basename(file),
+        size: content.length, offset: received, data }));
+    } while (received < content.length);
+    ids.push(attachmentId);
+  }
+  return ids as [string, ...string[]];
 }
 
 async function watch(client: Client, sessionId: string, cursor: number) {
@@ -236,8 +254,10 @@ export function program() {
       return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings(args, project) });
     }));
   configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)
-    .action((sessionId, text, args) => withClient(client => client.request({
+    .option("--attach <file>", "Attach a file or image (repeatable)", repeat)
+    .action((sessionId, text, args) => withClient(async client => client.request({
       type: "SendTurn", sessionId, text, config: selection(args), references: args.reference,
+      attachments: args.attach && await upload(client, args.attach),
     })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
     .option("--device <deviceId>").option("--peer <peerId>", "Select a peer by pinned public key")

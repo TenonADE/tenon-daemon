@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { delegationToolsEnabled } from "@tenonade/protocol";
-import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections, Turn } from "@tenonade/protocol";
+import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
 import { definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
@@ -11,7 +11,7 @@ import { requireMode } from "../peers/authorization.js";
 import { permission } from "./delegation.js";
 import { RemoteDriver } from "../runtime/remote.js";
 import type { PeerPlugins } from "../peers/plugins.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession } from "../runtime/driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { Replay } from "../storage/collaboration.js";
@@ -22,7 +22,7 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 import type { Timeline } from "./timeline.js";
 
 export interface ActiveTurn {
-  turn: Turn;
+  turn: RuntimeTurn;
   dialogs: Dialogs;
   timeline: Timeline;
   hook?: AbortController;
@@ -230,7 +230,7 @@ export class Runs {
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
       ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
-    const input: OpenSession = { session, project, signal,
+    const input: OpenSession = { session, project, signal, attachments: this.store.attachments.root,
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
       ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}),
       ...(prior?.runtimeId === session.runtimeId && session.config.planMode && !session.config.permissionMode

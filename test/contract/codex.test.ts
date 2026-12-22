@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
 import { AppServer } from "../../src/runtime/codex/rpc.js";
 import * as discovery from "../../src/runtime/discovery.js";
-import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
+import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
@@ -63,8 +63,8 @@ runtimeContract("codex", (scenario, project) => {
   };
 });
 
-function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallbacks> = {}) {
-  const turn = { type: "Turn" as const, id: randomUUID(), runId: randomUUID(), text, config: {}, status: "running" as const };
+function run(session: RuntimeSession, text: string, overrides: Partial<TurnCallbacks> = {}, images?: RuntimeImage[]) {
+  const turn = { type: "Turn" as const, id: randomUUID(), runId: randomUUID(), text, config: {}, status: "running" as const, images };
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected callback"); };
   const stream = session.sendTurn(turn, {
     signal: new AbortController().signal, requestPermission: unexpected, askQuestion: unexpected, ...overrides,
@@ -754,4 +754,20 @@ it("Codex 预读轮次并按 lastTurnId 包含式截断，拒绝新线程越过�
   await expect(fork("wrong")).rejects.toThrow(/boundary/);
   await expect(fork("failed")).rejects.toThrow(/fork unavailable/);
   expect(f.requests("thread/start")).toHaveLength(0);
+});
+
+it("Codex 首条输入和引导附带本地图片", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const images = [{ path: "/data/a.png", mimeType: "image/png" }];
+  const { turn, events } = run(session, "wait", {}, images);
+  await f.whenRunning();
+  await session.steerTurn!(turn.id, "more", f.input.signal, images);
+  await events;
+  for (const [method, text] of [["turn/start", "wait"], ["turn/steer", "more"]] as const) {
+    expect(f.requests(method)[0]!.params!.input).toEqual([
+      { type: "text", text, text_elements: [] }, { type: "localImage", path: "/data/a.png" },
+    ]);
+  }
 });

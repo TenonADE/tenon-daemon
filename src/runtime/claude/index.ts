@@ -7,12 +7,13 @@ import { PassThrough } from "node:stream";
 import {
   forkSession, getSessionInfo, getSessionMessages, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { CancelDeadline, killTree } from "../cancel.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { localDriver, probeEnv } from "../discovery.js";
 import { elicit } from "../elicitation.js";
+import { encodeImages } from "../images.js";
 import { tool } from "../items.js";
 import { turnError } from "../failure.js";
 import { claudeQuota, unixMillis } from "../quota.js";
@@ -61,7 +62,7 @@ async function drainDiscovery(sdk: Query, signal: AbortSignal) {
 }
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -72,7 +73,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers, reportQuota);
+      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), mcpServers, reportQuota, attachments);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -92,7 +93,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       quotaReport: true, refreshQuota: false,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
-      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: false,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: true,
       permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
     },
     async discover(signal) {
@@ -193,7 +194,7 @@ class ClaudeSession implements RuntimeSession {
   constructor(
     readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
     private readonly binary: string, private hasHistory: boolean, private readonly servers?: OpenSession["mcpServers"],
-    private readonly reportQuota?: OpenSession["reportQuota"],
+    private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
   ) {}
 
   get alive() {
@@ -222,6 +223,8 @@ class ClaudeSession implements RuntimeSession {
       } : {}),
       ...(this.hasHistory ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       settingSources: ["user", "project", "local"],
+      // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。
+      ...(this.attachments ? { allowedTools: [`Read(/${this.attachments}/**)`] } : {}),
       systemPrompt: { type: "preset", preset: "claude_code" },
       ...(mode ? { permissionMode: mode } : {}),
       ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -344,15 +347,17 @@ class ClaudeSession implements RuntimeSession {
     this.config = config;
   }
 
-  private send(text: string, uuid: ReturnType<typeof randomUUID>, steer = false) {
+  private send(text: string, uuid: ReturnType<typeof randomUUID>, images: RuntimeImage[] | undefined, steer = false) {
     this.input.write({
       type: "user", uuid, session_id: this.nativeSessionId, parent_tool_use_id: null,
-      message: { role: "user", content: text },
+      message: { role: "user", content: images ? [{ type: "text", text }, ...encodeImages(images).map(({ mimeType, data }) => ({
+        type: "image" as const, source: { type: "base64" as const, media_type: mimeType as "image/png", data },
+      }))] : text },
       ...(steer ? { priority: "next" } : {}),
     } satisfies SDKUserMessage);
   }
 
-  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+  async *sendTurn(turn: RuntimeTurn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive || this.active) throw new Error("Claude session unavailable");
     const output = new TurnOutput(this.nativeSessionId, this.cwd, callbacks.forkPoint);
     const active: ActiveTurn = {
@@ -366,7 +371,7 @@ class ClaudeSession implements RuntimeSession {
     let code: string | undefined;
     let reset: number | undefined;
     try {
-      this.send(turn.text, active.promptId);
+      this.send(turn.text, active.promptId, turn.images);
       callbacks.forkPoint?.(active.promptId, "input");
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
@@ -435,14 +440,14 @@ class ClaudeSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     const active = this.current(turnId);
     if (active.interrupt) throw new Error("Claude turn is stopping");
     const uuid = randomUUID();
     await withSignal(AbortSignal.any([signal, active.done.signal]), () => {
       const ack = Promise.withResolvers<void>();
       active.steers.set(uuid, ack);
-      this.send(text, uuid, true);
+      this.send(text, uuid, images, true);
       return ack.promise;
     });
   }

@@ -2,8 +2,8 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
-  DecideDelegation, DelegationItem, ReadReference, ReplyToReference, SetDelegationTools, SetSessionPlugins, Turn,
+  Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
+  DecideDelegation, DelegationItem, ReadReference, ReplyToReference, SetDelegationTools, SetSessionPlugins, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { approvalPrompt } from "../mcp/tools.js";
@@ -19,7 +19,7 @@ import { workspaceResolver } from "../workspaces/index.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
-import type { RuntimeEvent } from "../runtime/driver.js";
+import type { RuntimeEvent, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
@@ -164,6 +164,8 @@ export class Core {
       case "ReadHistory":
         this.store.session(command.sessionId);
         return readHistory(this.store.work, command.sessionId, this.runs.replay(command.sessionId), command.cursor);
+      case "UploadAttachment": return this.store.attachments.upload(command);
+      case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));
     }
 
@@ -271,11 +273,12 @@ export class Core {
           this.checkExecution(this.store.session(sessionId));
           if (active.hook) fail("TurnBusy", "Waiting for a plugin");
           requireCapability(runtime, "steer", native);
-          await native.steerTurn!(turnId, command.text, signal);
+          const attachments = this.attached(sessionId, command.attachments);
+          await native.steerTurn!(turnId, this.store.attachments.describe(command.text, attachments), signal,
+            this.images(live, attachments));
           if (live.active !== active) fail("TurnNotActive", "Turn ended before steer acknowledgement");
-          this.store.commit(sessionId, [{
-            type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId, status: "completed", text: command.text },
-          }], receipt);
+          this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId,
+            status: "completed", text: command.text, ...(attachments && { attachments }) } }], receipt);
         } else {
           if (active.hook) active.hook.abort();
           else await native.cancelTurn(turnId, signal);
@@ -582,6 +585,7 @@ export class Core {
         const { title } = this.store.session(id);
         return { id, title };
       });
+      const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
       if (session.remote) this.plugins.running(session.remote.workspaceProvider);
@@ -641,7 +645,7 @@ export class Core {
         } else if (delivery && !("approvalId" in delivery) && !pluginId) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });
-        } else events.push(...startTurn(turn));
+        } else events.push(...startTurn(turn, attachments));
         const groups = [{ sessionId, drafts: events }];
         const link = this.links.incoming(sessionId);
         const mode = permission(live.runtime, config, live.native);
@@ -665,8 +669,9 @@ export class Core {
           if (replay && (!replay.sent || live !== current)) this.store.work.saveReplay(sessionId, { ...replay, sent: replay.sent || !starting });
         });
         if (references) prompt += tenonEvent("references", JSON.stringify(references)) + "\n";
-        const input = turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text })) : text;
-        this.begin(live, { ...turn, text: prompt + input }, plugins);
+        const input = turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
+          : this.store.attachments.describe(text, attachments);
+        this.begin(live, { ...turn, text: prompt + input, images: this.images(live, attachments) }, plugins);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -678,7 +683,20 @@ export class Core {
     });
   }
 
-  private begin(live: LiveRun, turn: Turn, plugins: PluginManifest[] = []) {
+  private attached(sessionId: string, ids?: string[]): UserMessageItem["attachments"] {
+    if (!ids) return;
+    if (this.store.session(sessionId).remote) fail("AttachmentUnsupported", "Attachments unavailable for remote runs");
+    const [first, ...rest] = this.store.attachments.resolve(ids);
+    return [first!, ...rest];
+  }
+
+  private images({ runtime, native }: LiveRun, attachments?: Attachment[]) {
+    if (!(native.capabilities?.imageInput ?? runtime.capabilities.imageInput)) return;
+    const images = this.store.attachments.images(attachments);
+    return images.length ? images : undefined;
+  }
+
+  private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = []) {
     const { sessionId } = live.run;
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);

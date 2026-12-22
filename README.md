@@ -122,6 +122,7 @@ tenon session plugins "$SESSION_ID" --clear
 
 - 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，`--clear` 清除显式绑定。
 - 启用记忆后，支持会话级 MCP 的会话自动获得三个工具。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。远端 Run 暂不支持。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
 - 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。
 
 ### Runtime 与会话
@@ -467,10 +468,14 @@ TENON_SMOKE_CODEX=1 node test/smoke/codex.mjs
 TENON_SMOKE=1 node test/smoke/stdio.mjs agy
 TENON_SMOKE=1 node test/smoke/stdio.mjs grok
 TENON_SMOKE=1 node test/smoke/stdio.mjs pi
+# claude、codex、pi、agy、grok 逐个运行，可用 TENON_SMOKE_MODEL 指定模型
+TENON_SMOKE=1 node test/smoke/attachments.mjs claude
 # 在已隔离并配置登录态的 CLAUDE_CONFIG_DIR、CODEX_HOME 中执行
 TENON_SMOKE_DELEGATION=1 node test/smoke/delegation.mjs
 node test/record/native.mjs codex plan-mode
 ```
+
+`attachments.mjs` 发一张写有随机数字的图片和一个文本文件，支持引导时再在命令运行中插入第二张图片。读取附件不得触发审批。
 
 `stdio.mjs` 通过真实 daemon 和 socket 核对首轮回复、重启续接与一次审批，Pi 改查命令输出。显式加 `TENON_RECORD=1` 才录制，写入前先脱敏并拒绝覆盖。未登录时只保留原生认证失败响应，不录制登录过程。
 

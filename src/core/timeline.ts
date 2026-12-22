@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  EndStatus, QuestionAnswer, QuestionItem, Run, Session, SubagentItem, Turn,
+  EndStatus, QuestionAnswer, QuestionItem, Run, Session, SubagentItem, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent } from "../runtime/driver.js";
@@ -15,10 +15,11 @@ interface Child extends Target {
   watch?: AbortController;
 }
 
-export function startTurn(turn: Turn): NewEvent[] {
+export function startTurn(turn: Turn, attachments?: UserMessageItem["attachments"]): NewEvent[] {
   return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
     type: "userMessage", id: randomUUID(), turnId: turn.id, status: "completed", text: turn.text,
     ...(turn.references && { references: turn.references }), ...(turn.replyFrom && { replyFrom: turn.replyFrom }),
+    ...(attachments && { attachments }),
   } }];
 }
 

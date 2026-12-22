@@ -3,9 +3,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { codexQuota } from "../quota.js";
 import { localDriver, probeEnv } from "../discovery.js";
-import type { SessionConfig, Turn } from "@tenonade/protocol";
+import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { receivers } from "./children.js";
@@ -40,7 +40,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: true,
-      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: false,
+      reasoning: true, plan: true, planMode: true, subagents: true, fork: true, contextCompaction: true, imageInput: true,
       permissionModes,
     },
     async discover(signal) {
@@ -270,7 +270,7 @@ class CodexSession implements RuntimeSession {
     else if (!(message instanceof Error) && message.id !== undefined) this.server.reject(message.id, "No active turn");
   }
 
-  async *sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks) {
+  async *sendTurn(turn: Readonly<RuntimeTurn>, callbacks: TurnCallbacks) {
     if (!this.alive || this.active) throw new Error("Codex session closed or busy");
     this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnOptions,
       this.commands, () => { this.retired = true; });
@@ -286,8 +286,8 @@ class CodexSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
-    await this.current(turnId).steer(text, signal);
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+    await this.current(turnId).steer(text, signal, images);
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {

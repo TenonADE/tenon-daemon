@@ -171,7 +171,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         if (command.type === "CancelSession") deny();
         fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
       }
-      if ((command.type === "SendTurn" && (command.config || command.references)) || !inside(store.session(command.sessionId))) deny();
+      if ((command.type === "SendTurn" && (command.config || command.references)) ||
+          (command.type !== "CancelSession" && command.attachments) || !inside(store.session(command.sessionId))) deny();
       return;
     default: deny();
   }

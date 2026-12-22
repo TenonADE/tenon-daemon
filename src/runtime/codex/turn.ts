@@ -2,8 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
-import type { Turn } from "@tenonade/protocol";
-import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
+import type { RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
 import { turnError } from "../failure.js";
@@ -14,8 +13,8 @@ import { CodexItems, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
-function input(text: string) {
-  return [{ type: "text", text, text_elements: [] }];
+function input(text: string, images: RuntimeImage[] = []) {
+  return [{ type: "text", text, text_elements: [] }, ...images.map(({ path }) => ({ type: "localImage", path }))];
 }
 
 export class CodexTurn {
@@ -36,7 +35,7 @@ export class CodexTurn {
   constructor(
     private server: AppServer,
     private threadId: string,
-    readonly turn: Readonly<Turn>,
+    readonly turn: Readonly<RuntimeTurn>,
     private callbacks: TurnCallbacks,
     options: Fields,
     private commands: Commands,
@@ -50,7 +49,7 @@ export class CodexTurn {
     await this.commands.drain();
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
     const result = await this.server.request("turn/start", {
-      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text), ...options,
+      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text, this.turn.images), ...options,
     });
     return idOf(fields(result.turn).id);
   }
@@ -59,7 +58,7 @@ export class CodexTurn {
     if (!this.ended) this.controller.enqueue(message);
   }
 
-  async steer(text: string, signal: AbortSignal) {
+  async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     const expectedTurnId = await untilAbort(this.started, signal);
     if (this.ended || this.deadline.requested) throw new Error("Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
@@ -68,7 +67,7 @@ export class CodexTurn {
     this.receipts.set(clientUserMessageId, receipt);
     try {
       const accepted = this.server.request("turn/steer", {
-        threadId: this.threadId, expectedTurnId, clientUserMessageId, input: input(text),
+        threadId: this.threadId, expectedTurnId, clientUserMessageId, input: input(text, images),
       }).then(result => {
         if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
       });

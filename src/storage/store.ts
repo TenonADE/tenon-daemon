@@ -1,5 +1,6 @@
 // 事务提交后发布的语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
@@ -8,6 +9,7 @@ import {
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
+import { Attachments } from "./attachments.js";
 import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
@@ -33,6 +35,7 @@ export type HostedRecord = Pick<OpenRemoteRun,
 
 export class Store {
   private readonly db;
+  readonly attachments: Attachments;
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
   private readonly listeners = new Map<string, Set<Listener>>();
@@ -40,7 +43,8 @@ export class Store {
 
   constructor(path: string) {
     this.db = openDatabase(path);
-    this.work = new CollaborationStore(this.db);
+    this.attachments = new Attachments(this.db, join(dirname(path), "attachments"));
+    this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
   }
 
@@ -322,6 +326,7 @@ export class Store {
   }
 
   recover(links?: () => void) {
+    this.attachments.clean();
     this.recovering = true;
     try {
       this.interrupt();
@@ -428,6 +433,7 @@ export class Store {
           const tool = this.item(sessionId, item.parentItemId);
           if (tool?.type !== "tool" || tool.turnId !== item.turnId) fail("InvalidItem", "Missing parent tool");
         }
+        if (item.type === "userMessage") this.attachments.markSent(item.attachments);
         db.prepare("INSERT INTO items(session_id, id, turn_id, status, payload) VALUES (?, ?, ?, ?, ?)")
           .run(sessionId, item.id, item.turnId ?? null, item.status, JSON.stringify(item));
         return item.status === "pending" && ["approval", "question", "tool"].includes(item.type);

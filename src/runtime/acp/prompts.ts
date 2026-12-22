@@ -1,5 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { fail, RequestError } from "../../core/errors.js";
+import type { RuntimeImage, RuntimeTurn } from "../driver.js";
+import { encodeImages } from "../images.js";
 import { object, untilAbort, type Fields, type Stdio, type TurnInbox } from "../stdio.js";
 import { AgyReader } from "./agy-log.js";
 
@@ -27,16 +29,19 @@ export class AcpPrompts {
   private readonly reader?: AgyReader;
   private initial = true;
   private echo = true;
+  private readonly input: string;
 
   constructor(private rpc: Stdio, private sessionId: string, private active: TurnInbox,
-    private input: string, offset?: number) {
+    { text, images }: RuntimeTurn, offset?: number) {
+    this.input = text;
     if (offset !== undefined) this.reader = new AgyReader(sessionId, offset);
-    this.submit(input);
+    this.submit(text, images);
   }
 
-  private submit(text: string, receipt?: Receipt) {
+  private submit(text: string, images?: RuntimeImage[], receipt?: Receipt) {
     this.outstanding++;
-    void this.rpc.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] }, 0)
+    void this.rpc.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text },
+      ...encodeImages(images).map(image => ({ type: "image", ...image }))] }, 0)
       .then(result => this.active.push({ result }), error => {
         if (!receipt || !this.rpc.alive) return this.active.push(error);
         // 同一批数据里的用户回显还可能在队列中，按接收顺序核对送达情况。
@@ -44,12 +49,12 @@ export class AcpPrompts {
       });
   }
 
-  async steer(text: string, signal: AbortSignal) {
+  async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
     if (!this.outstanding || this.active.cancelled) fail("TurnNotActive", "ACP turn has ended");
     const receipt = { text, ack: Promise.withResolvers<void>() };
     this.receipts.add(receipt);
-    this.submit(text, receipt);
+    this.submit(text, images, receipt);
     this.timer ??= setInterval(() => this.active.push({ checkDelivery: true }), 150);
     try {
       await untilAbort(receipt.ack.promise, signal);

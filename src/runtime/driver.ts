@@ -6,7 +6,17 @@ import type {
   Turn, TurnEnded, UsageUpdated,
 } from "@tenonade/protocol";
 
+export interface RuntimeImage {
+  path: string;
+  mimeType: string;
+}
+
+/** images 只在会话支持图片输入时提供。正文已写明每个附件的保存路径。 */
+export type RuntimeTurn = Turn & { images?: RuntimeImage[] };
+
 export interface OpenSession {
+  /** 用户附件的保存目录，原生端应能直接读取，不另行审批。 */
+  readonly attachments?: string;
   readonly session: Readonly<Session>;
   readonly reportQuota?: (windows: QuotaWindow[]) => void;
   readonly project: Readonly<Project>;
@@ -95,9 +105,9 @@ export interface RuntimeSession {
   /** 配置由原生端接受后内核才提交新一轮，失败不消耗输入。 */
   configure?(config: SessionConfig, signal: AbortSignal, unattended?: boolean): Promise<void>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */
-  sendTurn(turn: Readonly<Turn>, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent>;
+  sendTurn(turn: Readonly<RuntimeTurn>, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent>;
   /** 收到原生用户消息确认后才 resolve，内核负责记录这条用户消息。 */
-  steerTurn?(turnId: string, text: string, signal: AbortSignal): Promise<void>;
+  steerTurn?(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]): Promise<void>;
   cancelTurn(turnId: string, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }

@@ -3,10 +3,10 @@ import { fail } from "../core/errors.js";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true,
+  remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
 };
 
-export const clientFeatures = { ...peerFeatures, plugins: true };
+export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -31,6 +31,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
+  if (!features.attachments && (command.type === "UploadAttachment" || command.type === "ReadAttachment" ||
+      (command.type === "SendTurn" || command.type === "SteerTurn") && command.attachments)) {
+    fail("PeerUnsupported", "Upgrade the daemon to support attachments");
+  }
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
   if (command.type === "PluginRequest") {

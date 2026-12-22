@@ -52,7 +52,8 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
   for (const item of messages.values()) {
     if (item.type !== "userMessage" && item.type !== "agentMessage") continue;
     const role: HistoryMessage["role"] = item.type === "userMessage" ? "user" : "assistant";
-    prefix.push({ itemId: item.id, role, text: item.text });
+    prefix.push({ itemId: item.id, role, 
+      text: item.type === "userMessage" ? store.attachments.describe(item.text, item.attachments) : item.text });
   }
   const turnId = at.kind === "turn" ? at.id : target?.turnId;
   const point = !interleaved && turnId && store.work.nativePoint(run.id, turnId, target?.id);

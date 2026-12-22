@@ -772,3 +772,36 @@ it("Claude 只在精确消息 UUID 仍可读时分叉，原生新 ID 用 resume 
   vi.mocked(forkSession).mockResolvedValueOnce({ sessionId: nativeSessionId });
   await expect(f.driver.forkSession!(f.input, native)).rejects.toThrow(/Invalid Claude fork ID/);
 });
+
+it("Claude 首条输入和引导附带图片，附件目录只放行读取", async () => {
+  const sent: SDKUserMessage[] = [];
+  const both = Promise.withResolvers<void>();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const prompt of prompts) {
+      sent.push(prompt);
+      yield { ...prompt, isReplay: true };
+      if (sent.length < 2) continue;
+      both.resolve();
+      yield { ...result, user_message_uuids: sent.map(p => p.uuid) };
+    }
+  });
+  const input = opening();
+  const path = join(input.project.path, "a.png");
+  writeFileSync(path, "png");
+  const session = await sdk.driver.startSession({ ...input, attachments: "/data/attachments" });
+  onTestFinished(() => session.close());
+  expect(vi.mocked(query).mock.calls[0]![0].options!.allowedTools).toEqual(["Read(//data/attachments/**)"]);
+  const images = [{ path, mimeType: "image/png" }];
+  const { signal } = input;
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected callback"); };
+  const turn = { type: "Turn", id: "turn", runId: "run", text: "one", config: {}, status: "running", images } as const;
+  const events = (async () => {
+    for await (const _ of session.sendTurn({ ...turn, images }, { signal, askQuestion: unexpected, requestPermission: unexpected }));
+  })();
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  await session.steerTurn!("turn", "two", signal, images);
+  await both.promise;
+  await events;
+  expect(sent.map(p => p.message.content)).toEqual(["one", "two"].map(text => [{ type: "text", text },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from("png").toString("base64") } }]));
+});

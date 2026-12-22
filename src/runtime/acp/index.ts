@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RuntimeCapabilities, SessionConfig, Turn } from "@tenonade/protocol";
+import type { RuntimeCapabilities, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
@@ -118,7 +118,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     await settings.apply(config, signal);
     signal.throwIfAborted();
     return { rpc, id: id ?? "", settings, full, version, mcpServers, close: Boolean(sessions.close),
-      capabilities: { fork: canFork, resume: Boolean(load), steer: agyNative, subagents: agyNative, subSessions: agyNative } };
+      capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
@@ -252,7 +252,7 @@ class AcpSession implements RuntimeSession {
     await disconnect(previous);
   }
 
-  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
+  async *sendTurn(turn: RuntimeTurn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
     if (this.closing || this.active) throw new Error("ACP session closed or busy");
     const active = this.active = new TurnInbox(turn.id);
     const { rpc, id: sessionId } = this.connection;
@@ -265,7 +265,8 @@ class AcpSession implements RuntimeSession {
     let end: End = { type: "TurnEnded", status: "failed", reason: "ACP disconnected" };
     try {
       signal.throwIfAborted();
-      const prompts = this.prompts = new AcpPrompts(rpc, sessionId, active, turn.text, this.connection.capabilities.steer ? initial?.size ?? 0 : undefined);
+      const prompts = this.prompts = new AcpPrompts(rpc, sessionId, active, turn,
+        this.connection.capabilities.steer ? initial?.size ?? 0 : undefined);
       let terminal: End | undefined;
       for await (const frame of active.events) {
         if (frame instanceof Error) throw frame;
@@ -361,11 +362,11 @@ class AcpSession implements RuntimeSession {
     yield { ...end, finalText: end.status === "completed" ? items.finalText : "" };
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     if (!this.connection.capabilities.steer) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "steer" });
     if (this.active?.id !== turnId) fail("TurnNotActive", "No matching ACP turn");
     if (!this.prompts || this.pending.size) fail("SessionBusy", "ACP is waiting for input");
-    await this.prompts.steer(text, signal);
+    await this.prompts.steer(text, signal, images);
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {

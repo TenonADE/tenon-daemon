@@ -72,6 +72,10 @@ const collaboration = `
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), run_id TEXT NOT NULL REFERENCES runs(id),
     omitted_through INTEGER NOT NULL, prompt TEXT NOT NULL, sent INTEGER NOT NULL
   ) STRICT;
+  -- 未发送的附件到期清理，sent 与用户消息在同一事务写入。
+  CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
 
   -- A 的卡片、原请求和通知继续与本机委派共用。两个游标只计完整落库的内容。

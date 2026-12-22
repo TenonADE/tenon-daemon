@@ -3,10 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RuntimeModel, SessionConfig, Turn } from "@tenonade/protocol";
+import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
+import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
 import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
@@ -67,7 +68,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       resume: true, steer: true, permissionRequest: false, usageReport: true,
       sessionMcp: true, disableBuiltinTools: false, nativeRemoteExec: false, subSessions: false,
       reasoning: true, plan: false, planMode: false, subagents: false, fork: false, contextCompaction: true,
-      imageInput: false, permissionModes: ["full-access"], defaultPermissionMode: "full-access",
+      imageInput: true, permissionModes: ["full-access"], defaultPermissionMode: "full-access",
     },
     async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
@@ -115,6 +116,10 @@ async function missingLogin(binary: string, provider: string, signal: AbortSigna
 interface Steering {
   text: string;
   receipt: PromiseWithResolvers<void>;
+}
+
+function piImages(images?: RuntimeImage[]) {
+  return images && encodeImages(images).map(image => ({ type: "image", ...image }));
 }
 
 class PiSession implements RuntimeSession {
@@ -169,14 +174,14 @@ class PiSession implements RuntimeSession {
     });
   }
 
-  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
+  async *sendTurn(turn: RuntimeTurn, callbacks: TurnCallbacks): AsyncGenerator<RuntimeEvent> {
     if (this.active || this.closed) throw new Error("Pi session closed or busy");
     const active = this.active = new TurnInbox(turn.id);
     const items = new PiItems(this.cwd, this.usage, this.settings.limit);
     let initial = true;
     let failure: string | undefined;
     try {
-      void this.rpc.request("prompt", { message: turn.text }, 0).then(result => {
+      void this.rpc.request("prompt", { message: turn.text, images: piImages(turn.images) }, 0).then(result => {
         if (result.disposition === "handled") active.push({ type: "agent_settled" });
       }, active.push);
       for await (const frame of active.events) {
@@ -237,13 +242,13 @@ class PiSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
     if (this.current(turnId).cancelled) throw new Error("Pi turn is stopping");
     const message = { text, receipt: Promise.withResolvers<void>() };
     this.pending.add(message);
     try {
-      const queued = this.rpc.request("steer", { message: text }).then(result => {
+      const queued = this.rpc.request("steer", { message: text, images: piImages(images) }).then(result => {
         if (result.disposition === "handled") throw new Error("Pi steer consumed by input handler");
       });
       await untilAbort(Promise.all([queued, message.receipt.promise]), signal);
