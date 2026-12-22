@@ -178,7 +178,8 @@ export class LanAccess {
     if (projectOverrides) {
       const registered = readProjects(this.files.config, this.device.id);
       pins = projectOverrides.map(({ projectId }) => {
-        const project = registered.find(item => item.id === projectId);
+        // 已移除的项目沿用原来的登记，不妨碍修改其他项目的授权。
+        const project = registered.find(item => item.id === projectId) ?? projects.find(item => item.id === projectId);
         if (!project) fail("NotFound", "Unknown project");
         return { id: project.id, path: project.path };
       });

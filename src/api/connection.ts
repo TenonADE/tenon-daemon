@@ -150,6 +150,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "AddProject":
         if (!local && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the client to add remote projects");
         return core.addProject(command.path);
+      case "RemoveProject": return core.removeProject(command.projectId);
       case "ListProjects":
       case "ListSessions":
         if (command.subscribe !== undefined) {
@@ -215,6 +216,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp,
+        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

@@ -35,6 +35,9 @@ export async function inspect(path: string, signal: AbortSignal): Promise<Plugin
     if (new Set(items.map(item => item.id)).size !== items.length) fail("InvalidPlugin", "Duplicate action or field ID");
   }
 
+  const commands = manifest.contributes.commands ?? [];
+  if (new Set(commands.map(item => item.name)).size !== commands.length) fail("InvalidPlugin", "Duplicate command name");
+
   // 路径、类型和内容分别定界。清单用解码时的同一份字节，避免预览与摘要不一致。
   const hash = createHash("sha256");
   async function visit(directory: string) {

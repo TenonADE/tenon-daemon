@@ -96,6 +96,7 @@ export class TurnOutput {
   private readonly pending = new Map<string, SDKMessage[]>();
   private readonly owners = new Map<string, Lane>();
   private readonly seen = new Set<string>();
+  private compacted = false;
 
   constructor(private readonly sessionId: string, private readonly cwd: string,
     private readonly forkPoint?: TurnCallbacks["forkPoint"]) {}
@@ -158,6 +159,7 @@ export class TurnOutput {
         status: "completed", beforeTokens: meta.pre_tokens, afterTokens: meta.post_tokens,
         ...("summary" in meta && typeof meta.summary === "string" ? { summary: meta.summary } : {}) });
       lane.compacting = undefined;
+      this.compacted = true;
     }
   }
 
@@ -173,6 +175,8 @@ export class TurnOutput {
       return;
     }
     if (frame.uuid && this.seen.has(frame.uuid)) return;
+    // 压缩后 CLI 会重发前面几轮 /context 等本地命令的输出。
+    if (this.compacted && frame.type === "assistant" && "local_command_source" in frame) return;
     if (frame.uuid) this.seen.add(frame.uuid);
     if (frame.type === "system") yield* this.system(frame, lane);
     if (frame.type === "stream_event") yield* lane.stream(frame);

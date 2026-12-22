@@ -84,6 +84,21 @@ it("原生续接失败时仅回放一次，主线不复制工具细节、密文�
   expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(m => m.text)).toEqual(["one", "two", "three"]);
 });
 
+it("交接后先发斜杠命令时保持原文，历史留给下一条消息", async () => {
+  const { call, handoff, send, target, resume } = await fixture();
+  await send("one");
+  resume.mockRejectedValueOnce(new Error("history unavailable"));
+  await call(handoff);
+  await send("/compact");
+  await send("two");
+  await send("three");
+  const [command, next, last] = target.turns.map(turn => turn.text);
+  expect(command).toBe("/compact");
+  expect(next).toContain('{"role":"user","text":"one"}');
+  expect(next).toMatch(/two$/);
+  expect(last).toBe("three");
+});
+
 it("仅把截掉的主线交给新 Run 回读，按预算保留最近的完整消息，下一次交接使游标失效", async () => {
   const { call, sessionId, handoff, send, store, start, target, previous, runtime } = await fixture();
   const long = '🐾\\"\\\n'.repeat(25_000);

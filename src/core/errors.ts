@@ -10,8 +10,8 @@ export function isFrameTooLarge(error: unknown) {
   return error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "FrameTooLarge";
 }
 
-export function fail(code: string, message: string): never {
-  throw new RequestError({ type: "CommandError", code, message });
+export function fail(code: string, message: string, sessionId?: string): never {
+  throw new RequestError({ type: "CommandError", code, message, ...(sessionId && { sessionId }) });
 }
 
 export function checkCancelled(signal: AbortSignal): void {

@@ -73,7 +73,13 @@ for await (const frame of frames(process.stdin)) {
     reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
       agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
-  } else if (method === "session/new") reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
+  } else if (method === "session/new") {
+    reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
+    if (flavor === "commands") update("available_commands_update", { availableCommands: [
+      { name: "plan", description: "Plan first", input: { hint: "<task>" } }, { name: "docs", description: "Write docs", input: null },
+      { name: "always-approve", description: "Skip prompts" }, { name: "hooks-add", description: "Add a hook" },
+    ] });
+  }
   else if (method === "session/fork") reply({ sessionId: flavor === "agy-v4-same" ? sessionId : "copy", ...state });
   else if (method === "session/resume" || method === "session/load") {
     update("agent_message_chunk", { content: text("history") });

@@ -14,6 +14,9 @@ import { receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
 import { Commands } from "./commands.js";
 
+type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
+  interface?: { shortDescription?: string | null } | null }[] }[];
+
 interface Options {
   launch?: (env?: NodeJS.ProcessEnv, cwd?: string) => ChildProcessWithoutNullStreams;
 }
@@ -76,6 +79,21 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
         await untilAbort(server.ready, signal);
         const result = await untilAbort(server.request("account/rateLimits/read", {}), signal);
         return codexQuota(result, "query");
+      } finally {
+        await server.close();
+      }
+    },
+    async listCommands(cwd, signal) {
+      const server = new AppServer((options.launch ?? launchCodex)(probeEnv("codex")), () => {}, () => {});
+      try {
+        await untilAbort(server.ready, signal);
+        const result = await untilAbort(server.request("skills/list", { cwds: [cwd] }), signal);
+        const skills = (result.data as SkillsList).flatMap(entry => entry.skills).filter(skill => skill.enabled);
+        return skills.map(({ name, description, shortDescription, interface: ui, path }) => ({
+          source: "skill" as const, name, description: ui?.shortDescription ?? shortDescription ?? description,
+          // 同名技能只写名字时 Codex 都不会加载，须带上路径。
+          text: skills.filter(skill => skill.name === name).length > 1 ? `[$${name}](${path})` : "$" + name,
+        }));
       } finally {
         await server.close();
       }

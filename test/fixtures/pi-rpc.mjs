@@ -44,7 +44,8 @@ for await (const frame of frames(process.stdin)) {
   const reply = data => send({ type: "response", id, success: true, command: type, data });
   if (type === "get_state") reply(state);
   else if (type === "get_commands") reply({ commands: process.argv[2] === "pi-children" ?
-    [{ name: "subagents", source: "extension", sourceInfo: { source: "npm:pi-subagents" } }] : [] });
+    [{ name: "subagents", source: "extension", sourceInfo: { source: "npm:pi-subagents" } }] :
+    [{ name: "tools", source: "extension" }, { name: "skill:docs", description: "Write docs", source: "skill" }, { name: "review", source: "prompt" }] });
   else if (type === "get_entries") {
     const tail = { id: "tail", parentId: "user", type: "message", message: { role: "assistant" } };
     const rows = [

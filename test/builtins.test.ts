@@ -69,6 +69,22 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect(turn.references).toEqual([a.id, b.id]);
   });
 
+  it("移除项目时收缩其他 Super Agent 的范围，它的工作项目不能移除", async () => {
+    const { client, projects, home, enable, create } = await setup();
+    await enable("super-agent");
+    const owner = await create("a", [{ pluginId: "super-agent" }]);
+    const manager = await create("c", [{ pluginId: "super-agent", projectIds: ["c", "a", "b"] }]);
+    const remove = (projectId: string) => client.request({ type: "RemoveProject", projectId });
+    await expect(remove("a")).rejects.toMatchObject({ detail: { code: "SuperAgentProject", sessionId: owner.id } });
+    const session = async (id: string) => (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === id);
+    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "a", "b"] }, memory]);
+    await client.request({ type: "UpdateSession", sessionId: owner.id, archived: true });
+    expect(await useCli(home)("project", "remove", "a")).toEqual({ type: "ProjectRemoved", superAgentIds: [manager.id] });
+    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "b"] }, memory]);
+    await client.request({ type: "AddProject", path: projects[0]!.path });
+    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "b"] }, memory]);
+  });
+
   it("默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
     const { daemon, client, projects, home, driver, list, enable, create, start } = await setup();
     expect(await list()).toMatchObject([{ builtin: true, enabled: false, autoBind: false },

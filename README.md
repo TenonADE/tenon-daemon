@@ -51,9 +51,13 @@ pnpm test
 
 `TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
 
+daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称和会话。项目里有任务在进行或等用户时报 `SessionBusy`，项目是未归档总管的主项目时报 `SuperAgentProject`，两者都带 `sessionId`。其他总管的负责范围会去掉这个项目，重新添加后不自动恢复。
+
 首次启动 daemon 或首次离线读取、登记项目时，在 `$TENON_HOME/device-id` 保存随机设备 ID。不同数据目录独立生成，主机名只作显示。换网络或重启后，Runtime、会话和项目仍使用同一设备 ID。跨机授权校验固定公钥，设备 ID 不授予权限。
 
-本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览或添加项目。
+本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览、添加或移除项目。
+
+`SearchFiles { projectId, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
 `Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
 
@@ -74,6 +78,8 @@ pnpm test
 ```sh
 node dist/cli.js project add /Users/me/Developer/demo
 node dist/cli.js project list
+node dist/cli.js project search "$PROJECT_ID" client
+node dist/cli.js project remove "$PROJECT_ID"
 node dist/cli.js daemon start
 # 后台运行时改用下面的启动命令，等 socket 就绪才返回
 node dist/cli.js daemon start --detach
@@ -83,6 +89,7 @@ node dist/cli.js runtime refresh "$RUNTIME_ID"
 node dist/cli.js session list
 node dist/cli.js session create --project /Users/me/Developer/demo --runtime "$RUNTIME_ID"
 node dist/cli.js send "$SESSION_ID" "hello"
+node dist/cli.js commands --project "$PROJECT_ID" --runtime "$RUNTIME_ID"
 node dist/cli.js watch "$SESSION_ID" --cursor 0
 node dist/cli.js approve "$APPROVAL_ID" allowOnce
 node dist/cli.js answer "$QUESTION_ID" --select 1 --select 2 --text "补充说明"
@@ -205,6 +212,23 @@ Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化�
 - Claude 的普通会话启用 SDK 的 `promptSuggestions`，沿用 Claude 的用户设置、环境变量和额度限制。SDK 在 `result` 后才可能给出建议，读取最多等 3 秒，不影响轮次结束。首轮、计划模式等情况下可能没有建议。自动模式下 Claude 没给就不补调。关闭 Tenon 生成仍接收原生建议。
 - 没有原生建议时，`auto` 对 Codex 和 Pi 沿用自动命名的小模型选择规则，镜像 Run、agy 和 Grok 不自动调用。当前 agy、Grok 的 ACP 接口没有提供下一句建议。指定 `model` 可以让其他本机 Runtime 代为生成。
 - Tenon 仅在用户客户端请求后调用独立模型，限时约 20 秒。只从同一轮取最后一次用户输入的前 2000 个码点和最终回复的末 2000 个码点，排除工具、思考、附件及注入内容。**指定其他提供方会把这些片段发送给它。** 空、多行或超过 200 个码点的结果不显示。建议失败日志只记分类，不记对话和输出。超时记为 `timeout`，没有可用文本记为 `empty_result`。
+
+## 输入框命令
+
+协商 `inputCommands` 后，`ListCommands { sessionId? | projectId?, runtimeId? }` 列出能放在消息开头的命令。`source` 分四种：
+
+- `tenon`：`new`、`handoff`、`stop`，由客户端执行，没有 `text`。
+- `plugin`：已启用插件在清单 `contributes.commands` 里声明的用户命令，写作 `/<插件 ID>:<命令名>`。发送时 daemon 把它换成清单里的 `prompt`，后面的参数另起一段。历史保留用户输入的原文，不常驻注入。五种 Runtime 都能用。
+- `runtime` 和 `skill`：Runtime 自己的命令和用户技能，`text` 是原生写法，原样发给 Runtime。
+
+| Runtime | 来源 |
+| --- | --- |
+| Claude | SDK 初始化结果的 `commands`。自带命令只保留 `compact`、`context`、`usage`、`init`、`code-review`、`security-review`、`simplify`，其余要在终端里用 |
+| Codex | app-server `skills/list`，写作 `$name`，同名技能带路径。终端里的 `/` 命令没有对应接口，不列出 |
+| Pi | RPC `get_commands` 里的技能和提示词模板。扩展命令可能需要终端界面，不列出 |
+| agy、Grok | 已打开会话收到的 ACP `available_commands_update`，去掉只对终端有意义的命令。协议不区分自带命令和技能，都归在 `runtime` |
+
+列举不发消息，不产生模型调用。Claude、Codex 和 Pi 要启动一次 Runtime，同一 Runtime 和目录的结果复用 60 秒。agy 和 Grok 只有新建会话才给出命令，为了不留下空会话，只读同一目录里已打开会话的清单，没有时只列前两种。10 秒内没有结果或失败时返回其余命令，并标 `incomplete`。镜像会话的 Runtime 在另一台电脑上，只列前两种。
 
 ## MCP 表单与链接
 
@@ -373,7 +397,7 @@ tenon instructions set --base off
 | Grok | `session/new` 的 `_meta.rules`，由原生会话保存。`agent stdio` 会忽略 `--rules` |
 | agy、其他 ACP、远端 Run | 放进 `<tenon-event kind="instructions">`，随首条消息发送，压缩后在下一条消息补发一次 |
 
-- 同一原生会话的系统提示保持不变，续接时原样再传。中途新增的层随下一条消息发送一次，已有的层不因设置变化而改写或撤回。以斜杠命令开头的消息不附带说明，顺延到下一条。
+- 同一原生会话的系统提示保持不变，续接时原样再传。中途新增的层随下一条消息发送一次，已有的层不因设置变化而改写或撤回。以斜杠命令开头的消息不附带说明和交接回放，两者都留到下一条。引用只对当轮有效，始终放在正文后面。
 - 交接、重开等新的原生会话按当时的设置重新取。Claude 和 Codex 的原生分叉会沿用源会话的系统提示，只补发缺少或改过的层，已关闭的层要到压缩后才消失。
 - agy 压缩时不发 ACP 通知，按原生记录里的 `CHECKPOINT` 识别，并显示为压缩条目。
 
@@ -590,5 +614,6 @@ node test/record/native.mjs codex plan-mode
 实现 [RuntimeDriver 和 RuntimeSession](src/runtime/driver.ts)，通过 `startDaemon({ drivers: [...] })` 注册。注册表按主机、harness、accountId 生成稳定 ID。启动和 resume 返回非空 `nativeSessionId`，续接不能替换它。
 
 - `discover(signal)` 读取初始模型和能力。探测由同一 Runtime 的调用方共享，daemon 关闭时按信号释放探测进程。`configure` 在新一轮提交前应用配置。`sendTurn` 交付条目、增量、用量和原生子会话的开始与结束信号，最后恰好一个 `TurnEnded`。内核负责分配条目、运行、会话、轮次和序号。
+- `listCommands(cwd, signal)` 可选，列出消息开头能用的原生命令。只列非终端环境里真正能执行的，不能触发模型调用，也不能留下原生会话。做不到时改在 `RuntimeSession.nativeCommands` 给出本会话收到的清单。
 - 审批和问答用 `requestPermission`、`askQuestion`，同时传递真实工具和子会话路由。引导在原生端确认送达后返回。取消、关闭会中止交互回调。
 - 参照 [FakeRuntime 示例](test/contract/fake.test.ts) 为驱动提供独立场景，运行 `pnpm test test/contract`。参考实现和许可证见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。

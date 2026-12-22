@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { delegationItemStatus } from "@tenonade/protocol";
 import type { Command, Delegate, ListChanged, Session, UpdateSession } from "@tenonade/protocol";
@@ -159,7 +159,7 @@ it("任务和项目变化推给订阅者，轮次起止不推，重启后保留"
   const path = join(home, "added");
   mkdirSync(path);
   expect(await cli("project", "add", path)).toMatchObject({ type: "Project", path, name: "added" });
-  await pushed("projects");
+  await pushed("projects", "sessions");
   for (const wrong of ["relative", join(home, "missing"), join(home, "config.json")]) {
     await expect(client.request({ type: "AddProject", path: wrong })).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
   }
@@ -182,6 +182,55 @@ it("任务和项目变化推给订阅者，轮次起止不推，重启后保留"
   expect((await cli("session", "list")).sessions).toContainEqual(expect.objectContaining({ id }));
 });
 
+it("移除项目只取消登记，重新添加后原任务可以续聊", async () => {
+  const { client, home, files, driver, runtime, connect } = await launch();
+  const path = join(home, "app");
+  mkdirSync(path);
+  writeFileSync(join(path, "keep"), "");
+  writeFileSync(files.config, JSON.stringify({ projects: [{ id: "work", path: home }, { id: "app", name: "应用", path }] }));
+  const create = (projectId: string) => client.request({ type: "CreateSession", projectId, runtimeId: runtime.id });
+  const other = await create("work");
+  const { id: sessionId } = await create("app");
+  await client.request({ type: "UpdateSession", sessionId, title: "修登录" });
+  const remove = () => client.request({ type: "RemoveProject", projectId: "app" });
+  const listed = async () => (await client.request({ type: "ListSessions", includeArchived: true })).sessions.map(s => s.id);
+
+  for (const text of ["wait", "ask"]) {
+    const { id: turnId } = await client.request({ type: "SendTurn", sessionId, text });
+    await expect(remove()).rejects.toMatchObject({ detail: { code: "SessionBusy", sessionId, message: expect.stringContaining("修登录") } });
+    if (text === "wait") await driver.ready.promise;
+    await client.request({ type: "CancelSession", sessionId });
+    await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId })).entities)
+      .toContainEqual(expect.objectContaining({ id: turnId, status: expect.stringMatching(/cancelled|completed|failed/) })));
+  }
+  const watcher = await connect();
+  const changes: ListChanged["list"][] = [];
+  watcher.on("list", list => changes.push(list));
+  await watcher.request({ type: "ListProjects", subscribe: true });
+  await watcher.request({ type: "ListSessions", subscribe: true });
+  const pushed = async () => {
+    await vi.waitFor(() => expect(new Set(changes)).toEqual(new Set(["projects", "sessions"])));
+    changes.length = 0;
+  };
+  expect(await remove()).toEqual({ type: "ProjectRemoved", superAgentIds: [] });
+  await pushed();
+  expect(existsSync(join(path, "keep"))).toBe(true);
+  expect(await listed()).toEqual([other.id]);
+  expect((await client.request({ type: "ListProjects" })).projects.map(p => p.id)).toEqual(["work"]);
+  await expect(client.request({ type: "SendTurn", sessionId, text: "hi" })).rejects.toMatchObject({ detail: { code: "ProjectNotFound" } });
+  for (const projectId of ["app", "missing"]) {
+    await expect(client.request({ type: "RemoveProject", projectId })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  }
+
+  expect(await client.request({ type: "AddProject", path })).toMatchObject({ id: "app", name: "应用", path });
+  await pushed();
+  expect(await listed()).toEqual([sessionId, other.id]);
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "hi" });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId })).entities)
+    .toContainEqual(expect.objectContaining({ id: turn.id, status: "completed" })));
+  expect(driver.resumed).toHaveLength(1);
+});
+
 it("agent 不能管理任务或添加项目，也看不到已归档的下级", async () => {
   const { client, files, create, runtime } = await launch();
   const { id: sessionId } = await create();
@@ -193,11 +242,13 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
   for (const command of [{ type: "UpdateSession", sessionId: child, archived: false }, { type: "AddProject", path: tempHome() }] as Command[]) {
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
-  expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false });
+  expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false,
+    inputCommands: false, fileSearch: false, projectRemoval: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
     { type: "SuggestInput", sessionId, turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
+    { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
   ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });

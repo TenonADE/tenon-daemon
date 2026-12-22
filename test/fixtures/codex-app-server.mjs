@@ -183,6 +183,12 @@ function receive(frame) {
   if (!initialized) return fail("Missing initialized");
   switch (method) {
     case "account/rateLimits/read": return reply({ rateLimits: { secondary: { usedPercent: 50 } } });
+    case "skills/list": return reply({ data: [{ cwd: p.cwds[0], errors: [], skills: [
+      { name: "docs", description: "Long text", interface: { shortDescription: "Write docs" }, path: "/a/docs/SKILL.md", enabled: true },
+      { name: "same", description: "Repo", path: "/a/same/SKILL.md", enabled: true },
+      { name: "same", description: "User", path: "/b/same/SKILL.md", enabled: true },
+      { name: "off", description: "Off", path: "/a/off/SKILL.md", enabled: false },
+    ] }] });
     case "account/read": return reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
     case "config/read": return reply({ config: { developer_instructions: "User rule." } });
     case "configRequirements/read":

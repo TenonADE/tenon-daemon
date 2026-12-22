@@ -223,15 +223,27 @@ export async function listDirectory(directory = homedir()): Promise<ListDirector
 export function addProject(file: string, directory: string, deviceId = loadDevice(dirname(file)).id) {
   const path = readableDirectory(directory);
   const config = readConfig(file);
-  const existing = projectsFrom(config.projects, deviceId).find(project => {
+  const same = (project: Project) => {
     if (resolve(project.path) === path) return true;
     try { return realpathSync.native(project.path) === path; } catch { return false; }
-  });
+  };
+  const existing = projectsFrom(config.projects, deviceId).find(same);
   if (existing) return existing;
-  config.projects.push(path);
+  // 沿用移除前的 ID 和名称，原有会话才能对上。
+  const removed = config.removedProjects ?? [];
+  const index = projectsFrom(removed, deviceId).findIndex(same);
+  config.projects.push(index < 0 ? path : removed.splice(index, 1)[0]);
   const project = projectsFrom(config.projects, deviceId).at(-1)!;
   writePrivateJson(file, config);
   return project;
+}
+
+export function removeProject(file: string, projectId: string, deviceId: string) {
+  const config = readConfig(file);
+  const index = projectsFrom(config.projects, deviceId).findIndex(project => project.id === projectId);
+  if (index < 0) fail("NotFound", "Unknown project");
+  config.removedProjects = [...config.removedProjects ?? [], ...config.projects.splice(index, 1)];
+  writePrivateJson(file, config);
 }
 
 export function writePrivateJson(file: string, value: unknown) {

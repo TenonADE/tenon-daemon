@@ -915,3 +915,14 @@ it("Codex 新建和续接都带说明，保留用户自己的 developer_instruct
   expect(f.requests("config/read").map(r => r.params)).toEqual(
     Array(2).fill({ cwd: f.input.project.path, includeLayers: false }));
 });
+
+it("列出已启用的技能，同名时带上路径", async () => {
+  const f = fixture();
+  expect(await f.driver.listCommands!("/work", f.input.signal)).toEqual([
+    { source: "skill", name: "docs", text: "$docs", description: "Write docs" },
+    { source: "skill", name: "same", text: "[$same](/a/same/SKILL.md)", description: "Repo" },
+    { source: "skill", name: "same", text: "[$same](/b/same/SKILL.md)", description: "User" },
+  ]);
+  expect(f.requests("skills/list")[0]!.params).toEqual({ cwds: ["/work"] });
+  expect(f.requests("thread/start")).toEqual([]);
+});

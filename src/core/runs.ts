@@ -197,17 +197,23 @@ export class Runs {
     return { system, known: previous || fork ? [] : [...system] };
   }
 
-  /** 只在输入即将交给原生端时调用。补上还没进入上下文的说明，并登记本原生会话的内容。 */
-  withInstructions(live: LiveRun, text: string) {
+  /** 只在输入即将交给原生端时调用。补上还没进入上下文的说明和交接回放，并登记本原生会话的内容。 */
+  withContext(live: LiveRun, text: string) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const session = this.store.session(sessionId);
     const pending = missing(this.currentInstructions(session, live.tools === "on",
       live.approval && this.approvalEnabled(session), live.submits), instructions.known);
-    // 斜杠命令必须位于开头，说明留到下一条消息。
-    const send = pending.length > 0 && !/^\/[\w:-]+(?:\s|$)/.test(text);
-    if (send) instructions.known.push(...pending);
+    // 斜杠命令必须位于开头，有的不经过模型，附加内容留到下一条消息。
+    const command = /^\/[\w:.-]+(?:\s|$)/.test(text);
+    if (!command) instructions.known.push(...pending);
     this.store.work.saveInstructions(sessionId, nativeSessionId, instructions);
-    return send ? tenonEvent("instructions", join(pending)) + "\n" + text : text;
+    if (command) return text;
+    const replay = this.replay(sessionId);
+    if (replay && !replay.sent) {
+      this.store.work.saveReplay(sessionId, { ...replay, sent: true });
+      text = replay.prompt + text;
+    }
+    return pending.length ? tenonEvent("instructions", join(pending)) + "\n" + text : text;
   }
 
   /** 压缩后系统提示由原生端保留，随消息发送的说明需要重发。 */

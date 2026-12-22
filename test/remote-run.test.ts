@@ -84,7 +84,7 @@ it("创建和修改会话均拒绝显式绑定工作区提供者", async () => {
 });
 
 it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端创建、跨机交接同名 Runtime 和清除远端位置", async () => {
-  const { a, client, b, remote, runtimeId, targetRuntimeId, snap, connect, start } = await setup();
+  const { a, client, driver, b, remote, runtimeId, targetRuntimeId, snap, connect, start } = await setup();
   const cli = useCli(a.home);
   const args = ["--runtime", targetRuntimeId, "--peer", remote.peerId, "--workspace-provider", pluginId];
   expect(targetRuntimeId).not.toBe(runtimeId);
@@ -95,6 +95,11 @@ it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端
   await client.request(enable(true));
   const { id: sessionId } = await cli("session", "create", "--project", "work", "--permission-mode", "auto", ...args);
   expect(start.mock.calls[0]![0].project.path).toContain("/plugin-data/probe/");
+  const listCommands = vi.fn(async () => []);
+  Object.assign(driver, { listCommands });
+  const { commands } = await client.request({ type: "ListCommands", sessionId });
+  expect(commands.every(c => c.source === "tenon" || c.source === "plugin")).toBe(true);
+  expect(listCommands).not.toHaveBeenCalled();
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
   const handoff = { type: "Handoff", sessionId, toRuntimeId: targetRuntimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });

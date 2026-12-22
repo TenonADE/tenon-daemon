@@ -224,6 +224,12 @@ export function program() {
       print({ ...project, repository: repository(project.path) });
     }
   });
+  // 移除前要核对运行中的任务和 Super Agent，只能由 daemon 执行。
+  project.command("remove <projectId>").description("Unregister a project. Files and task history are kept.").action(projectId =>
+    withClient(client => client.request({ type: "RemoveProject", projectId })));
+  project.command("search <projectId> [query]").description("Find project files, skipping ignored ones")
+    .option("--limit <count>", "Maximum number of files", "20").action((projectId, query = "", { limit }) =>
+      withClient(client => client.request({ type: "SearchFiles", projectId, query, limit: Number(limit) })));
   project.command("list").action(async () => {
     try {
       return await withClient(client => client.request({ type: "ListProjects" }));
@@ -232,6 +238,10 @@ export function program() {
       print({ type: "ListProjectsResult", projects: projectList(readProjects(paths().config)) });
     }
   });
+
+  cli.command("commands").description("List slash commands for a session, or for a new session")
+    .option("--session <id>").option("--project <id>").option("--runtime <id>").action(({ session, project, runtime }) =>
+      withClient(client => client.request({ type: "ListCommands", sessionId: session, projectId: project, runtimeId: runtime })));
 
   const session = cli.command("session");
   session.command("fork <sessionId>").option("--turn <id>").option("--item <id>").option("--title <title>")

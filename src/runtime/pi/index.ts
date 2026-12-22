@@ -124,6 +124,18 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
         await rm(cwd, { recursive: true, force: true });
       }
     },
+    async listCommands(cwd, signal) {
+      const rpc = start(cwd, ["--no-session"], probeEnv("pi"));
+      try {
+        const { commands } = await untilAbort(rpc.request("get_commands", {}, 30_000), signal);
+        // 扩展命令大多依赖终端界面，RPC 也不说明哪些能用，只列会展开成消息的技能和模板。
+        return (commands as { name: string; description?: string; source: string }[])
+          .filter(command => command.source === "skill" || command.source === "prompt")
+          .map(({ name, description }) => ({ source: "skill" as const, name, text: "/" + name, description }));
+      } finally {
+        await rpc.close();
+      }
+    },
     forkSession: (input, point) => open(input, point.nativeSessionId, point),
     startSession: input => open(input), resumeSession: open,
   };

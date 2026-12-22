@@ -615,6 +615,19 @@ it("读取模型的真实选项并使用原生控制请求调整权限和计划�
   expect((await create()).config).toEqual({});
 });
 
+it("本地命令的输出照常显示，压缩后重发的旧输出不再显示", async () => {
+  const output = (id: string, text: string) => ({ type: "assistant", uuid: id, local_command_source: "slash",
+    message: { id, model: "<synthetic>", content: [{ type: "text", text }] } });
+  const { session } = await open(async function* () {
+    yield output("fresh", "current");
+    yield { type: "system", subtype: "compact_boundary", uuid: "boundary", compact_metadata: { trigger: "manual", pre_tokens: 10 } };
+    yield output("old", "replayed");
+    yield result;
+  });
+  const items = (await run(session)).flatMap(e => e.type === "ItemAdded" ? [e.item] : []);
+  expect(items).toMatchObject([{ type: "agentMessage", text: "current" }, { type: "compaction", status: "completed" }]);
+});
+
 it("同一消息的思考与正文分别校正，待办只投影一个条目，忽略遮蔽块和签名", async () => {
   const { session } = await open(async function* () {
     const assistant = (content: unknown[]) => ({ type: "assistant", message: { id: "m", content } });
@@ -964,4 +977,21 @@ it("Claude 把说明追加到预设系统提示，续接和换权限重开时原
   const append = "Tenon rules";
   expect(vi.mocked(query).mock.calls.map(([{ options }]) => options!.systemPrompt))
     .toEqual([{ ...preset, append }, { ...preset, append }, { ...preset, append }, preset]);
+});
+
+it("列出用户命令和可用的内置命令，去掉来源后缀，不发送消息", async () => {
+  const sent = vi.fn();
+  const { driver, init } = mockSdk(async function* (prompts) { for await (const prompt of prompts) { sent(prompt); yield result; } });
+  init.mockResolvedValue({ models: [], commands: [
+    { name: "docs", description: "Write docs (user)", descriptionEnding: " (user)", argumentHint: "[file]", source: "user" },
+    { name: "compact", description: "Summarize", argumentHint: "", builtin: true },
+    { name: "model", description: "Set the model", argumentHint: "<model>", builtin: true },
+  ] });
+  expect(await driver.listCommands!("/work", new AbortController().signal)).toEqual([
+    { source: "skill", name: "docs", text: "/docs", description: "Write docs", argumentHint: "[file]" },
+    { source: "runtime", name: "compact", text: "/compact", description: "Summarize" },
+  ]);
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({ cwd: "/work", persistSession: false,
+    settingSources: ["user", "project", "local"] });
+  expect(sent).not.toHaveBeenCalled();
 });

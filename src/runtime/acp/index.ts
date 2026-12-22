@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import type { NativeCommand, NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
@@ -85,6 +85,21 @@ function idle(frame: Fields, rpc: Stdio) {
   console.warn("ACP notification outside turn", method.slice(0, 128), update.slice(0, 128));
 }
 
+type AcpCommand = { name: string; description?: string; input?: { hint?: string } | null };
+
+// 绕过 Tenon 的权限选择、改写原生配置，或在轮次之外自行运行，Tenon 看不到结果。
+const unsupported = /^(?:always-approve|feedback|loop|schedule|hooks-.+)$/;
+
+/** 清单在新建会话前后随通知送达，没有单独的查询。 */
+function readCommands(frame: Fields) {
+  const update = object(object(frame.params).update);
+  if (frame.method !== "session/update" || update.sessionUpdate !== "available_commands_update") return;
+  return (update.availableCommands as AcpCommand[]).filter(({ name }) => !unsupported.test(name))
+    .map(({ name, description, input }): NativeCommand => ({
+      source: "runtime", name, text: "/" + name, description, argumentHint: input?.hint || undefined,
+    }));
+}
+
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
   { resume, fork, discover, mcpServers, instructions }: { instructions?: string; resume?: string; fork?: NativeFork; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
   signal.throwIfAborted();
@@ -93,8 +108,12 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
   const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP");
+  let commands: NativeCommand[] | undefined;
   // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
-  rpc.incoming = frame => idle(frame, rpc);
+  rpc.incoming = frame => {
+    commands = readCommands(frame) ?? commands;
+    idle(frame, rpc);
+  };
   try {
     const info = await untilAbort(rpc.request("initialize", initialize, 60_000), signal);
     if (info.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
@@ -138,7 +157,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, full, version, mcpServers, close: Boolean(sessions.close),
+    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, close: Boolean(sessions.close),
       capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
@@ -249,6 +268,7 @@ class AcpSession implements RuntimeSession {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
   }
   get models() { return this.connection.settings.models; }
+  get nativeCommands() { return this.connection.commands; }
   get capabilities() { return { ...this.connection.capabilities, ...this.connection.settings.capabilities }; }
 
   private listen() {
@@ -259,6 +279,11 @@ class AcpSession implements RuntimeSession {
       if (frame.method === "$/cancel_request" && this.active) return this.active.push(frame);
       if (params.sessionId === id) {
         const update = object(params.update);
+        const commands = readCommands(frame);
+        if (commands) {
+          this.connection.commands = commands;
+          return;
+        }
         if (frame.method === "session/update" && update.sessionUpdate === "session_info_update" && string(update.title)) {
           this.title.resolve(String(update.title));
           return;

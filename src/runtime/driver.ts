@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, EndStatus, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
@@ -58,6 +58,9 @@ export interface AssistInput {
 /** 独立调用失败只上报分类，不透传可能含提示词或凭据的原生错误。 */
 export type AssistResult = string | { kind: TurnError["kind"] | "isolation_failed" } | undefined;
 
+/** text 用原生写法，放在消息开头就能执行。 */
+export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumentHint"> & { source: "runtime" | "skill"; text: string };
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
   /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
@@ -68,6 +71,8 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
   generateAssist?(input: AssistInput): Promise<AssistResult>;
+  /** 列出在该目录开始会话时可用的命令，不得请求模型，也不得留下原生会话。做不到时改用 RuntimeSession.nativeCommands。 */
+  listCommands?(cwd: string, signal: AbortSignal): Promise<NativeCommand[]>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
@@ -124,6 +129,8 @@ export interface RuntimeSession {
   readonly permissionMode?: PermissionMode;
   readonly capabilities?: Partial<RuntimeCapabilities>;
   readonly models?: RuntimeModel[];
+  /** 原生端随会话推送的命令清单。 */
+  readonly nativeCommands?: NativeCommand[];
   /** 配置由原生端接受后内核才提交新一轮，失败不消耗输入。 */
   configure?(config: SessionConfig, signal: AbortSignal, unattended?: boolean): Promise<void>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */

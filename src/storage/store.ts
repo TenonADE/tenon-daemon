@@ -122,7 +122,7 @@ export class Store {
   }
 
   // 包含全部本机下级。对方离线时委派停在 unknown，不能因此永远无法归档。
-  private busy(sessionId: string) {
+  busy(sessionId: string) {
     return !!this.db.prepare(`WITH RECURSIVE tree(id) AS (
         SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'),
           CASE WHEN json_extract(s.payload, '$.delegatedFrom.peerId') IS NULL

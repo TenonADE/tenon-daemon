@@ -1,13 +1,13 @@
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { hash, randomUUID } from "node:crypto";
 import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
-  DecideDelegation, DelegationItem, ReadReference, ReplyToReference, ResultSummary, SetDelegationTools, SetSessionPlugins, SubmitResult, Turn,
-  UserMessageItem,
+  DecideDelegation, DelegationItem, ListSessions, ProjectRemoved, ReadReference, ReplyToReference, ResultSummary, SetDelegationTools,
+  SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, createScratch, listDirectory } from "../paths.js";
+import { addProject, agentApproval, assistSettings, createScratch, listDirectory, removeProject } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -17,6 +17,7 @@ import { PeerPlugins } from "../peers/plugins.js";
 import { PluginHost } from "../plugins/host.js";
 import { workspaceResolver } from "../workspaces/index.js";
 import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
+import { searchFiles } from "../workspaces/search.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
@@ -26,6 +27,7 @@ import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { promptTitle, startTitle } from "./titles.js";
 import { Suggestions } from "./suggestions.js";
+import { InputCommands } from "./commands.js";
 import { Approvals, type Review } from "./approvals.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
@@ -54,6 +56,7 @@ export class Core {
   private readonly watching = new Set<Promise<void>>();
   private readonly titles = new Map<string, ReturnType<typeof startTitle>>();
   private readonly suggestions: Suggestions;
+  private readonly commands: InputCommands;
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
@@ -102,6 +105,7 @@ export class Core {
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerPlugins(peers, this.plugins));
     this.suggestions = new Suggestions(this.runs, logger);
+    this.commands = new InputCommands(this.runs, this.shutdown.signal, logger);
     this.links = new Delegations(store);
     this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session));
     this.plugins.on("plugin", () => this.approvals.recheck());
@@ -150,7 +154,7 @@ export class Core {
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
-            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime"].includes(request.command.type)) {
+            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -168,7 +172,7 @@ export class Core {
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
-      case "ListSessions": return { type: "ListSessionsResult", sessions: sessionList(this.store.listSessions(command.projectId, command.includeArchived)) };
+      case "ListSessions": return { type: "ListSessionsResult", sessions: this.sessions(command) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
       case "GetDelegationTree": {
         const session = this.store.session(command.sessionId);
@@ -178,6 +182,12 @@ export class Core {
       case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
+      case "ListCommands": return this.commands.list(command, signal);
+      case "SearchFiles": {
+        const project = this.runs.projects().find(p => p.id === command.projectId) ?? fail("NotFound", "Unknown project");
+        return { type: "FileMatches", paths: await searchFiles(project.path, command.query, command.limit,
+          join(dirname(this.runs.config), "run", "empty.git"), signal) };
+      }
       case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
       case "ReadHistory":
@@ -220,7 +230,7 @@ export class Core {
   private async execute(request: Request, signal: AbortSignal, byAgent: boolean): Promise<CommandResult> {
     const { command } = request;
     checkCancelled(signal);
-    if ("sessionId" in command && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
+    if ("sessionId" in command && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
         this.store.session(command.sessionId).readOnly) {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
@@ -316,7 +326,7 @@ export class Core {
           if (active.hook) fail("TurnBusy", "Waiting for a plugin");
           requireCapability(runtime, "steer", native);
           const attachments = this.attached(sessionId, command.attachments);
-          const text = this.store.attachments.describe(command.text, attachments);
+          const text = this.store.attachments.describe(byAgent ? command.text : this.commands.expand(command.text), attachments);
           const images = this.images(live, attachments);
           try {
             await native.steerTurn!(turnId, text, signal, images);
@@ -413,19 +423,28 @@ export class Core {
     this.approvals.recheck();
     if (result.type === "Session") {
       this.sessionBound(result);
-      if (session.plugins?.some(p => p.projectIds)) {
-        const scope = this.runs.scope(result);
-        for (const edge of this.store.work.children(session.id)) {
-          if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
-          const job = this.store.work.command(session.id, edge.id);
-          const projectId = edge.targetPeerId ? job.sourceProjectId ?? session.projectId : edge.projectId;
-          if (!scope.projectIds.includes(projectId)) this.cancelPending(edge);
-        }
-      }
+      if (session.plugins?.some(p => p.projectIds)) this.cancelOutside(result);
     }
     if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
+  }
+
+  // 负责范围缩小后，撤回发往范围外项目、还在等授权的委派。
+  private cancelOutside(session: Session) {
+    const { projectIds } = this.runs.scope(session);
+    for (const edge of this.store.work.children(session.id)) {
+      if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
+      const job = this.store.work.command(session.id, edge.id);
+      const projectId = edge.targetPeerId ? job.sourceProjectId ?? session.projectId : edge.projectId;
+      if (!projectIds.includes(projectId)) this.cancelPending(edge);
+    }
+  }
+
+  // 已移除项目的会话仍在库里，重新添加后再列出。
+  private sessions({ projectId, includeArchived }: ListSessions) {
+    const projects = new Set(this.runs.projects().map(project => project.id));
+    return sessionList(this.store.listSessions(projectId, includeArchived).filter(session => projects.has(session.projectId)));
   }
 
   addProject(path: string) {
@@ -437,7 +456,40 @@ export class Core {
       fail("InvalidArguments", (error as Error).message);
     }
     this.store.lists.emit("changed", "projects");
+    this.store.lists.emit("changed", "sessions");
     return { ...project, repository: repository(project.path) };
+  }
+
+  async removeProject(projectId: string): Promise<ProjectRemoved> {
+    const sessions = this.store.listSessions(undefined, true);
+    const own = sessions.filter(session => session.projectId === projectId);
+    const name = ({ id, title }: Session) => title ?? id;
+    const active = own.find(session => !session.parentSessionId && (this.opening.has(session.id) || this.store.busy(session.id)));
+    if (active) fail("SessionBusy", "A task in this project is still active: " + name(active), active.id);
+    const owner = own.find(session => !session.archived && this.runs.memoryScope(session).coordinator);
+    if (owner) fail("SuperAgentProject", "Archive the Super Agent working in this project first: " + name(owner), owner.id);
+    removeProject(this.runs.config, projectId, this.deviceId);
+    const superAgentIds = [];
+    for (const session of sessions) {
+      if (session.projectId === projectId || !session.plugins?.some(p => p.projectIds?.includes(projectId))) continue;
+      // 工作项目始终在负责范围内，去掉其他项目不会变空。
+      for (const binding of session.plugins) {
+        if (binding.projectIds) binding.projectIds = binding.projectIds.filter(id => id !== projectId) as [string, ...string[]];
+      }
+      this.store.commit(session.id, [{ type: "SessionUpdated", session }]);
+      this.cancelOutside(session);
+      superAgentIds.push(session.id);
+    }
+    for (const list of ["projects", "sessions"] as const) this.store.lists.emit("changed", list);
+    // 空闲的原生进程不再需要，重新添加后按原记录续接。
+    await Promise.all(own.map(async ({ id }) => {
+      const live = this.runs.live.get(id);
+      if (!live) return;
+      this.runs.live.delete(id);
+      this.store.commit(id, [{ type: "RunEnded", runId: live.run.id, status: "completed" }]);
+      await live.native.close().catch(() => this.logger.warn({ sessionId: id }, "Close old run failed"));
+    }));
+    return { type: "ProjectRemoved", superAgentIds };
   }
 
   pendingDelegation(sessionId: string, delegationId: string) {
@@ -689,9 +741,9 @@ export class Core {
           const previous = this.store.lastRun(sessionId);
           const saved = this.store.work.replay(sessionId);
           // 首次输入前退出的空会话可能还没有原生历史文件。
-          const untouched = (saved?.runId === previous.id && !saved.sent) ||
-            ((current || session.remote || this.registry.get(session.runtimeId).runtime.capabilities.resume) &&
-              !this.store.work.hasHistory(sessionId, previous.nativeSessionId));
+          const untouched = !this.store.work.hasHistory(sessionId, previous.nativeSessionId) &&
+            ((saved?.runId === previous.id && !saved.sent) || current || session.remote ||
+              this.registry.get(session.runtimeId).runtime.capabilities.resume);
           if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
           const context = saved?.runId === previous.id && (current || !saved.sent) ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
@@ -738,19 +790,19 @@ export class Core {
         }
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
-        let prompt = replay && !replay.sent ? replay.prompt : "";
         this.store.commitBatch(groups, request && { request, result: turn }, () => {
           if (link) this.links.treeChanged(link.delegation.parentSessionId, sessionId);
           if (session.delegatedFrom?.peerId) this.store.remote.change(sessionId, { state: "running", permissionMode: mode });
           if (notice) this.store.work.acknowledge(sessionId, notice, turn.id);
           if (message) this.store.work.finishMessage(message);
           if (starting) this.store.work.markUnsent(turn.id);
-          if (replay && (!replay.sent || live !== current)) this.store.work.saveReplay(sessionId, { ...replay, sent: replay.sent || !starting });
+          if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
         });
-        if (references) prompt += tenonEvent("references", JSON.stringify(references)) + "\n";
         const input = turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
-          : this.store.attachments.describe(text, attachments);
-        this.begin(live, { ...turn, text: prompt + input, images: this.images(live, attachments) }, plugins, first ? text : undefined,
+          : this.store.attachments.describe(request && !byAgent ? this.commands.expand(text) : text, attachments);
+        // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
+        const prompt = references ? input + "\n\n" + tenonEvent("references", JSON.stringify(references)) : input;
+        this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
           !!reply || (!!request && !byAgent));
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
@@ -809,8 +861,6 @@ export class Core {
       if (!end) {
         active.hook = undefined;
         this.store.work.markSent(turnId);
-        const replay = this.runs.replay(run.sessionId);
-        if (replay && !replay.sent) this.store.work.saveReplay(run.sessionId, { ...replay, sent: true });
       }
     }
     end ??= await this.drive(live, active);
@@ -850,7 +900,7 @@ export class Core {
     const { native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     try {
-      const input = { ...turn, text: this.runs.withInstructions(live, turn.text) };
+      const input = { ...turn, text: this.runs.withContext(live, turn.text) };
       for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
         if (event.type === "TurnEnded") return event;

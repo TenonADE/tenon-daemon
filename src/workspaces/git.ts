@@ -4,8 +4,8 @@ import type { Project, ResolveDelegationTarget } from "@tenonade/protocol";
 
 const run = promisify(execFile);
 
-// Git 的错误和 stderr 可能带有完整 remote 地址，不向上游传递。
-export async function git(cwd: string, args: string[]): Promise<string | undefined> {
+// 项目的 Git 配置不受信任，不运行它指定的钩子和文件监视程序。
+export function gitCommand(args: string[]) {
   const network = args[0] === "ls-remote" || args[0] === "fetch";
   const env = {
     ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined,
@@ -13,9 +13,14 @@ export async function git(cwd: string, args: string[]): Promise<string | undefin
     GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1",
     ...(!network && { GIT_ALLOW_PROTOCOL: "" }),
   };
+  return { env, args: ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", ...args] };
+}
+
+// Git 的错误和 stderr 可能带有完整 remote 地址，不向上游传递。
+export async function git(cwd: string, args: string[]): Promise<string | undefined> {
+  const command = gitCommand(args);
   try {
-    const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", ...args],
-      { cwd, env });
+    const { stdout } = await run("git", command.args, { cwd, env: command.env });
     return stdout.trimEnd();
   } catch {
     return undefined;

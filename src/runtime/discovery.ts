@@ -35,6 +35,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
     },
     refreshQuota: driver.refreshQuota && (signal => driver.refreshQuota!(signal)),
     generateAssist: driver.generateAssist && (input => driver.generateAssist!(input)),
+    listCommands: driver.listCommands && ((cwd, signal) => driver.listCommands!(cwd, signal)),
     forkSession: driver.forkSession && ((input, point) => driver.forkSession!(input, point)),
     startSession: input => driver.startSession(input),
     resumeSession: (input, id) => driver.resumeSession!(input, id),

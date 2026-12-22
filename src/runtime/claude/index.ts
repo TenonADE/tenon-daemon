@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
-  forkSession, getSessionInfo, getSessionMessages, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage,
+  forkSession, getSessionInfo, getSessionMessages, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage, type SlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
@@ -60,6 +60,11 @@ async function drainDiscovery(sdk: Query, signal: AbortSignal) {
     if (deadline.aborted) await sdk.return().catch(() => {});
   }
 }
+
+type ClaudeCommand = SlashCommand & { descriptionEnding?: string; menuDescription?: string };
+
+// 其余内置命令依赖终端界面、改写 Claude 配置，或会绕过 Tenon 管理的会话、模型和权限。
+const builtins = new Set(["compact", "context", "usage", "init", "code-review", "security-review", "simplify"]);
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
@@ -146,6 +151,26 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         prompt.end();
         if (signal.aborted) await sdk.return();
         else void drainDiscovery(sdk, signal);
+      }
+    },
+    async listCommands(cwd, signal) {
+      const prompt = new PassThrough({ objectMode: true });
+      const sdk = query({ prompt, options: {
+        pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), persistSession: false,
+        settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, settingsDelivery: "initialize",
+      } });
+      try {
+        const { commands } = await withSignal(signal, () => sdk.initializationResult());
+        return (commands as ClaudeCommand[]).filter(({ name, builtin }) => !builtin || builtins.has(name))
+          .map(({ name, builtin, description, descriptionEnding, menuDescription, argumentHint }) => ({
+            source: builtin ? "runtime" as const : "skill" as const, name, text: "/" + name, argumentHint: argumentHint || undefined,
+            // 结尾的“(user)”等来源标记已经由分组表示。
+            description: menuDescription || (descriptionEnding && description.endsWith(descriptionEnding)
+              ? description.slice(0, -descriptionEnding.length) : description),
+          }));
+      } finally {
+        prompt.end();
+        void drainDiscovery(sdk, signal);
       }
     },
     async forkSession(input, { nativeSessionId, boundaryId }) {
