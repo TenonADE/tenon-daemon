@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { OpenRemoteRun, PeerAccess, RemoteRunEvent, Turn } from "@tenonade/protocol";
+import type { OpenRemoteRun, PeerAccess, RemoteRunEvent, SessionPlugin, Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
+import { call } from "../src/mcp/server.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { RuntimeEvent } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { sessionProbe, tempHome } from "./helpers.js";
 import { launch, subscribe } from "./socket.js";
 
 const pluginId = "probe";
@@ -251,6 +252,77 @@ it("同档镜像委派在 A 计一层并走本机回执", async () => {
     canDelegate: false, delegationId: "local", notification: "none" });
   expect(grandchild.depth).toBe(2);
   expect((await snap(grandchild.childSessionId!)).entities[0]).not.toHaveProperty("remote");
+});
+
+it("Super Agent 可为负责的其他本机项目派镜像，归属随目标项目，普通会话只限自己的项目，离线时明确报错", async () => {
+  const { a, client, remote, runtimeId, targetRuntimeId, target, snap, done, calls } = await setup();
+  const path = sessionProbe(false, "lead");
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "lead", enabled: true });
+  const other = await client.request({ type: "AddProject", path: tempHome() });
+  const outside = await client.request({ type: "AddProject", path: tempHome() });
+  const config = { permissionMode: "auto" as const };
+  const open = async (plugins?: SessionPlugin[]) => {
+    const { id } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, config, plugins });
+    const mcp = await Client.connect(a.files.socket, { sessionId: id });
+    onTestFinished(() => mcp.close());
+    return { id, invoke: async (name: string, args: object) => await call(mcp, id, name, { ...args }) as any };
+  };
+  const lead = await open([{ pluginId: "lead", projectIds: ["work", other.id] }]);
+  const plain = await open();
+  const job = { delegationId: "m", targetRuntimeId, targetPeerId: remote.peerId, workspaceProvider: pluginId,
+    projectId: other.id, task: "first", canDelegate: false, notification: "none" };
+
+  const { peerId } = remote;
+  const found = await lead.invoke("list_runtimes", { includeRemote: true });
+  expect(found).toMatchObject({ targets: [], peers: [{ peerId, state: "online" }],
+    mirrors: [{ peerId, runtime: { id: targetRuntimeId }, workspaceProviders: [pluginId] }] });
+  expect(await plain.invoke("list_runtimes", { includeRemote: true })).not.toHaveProperty("peers");
+
+  const edge = await lead.invoke("delegate", job);
+  expect(edge).toMatchObject({ projectId: other.id, depth: 1 });
+  const childId = edge.childSessionId;
+  await done(childId);
+  expect((await snap(childId)).entities[0]).toMatchObject({ projectId: other.id, remote, workspace: { path: other.path } });
+  expect(calls("workspace.prepare").at(-1).params).toMatchObject({ sessionId: childId, projectRoot: other.path });
+  const sessions = async (projectId: string) => (await client.request({ type: "ListSessions", projectId })).sessions.map(s => s.id);
+  expect(await sessions(other.id)).toEqual([childId]);
+  expect(await sessions("work")).not.toContain(childId);
+  const { delegations } = await client.request({ type: "GetDelegationTree", sessionId: lead.id });
+  expect(delegations).toMatchObject([{ id: "m", projectId: other.id, state: "completed", revision: 1 }]);
+
+  await expect(lead.invoke("delegate", { ...job, delegationId: "x", projectId: outside.id })).rejects.toMatchObject(denied);
+  await expect(plain.invoke("delegate", job)).rejects.toMatchObject(denied);
+  const direct = { type: "Delegate", sessionId: plain.id, ...job, notification: "none" } as const;
+  await expect(client.request(direct)).rejects.toMatchObject(denied);
+  for (const misuse of [{ targetPeerId: undefined }, { baseRef: "branch:main" }, { sourceProjectId: other.id }]) {
+    await expect(lead.invoke("delegate", { ...job, ...misuse })).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+  }
+
+  await target.close();
+  await wait(async () => expect(a.daemon.peers.status(peerId)?.state).not.toBe("online"));
+  const offline = { detail: { code: "TargetOffline" } };
+  await expect(lead.invoke("delegate", { ...job, delegationId: "off" })).rejects.toMatchObject(offline);
+  await expect(lead.invoke("delegate", { ...job, delegationId: "off", workspaceProvider: undefined }))
+    .rejects.toMatchObject(offline);
+  const { peers, mirrors } = await lead.invoke("list_runtimes", { includeRemote: true });
+  expect(peers).toMatchObject([{ peerId, state: expect.stringMatching(/offline|connecting/) }]);
+  expect(mirrors).toEqual([]);
+  expect((await client.request({ type: "GetDelegationTree", sessionId: lead.id })).delegations).toHaveLength(1);
+});
+
+it("agy 暂不开放镜像，目录不列提供者，创建和委派都明确拒绝", async () => {
+  const { client, create, remote, runtimeId, targetRuntimeId, start } =
+    await setup(Object.assign(new FakeRuntime(), { harness: "agy" as "fake" }));
+  expect((await client.request(list)).runtimes).toMatchObject([{ runtime: { harness: "agy" }, workspaceProviders: [] }]);
+  const error = { detail: { code: "RuntimeUnsupported", message: expect.stringContaining("agy") } };
+  await expect(create()).rejects.toMatchObject(error);
+  const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId });
+  await expect(client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
+    workspaceProvider: pluginId, task: "x", canDelegate: false, delegationId: "d" })).rejects.toMatchObject(error);
+  await expect(client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote })).rejects.toMatchObject(error);
+  expect(start).not.toHaveBeenCalled();
 });
 
 it("B 的门面只列 A 给的工具，A 对伪造回调、错误参数和取消后调用再检查", async () => {

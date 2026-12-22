@@ -4,12 +4,13 @@ import type { PluginHost } from "../plugins/host.js";
 import { checkCancelled, fail } from "../core/errors.js";
 import type { PeerManager } from "./manager.js";
 
+// agy 的镜像会话未经真机验收，暂不开放。目录和所有打开入口都经过本类。
+const unverified = "agy";
+
 export class PeerPlugins {
   private readonly pending = new Set<{ pluginId: string; peerId: string; inbound: boolean; controller: AbortController }>();
-  private readonly mirrors = new Map<string, string[]>();
 
   constructor(readonly peers: PeerManager, private readonly plugins: PluginHost) {
-    peers.on("update", peer => this.mirrors.delete(peer.peerId));
     plugins.on("plugin", ({ pluginId, plugin }) => {
       if (plugin?.enabled && plugin.peer && plugin.status === "running") return;
       for (const call of this.pending) if (call.pluginId === pluginId) call.controller.abort();
@@ -26,8 +27,7 @@ export class PeerPlugins {
   }
 
   available() {
-    const providers = this.providers();
-    return [...this.mirrors.values()].some(ids => ids.some(id => providers.includes(id)));
+    return this.providers().length > 0 && this.peers.list().some(peer => peer.outboundEnabled);
   }
 
   async list(signal: AbortSignal, only?: string): Promise<RemoteRuntimes> {
@@ -44,8 +44,8 @@ export class PeerPlugins {
         fail("PeerIdentityMismatch", "Unexpected remote Runtime");
       }
       const providers = this.providers();
-      this.mirrors.set(peerId, runtimes.flatMap(r => r.access === "read-only" ? [] : r.workspaceProviders));
-      return runtimes.map(r => ({ ...r, workspaceProviders: r.workspaceProviders.filter(id => providers.includes(id)) }));
+      return runtimes.map(r => ({ ...r,
+        workspaceProviders: r.runtime.harness === unverified ? [] : r.workspaceProviders.filter(id => providers.includes(id)) }));
     }));
     checkCancelled(signal);
     return { type: "RemoteRuntimes", runtimes: groups.flat() };
@@ -55,6 +55,7 @@ export class PeerPlugins {
     if (!this.peers.online(peerId).features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");
     const { runtimes } = await this.list(signal, peerId);
     const target = runtimes.find(r => r.runtime.id === runtimeId) ?? fail("RuntimeNotFound", "Unknown remote Runtime");
+    if (target.runtime.harness === unverified) fail("RuntimeUnsupported", "agy is not available for remote hand yet");
     if (target.access === "read-only") fail("PermissionDenied", "Read-only peer");
     if (!target.workspaceProviders.includes(workspaceProvider)) fail("WorkspaceUnavailable", "Workspace provider unavailable");
     return target;

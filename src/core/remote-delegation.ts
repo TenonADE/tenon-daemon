@@ -275,7 +275,7 @@ export class RemoteDelegations {
     }
   }
 
-  private target({ targetPeerId, targetDeviceId }: Delegate) {
+  target({ targetPeerId, targetDeviceId }: Delegate) {
     if (!targetPeerId && !targetDeviceId) fail("TargetOffline", "Select a remote peer");
     const matches = this.peers.list().filter(peer => targetPeerId
       ? peer.peerId === targetPeerId : peer.deviceId === targetDeviceId);

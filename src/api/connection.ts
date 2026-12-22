@@ -84,7 +84,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     switch (command.type) {
       case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin":
       case "ListPlugins": case "GetPluginView": case "InvokePluginAction":
-        if (mcp || (!local && !["ListPlugins", "GetPluginView", "InvokePluginAction"].includes(command.type))) {
+        const toggle = command.type === "SetPluginEnabled" && features.builtinPlugins &&
+          core.plugins.list().some(p => p.builtin && p.manifest.id === command.pluginId);
+        if (mcp || (!local && !toggle && !["ListPlugins", "GetPluginView", "InvokePluginAction"].includes(command.type))) {
           fail("Forbidden", "Requires the local Unix socket");
         }
         try {
@@ -211,6 +213,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
+        builtinPlugins: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

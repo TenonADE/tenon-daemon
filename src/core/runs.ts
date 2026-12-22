@@ -118,9 +118,7 @@ export class Runs {
   memoryScope(session: Session) {
     const scope = this.scope(session);
     // 停用协调插件只收回跨项目访问。不能把原本私有的默认写入悄悄转到项目共享区。
-    const bound = this.plugins.list().some(({ manifest }) => manifest.contributes.coordinator &&
-      session.plugins?.some(binding => binding.pluginId === manifest.id));
-    return { ...scope, coordinator: bound };
+    return { ...scope, coordinator: this.plugins.coordinates(session.plugins) };
   }
 
   pluginTools(session: Session) {
@@ -203,9 +201,6 @@ export class Runs {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
     const requested = this.enabled(session, preference);
     const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
-    if (requested && !remote && this.remoteEnabled() && this.channels?.providers().length) {
-      await this.channels.list(signal);
-    }
     const path = this.workspacePath(session);
     const original = options.project ?? this.projects().find(item => item.id === session.projectId);
     if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);

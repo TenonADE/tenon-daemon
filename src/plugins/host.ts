@@ -44,15 +44,19 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
       this.plugins.set(id, { info, restarts: [] });
     }
     // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
-    if (builtins) for (const id of ["memory", "super-agent"]) {
+    if (builtins) for (const id of ["memory", "remote-hand", "super-agent"]) {
       const path = join(builtins, id, "tenon-plugin.json");
       if (this.plugins.has(id) || !existsSync(path)) continue;
       const manifest = decodePluginManifest(JSON.parse(readFileSync(path, "utf8")));
       if (manifest.id !== id) fail("InvalidPlugin", "Invalid builtin plugin ID");
       checkTools([manifest]);
-      const enabled = saved.some(info => info.builtin && info.enabled && info.manifest.id === id);
-      const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true, peer: false,
-        status: enabled ? "starting" : "disabled", ...(id === "memory" && { autoBind: true }) };
+      const previous = saved.find(info => info.builtin && info.manifest.id === id);
+      const enabled = previous?.enabled ?? false;
+      const { session, coordinator, workspaceProvider } = manifest.contributes;
+      const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true, peer: previous?.peer ?? false,
+        status: enabled ? "starting" : "disabled",
+        // 协调角色和工作区提供者各有绑定方式，其余会话工具才能对所有会话生效。
+        ...(session && !coordinator && !workspaceProvider && { autoBind: enabled && !!previous?.autoBind }) };
       this.plugins.set(id, { info, restarts: [] });
     }
   }
@@ -71,7 +75,6 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     let coordinator = false;
     const manifests = bindings.map(({ pluginId, projectIds }) => {
       const { info } = this.get(pluginId);
-      if (info.autoBind) fail("InvalidPlugin", "Builtin is enabled for all sessions");
       if (info.manifest.contributes.coordinator) {
         if (!root || coordinator) fail("InvalidPlugin", "Choose one coordinator for an independent session");
         coordinator = true;
@@ -87,6 +90,19 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     }
     if (new Set(manifests).size !== bindings.length) fail("InvalidPlugin", "Duplicate plugin binding");
     checkTools(manifests);
+  }
+
+  coordinates(bindings: SessionPlugin[] = []) {
+    return bindings.some(({ pluginId }) => this.plugins.get(pluginId)?.info.manifest.contributes.coordinator);
+  }
+
+  // 会话成为 Super Agent 时只为它打开内置记忆，不改变对所有会话生效的开关。
+  async withMemory(bindings: SessionPlugin[]) {
+    const pluginId = "memory";
+    const memory = this.plugins.get(pluginId)?.info;
+    if (!memory?.builtin || !this.coordinates(bindings)) return bindings;
+    if (!memory.enabled) await this.setEnabled({ type: "SetPluginEnabled", pluginId, enabled: true });
+    return bindings.some(b => b.pluginId === pluginId) ? bindings : [...bindings, { pluginId }];
   }
 
   enabled(session: Session) {
@@ -132,17 +148,22 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     });
   }
 
-  async setEnabled({ pluginId, enabled, peer }: SetPluginEnabled) {
+  async setEnabled({ pluginId, enabled, peer, autoBind }: SetPluginEnabled) {
     const plugin = this.get(pluginId);
-    if (peer && !plugin.info.manifest.contributes.peer) fail("Forbidden", "Plugin does not declare peer");
+    const { info: old } = plugin;
+    const channel = !!old.manifest.contributes.peer;
+    if (peer && !channel) fail("Forbidden", "Plugin does not declare peer");
+    if (autoBind && old.autoBind === undefined) fail("Forbidden", "Plugin cannot apply to all sessions");
     const start = enabled && !plugin.rpc;
-    const info = { ...plugin.info, enabled, peer: peer ?? plugin.info.peer };
+    const opening = !!old.builtin && enabled && !old.enabled && channel;
+    const info = { ...old, enabled, peer: peer ?? (opening || old.peer),
+      ...(old.autoBind !== undefined && { autoBind: enabled && (autoBind ?? old.autoBind) }) };
     if (!enabled || start) {
       info.status = enabled ? "starting" : "disabled";
       delete info.error;
       plugin.restarts = [];
     }
-    writePrivateJson(this.file, this.list().map(old => old === plugin.info ? info : old));
+    writePrivateJson(this.file, this.list().map(item => item === old ? info : item));
     plugin.info = info;
     if (!enabled) await this.stop(plugin);
     if (start) await this.launch(plugin);

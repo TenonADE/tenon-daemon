@@ -4,13 +4,14 @@
 
 ## 开发与验证
 
-使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、构建项目，运行单仓测试、单机 E2E 和真实模型用例。双机委派验收使用 Mac mini 和 jasontan。在验证机上并排检出同一功能分支的 daemon、protocol、plugins/memory 和 plugins/super-agent，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
+使用 Node 24、pnpm 和 macOS。在 Mac mini 上编辑代码、构建项目，运行单仓测试、单机 E2E 和真实模型用例。双机委派验收使用 Mac mini 和 jasontan。在验证机上并排检出同一功能分支的 daemon、protocol、plugins/memory、plugins/remote-hand 和 plugins/super-agent，先构建 protocol。业务协议仅协商 v4，事件沿用 v2 条目模型。局域网配对测试需要机器上至少有一个非回环 IPv4 地址。
 
 ```sh
 cd protocol
 pnpm install && pnpm gen:check && pnpm test && pnpm build
 cd ..
 (cd plugins/memory && pnpm install)
+(cd plugins/remote-hand && pnpm install)
 (cd plugins/super-agent && pnpm install)
 cd daemon
 pnpm install
@@ -20,7 +21,7 @@ pnpm build:bundled
 pnpm test
 ```
 
-`pnpm build` 会同时构建已检出的内置插件。单仓开发未检出插件时仍可编译 daemon。`pnpm build:bundled` 必须同时构建两个插件，发行目录在 `dist/builtins/`。构建后运行测试会包含内置插件集成用例。
+`pnpm build` 会同时构建已检出的内置插件。单仓开发未检出插件时仍可编译 daemon。`pnpm build:bundled` 必须同时构建 memory、remote-hand 和 super-agent，发行目录在 `dist/builtins/`。构建后运行测试会包含内置插件集成用例。
 
 本仓库使用 `"@tenonade/protocol": "link:../protocol/ts"`。已在 MacBook 用 Node 24、pnpm 12 实测模块导入和 TypeScript 类型解析。协议包的 exports 指向构建产物，改过协议后也要在 protocol 根目录重新构建。线上类型和解码都由这个包提供。版本协商、结果配对和兼容规则见同级 protocol 的 `docs/compatibility.md`。
 
@@ -105,7 +106,7 @@ tenon plugin remove probe
 
 默认复制到 `$TENON_HOME/plugins/<id>/`，`--link` 链接源目录，修改代码在下次启动时生效。目录内的符号链接须为指向目录内的相对链接。清单变更需要移除后重装。移除会保留源目录和 `$TENON_HOME/plugin-data/<id>/` 中的运行数据。安装后插件与跨机开关均关闭。启用后 daemon 重启会恢复进程。崩溃只按清单的 `restart` 声明重启，状态为 `failed` 时重新执行 `enable` 可重试。
 
-客户端需协商 `plugins`。预览、安装、启停和移除仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
+客户端需协商 `plugins`。预览、安装、移除，以及启停非内置插件，仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。再协商 `builtinPlugins` 后，可启停内置插件及其跨机开关。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
 
 `CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
@@ -113,21 +114,25 @@ tenon plugin remove probe
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
-### 内置记忆与 Super Agent
+### 内置插件
 
-两者默认关闭，启停操作仅在本机执行。内置插件不能移除。已有独立安装的同名插件继续使用原安装。
+记忆、Super Agent 和 remote hand 随 daemon 提供，默认关闭，不能移除。本机用户和已配对的远端用户都能启停。已有独立安装的同名插件继续使用原安装。
 
 ```sh
-tenon plugin enable memory
 tenon plugin enable super-agent
+tenon plugin enable memory
+tenon session plugins "$OTHER_SESSION_ID" --plugin memory
+tenon plugin enable memory --all-sessions true
+tenon plugin enable remote-hand
 tenon session create --project "$APP" --runtime "$RUNTIME_ID" --title "发布检查" \
   --plugin super-agent --managed-project "$API"
 tenon session plugins "$SESSION_ID" --managed-project "$API" --managed-project "$DOCS"
 tenon session plugins "$SESSION_ID" --clear
 ```
 
-- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，`--clear` 清除显式绑定。
-- 启用记忆后，支持会话级 MCP 的会话自动获得三个工具。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，只传 `--managed-project` 时保留会话原有的其他绑定，`--clear` 清除显式绑定。
+- 记忆按会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 启用 remote hand 时自动打开跨机开关，无需再传 `--peer true`。两台电脑都要启用。用法见 [plugins/remote-hand](../plugins/remote-hand/README.md)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。远端 Run 暂不支持。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
 - 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。
 
@@ -289,8 +294,9 @@ tenon delegation cancel "$ROOT" verify
 
 - 会话、事件、审批、提问、原生子会话和 MCP 授权都在 A。工作区提供者随远端目标自动绑定，另外指定的会话插件独立保留。打开前 A 调用 `workspace.prepare`，可取消且不限时，`progress` 更新同一条插件活动。B 用认证来源和工作区键调用 `workspace.resolve`，只接受提供者数据目录内的真实目录。B 在 SQLite 的 `hosted_runs` 保留续接记录，不创建项目会话。
 - B 用本机账号和 `tenon mcp --remote-run <句柄>`，只展示 A 为该 Run 声明的工具。调用经原连接回到 A，按打开时的清单与当前 Run 权限校验。A 在发送前调用 `turn.starting`，在原生轮次结束后、记入终态和回执前调用 `turn.ending`。断线后 B 取消在途轮次，A 记失败，下次发送用 `resume: true` 复核工作区并续接原生记录。
-- MCP `list_runtimes` 的 `includeRemote` 查询在有可用提供者时附带 `mirrors`。`delegate` 同时填写 `targetPeerId`、`targetRuntimeId`、`workspaceProvider` 和通常的委派参数，不传 `baseRef`。子会话属于 A 的原项目，计一层，继承无人值守，受发起权限、B 机器档和 Runtime 实际权限限制。
-- 文件同步由插件实现。需要插件通道时，B 对 A 授予完全档，双方插件均声明 `peer` 并用 `tenon plugin enable <id> --peer true` 打开开关。A 调 `host.peerRequest({ peerId, payload })`，B 收到 `peer.request({ sourcePeerId, payload })` 并回复 `{ payload }`。单帧含信封最多 1 MiB，每插件每 peer 至多 8 个在途请求。用 `--peer false` 关闭通道。
+- 启用了工作区提供者并登记过出站电脑时，MCP `list_runtimes` 的 `includeRemote` 查询附带 `mirrors`，`delegate` 提供 `workspaceProvider`。派镜像时填写 `targetPeerId`、`targetRuntimeId`、`workspaceProvider` 和通常的委派参数，不传 `baseRef` 或 `sourceProjectId`。`projectId` 是 A 的本机项目，Super Agent 可选负责的任一项目，其他会话只能用自己的项目。子会话、工作区、对账和回执都归该项目，计一层，继承无人值守，受发起权限、B 机器档和 Runtime 实际权限限制。
+- 文件同步由插件实现。需要插件通道时，B 对 A 授予完全档，双方插件均声明 `peer` 并打开跨机开关。内置插件启用时自动打开，其他插件用 `tenon plugin enable <id> --peer true`。A 调 `host.peerRequest({ peerId, payload })`，B 收到 `peer.request({ sourcePeerId, payload })` 并回复 `{ payload }`。单帧含信封最多 1 MiB，每插件每 peer 至多 8 个在途请求。用 `--peer false` 关闭通道。
+- agy 的远端 Run 未经真机验收，暂不开放。目录中它的 `workspaceProviders` 为空，新建、续聊、交接和委派都返回 `RuntimeUnsupported`。
 - 测试插件 `probe` 为各来源和工作区键创建独立空目录，回显 `peer.request`，不复制项目。验证通道可在 A 执行 `tenon plugin run probe echo --values '{"text":"peer:<B 的公钥>:ping"}'`。
 
 ## MCP 与注入量
@@ -322,13 +328,13 @@ tenon mcp --session "$ROOT"
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 仅交接或分叉且有省略历史时提供，独立于委派开关 |
 
-有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
+有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，支持 `workspaceProvider` 时 718 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，启用了工作区提供者时 742 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 55 tokens，开启跨机后增加 79 tokens，另计插件的 `task` 和说明共 160 tokens。内置记忆启用后增加约 279 tokens，默认关闭时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 160 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 

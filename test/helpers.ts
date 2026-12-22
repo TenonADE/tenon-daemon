@@ -15,11 +15,12 @@ export function tempHome() {
   return home;
 }
 
-export function sessionProbe(messages = true) {
+export function sessionProbe(messages = true, id = "probe") {
   const path = tempHome();
   cpSync("test/fixtures/plugins/probe", path, { recursive: true });
   const file = join(path, "tenon-plugin.json");
   const manifest = JSON.parse(readFileSync(file, "utf8"));
+  manifest.id = id;
   delete manifest.contributes.workspaceProvider;
   if (!messages) {
     delete manifest.contributes.sessionMessages;

@@ -194,10 +194,15 @@ export function program() {
     }));
   plugin.command("list").action(() => withClient(client => client.request({ type: "ListPlugins" })));
   for (const action of ["enable", "disable"]) {
-    plugin.command(action + " <pluginId>").addOption(new Option("--peer <enabled>", "Enable or disable peer access").choices(["true", "false"]))
-      .action((pluginId, { peer }) => withClient(client => client.request({
-        type: "SetPluginEnabled", pluginId, enabled: action === "enable", peer: peer === undefined ? undefined : peer === "true",
-      })));
+    const toggle = plugin.command(action + " <pluginId>")
+      .addOption(new Option("--peer <enabled>", "Enable or disable peer access").choices(["true", "false"]));
+    if (action === "enable") {
+      toggle.addOption(new Option("--all-sessions <enabled>", "Apply to every session, not only bound ones").choices(["true", "false"]));
+    }
+    toggle.action((pluginId, { peer, allSessions }) => withClient(client => client.request({
+      type: "SetPluginEnabled", pluginId, enabled: action === "enable", peer: peer === undefined ? undefined : peer === "true",
+      autoBind: allSessions === undefined ? undefined : allSessions === "true",
+    })));
   }
   plugin.command("remove <pluginId>").action(pluginId =>
     withClient(client => client.request({ type: "RemovePlugin", pluginId })));
@@ -275,9 +280,11 @@ export function program() {
   bindingOptions(session.command("plugins <sessionId>")).option("--clear", "Unbind all session plugins")
     .action((sessionId, args) => withClient(async client => {
       if (!!args.clear === !!(args.plugin || args.managedProject)) throw new Error("Specify bindings or --clear");
-      const project = args.managedProject && (await client.request({ type: "ListSessions", includeArchived: true })).sessions
-        .find(s => s.id === sessionId)?.projectId;
-      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings(args, project) });
+      const { sessions } = await client.request({ type: "ListSessions", includeArchived: true });
+      const session = sessions.find(s => s.id === sessionId);
+      // 只改负责的项目时保留其他绑定，避免顺手关掉记忆。
+      const plugin = args.plugin ?? (args.managedProject && session?.plugins?.map(p => p.pluginId));
+      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin }, session?.projectId) });
     }));
   configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)
     .option("--attach <file>", "Attach a file or image (repeatable)", repeat)

@@ -22,14 +22,14 @@ function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
 }
 
 async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const { manifest, autoBind } of core.plugins.enabled(session)) {
+  for (const { manifest, builtin } of core.plugins.enabled(session)) {
     if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
     if (!validateTool(tool)(command.arguments)) fail("InvalidArguments", "Invalid plugin tool arguments");
     const { rpc } = core.plugins.running(manifest.id);
     const params = { sessionId: session.id, projectRoot: core.runs.projectRoot(session), name: tool.name,
-      arguments: command.arguments, ...(autoBind && { scope: core.runs.memoryScope(session) }) };
+      arguments: command.arguments, ...(builtin && { scope: core.runs.memoryScope(session) }) };
     try {
       return await rpc.request({ method: "tool.call", params }, signal) as PluginToolResult;
     } catch (error) {
@@ -100,11 +100,19 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   };
   switch (command.type) {
     case "ListRemoteRuntimes":
-      if (!runs.channels?.available() || core.links.checkPath(parent, core.deviceId).inbound) deny();
+      if (!runs.channels || !(runs.channels.available() || scope.coordinator) || core.links.checkPath(parent, core.deviceId).inbound) deny();
       return;
-    case "ListDelegationTargets":
+    case "ListDelegationTargets": {
       if (command.sessionId !== sessionId) deny();
-      return matches(command.peerId, command.sourceProjectId);
+      const directory = async () => {
+        const result = await matches(command.peerId, command.sourceProjectId);
+        // 在线匹配看不出目标为何缺席。Super Agent 另需知道每台已登记电脑的连接状态。
+        if (scope.coordinator) result.peers = core.remote?.peers.list().filter(p => p.outboundRegistered)
+          .map(({ peerId, deviceId, name, state, error }) => ({ peerId, deviceId, name, state, error }));
+        return result;
+      };
+      return directory();
+    }
     case "ListRuntimes":
     case "Unsubscribe": return;
     case "ListSessions":
@@ -113,11 +121,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
       if (command.sourceProjectId && !allowed(command.sourceProjectId)) deny();
-      if (command.workspaceProvider) {
-        if (command.projectId && command.projectId !== parent.projectId) deny();
-        return;
-      }
-      if (remoteIntent(command, core.deviceId)) {
+      if (!command.workspaceProvider && remoteIntent(command, core.deviceId)) {
         if (command.fetch || !(command.targetDeviceId || command.targetPeerId)) deny();
         const { delegationId, projectId, targetDeviceId, targetRuntimeId } = command;
         // 本 Run 已派出的键直接走内核查重，离线重试也不再解析项目或基线。
@@ -125,6 +129,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         const dispatch = async () => {
           // 省略项目时 launch 自行按来源仓库解析。显式项目须先验证匹配。
           if (projectId) {
+            core.remote?.target(command);
             const { targets } = await matches(command.targetPeerId, command.sourceProjectId);
             if (!targets.some(t => (!targetDeviceId || t.deviceId === targetDeviceId) &&
               t.runtime.id === targetRuntimeId && t.projectId === projectId)) deny();

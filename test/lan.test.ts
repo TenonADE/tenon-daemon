@@ -1,5 +1,5 @@
 import { EventEmitter, on, once } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
@@ -12,9 +12,9 @@ import { startDaemon } from "../src/api/server.js";
 import { addProject, paths, readLan, setLan, writePrivateJson } from "../src/paths.js";
 import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { request, tempHome } from "./helpers.js";
+import { request, sessionProbe, tempHome } from "./helpers.js";
 
-async function launchLan() {
+async function launchLan(builtins?: string) {
   const home = tempHome();
   const files = paths(home);
   setLan(files.config, true);
@@ -22,7 +22,7 @@ async function launchLan() {
   const driver = new FakeRuntime();
   let port = 0;
   async function start(bindPort = port) {
-    const daemon = await startDaemon({ home, drivers: [driver], lanBind: { host: "127.0.0.1", port: bindPort } });
+    const daemon = await startDaemon({ home, builtins, drivers: [driver], lanBind: { host: "127.0.0.1", port: bindPort } });
     port = daemon.peers.lan.config.port;
     onTestFinished(() => daemon.close());
     const local = await Client.connect(files.socket);
@@ -233,6 +233,55 @@ it("已配对用户能订阅插件列表和变更，不能远端预览、安装�
     expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "Forbidden" } });
   }
   expect(await remote.call({ type: "ListPlugins" })).toMatchObject({ type: "Response", result: { plugins: [plugin] } });
+});
+
+it("已配对用户协商后可远程启停内置插件及其开关，其他插件和 MCP 仍被拒绝", async () => {
+  const builtins = tempHome();
+  cpSync(sessionProbe(true, "memory"), join(builtins, "memory"), { recursive: true });
+  cpSync("test/fixtures/plugins/probe", join(builtins, "remote-hand"), { recursive: true });
+  const file = join(builtins, "remote-hand", "tenon-plugin.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace('"id": "probe"', '"id": "remote-hand"'));
+  const { local, dial, pair, files } = await launchLan(builtins);
+  const { link } = await pair();
+  const remote = await dial(link);
+  await remote.hello({ plugins: true, builtinPlugins: true });
+  const set = (pluginId: string, enabled: boolean, rest = {}) =>
+    remote.call({ type: "SetPluginEnabled", pluginId, enabled, ...rest });
+  const hand = "remote-hand";
+  expect((await local.request({ type: "ListPlugins" })).plugins).toMatchObject([
+    { enabled: false, peer: false, autoBind: false }, { enabled: false, peer: false },
+  ]);
+  // 启用时顺带打开跨机通道。用户单独关闭后保留到下次停用再启用。
+  expect(await set(hand, true)).toMatchObject({ result: { enabled: true, peer: true, status: "running" } });
+  expect(await set(hand, true, { peer: false })).toMatchObject({ result: { peer: false } });
+  expect(await set(hand, true)).toMatchObject({ result: { enabled: true, peer: false } });
+  expect(await set(hand, false)).toMatchObject({ result: { enabled: false, status: "disabled" } });
+  expect(await set(hand, true)).toMatchObject({ result: { peer: true } });
+  expect(await set("memory", true)).toMatchObject({ result: { enabled: true, autoBind: false } });
+  expect(await set("memory", true, { autoBind: true })).toMatchObject({ result: { autoBind: true } });
+  expect(await set("memory", false)).toMatchObject({ result: { enabled: false, autoBind: false } });
+
+  const forbidden = { type: "Error", error: { code: "Forbidden" } };
+  expect(await set(hand, true, { autoBind: true })).toMatchObject(forbidden);
+  const path = "test/fixtures/plugins/probe";
+  const { digest } = await local.request({ type: "InspectPlugin", path });
+  const install = { type: "InstallPlugin", path, digest } as const;
+  await local.request(install);
+  expect(await set("probe", true)).toMatchObject(forbidden);
+  for (const command of [{ type: "InspectPlugin", path }, install, { type: "RemovePlugin", pluginId: hand },
+    { type: "RemovePlugin", pluginId: "probe" }] as const) expect(await remote.call(command)).toMatchObject(forbidden);
+
+  const old = await dial(parsePairingLink(link).publicKey);
+  await old.hello({ plugins: true });
+  expect(await old.call({ type: "SetPluginEnabled", pluginId: hand, enabled: false })).toMatchObject(forbidden);
+  const { runtimes: [runtime] } = await local.request({ type: "ListRuntimes" });
+  const { projects: [project] } = await local.request({ type: "ListProjects" });
+  const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id, projectId: project!.id });
+  const mcp = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  await expect(mcp.request({ type: "SetPluginEnabled", pluginId: hand, enabled: false }))
+    .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === hand)?.enabled).toBe(true);
 });
 
 it("远端先收到 Runtime 列表，再收到探测结果，无需会话和 Credit", async () => {

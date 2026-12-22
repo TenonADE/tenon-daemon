@@ -84,6 +84,9 @@ export async function call(client: Client, sessionId: string, name: string, args
     case "delegate": {
       const { baseRef, ...fields } = args;
       const remote = args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
+      if (args.workspaceProvider !== undefined && (args.targetPeerId === undefined || baseRef !== undefined || args.sourceProjectId !== undefined)) {
+        fail("InvalidArguments", "Remote hand needs targetPeerId and a local projectId, without baseRef or sourceProjectId");
+      }
       const command = { type: "Delegate", sessionId, ...fields, ...(remote && !args.workspaceProvider && { fetch: false }) };
       if (baseRef === undefined) return send(command);
       const match = typeof baseRef === "string" && /^(branch|commit):(.+)$/.exec(baseRef);
@@ -104,7 +107,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       const targets = { type: "ListDelegationTargets", sessionId, sourceProjectId: args.sourceProjectId } as const;
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
       if (!args.includeRemote) return send({ type: "ListRuntimes" });
-      if (builtins.some(t => Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
+      if (builtins.some(t => t.name === "list_projects" || Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
         const result = await client.request(targets);
         const mirrors = await client.request({ type: "ListRemoteRuntimes" });
         return { ...result, mirrors: mirrors.runtimes };

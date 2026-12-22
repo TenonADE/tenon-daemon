@@ -337,12 +337,13 @@ export class Core {
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
     const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
     if (command.plugins) this.plugins.validate(command.plugins, command.projectId, true);
+    const plugins = command.plugins && await this.plugins.withMemory(command.plugins);
     const id = randomUUID();
     const scratch = command.projectId === undefined ? createScratch(this.runs.config, id, this.deviceId) : undefined;
     const projectId = command.projectId ?? scratch!.id;
     const session: Session = {
       type: "Session", id, projectId, runtimeId, title, titleSource: title ? "user" : undefined,
-      remote: command.remote, ...(command.plugins && { plugins: command.plugins }),
+      remote: command.remote, ...(plugins && { plugins }),
       kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
     const live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
@@ -396,6 +397,9 @@ export class Core {
     }
     if (command.type === "SetSessionPlugins") {
       this.plugins.validate(command.plugins, session.projectId, !session.delegatedFrom && !session.parentSessionId);
+      if (!this.plugins.coordinates(session.plugins)) {
+        command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
+      }
     }
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references);
     this.approvals.recheck();
@@ -501,6 +505,9 @@ export class Core {
     const { path, inbound } = this.links.checkPath(parent, this.deviceId);
     const remote = remoteIntent(command, this.deviceId);
     if (remote && inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
+    if (command.workspaceProvider && command.projectId && !this.runs.scope(parent).projectIds.includes(command.projectId)) {
+      fail("PermissionDenied", "Project outside session scope");
+    }
     if (command.sourceProjectId && (!remote || command.workspaceProvider ||
         !this.runs.scope(parent).projectIds.includes(command.sourceProjectId))) {
       fail("PermissionDenied", "Invalid remote source project");
@@ -525,8 +532,6 @@ export class Core {
     }
     const mirror = command.workspaceProvider && command.targetPeerId ?
       { peerId: command.targetPeerId, workspaceProvider: command.workspaceProvider } : undefined;
-    if (command.workspaceProvider && (!mirror || command.base || command.fetch !== undefined ||
-        (command.projectId && command.projectId !== parent.projectId))) fail("PermissionDenied", "Mirror requires parent project");
     const destination = mirror && await this.runs.target(mirror, targetRuntimeId, signal);
     const target = destination?.runtime ?? await this.registry.discover(targetRuntimeId);
     if (targetDeviceId && targetDeviceId !== target.deviceId) fail("TargetOffline", "Target device is not available");
