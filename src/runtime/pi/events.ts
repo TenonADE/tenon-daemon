@@ -8,13 +8,21 @@ import { object, string, type Fields } from "../stdio.js";
 export class PiUsage {
   private inputTokens = 0;
   private outputTokens = 0;
+  private costUsd?: number;
 
   *read(message: Fields, limit?: number): Generator<RuntimeEvent> {
-    const { input, output, totalTokens } = object(message.usage);
+    const { input, output, totalTokens, cacheRead, cacheWrite, cost } = object(message.usage);
     if (typeof input !== "number" || typeof output !== "number") return;
     this.inputTokens += input;
     this.outputTokens += output;
+    const { total } = object(cost);
+    if (typeof total === "number") this.costUsd = (this.costUsd ?? 0) + total;
+    const model = string(message.model);
     yield { type: "UsageUpdated", inputTokens: this.inputTokens, outputTokens: this.outputTokens,
+      ...(typeof totalTokens === "number" && totalTokens > 0 ? { request: { at: Date.now(), ...(model && { model }), inputTokens: input,
+        ...(typeof cacheRead === "number" && { cacheReadTokens: cacheRead }),
+        ...(typeof cacheWrite === "number" && { cacheWriteTokens: cacheWrite }), outputTokens: output } } : {}),
+      ...(this.costUsd !== undefined ? { costUsd: this.costUsd } : {}),
       ...(typeof totalTokens === "number" ? { contextUsedTokens: totalTokens } : {}),
       ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}) };
   }

@@ -154,6 +154,33 @@ it("只读命令限直接绑定和本机委派树，解绑撤销可见范围，�
   expect(await action("read:GetSnapshot:" + child)).toMatchObject(outside);
 });
 
+it("声明 usageHistory 的插件能查全部会话的用量，其他命令仍拒绝", async () => {
+  const driver = new FakeRuntime();
+  driver.usageRequest = { at: 100, model: "demo", inputTokens: 3, outputTokens: 7 };
+  const { action, send, done, root, create, client } = await setup(driver, true);
+  await send("one");
+  await done();
+  const query = (command: object) => action("usage:" + JSON.stringify(command));
+  expect(await query({ type: "ListUsageRequests" })).toMatchObject({ text: "Plugin did not declare usageHistory" });
+  expect(await query({ type: "SummarizeUsage" })).toMatchObject({ text: "Plugin did not declare usageHistory" });
+
+  await client.request({ type: "RemovePlugin", pluginId });
+  const path = sessionProbe(true, pluginId, { usageHistory: true });
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  const { id: other } = await create();
+  await client.request({ type: "SendTurn", sessionId: other, text: "two" });
+  await done(1, other);
+  const result = async (command: object) => JSON.parse((await query(command)).text);
+  const page = await result({ type: "ListUsageRequests", limit: 1 });
+  expect(page).toMatchObject({ type: "UsageRequestPage", requests: [{ sessionId: other, request: driver.usageRequest }] });
+  expect(await result({ type: "ListUsageRequests", cursor: page.nextCursor })).toMatchObject({ requests: [{ sessionId: root }] });
+  expect(await result({ type: "SummarizeUsage", groupBy: "model" })).toMatchObject({ type: "UsageSummary",
+    groups: [{ key: "demo", main: { requests: 2, inputTokens: 6, outputTokens: 14 } }] });
+  expect(await action("read:GetSnapshot:" + other)).toMatchObject(outside);
+});
+
 it("未声明 sessionMessages 也不能给直接绑定的会话发信", async () => {
   const { action, root } = await setup(new FakeRuntime(), false);
   expect(await action("send:" + root + ":forbidden")).toMatchObject(outside);

@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
@@ -223,8 +223,7 @@ it("Codex 未恢复正确的项目环境就释放新线程，不发送也不重�
   onTestFinished(() => spy.mockRestore());
   await expect(f.driver.startSession(f.input)).rejects.toThrow("project environment");
   expect(f.requests("thread/start")).toHaveLength(1);
-  const threadId = f.requests("thread/settings/update")[0]?.params?.threadId;
-  expect(f.requests("thread/unsubscribe")).toMatchObject([{ params: { threadId } }]);
+  expect(f.children[0]!.exitCode).toBe(0);
   expect(f.requests("turn/start")).toHaveLength(0);
 });
 
@@ -253,13 +252,13 @@ it("Codex 收到输入后断线不自动重发，只有显式新输入才续接"
   expect(f.requests("turn/start")).toMatchObject(["wait", "next"].map(text => ({ params: { input: [{ text }] } })));
 });
 
-it("同一进程并行开两个 thread，消息不串线，最后一次 close 才退出", async () => {
+it("每个会话独占一个进程，互不影响，关闭时等进程退出", async () => {
   const f = fixture();
   const [one, two] = await Promise.all([f.driver.startSession(f.input), f.driver.startSession(f.input)]);
-  expect(f.children).toHaveLength(1);
+  expect(f.children).toHaveLength(2);
   // IPC 观察记录与 stdout 的 RPC 响应独立到达。
   await vi.waitFor(() => expect(f.requests("thread/start")).toHaveLength(2));
-  expect(f.requests("initialize")).toHaveLength(1);
+  expect(f.requests("initialize")).toHaveLength(2);
   expect(f.requests("thread/start").map(frame => frame.params)).toEqual(
     Array(2).fill({ cwd: f.input.project.path }),
   );
@@ -273,16 +272,14 @@ it("同一进程并行开两个 thread，消息不串线，最后一次 close �
     { type: "TurnEnded", status: "completed" },
   ]);
   await two.close();
-  expect(f.children[0]!.exitCode).toBeNull();
+  expect(f.children.filter(child => child.exitCode === null)).toHaveLength(1);
   await one.cancelTurn(a.turn.id, f.input.signal);
   expect(await a.events).toMatchObject([
     { type: "ItemAdded" }, { type: "ItemDelta", delta: "wait" },
     { type: "ItemUpdated", item: { status: "cancelled" } }, { type: "TurnEnded", status: "cancelled" },
   ]);
   await one.close();
-  expect(f.requests("thread/unsubscribe").map(frame => frame.params?.threadId))
-    .toEqual([two.nativeSessionId, one.nativeSessionId]);
-  expect(f.children[0]!.exitCode).toBe(0);
+  expect(f.children.map(child => child.exitCode)).toEqual([0, 0]);
 });
 
 it("映射命令、补丁与 MCP，忽略重复终态", async () => {
@@ -435,7 +432,7 @@ it("续接核对原生 ID，未指定权限时沿用本机设置", async () => {
   expect(f.requests("thread/start")).toHaveLength(0);
 });
 
-it("取消一次打开后清理迟到的原生 thread，保留其他会话", async () => {
+it("取消一次打开后关闭它的进程，保留其他会话", async () => {
   const f = fixture();
   const session = await f.driver.startSession(f.input);
   onTestFinished(() => session.close());
@@ -444,8 +441,7 @@ it("取消一次打开后清理迟到的原生 thread，保留其他会话", asy
   await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
   controller.abort();
   await expect(opening).rejects.toMatchObject({ name: "AbortError" });
-  f.children[0]!.send("release");
-  await vi.waitFor(() => expect(f.requests("thread/unsubscribe")).toMatchObject([{ params: { threadId: "delayed" } }]));
+  expect(f.children[1]!.exitCode).toBe(0);
   expect((await run(session, "still alive").events).at(-1)).toMatchObject({ status: "completed" });
 });
 
@@ -465,13 +461,14 @@ it.each(["loaded", "other", "unresponsive", "stuck"])("macOS 续接只为已载�
   onTestFinished(() => { spy.mockRestore(); vi.useRealTimers(); });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = f.driver.resumeSession!(f.input, "delayed").catch((error: Error) => error);
+  await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
   await vi.advanceTimersByTimeAsync(30_000);
   expect(progress).toHaveBeenCalledOnce();
   if (scenario === "stuck") await vi.advanceTimersByTimeAsync(30_000);
   vi.useRealTimers();
   await vi.waitFor(() => expect(f.requests("thread/resume")).toHaveLength(1));
   if (scenario === "loaded") {
-    f.children[0]!.send("release");
+    f.children[1]!.send("release");
     const resumed = await pending;
     if (resumed instanceof Error) throw resumed;
     expect(resumed.nativeSessionId).toBe("delayed");
@@ -716,7 +713,10 @@ it("Codex 冷启动的账号路由等待纳入整次探测，独立能力查询�
   expect(await registry.discover(runtime.id, true)).toMatchObject({ discoveryStatus: "ready" });
   expect(f.children).toHaveLength(2);
   expect(f.children[0]!.exitCode).toBeNull();
-  expect(f.children[1]!.exitCode).toBe(0);
+  // 刷新留下的就绪进程交给下一个会话。
+  expect(f.children[1]!.exitCode).toBeNull();
+  await create();
+  expect(f.children).toHaveLength(2);
 });
 
 it("Codex 刷新和 daemon 关闭都会释放尚未接手会话的探测进程", async () => {
@@ -731,7 +731,7 @@ it("Codex 刷新和 daemon 关闭都会释放尚未接手会话的探测进程",
   await vi.waitFor(() => expect(f.children[1]!.exitCode).toBe(0));
 });
 
-it("Codex 后台探测和额度查询的环境不会进入共享会话进程", async () => {
+it("Codex 后台探测和额度查询的环境不会进入会话进程", async () => {
   // Codex 当前没有禁用自动更新的变量，用标记验证进程边界。
   const env = vi.spyOn(discovery, "probeEnv").mockReturnValue({ TENON_TEST_PROBE: "1" });
   onTestFinished(() => env.mockRestore());
@@ -740,7 +740,7 @@ it("Codex 后台探测和额度查询的环境不会进入共享会话进程", a
   const first = await f.driver.startSession(f.input);
   await f.driver.refreshQuota!(f.input.signal);
   const second = await f.driver.startSession(f.input);
-  expect(f.envs.map(env => env?.TENON_TEST_PROBE === "1")).toEqual([true, false, true]);
+  expect(f.envs.map(env => env?.TENON_TEST_PROBE === "1")).toEqual([true, false, true, false]);
   await first.close();
   await second.close();
 });
@@ -925,4 +925,39 @@ it("列出已启用的技能，同名时带上路径", async () => {
   ]);
   expect(f.requests("skills/list")[0]!.params).toEqual({ cwds: ["/work"] });
   expect(f.requests("thread/start")).toEqual([]);
+});
+
+it("会话开着时切换工具，先等旧进程释放线程再续接", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const send = async (text: string) => {
+    await call({ type: "SendTurn", sessionId, text });
+    await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ type: "Turn", text, status: "completed" }));
+  };
+  await send("one");
+  const { nativeSessionId } = store.lastRun(sessionId);
+  await call({ type: "SetDelegationTools", sessionId, enabled: true });
+  expect(f.children.map(child => child.exitCode)).toEqual([0, null]);
+  expect(store.lastRun(sessionId)).toMatchObject({ nativeSessionId, status: "running" });
+  await send("two");
+  expect(f.requests("thread/resume")).toMatchObject([{ params: { threadId: nativeSessionId, config: { mcp_servers: {} } } }]);
+});
+
+it("切换时新进程续接失败，会话仍可用，下一条消息自动重连", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const done = (text: string) => vi.waitFor(() =>
+    expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ type: "Turn", text, status: "completed" }));
+  await call({ type: "SendTurn", sessionId, text: "one" });
+  await done("one");
+  const { nativeSessionId } = store.lastRun(sessionId);
+  const marker = join(f.input.project.path, "fail-resume");
+  writeFileSync(marker, "");
+  await expect(call({ type: "SetDelegationTools", sessionId, enabled: true })).rejects.toMatchObject({ detail: { code: "CodexResumeFailed" } });
+  rmSync(marker);
+  await call({ type: "SendTurn", sessionId, text: "two" });
+  await done("two");
+  expect(store.lastRun(sessionId).nativeSessionId).toBe(nativeSessionId);
 });

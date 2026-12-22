@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   getSessionMessages, getSubagentMessages, type Query, type SDKMessage, type SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { EndStatus } from "@tenonade/protocol";
+import type { EndStatus, UsageRequest, UsageUpdated } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
@@ -22,10 +22,59 @@ export function endOfTurn(result: SDKResultMessage, code?: string, reset?: numbe
   return { type: "TurnEnded", status: "completed" };
 }
 
+interface TokenCounts {
+  input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  output_tokens?: number;
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number } | null;
+}
+
+function counts(usage?: TokenCounts) {
+  return { inputTokens: usage?.input_tokens ?? 0, cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: usage?.cache_creation_input_tokens ?? 0 };
+}
+
+const size = ({ inputTokens, cacheReadTokens = 0, cacheWriteTokens = 0 }: UsageRequest) =>
+  inputTokens + cacheReadTokens + cacheWriteTokens;
+
 export class ClaudeUsage {
   private inputTokens = 0;
   private outputTokens = 0;
+  // result 才给出整段合计，在此之前先计入已经完成的请求。
+  private partial = { input: 0, output: 0 };
+  private request?: UsageRequest;
+  private window: Pick<UsageUpdated, "contextUsedTokens" | "contextLimitTokens" | "context" | "costUsd"> = {};
   private readonly seen = new Set<string>();
+
+  private report(change: Pick<UsageUpdated, "request" | "cacheTtlSeconds"> = {}): RuntimeEvent {
+    return { type: "UsageUpdated", inputTokens: this.inputTokens + this.partial.input,
+      outputTokens: this.outputTokens + this.partial.output, ...this.window, ...change };
+  }
+
+  *observe(frame: SDKMessage): Generator<RuntimeEvent> {
+    if (frame.type === "assistant" && frame.parent_tool_use_id) {
+      const { id, model, usage } = frame.message;
+      const request = { at: Date.now(), model, ...counts(usage), subagent: true };
+      if (this.seen.has(id) || !size(request)) return;
+      this.seen.add(id);
+      // 子 agent 的帧只带生成途中的输出计数，不当作实际输出量。
+      yield this.report({ request });
+    }
+    if (frame.type !== "stream_event" || frame.parent_tool_use_id) return;
+    const { event } = frame;
+    if (event.type === "message_start") {
+      this.request = { at: Date.now(), model: event.message.model, ...counts(event.message.usage) };
+    } else if (event.type === "message_delta" && this.request && event.usage) {
+      const usage: TokenCounts = event.usage;
+      const request = { ...this.request, ...(typeof usage.input_tokens === "number" && counts(usage)), outputTokens: usage.output_tokens ?? 0 };
+      this.request = undefined;
+      this.partial.input += size(request);
+      this.partial.output += request.outputTokens;
+      const { ephemeral_5m_input_tokens: short = 0, ephemeral_1h_input_tokens: long = 0 } = usage.cache_creation ?? {};
+      yield this.report({ request, ...(short + long > 0 && { cacheTtlSeconds: long >= short ? 3600 : 300 }) });
+    }
+  }
 
   async read(result: SDKResultMessage, sdk: Query): Promise<RuntimeEvent | undefined> {
     if (result.uuid && this.seen.has(result.uuid)) return;
@@ -34,12 +83,21 @@ export class ClaudeUsage {
     const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens } = result.usage;
     this.inputTokens += input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
     this.outputTokens += result.usage.output_tokens;
+    this.partial = { input: 0, output: 0 };
+    this.request = undefined;
     const models = Object.values(result.modelUsage ?? {});
     const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);
     const limit = context?.rawMaxTokens || context?.maxTokens || (models.length === 1 ? models[0]?.contextWindow : undefined);
-    return { type: "UsageUpdated", inputTokens: this.inputTokens, outputTokens: this.outputTokens,
+    const categories = context?.categories?.filter(row => row.kind === "used" && row.name).map(({ name, tokens }) => ({ name, tokens }));
+    // SDK 的费用已含同一原生会话之前的累计。启动失败时为 0，不当作实际费用。
+    const costUsd = result.total_cost_usd || this.window.costUsd;
+    this.window = {
       ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}),
-      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}) };
+      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}),
+      ...(categories?.length ? { context: categories } : {}),
+      ...(costUsd ? { costUsd } : {}),
+    };
+    return this.report();
   }
 }
 

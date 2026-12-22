@@ -34,6 +34,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       else if (config.reverse) send({ id: "reverse:" + id, method: "host.peerRequest", params: { peerId: params.sourcePeerId, payload: null } });
       else send({ id, result: { payload: params.payload } });
       break;
+    case "context.collect": {
+      const { hang, fail, ...result } = config[method] ?? {};
+      if (hang) pending.set(id, null);
+      else send(fail ? { id, error: { code: -32000, message: "probe failure" } }
+        : { id, result: { title: "Probe notes", entries: [], omitted: 0, more: "Ask the probe.", ...result } });
+      break;
+    }
     case "session.bound":
       send({ id, result: null });
       break;
@@ -108,6 +115,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         send({ id, method: "host.sendMessage", params: { sessionId, text: "still unknown", unknownDelegationId } });
         break;
       }
+      if (text.startsWith("usage:")) {
+        send({ id, method: "host.request", params: { command: JSON.parse(text.slice(6)) } });
+        break;
+      }
       if (text.startsWith("read:")) {
         const [, type, sessionId, cursor = 0] = text.split(":");
         const command = type === "Subscribe" ? { type, sessionId, cursor: Number(cursor) } : { type, sessionId };
@@ -120,7 +131,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     }
     case undefined:
-      if (typeof id === "number") reply(id, error?.message ?? result?.payload ?? "allowed");
+      if (typeof id === "number") reply(id, error?.message ?? result?.payload ?? (result?.type.startsWith("Usage") ? JSON.stringify(result) : "allowed"));
       if (String(id).startsWith("reverse:")) send({ id: Number(id.slice(8)), result: { payload: error?.message ?? "allowed" } });
       break;
   }

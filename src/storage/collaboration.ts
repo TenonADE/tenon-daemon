@@ -177,6 +177,15 @@ export class CollaborationStore {
       UNION ALL SELECT 1 FROM session_messages WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId, sessionId, sessionId);
   }
 
+  /** 仍在等用户授权的委派，或还在原生会话里运行的子 agent。 */
+  hasPendingWork(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND (
+        status IN ('pending', 'running') AND json_extract(payload, '$.type') = 'subagent' OR
+        json_extract(payload, '$.type') = 'delegation' AND json_extract(payload, '$.delegation.state') = 'queued' AND
+        json_extract(payload, '$.delegation.permissionRequest') IS NOT NULL AND
+        json_extract(payload, '$.delegation.permissionRequest.decision') IS NULL) LIMIT 1`).get(sessionId);
+  }
+
   addMessage(sessionId: string, text: string, pluginId?: string, unknown?: Delegation) {
     this.db.prepare(`INSERT OR IGNORE INTO session_messages(session_id, plugin_id, text, delegation_id, revision) VALUES (?, ?, ?, ?, ?)`)
       .run(sessionId, pluginId ?? null, text, unknown?.id ?? null, unknown?.revision ?? null);

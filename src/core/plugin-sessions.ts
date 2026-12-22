@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { EndStatus, OpenPluginPanel, PluginContext, PluginManifest, Session, StreamData, PluginActivityItem } from "@tenonade/protocol";
-import type { HostRequest } from "@tenonade/protocol/plugin-rpc";
+import type { EndStatus, GetDelegationTree, GetSnapshot, OpenPluginPanel, PluginContext, PluginManifest, Session, StreamData, Subscribe, PluginActivityItem } from "@tenonade/protocol";
 import { fail } from "./errors.js";
 import type { Store } from "../storage/store.js";
 import type { Core } from "./core.js";
@@ -28,7 +27,8 @@ export function pluginContext({ store, runs }: Core,
   return { projectId, projectRoot: project.path, cwd: project.path, locale };
 }
 
-export async function readSession(core: Core, pluginId: string, { params: { command } }: HostRequest, signal: AbortSignal) {
+export async function readSession(core: Core, pluginId: string, command: GetSnapshot | GetDelegationTree | Subscribe,
+  signal: AbortSignal) {
   const { store, links } = core;
   const { sessionId } = command;
   const session = store.session(sessionId);

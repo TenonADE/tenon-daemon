@@ -9,7 +9,7 @@ import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type AgentApproval, type AssistSettings,
-  type Device, type ListDirectoryResult, type Project, type SetAssistSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Project, type SetAssistSettings, type SetContextSettings,
 } from "@tenonade/protocol";
 import { repository } from "./workspaces/metadata.js";
 
@@ -137,6 +137,19 @@ export function agentApproval(file: string, change?: SetAgentApproval): AgentApp
   const { sessions, superAgent } = config.agentApproval ?? { sessions: false, superAgent: true };
   if (typeof sessions !== "boolean" || typeof superAgent !== "boolean") throw new Error("Invalid agentApproval configuration");
   return { type: "AgentApproval", sessions, superAgent };
+}
+
+export function contextSettings(file: string, change?: SetContextSettings): ContextSettings {
+  const config = readConfig(file);
+  if (change) {
+    config.context = { autoRefreshPercent: change.autoRefreshPercent };
+    writePrivateJson(file, config);
+  }
+  const { autoRefreshPercent } = config.context ?? { autoRefreshPercent: 65 };
+  if (!Number.isInteger(autoRefreshPercent) || autoRefreshPercent < 50 || autoRefreshPercent > 100) {
+    throw new Error("Invalid context configuration");
+  }
+  return { type: "ContextSettings", autoRefreshPercent };
 }
 
 export function baseInstructions(file: string, enabled?: boolean): boolean {

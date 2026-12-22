@@ -3,6 +3,7 @@ import { turnError } from "../failure.js";
 import { turnDiff, unifiedDiff } from "../diff.js";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
 import { blocks, Items, resource, tool, toolKind } from "../items.js";
+import { object, string } from "../stdio.js";
 import { fields, idOf, type Fields, type Incoming } from "./rpc.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
@@ -167,9 +168,16 @@ export class CodexItems extends Items {
         const usage = fields(p.tokenUsage);
         const { inputTokens, outputTokens } = fields(usage.total);
         if (typeof inputTokens !== "number" || typeof outputTokens !== "number") break;
-        const used = usage.last && fields(usage.last).totalTokens;
+        const last = object(usage.last);
+        const { totalTokens: used, inputTokens: input, cachedInputTokens: read, cacheWriteInputTokens: write } = last;
+        const cached = [read, write].reduce<number>((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
+        const model = string(p.model);
         const limit = usage.modelContextWindow;
         yield { type: "UsageUpdated", route: this.route, inputTokens, outputTokens,
+          ...(p.fresh && typeof input === "number" ? { request: { at: Date.now(), ...(model && { model }),
+            inputTokens: Math.max(0, input - cached), ...(typeof read === "number" && { cacheReadTokens: read }),
+            ...(typeof write === "number" && { cacheWriteTokens: write }),
+            ...(typeof last.outputTokens === "number" && { outputTokens: last.outputTokens }) } } : {}),
           ...(typeof used === "number" && used >= 0 ? { contextUsedTokens: used } : {}),
           ...(typeof limit === "number" && limit > 0 ? { contextLimitTokens: limit } : {}) };
         break;

@@ -1,4 +1,4 @@
-import type { PlanStep } from "@tenonade/protocol";
+import type { PlanStep, UsageRequest } from "@tenonade/protocol";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
@@ -18,26 +18,64 @@ function count(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0;
 }
 
+function counts(usage: Fields) {
+  const { inputTokens: input, outputTokens: output, totalTokens: total, cachedReadTokens, cachedWriteTokens, cacheCreationTokens } = usage;
+  if (!count(input) || !count(output)) return;
+  const read = count(cachedReadTokens) ? cachedReadTokens : 0;
+  const write = [cachedWriteTokens, cacheCreationTokens].find(count) ?? 0;
+  // Grok 的输入含缓存，agy 的不含。总量等于输入加输出时说明已经包含。
+  return { input, output, read, write, fresh: total === input + output ? Math.max(0, input - read - write) : input };
+}
+
+type Counts = NonNullable<ReturnType<typeof counts>>;
+
 // usage_update 是当前窗口，prompt 的 usage 是本次用量。缺少输入输出计数时不能从窗口反推。
 export class AcpUsage {
   private inputTokens = 0;
   private outputTokens = 0;
   private contextUsedTokens?: number;
   private contextLimitTokens?: number;
+  private seen?: Counts;
 
-  window(update: Fields) {
+  private report(current?: Counts, request?: UsageRequest): RuntimeEvent {
+    return { type: "UsageUpdated", inputTokens: this.inputTokens + (current?.input ?? 0),
+      outputTokens: this.outputTokens + (current?.output ?? 0),
+      contextUsedTokens: this.contextUsedTokens, contextLimitTokens: this.contextLimitTokens, ...(request && { request }) };
+  }
+
+  // agy 每次请求后报告本轮累计，相邻两次之差就是这次请求。
+  private since(current: Counts): UsageRequest | undefined {
+    const last = this.seen ?? { fresh: 0, output: 0, read: 0, write: 0 };
+    const request = { at: Date.now(), inputTokens: current.fresh - last.fresh, cacheReadTokens: current.read - last.read,
+      cacheWriteTokens: current.write - last.write, outputTokens: current.output - last.output };
+    const { at: _, ...tokens } = request;
+    const values = Object.values(tokens);
+    if (values.every(value => value >= 0) && values.some(value => value > 0)) return request;
+  }
+
+  *window(update: Fields): Generator<RuntimeEvent> {
     if (count(update.used)) this.contextUsedTokens = update.used;
     if (count(update.size) && update.size) this.contextLimitTokens = update.size;
+    const current = counts(object(object(object(update._meta).antigravity).turnUsage));
+    const request = current && this.since(current);
+    if (!request) return;
+    this.seen = current;
+    yield this.report(current, request);
   }
 
   *prompt(result: Fields): Generator<RuntimeEvent> {
     const meta = object(result._meta);
     const usage = object(result.usage ?? meta.usage ?? object(meta.antigravity).turnUsage);
-    if (!count(usage.inputTokens) || !count(usage.outputTokens)) return;
-    this.inputTokens += usage.inputTokens;
-    this.outputTokens += usage.outputTokens;
-    yield { type: "UsageUpdated", inputTokens: this.inputTokens, outputTokens: this.outputTokens,
-      contextUsedTokens: this.contextUsedTokens, contextLimitTokens: this.contextLimitTokens };
+    const total = counts(usage);
+    if (!total) return;
+    const request = this.since(total);
+    this.seen = undefined;
+    this.inputTokens += total.input;
+    this.outputTokens += total.output;
+    // Grok 只给整轮合计，一轮里的多次请求无法拆开。
+    const models = Object.keys(object(usage.modelUsage));
+    yield this.report(undefined, request && { ...request, ...(models.length === 1 && { model: models[0] }),
+      ...(count(usage.modelCalls) && usage.modelCalls > 1 && { calls: usage.modelCalls }) });
   }
 }
 

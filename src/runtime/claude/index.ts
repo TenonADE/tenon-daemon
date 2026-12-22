@@ -505,6 +505,7 @@ class ClaudeSession implements RuntimeSession {
           break;
         }
         if (frame.type !== "result") {
+          yield* this.usage.observe(frame);
           // 上一段已经结束，排队的引导全被撤销，原生端不会再发结果。
           yield* output.read(frame);
           if (end && !active.steers.size && !output.waiting) break;

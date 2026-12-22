@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type ListChanged, type UpdateSession,
+  type ListChanged, type UpdateSession, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -16,6 +16,7 @@ import { segments } from "./segments.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
 import { RemoteStore, type RemoteResult } from "./remote.js";
+import { UsageStore } from "./usage.js";
 import type { WorkspaceRecord } from "../workspaces/index.js";
 import { workspace } from "../workspaces/metadata.js";
 
@@ -48,6 +49,7 @@ export class Store {
   readonly attachments: Attachments;
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
+  readonly requests: UsageStore;
   /** 列表内容有变化，只作提示，由连接重新读取。 */
   readonly lists = new EventEmitter<{ changed: [ListChanged["list"]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
@@ -58,6 +60,7 @@ export class Store {
     this.attachments = new Attachments(this.db, join(dirname(path), "attachments"));
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
+    this.requests = new UsageStore(this.db);
   }
 
   close() {
@@ -221,6 +224,24 @@ export class Store {
       WHERE turn_id = ? AND json_extract(payload, '$.type') = 'userMessage'
       AND json_extract(payload, '$.replyFrom') IS NULL ORDER BY rowid DESC LIMIT 1`).get(turnId);
     return String(row?.text ?? "");
+  }
+
+  /** 当前原生会话最近一次报告的用量。刚换过原生会话时没有。 */
+  usage(sessionId: string): UsageUpdated | undefined {
+    const row = this.db.prepare(`SELECT u.payload FROM usage u JOIN runs r ON r.id = json_extract(u.payload, '$.runId')
+      WHERE u.session_id = ? AND json_extract(r.payload, '$.nativeSessionId') = ?`)
+      .get(sessionId, this.lastRun(sessionId).nativeSessionId);
+    return row && JSON.parse(String(row.payload));
+  }
+
+  private recordRequest({ sessionId, runId, request }: UsageUpdated) {
+    if (!request) return;
+    let root = this.session(sessionId);
+    while (root.parentSessionId) root = this.session(root.parentSessionId);
+    const child = root.id !== sessionId;
+    const turn = this.db.prepare("SELECT id FROM turns WHERE run_id = ? AND status IS NULL").get(runId);
+    this.requests.add({ sessionId: root.id, ...(child && { childSessionId: sessionId }), runtimeId: root.runtimeId, runId,
+      ...(turn && { turnId: String(turn.id) }), request: child ? { ...request, subagent: true } : request });
   }
 
   highWater(id: string): number {
@@ -395,7 +416,7 @@ export class Store {
     `).all(sessionId, turnId);
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
-      if (item.type === "delegation" || item.type === "handoff") continue; // 生命周期独立于发起轮次。
+      if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {
@@ -546,6 +567,7 @@ export class Store {
       }
       case "UsageUpdated":
         db.prepare("INSERT OR REPLACE INTO usage(session_id, payload) VALUES (?, ?)").run(sessionId, JSON.stringify(event));
+        this.recordRequest(event);
         break;
     }
   }

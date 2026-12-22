@@ -3,6 +3,7 @@ import type {
 } from "@tenonade/protocol";
 import type { Discovery } from "../driver.js";
 import { fail, RequestError } from "../../core/errors.js";
+import { string } from "../stdio.js";
 import { fields, idOf, type AppServer, type Fields } from "./rpc.js";
 
 // codex-cli 0.177.4 的 thread/start 使用 sandbox，thread/settings/update 使用 sandboxPolicy。
@@ -138,6 +139,10 @@ export class ThreadConfig {
     const defaults = await this.server.request("thread/start", { cwd: this.cwd, ephemeral: true });
     await this.server.request("thread/unsubscribe", { threadId: idOf(fields(defaults.thread).id) });
     return this.defaults = defaults;
+  }
+
+  get model() {
+    return this.current.modelId ?? string((this.defaults ?? this.original).model);
   }
 
   get turnOptions() {

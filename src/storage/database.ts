@@ -91,6 +91,12 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+  -- 主会话和它的原生子 agent 记在同一个 session_id 下。
+  CREATE TABLE IF NOT EXISTS usage_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),
+    at INTEGER NOT NULL, payload TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS usage_requests_by_session ON usage_requests(session_id, id);
   CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
 
   -- A 的卡片、原请求和通知继续与本机委派共用。两个游标只计完整落库的内容。

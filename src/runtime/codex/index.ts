@@ -1,4 +1,4 @@
-// 共享 app-server 和 thread 路由参考 t3code CodexAdapter.ts，按 Tenon 契约重写。
+// app-server 和 thread 路由参考 t3code CodexAdapter.ts，按 Tenon 契约重写。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { codexQuota } from "../quota.js";
@@ -37,13 +37,24 @@ export function localCodexDrivers(path?: string): RuntimeDriver[] {
 }
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
-  let runtime: CodexRuntime | undefined;
-  const shared = () => runtime ??= new CodexRuntime(options, () => { runtime = undefined; });
+  // 探测留下的就绪进程，交给下一个打开的会话。
+  let spare: CodexRuntime | undefined;
+  const sessions = new Map<string, CodexSession>();
+  const create = (env?: NodeJS.ProcessEnv) => new CodexRuntime(options, env);
+  function register(session: CodexSession) {
+    sessions.set(session.nativeSessionId, session);
+    session.closed = () => { sessions.delete(session.nativeSessionId); };
+    return session;
+  }
   async function open(input: OpenSession, threadId?: string) {
     input.signal.throwIfAborted();
-    // 正在使用的线程再次 resume 只会重新加入，无法替换 MCP 配置。切换期间保留旧进程以便失败回退。
-    if (threadId && runtime?.has(threadId)) return new CodexRuntime(options, () => {}).open(input, threadId);
-    return shared().open(input, threadId);
+    // 0.179.0 只允许一个进程写同一线程，取消订阅后仍不释放，要等旧进程退出。
+    // 新进程打开失败时旧会话已标为断开，下一条消息会自动续接。
+    if (threadId) await sessions.get(threadId)?.close();
+    input.signal.throwIfAborted();
+    const runtime = spare?.alive ? spare : create();
+    spare = undefined;
+    return register(await runtime.open(input, threadId));
   }
 
   return {
@@ -67,11 +78,16 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     },
     async discover(signal) {
       // 刷新总是启动新进程。只有环境与真实会话一致时，才可把初次探测的进程留给首个线程。
-      if (runtime) await runtime.closeIfIdle();
+      const old = spare;
+      spare = undefined;
+      await old?.closeIfIdle();
       signal.throwIfAborted();
       const env = probeEnv("codex");
-      if (!runtime && env === process.env) return shared().discover(signal, true);
-      return new CodexRuntime(options, () => {}, env).discover(signal);
+      if (env !== process.env) return create(env).discover(signal);
+      const runtime = create();
+      const result = await runtime.discover(signal, true);
+      if (runtime.alive) spare = runtime;
+      return result;
     },
     async refreshQuota(signal) {
       const server = new AppServer((options.launch ?? launchCodex)(probeEnv("codex")), () => {}, () => {});
@@ -98,8 +114,10 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
         await server.close();
       }
     },
-    // 独立进程读取落盘的源记录，避免把分叉的 thread/started 归到源线程的子任务。
-    forkSession: (input, point) => new CodexRuntime(options, () => {}).open(input, undefined, point),
+    async forkSession(input, point) {
+      const session = await create().open(input, undefined, point);
+      return session && register(session);
+    },
     startSession: input => open(input),
     async resumeSession(input, threadId) {
       try {
@@ -114,22 +132,31 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   };
 }
 
+// 每个会话独占一个进程，关闭会话就能释放线程的写入权。
 class CodexRuntime {
   private readonly server: AppServer;
-  private readonly sessions = new Map<string, CodexSession>();
-  private readonly children = new Map<string, CodexSession>();
+  private session?: CodexSession;
+  private readonly children = new Set<string>();
+  private readonly totals = new Map<string, string>();
   private opening = 0;
-  private disconnected = false;
 
-  constructor(options: Options, release: () => void, env?: NodeJS.ProcessEnv) {
+  constructor(options: Options, env?: NodeJS.ProcessEnv) {
     this.server = new AppServer((options.launch ?? launchCodex)(env), message => {
       const { params, method } = message;
-      // 额度回报属于整个 app-server，原生通知没有 threadId。共享进程只上报一次。
+      const { session } = this;
+      // 额度回报属于整个 app-server，原生通知没有 threadId。
       if (method === "account/rateLimits/updated") {
-        this.sessions.values().next().value?.reportQuota?.(codexQuota(params, "response"));
+        session?.reportQuota?.(codexQuota(params, "response"));
         return;
       }
       let id = String(params.threadId);
+      if (method === "thread/tokenUsage/updated") {
+        // 续接和开轮时会重发旧的累计。累计变化才说明有新的请求。
+        const total = JSON.stringify(object(params.tokenUsage).total);
+        params.fresh = this.totals.get(id) !== total;
+        if (id === session?.nativeSessionId) params.model = session.model;
+        this.totals.set(id, total);
+      }
       if (method === "thread/started") {
         const thread = fields(params.thread);
         const source = thread.source as { subagent?: { thread_spawn?: { parent_thread_id?: string } } } | undefined;
@@ -138,28 +165,19 @@ class CodexRuntime {
         id = String(parent);
         params.parentThreadId = id;
       }
-      const session = this.sessions.get(id) ?? this.children.get(id);
-      if (session) {
+      if (session && (id === session.nativeSessionId || this.children.has(id))) {
         const ids = method === "thread/started" ? [String(fields(params.thread).id)] :
           (method === "item/started" || method === "item/completed") && params.item ? receivers(fields(params.item)) : [];
-        for (const child of ids) {
-          if (!this.sessions.has(child) && !this.children.has(child)) this.children.set(child, session);
-        }
+        for (const child of ids) if (child !== session.nativeSessionId) this.children.add(child);
         session.receive(message);
       } else if (message.id !== undefined) this.server.reject(message.id, "Unknown Codex thread");
-    }, error => {
-      this.disconnected = true;
-      release();
-      for (const session of this.sessions.values()) session.receive(error);
-    });
+    }, error => this.session?.receive(error));
   }
+
+  get alive() { return this.server.alive; }
 
   async closeIfIdle() {
-    if (this.sessions.size === 0 && this.opening === 0) await this.server.close();
-  }
-
-  private async unsubscribe(threadId: string) {
-    if (!this.disconnected) await this.server.request("thread/unsubscribe", { threadId }, 3000);
+    if (!this.session && this.opening === 0) await this.server.close();
   }
 
   async discover(signal: AbortSignal, reuse = false) {
@@ -170,7 +188,7 @@ class CodexRuntime {
       await untilAbort(this.server.ready, deadline);
       const result = await untilAbort(discover(this.server), deadline);
       if (reuse && !result.status && !signal.aborted) {
-        // 仅浏览目录时及时释放。已有会话由最后一个线程关闭，探测超时不能中断它。
+        // 仅浏览目录时及时释放，不能中断已经交给会话的进程。
         const idle = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
         idle.addEventListener("abort", () => void this.closeIfIdle(), { once: true });
         keep = true;
@@ -180,10 +198,6 @@ class CodexRuntime {
       this.opening--;
       if (!keep) await this.closeIfIdle();
     }
-  }
-
-  has(threadId: string) {
-    return this.sessions.has(threadId);
   }
 
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
@@ -221,55 +235,30 @@ class CodexRuntime {
       }) : resumeId === undefined
         ? this.server.request("thread/start", deferEnvironment ? { ...params, environments: [] } : params)
         : this.server.resume({ ...params, threadId: resumeId, excludeTurns: true });
-      const loaded = request.then(async result => {
-        const id = idOf(fields(result.thread).id);
-        // 取消时别的会话仍可能在用此进程，迟到的 thread 也要释放。
-        if (signal.aborted && !this.sessions.has(id)) await this.unsubscribe(id);
-        signal.throwIfAborted();
-        return { id, result };
-      });
-      const { id, result } = await untilAbort(loaded, signal);
-      if (this.sessions.has(id)) throw new Error("Codex thread already open");
+      const result = await untilAbort(request, signal);
+      const id = idOf(fields(result.thread).id);
       if (fork) {
         const { turns } = fields(result.thread);
         if (id === fork.nativeSessionId || !Array.isArray(turns) || turns.at(-1)?.id !== fork.boundaryId) {
-          await this.unsubscribe(id);
           throw new Error("Codex fork did not confirm the requested boundary");
         }
       }
-      if (resumeId !== undefined && id !== resumeId) {
-        await this.unsubscribe(id);
-        throw new Error("Codex thread/resume returned a different thread ID");
-      }
+      if (resumeId !== undefined && id !== resumeId) throw new Error("Codex thread/resume returned a different thread ID");
       const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config);
-      try {
-        checkSettings(runtimeId, config, result);
-        if (deferEnvironment) {
-          await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);
-          const snapshot = await untilAbort(this.server.request("thread/read", { threadId: id, includeTurns: false }), signal);
-          const { id: actual, environments } = fields(snapshot.thread);
-          if (actual !== id || !Array.isArray(environments) || environments.length !== 1 || environments[0]?.cwd !== project.path) {
-            throw new Error("Codex did not restore the project environment");
-          }
+      checkSettings(runtimeId, config, result);
+      if (deferEnvironment) {
+        await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);
+        const snapshot = await untilAbort(this.server.request("thread/read", { threadId: id, includeTurns: false }), signal);
+        const { id: actual, environments } = fields(snapshot.thread);
+        if (actual !== id || !Array.isArray(environments) || environments.length !== 1 || environments[0]?.cwd !== project.path) {
+          throw new Error("Codex did not restore the project environment");
         }
-        await settings.apply(config, signal);
-        signal.throwIfAborted();
-      } catch (error) {
-        await this.unsubscribe(id);
-        throw error;
       }
-      const session = new CodexSession(this.server, id, settings, reportQuota, async () => {
-        try {
-          await this.unsubscribe(id);
-        } finally {
-          this.sessions.delete(id);
-          for (const [key, owner] of this.children) if (owner === session) this.children.delete(key);
-          await this.closeIfIdle();
-        }
-      });
+      await settings.apply(config, signal);
+      signal.throwIfAborted();
+      const session = new CodexSession(this.server, id, settings, reportQuota);
       session.title = string(fields(result.thread).name);
-      this.sessions.set(id, session);
-      return session;
+      return this.session = session;
     } finally {
       this.opening--;
       await this.closeIfIdle();
@@ -279,6 +268,7 @@ class CodexRuntime {
 
 class CodexSession implements RuntimeSession {
   title?: string;
+  closed?: () => void;
   private readonly renamed = Promise.withResolvers<string>();
   private readonly commands: Commands;
   private retired = false;
@@ -290,7 +280,6 @@ class CodexSession implements RuntimeSession {
     readonly nativeSessionId: string,
     private settings: ThreadConfig,
     readonly reportQuota: OpenSession["reportQuota"],
-    private release: () => Promise<void>,
   ) {
     this.commands = new Commands(server, nativeSessionId);
   }
@@ -308,6 +297,10 @@ class CodexSession implements RuntimeSession {
 
   configure(config: SessionConfig, signal: AbortSignal) {
     return this.settings.apply(config, signal);
+  }
+
+  get model() {
+    return this.settings.model;
   }
 
   get permissionMode() {
@@ -364,6 +357,7 @@ class CodexSession implements RuntimeSession {
       await active.interrupt(AbortSignal.timeout(2000)).catch(() => {});
       active.receive(new Error("Codex session closed"));
     }
-    await this.release();
+    await this.server.close();
+    this.closed?.();
   }
 }

@@ -362,6 +362,23 @@ export function program() {
         ...(title && { title: choice(title) }), ...(suggestion && { suggestion: choice(suggestion) }),
       }));
     });
+  const context = cli.command("context").description("Refresh a Super Agent's context and set when it happens automatically");
+  context.command("status <sessionId>").action(sessionId =>
+    withClient(client => client.request({ type: "GetContextStatus", sessionId })));
+  context.command("refresh <sessionId>").action(sessionId =>
+    withClient(client => client.request({ type: "RefreshContext", sessionId })));
+  context.command("settings").option("--auto <percent>", "50-100, 100 turns it off").action(({ auto }) =>
+    withClient(client => client.request(auto === undefined ? { type: "GetContextSettings" }
+      : { type: "SetContextSettings", autoRefreshPercent: Number(auto) })));
+  const usage = cli.command("usage").description("View recorded model requests");
+  const usageRange = (command: Command) => command.option("--session <id>").option("--since <ms>").option("--until <ms>");
+  const readRange = ({ session, since, until }: Record<string, string | undefined>) => ({ sessionId: session,
+    since: since === undefined ? undefined : Number(since), until: until === undefined ? undefined : Number(until) });
+  usageRange(usage.command("list").option("--limit <count>").option("--cursor <cursor>")).action(({ limit, cursor, ...range }) =>
+    withClient(client => client.request({ type: "ListUsageRequests", ...readRange(range), cursor,
+      limit: limit === undefined ? undefined : Number(limit) })));
+  usageRange(usage.command("summary").addOption(new Option("--by <group>").choices(["session", "runtime", "model"])))
+    .action(({ by, ...range }) => withClient(client => client.request({ type: "SummarizeUsage", ...readRange(range), groupBy: by })));
   const approval = cli.command("agent-approval");
   approval.command("status").action(() => withClient(client => client.request({ type: "GetAgentApproval" })));
   approval.command("set").requiredOption("--sessions <state>").requiredOption("--super-agent <state>")

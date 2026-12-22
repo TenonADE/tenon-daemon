@@ -84,6 +84,11 @@ export class Approvals {
     for (const review of this.pending.values()) if (review.parentId === id && !review.delivered) return review;
   }
 
+  /** 已经交给上级、还没有答复的审批。 */
+  waiting(id: string) {
+    return [...this.pending.values()].some(review => review.parentId === id && review.delivered);
+  }
+
   valid(review: Review) {
     return this.pending.get(review.approvalId) === review && this.enabled(this.runs.store.session(review.parentId));
   }

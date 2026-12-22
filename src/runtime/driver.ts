@@ -80,7 +80,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
 }
 
 type Payload<T> = T extends unknown ? Omit<T, "seq" | "sessionId" | "turnId" | "runId"> : never;
-export type RuntimeItem = Payload<Exclude<SessionItem, { type: "userMessage" | "approval" | "question" | "subagent" | "pluginActivity" }>>;
+export type RuntimeItem = Payload<Exclude<SessionItem, { type: "userMessage" | "approval" | "question" | "subagent" | "pluginActivity" | "contextRefresh" }>>;
 export type RuntimeTool = Payload<ToolItem>;
 type Route = { route?: string };
 export type RuntimeEvent =

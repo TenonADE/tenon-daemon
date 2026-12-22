@@ -389,7 +389,7 @@ class AcpSession implements RuntimeSession {
             void work.then(reply, cancel);
           }
         } else if (method === "session/update") {
-          if (update.sessionUpdate === "usage_update") this.usage.window(update);
+          if (update.sessionUpdate === "usage_update") yield* this.usage.window(update);
           else if (update.sessionUpdate === "user_message_chunk") prompts.echoInput(update);
           else {
             if (children && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {

@@ -3,11 +3,11 @@ import { hash, randomUUID } from "node:crypto";
 import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
-  DecideDelegation, DelegationItem, ListSessions, ProjectRemoved, ReadReference, ReplyToReference, ResultSummary, SetDelegationTools,
-  SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
+  DecideDelegation, DelegationItem, ListSessions, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
+  SetDelegationTools, SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, createScratch, listDirectory, removeProject } from "../paths.js";
+import { addProject, agentApproval, assistSettings, contextSettings, createScratch, listDirectory, removeProject } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -29,6 +29,7 @@ import { promptTitle, startTitle } from "./titles.js";
 import { Suggestions } from "./suggestions.js";
 import { InputCommands } from "./commands.js";
 import { Approvals, type Review } from "./approvals.js";
+import { collectContext, contextStatus, type NewContext } from "./context.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
@@ -85,7 +86,12 @@ export class Core {
         if (!this.runs.channels) fail("PeerUnsupported", "Peer channel unavailable");
         return this.runs.channels.request(pluginId, request.params.peerId, request.params.payload, signal);
       }
-      if (request.method === "host.request") return readSession(this, pluginId, request, signal);
+      if (request.method === "host.request") {
+        const { command } = request.params;
+        if (command.type !== "ListUsageRequests" && command.type !== "SummarizeUsage") return readSession(this, pluginId, command, signal);
+        if (!manifest.contributes.usageHistory) fail("PermissionDenied", "Plugin did not declare usageHistory");
+        return command.type === "SummarizeUsage" ? store.requests.summary(command) : store.requests.list(command);
+      }
       const { sessionId, text, unknownDelegationId } = request.params;
       if (!manifest.contributes.sessionMessages || !bound(store.session(sessionId), pluginId)) {
         fail("PermissionDenied", "Session outside plugin scope");
@@ -154,7 +160,7 @@ export class Core {
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
-            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
+            "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -181,6 +187,10 @@ export class Core {
       }
       case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetAssistSettings": return assistSettings(this.runs.config);
+      case "GetContextSettings": return contextSettings(this.runs.config);
+      case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
+      case "ListUsageRequests": return this.store.requests.list(command);
+      case "SummarizeUsage": return this.store.requests.summary(command);
       case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
       case "ListCommands": return this.commands.list(command, signal);
       case "SearchFiles": {
@@ -281,6 +291,14 @@ export class Core {
         this.store.commitBatch([], { request, result });
         return result;
       }
+      case "SetContextSettings": {
+        const result = contextSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
+      case "RefreshContext":
+        return this.exclusive(command.sessionId, signal, operation =>
+          this.refresh(command, "manual", operation, request), "SessionBusy");
       case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
         const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);
@@ -409,7 +427,33 @@ export class Core {
     authorizeInbound(this.remote!.peers.lan, inbound, session.projectId, runtime, mode, !!session.unattended);
   }
 
-  private async change(command: Handoff | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request, references = false) {
+  private waiting(sessionId: string) {
+    return this.approvals.waiting(sessionId) || this.store.work.hasPendingWork(sessionId);
+  }
+
+  private contextStatus(session: Session) {
+    return contextStatus(this.runs, session, this.waiting(session.id));
+  }
+
+  // 须在 exclusive 内调用，此时没有进行中的轮次。失败时旧的原生会话继续使用。
+  private async refresh(command: RefreshContext, trigger: "manual" | "auto", signal: AbortSignal, request?: Request) {
+    const session = this.store.session(command.sessionId);
+    if (!this.runs.scope(session).coordinator) fail("Forbidden", "Only Super Agent sessions can refresh context");
+    if (this.waiting(session.id)) fail("SessionBusy", "Waiting for an approval or a native subtask");
+    const context = await collectContext(this.runs, session, trigger, signal);
+    try {
+      return await this.change(command, signal, request, false, context);
+    } catch (error) {
+      checkCancelled(signal);
+      const reason = (error instanceof RequestError ? error.message : "Runtime start failed").slice(0, 512);
+      this.store.commit(session.id, [{ type: "ItemAdded", item: { type: "contextRefresh", id: randomUUID(), status: "failed",
+        trigger, sections: [], estimatedTokens: 0, reason } }]);
+      fail("ContextRefreshFailed", reason);
+    }
+  }
+
+  private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
+    references = false, context?: NewContext) {
     const session = this.store.session(command.sessionId);
     if (command.type === "Handoff") {
       this.checkExecution({ ...session, remote: command.remote, runtimeId: command.toRuntimeId }, undefined, true);
@@ -420,7 +464,7 @@ export class Core {
         command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
       }
     }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context);
     this.approvals.recheck();
     if (result.type === "Session") {
       this.sessionBound(result);
@@ -719,6 +763,10 @@ export class Core {
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
       if (session.remote) this.plugins.running(session.remote.workspaceProvider);
+      if (this.contextStatus(session).autoRefresh) {
+        // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
+        await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
+      }
       const enabled = this.runs.enabled(session);
       let current = this.runs.live.get(sessionId);
       if (current && ((references && !current.references) || this.runs.toolsChanged(session, current) ||

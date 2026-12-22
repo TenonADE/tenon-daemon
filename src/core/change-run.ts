@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Handoff, HandoffItem, Request, Session, SetDelegationTools, SetSessionPlugins } from "@tenonade/protocol";
+import type { Handoff, HandoffItem, RefreshContext, Request, Session, SetDelegationTools, SetSessionPlugins } from "@tenonade/protocol";
 import { requireCapability, requireConfig } from "../runtime/registry.js";
 import type { Replay } from "../storage/collaboration.js";
 import type { NewEvent } from "../storage/store.js";
+import type { NewContext } from "./context.js";
 import { permission, transition, update, type Delegations } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { estimate, selectReplay } from "./history.js";
@@ -10,8 +11,8 @@ import type { LiveRun, Runs } from "./runs.js";
 
 // 原生端成功打开后才切换投影。旧会话在提交前一直可用。
 export async function changeRun(
-  runs: Runs, links: Delegations, origin: Session, command: Handoff | SetDelegationTools | SetSessionPlugins,
-  signal: AbortSignal, request?: Request, references = false,
+  runs: Runs, links: Delegations, origin: Session, command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins,
+  signal: AbortSignal, request?: Request, references = false, context?: NewContext,
 ) {
   const { store } = runs;
   const { id, runtimeId: fromRuntimeId } = origin;
@@ -42,6 +43,10 @@ export async function changeRun(
   let replay: Omit<Replay, "runId"> | undefined;
   let item: HandoffItem | undefined;
   try {
+    if (context) {
+      replay = context.replay;
+      live = await runs.open(session, signal, { runtime: target, preference, replay });
+    } else
     if (handoff) {
       const source = current?.runtime ?? (!origin.remote ? previousRuntime(runs, fromRuntimeId) : undefined);
       const sameAccount = source?.harness === target.harness && source.accountId === target.accountId;
@@ -82,6 +87,7 @@ export async function changeRun(
       if (item) drafts.push({ type: "ItemAdded", item: fromRuntimeId !== toRuntimeId ? item : {
         type: "notice", id: item.id, status: "completed", text: `Handoff to ${remote?.peerId ?? "this machine"}. Replayed about ${item.replayedTokens} tokens.`,
       } });
+      if (context) drafts.push({ type: "ItemAdded", item: context.item });
       const link = links.incoming(id);
       if (link) {
         const next = transition(link, link.delegation.state, {
@@ -93,7 +99,7 @@ export async function changeRun(
     }
     store.keepListFields(session);
     if (binding || handoff) drafts.push({ type: "SessionUpdated", session });
-    const result = handoff ? { type: "Ok" as const } : binding ? session : runs.injections(origin, preference, live ?? current, replay);
+    const result = handoff || context ? { type: "Ok" as const } : binding ? session : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {
       if (live && origin.delegatedFrom?.peerId) store.remote.change(id, {
         runtimeId: toRuntimeId, permissionMode: permission(target, session.config, live.native),

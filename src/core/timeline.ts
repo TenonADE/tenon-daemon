@@ -93,7 +93,7 @@ export class Timeline {
       case "ChildStarted": return this.startChild(event);
       case "ChildEnded": return this.endChild(event);
       case "UsageUpdated":
-        this.store.commit(sessionId, [{ ...event, runId: run.id }]);
+        this.usage(event, sessionId, run.id);
         break;
       case "ItemDelta":
         if (!this.secrets.size) this.store.commit(sessionId, [{ ...event, itemId: this.itemId(route, event.itemId) }]);
@@ -121,6 +121,15 @@ export class Timeline {
       }
       default: throw new Error("Invalid runtime event");
     }
+  }
+
+  // 保留时长只在写缓存时报告，没有写入的请求沿用同一原生会话上次的值。
+  private usage(event: Extract<RuntimeEvent, { type: "UsageUpdated" }>, sessionId: string, runId: string) {
+    const last = this.store.usage(sessionId);
+    const cacheTtlSeconds = event.cacheTtlSeconds ?? last?.cacheTtlSeconds;
+    const lastRequestAt = event.request && !event.request.subagent ? event.request.at : last?.lastRequestAt;
+    this.store.commit(sessionId, [{ ...event, runId, ...(cacheTtlSeconds !== undefined && { cacheTtlSeconds }),
+      ...(lastRequestAt !== undefined && { lastRequestAt }) }]);
   }
 
   private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>) {

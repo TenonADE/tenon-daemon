@@ -33,7 +33,7 @@ pnpm test
 | `src/peers/plugins.ts` | 工作区提供者目录和插件跨机请求 |
 | `src/runtime/registry.ts` | 设备、harness、账号注册与能力检查 |
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
-| `src/runtime/codex/` | 共享的 Codex app-server、stdio RPC 和 thread 事件映射 |
+| `src/runtime/codex/` | 每个会话独立的 Codex app-server、stdio RPC 和 thread 事件映射 |
 | `src/runtime/stdio.ts` | Codex、ACP 和 Pi 共用的 LF 分帧、请求关联与进程关闭 |
 | `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity 和 Grok 的原生会话配置 |
 | `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩 |
@@ -123,6 +123,7 @@ tenon plugin remove probe
 
 - 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，以及正在为其显示面板或视图的会话，`Subscribe` 每次从游标取下一帧。
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
+- 声明 `usageHistory` 才能用 `host.request` 查询[用量记录](#用量记录)，范围是本机全部会话，不含对话内容。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
 ### 内置插件
@@ -172,7 +173,7 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。业务协议 v4 要求 `user_version = 4`。旧库无法推断委派授权，启动时明确拒绝，保留文件原状。开发期验证请使用新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。会话、轮次和条目的起止时间统一在这里写入，规则见 [protocol 会话事件](../protocol/docs/events.md#时间)。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。重启后仍沿用原工作区，原生分叉即使没有新输入也必须续接已经复制的上下文。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
-- 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
+- 取消后给原生端 2 秒收尾。超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。
 
 ### 自动命名和输入建议
 
@@ -479,6 +480,45 @@ tenon clients revoke <clientId>
 
 `tenon runtime update "$RUNTIME_ID"` 显式调用原生更新，Pi 使用 `update self`，其余内置 CLI 使用 `update`。命令不接受程序或附加参数。同一安装同时只允许一次维护操作。无论成功或失败都重新探测共用该安装的账号，活跃会话继续使用原进程。失败原文优先取 stderr，其次为 stdout，超出 1 MiB 帧限制时报 `FrameTooLarge`。daemon 关闭时停止等待，已启动的安装进程继续运行，不自动重试。
 
+## 更换上下文
+
+Super Agent 会话可以保持不变，内部换成同一 Runtime 的全新原生会话。规则和返回值见 [protocol v4](../protocol/docs/v4.md#14-用量记录和更换上下文)。
+
+```sh
+tenon context status "$SESSION_ID"
+tenon context refresh "$SESSION_ID"
+tenon context settings --auto 65
+```
+
+占用超过阈值且缓存已过期时，在处理下一条用户消息前自动更换。阈值保存在 `config.json`，范围 50–100，100 为关闭。缓存过期按最后一次主线请求加保留时长算，没有报告保留时长的 harness 按 1 小时。正在回复、有待答审批或待授权的委派、原生子任务未结束时不换。派出的任务照常运行，更换期间到达的回执在更换后送进新的原生会话。
+
+带过去的内容由 `src/core/context.ts` 直接拼接，不调用模型，总量不超过 16,000 token。中日韩文字按每字 1 token、ASCII 按每 4 个字符 1 token 估算。
+
+| 顺序 | 内容 | 上限 |
+| --- | --- | --- |
+| 1 | 插件内容：自己的记忆，再是未完成任务及最新摘要 | 单个插件 4,000，合计 8,000 |
+| 2 | 更早的用户原话，从新到旧放满为止 | 其余份额，至少约 4,500 |
+| 3 | 最近几轮对话，最多 12 条，单条过长只留开头 | 3,000 |
+
+插件失败或 5 秒内没有回复时跳过并注明。更早的内容用 `read_session` 按关键词搜索本会话，或用 `read_history` 翻页。整理后的内容随下一条消息发送，在此之前重启也不会丢。打不开新的原生会话时继续用旧的，原因写入时间线。
+
+## 用量记录
+
+```sh
+tenon usage list --session "$SESSION_ID" --limit 20
+tenon usage summary --by model --since "$SINCE_MS"
+```
+
+每次模型请求记一条，按会话保存在 `tenon.db`。每个会话（含其原生子 agent）最多 2,000 条，全库最多 100,000 条，超出时删除最早的。各 harness 只记自己给出的数据。
+
+| harness | 单次请求 | 模型 | 缓存读写 | 上下文占用 | 费用 | 缓存保留时长 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude | 有，子 agent 不含输出量 | 有 | 有 | 有，含类别 | 有 | 有 |
+| Codex | 有 | 有 | 有 | 有 | 无 | 无 |
+| Pi | 有 | 有 | 有 | 有 | 有 | 无 |
+| agy | 有，由相邻累计值相减 | 无 | 有 | 有 | 无 | 无 |
+| Grok | 只有整轮合计和请求次数 | 整轮只用一个模型时有 | 有 | 无，因此不自动更换上下文 | 无 | 无 |
+
 ## 额度
 
 `tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。
@@ -512,7 +552,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 
 - 每次 `turn/start` 都显式发送 `approvalPolicy`、`approvalsReviewer` 和 `sandboxPolicy`。更新配置失败时废弃当前连接，下次提交前重新打开并核对权限。取消时按原生轮次跟踪命令，调用 `thread/backgroundTerminals/terminate` 定向结束仍可能运行的进程，限时等待，不清理整个线程。
 - 只对 `model/list` 声明了 `serviceTiers` 的模型提供 `serviceTier` 选项。省略选项沿用本机速度。显式选择时每轮用 `serviceTierForTurn` 传递，`default` 表示标准速度。Fast、Flex 的可用性和 ID 以模型目录为准，例如支持 Fast 的模型可用 `--model "$MODEL_ID" --option serviceTier=priority`。快速档可能增加用量。
-- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。原生会话共享 `codex app-server --stdio`，按线程分流。账号路由和权限、模式查询并行，整次探测限时 12 秒。探测环境与会话环境相同时，就绪进程最多空闲保留 30 秒供首个线程复用。刷新始终重新探测，不打断现有线程。
+- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。每个原生会话独占一个 `codex app-server --stdio` 进程。0.179.0 的线程只能由一个进程写入，取消订阅不释放，进程退出才释放，所以续接同一线程前先等旧进程退出，否则报 `already has an active writer`。续接失败时会话保留，下一条消息重新续接。账号路由和权限、模式查询并行，整次探测限时 12 秒。探测环境与会话环境相同时，就绪进程最多空闲保留 30 秒供下一个会话使用。刷新始终重新探测，不打断现有线程。
 - macOS 上的 0.177.4 会同步注册技能目录监听。daemon 先以空环境列表建线程，再用项目目录选回默认环境。回读确认线程 ID 和工作目录后才接受输入。该版本新建的线程可能要重新打开才能发现中途新增的技能。
 - 该版本的 `thread/resume` 不能延后选择环境。续接 30 秒未返回时，daemon 用 `thread/loaded/list` 在 2 秒内核对进度。仅当目标线程已载入才继续等同一回执，最多再等 30 秒。不重复续接，仍须核对原生 ID 和权限后才发送输入。
 - 启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
@@ -597,6 +637,8 @@ TENON_SMOKE=1 node test/smoke/attachments.mjs claude
 # 在已隔离并配置登录态的 CLAUDE_CONFIG_DIR、CODEX_HOME 中执行
 TENON_SMOKE_DELEGATION=1 node test/smoke/delegation.mjs
 TENON_SMOKE_RESULT=1 node test/smoke/result-submission.mjs
+TENON_SMOKE_CONTEXT=1 node test/smoke/context-refresh.mjs claude
+TENON_SMOKE_CONTEXT=1 node test/smoke/context-refresh.mjs codex
 node test/record/native.mjs codex plan-mode
 ```
 

@@ -1,5 +1,7 @@
 // stdin/stdout 只走 Codex 的双向协议。IPC 让测试观察请求和控制回放时序。
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { frames } from "./ndjson.mjs";
 
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
@@ -8,6 +10,20 @@ const requests = new Map();
 const workspaces = new Map();
 const [, , platformOs, version = "0.177.4"] = process.argv;
 let initialized = false;
+
+// 0.179.0 只认进程是否还在，取消订阅不会释放线程的写入权。
+function claim(cwd, threadId) {
+  const lock = join(cwd, "." + threadId + ".writer");
+  const pid = existsSync(lock) ? Number(readFileSync(lock, "utf8")) : process.pid;
+  if (pid !== process.pid) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch { /* 上一个写入进程已退出。 */ }
+  }
+  writeFileSync(lock, String(process.pid));
+  return true;
+}
 
 function turn(threadId, text, id) {
   const turnId = randomUUID();
@@ -208,7 +224,11 @@ function receive(frame) {
       if (p.isolatedDynamicTools && p.model === "demo-mini") return reply({
         thread: { id: randomUUID(), ephemeral: true }, isolatedDynamicTools: true, ...settings,
       });
-      return reply({ thread: { id: randomUUID() }, ...settings });
+    {
+      const id = randomUUID();
+      if (p.cwd) claim(p.cwd, id);
+      return reply({ thread: { id }, ...settings });
+    }
     case "thread/read":
       if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)
         ? [{ environmentId: "local", cwd: workspaces.get(p.threadId) }] : [] } });
@@ -219,6 +239,8 @@ function receive(frame) {
       return reply({ thread: { id: randomUUID(), turns: [{ id: p.threadId === "wrong" ? "later" : p.lastTurnId }] }, ...settings });
     case "thread/resume":
       if (p.threadId === "missing") return fail("Unknown native thread");
+      if (p.cwd && !claim(p.cwd, p.threadId)) return fail(`thread ${p.threadId} already has an active writer`);
+      if (existsSync(join(p.cwd ?? "", "fail-resume"))) return fail("resume unavailable");
       if (p.threadId === "auto") return reply({ thread: { id: p.threadId }, ...settings, approvalsReviewer: "auto_review" });
       if (p.threadId === "delayed") {
         process.once("message", () => reply({ thread: { id: p.threadId }, ...settings }));

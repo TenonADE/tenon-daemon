@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { RuntimeCapabilities, Turn } from "@tenonade/protocol";
+import type { RuntimeCapabilities, Turn, UsageRequest } from "@tenonade/protocol";
 import { Items, tool } from "../src/runtime/items.js";
 import type {
   OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks,
@@ -11,6 +11,7 @@ export class FakeRuntime implements RuntimeDriver {
   readonly harness = "fake";
   readonly accountId = "test";
   systemInstructions = true;
+  usageRequest?: UsageRequest;
   readonly capabilities: RuntimeCapabilities = {
     resume: true, steer: true, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, permissionRequest: true, subSessions: true, usageReport: true,
@@ -117,7 +118,8 @@ class FakeSession implements RuntimeSession {
       yield* items.text(messageId, "agentMessage", text);
     }
     yield items.put({ type: "agentMessage", id: messageId, status: "completed", text });
-    if (driver.capabilities.usageReport) yield { type: "UsageUpdated", inputTokens: 3, outputTokens: 7 };
+    if (driver.capabilities.usageReport) yield { type: "UsageUpdated", inputTokens: 3, outputTokens: 7,
+      ...(driver.usageRequest && { request: driver.usageRequest }) };
     yield { type: "TurnEnded", status: "completed" };
   }
 

@@ -6,13 +6,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
-  daemonControl: false, pluginPanels: false,
+  daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
-  pluginPanels: true };
+  pluginPanels: true, usageHistory: true, contextRefresh: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -40,6 +40,12 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (command.type === "SetPluginEnabled" && command.autoBind !== undefined && !features.builtinPlugins) {
     fail("PeerUnsupported", "Upgrade the daemon to choose which sessions use a plugin");
+  }
+  if (["ListUsageRequests", "SummarizeUsage"].includes(command.type) && !features.usageHistory) {
+    fail("PeerUnsupported", "Upgrade the daemon to view usage history");
+  }
+  if (["RefreshContext", "GetContextStatus", "GetContextSettings", "SetContextSettings"].includes(command.type) && !features.contextRefresh) {
+    fail("PeerUnsupported", "Upgrade the daemon to refresh context");
   }
   if (command.type === "SubmitResult" && !features.resultSubmission) fail("PeerUnsupported", "Upgrade the daemon to submit results");
   if (command.type === "ListCommands" && !features.inputCommands || command.type === "SearchFiles" && !features.fileSearch ||
