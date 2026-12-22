@@ -6,7 +6,7 @@ import { decodeMessage, PROTOCOL_VERSIONS } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { maxFrameBytes } from "../src/wire.js";
 import { startDaemon } from "../src/api/server.js";
-import { stop } from "../src/cli/daemon.js";
+import { status, stop } from "../src/cli/daemon.js";
 import { paths } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
@@ -82,6 +82,9 @@ it("拒绝第二个实例且不对原进程执行异常恢复", async () => {
   const { id: sessionId } = await create();
   await client.request({ type: "SendTurn", sessionId, text: "wait" });
   await expect(startDaemon({ home })).rejects.toThrow("already running");
+  vi.stubEnv("TENON_HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  expect(await status()).toEqual({ running: true, pid: process.pid, version: "0.1.0", busy: true });
   const snapshot = await client.request({ type: "GetSnapshot", sessionId });
   expect(snapshot.entities.at(-1)).toMatchObject({ type: "Turn", status: "running" });
 });

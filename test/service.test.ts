@@ -17,7 +17,7 @@ function setup(platform: NodeJS.Platform) {
       output: command === "loginctl" ? "no" : "state = running", error: "",
     };
   });
-  return { userHome, home, platform, uid: 501, run, node: "/my node/bin/node", cli: "/a&b/$cli.js", path: "/a%:/bin" };
+  return { userHome, home, platform, uid: 501, run, node: "/my node/bin/node", cli: "/a&b/$cli.js", path: "/a%:/bin", nodeEnv: {} };
 }
 
 const roots: string[] = [];
@@ -59,6 +59,7 @@ it("LaunchAgent 按 TENON_HOME 隔离并在重装前卸载", async () => {
   env.home = join(env.userHome, "a&b");
   const { file } = await service("install", env);
   expect(file).not.toBe(base.file);
+  expect(readFileSync(file, "utf8")).toContain("<string>start</string><string>--shell-env</string>");
   expect((await service("status", { ...env, home: join(env.userHome, "other") })).file).not.toBe(file);
   const content = readFileSync(file, "utf8");
   expect(content).toContain("<string>/my node/bin/node</string><string>/a&amp;b/$cli.js</string><string>daemon</string><string>start</string>");
@@ -77,6 +78,24 @@ it("LaunchAgent 按 TENON_HOME 隔离并在重装前卸载", async () => {
   await expect(service("uninstall", env)).rejects.toThrow("File not created by tenon service");
   await expect(service("install", env)).rejects.toThrow("File not created by tenon service");
   expect(readFileSync(file, "utf8")).toBe("unrelated");
+});
+
+it("只改登录项时不碰 launchd，Electron 自带的 Node 要带上环境变量", async () => {
+  const env = { ...setup("darwin"), nodeEnv: { ELECTRON_RUN_AS_NODE: "1" } };
+  const { file } = await service("install", env, true);
+  expect(readFileSync(file, "utf8")).toContain("<key>ELECTRON_RUN_AS_NODE</key><string>1</string>");
+  // 默认目录不传给会话里的命令。
+  expect(readFileSync(file, "utf8")).not.toContain("TENON_HOME");
+  await service("install", { ...env, node: "/moved/node" }, true);
+  expect(readFileSync(file, "utf8")).toContain("<string>/moved/node</string>");
+  writeFileSync(file, "unrelated");
+  await expect(service("uninstall", env, true)).rejects.toThrow("File not created by tenon service");
+  rmSync(file);
+  await service("install", env, true);
+  await service("uninstall", env, true);
+  expect(existsSync(file)).toBe(false);
+  expect(env.run).not.toHaveBeenCalled();
+  await expect(service("install", setup("linux"), true)).rejects.toThrow("only macOS");
 });
 
 it("拒绝 root、Windows 和无 systemd 的 Linux", async () => {

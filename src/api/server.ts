@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { once } from "node:events";
 import {
-  chmodSync, lstatSync, rmSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { pino } from "pino";
@@ -16,6 +16,8 @@ import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
 import { startLan, type LanBind } from "./lan-server.js";
+
+const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -63,6 +65,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     chmodSync(files.socket, 0o600);
     // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
     rmSync(files.assist, { recursive: true, force: true });
+    rmSync(files.hosted, { force: true });
     const device = loadDevice(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
@@ -76,7 +79,8 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
       unlinkSync(files.pid);
     }
     lan = await startLan(peers, core, logger, options.lanBind);
-    writeFileSync(files.pid, String(process.pid), { mode: 0o600, flag: "wx" });
+    // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
+    writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });
     peers.start();
     core.plugins.start();
     ready = true;

@@ -24,7 +24,7 @@ export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")
     throw new Error("TENON_HOME is too long for a Unix socket");
   }
   return {
-    root, run, data, socket, pid: join(run, "daemon.pid"), assist: join(run, "assist"),
+    root, run, data, socket, pid: join(run, "daemon.pid"), assist: join(run, "assist"), hosted: join(run, "hosted"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
     peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),
     database: join(data, "tenon.db"), config: join(root, "config.json"),

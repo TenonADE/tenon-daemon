@@ -105,16 +105,20 @@ function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspacePro
 export function program() {
   const cli = new Command().name("tenon");
   const daemon = cli.command("daemon");
-  daemon.command("start").option("--detach", "Run in the background").action(async ({ detach }) => {
-    if (detach) print(await startDetached());
-    else await startForeground();
+  daemon.command("start").option("--detach", "Run in the background")
+    .option("--shell-env", "Load environment variables from the login shell").action(async ({ detach, shellEnv }) => {
+    if (detach) print(await startDetached(shellEnv));
+    else await startForeground(shellEnv);
   });
   daemon.command("status").action(async () => print(await status()));
-  daemon.command("stop").action(async () => print(await stop()));
+  daemon.command("stop").option("--force", "Stop even when installed as a service, until the next login")
+    .action(async ({ force }) => print(await stop(force)));
 
   const services = cli.command("service");
-  for (const action of ["install", "status", "uninstall"] as const) {
-    services.command(action).action(async () => print(await service(action)));
+  services.command("status").action(async () => print(await service("status")));
+  for (const action of ["install", "uninstall"] as const) {
+    services.command(action).option("--next-login", "Only change the login item and leave the running daemon alone (macOS)")
+      .action(async ({ nextLogin }) => print(await service(action, undefined, nextLogin)));
   }
 
   const lan = cli.command("lan");

@@ -6,6 +6,7 @@ import {
 } from "@tenonade/protocol/plugin-rpc";
 import type { Logger } from "pino";
 import { checkCancelled, fail } from "../core/errors.js";
+import { nodeArgs, nodeEnv } from "../node.js";
 import { lineReader, maxFrameBytes } from "../wire.js";
 
 export type HostCall = Extract<PluginRpcRequest, { method: "host.peerRequest" | "host.request" | "host.sendMessage" }>;
@@ -15,8 +16,8 @@ type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" 
 type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest; progress?: (text: string) => void };
 
 function environment() {
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ", "ELECTRON_RUN_AS_NODE"]) {
+  const env: NodeJS.ProcessEnv = { ...nodeEnv };
+  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return env;
@@ -43,7 +44,7 @@ export class PluginRpc {
 
   constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly changed: () => void,
     private readonly handle: HostHandler) {
-    const child = this.child = spawn(process.execPath, [entry], {
+    const child = this.child = spawn(process.execPath, [...nodeArgs, entry], {
       cwd: dataDir, env: environment(), detached: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const utf8 = new TextDecoder("utf8", { fatal: true });

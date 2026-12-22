@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
   CallPluginTool, CommandResult, OpenRemoteRun, RemoteRunEvent, Runtime, Session, SessionConfig,
@@ -9,6 +9,7 @@ import type { WorkspaceResolveResult } from "@tenonade/protocol/plugin-rpc";
 import type { FrameSink } from "../api/frames.js";
 import type { Subscriptions } from "../api/subscriptions.js";
 import { requireMode } from "../peers/authorization.js";
+import { paths } from "../paths.js";
 import type { PeerHandler } from "../peers/manager.js";
 import type { PeerPlugins } from "../peers/plugins.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
@@ -48,6 +49,13 @@ export class HostedRuns {
 
   constructor(private readonly runs: Runs, private readonly plugins: PeerPlugins) {}
 
+  // 托管的轮次只在内存里。用文件标出，`tenon daemon status` 才能知道更换或停止会打断它们。
+  private mark() {
+    const file = paths(dirname(this.runs.config)).hosted;
+    if ([...this.live.values()].some(run => run.active)) writeFileSync(file, "", { mode: 0o600 });
+    else rmSync(file, { force: true });
+  }
+
   private authorize(run: Hosted) {
     const { source, command, native, record, runtime } = run;
     const access = this.plugins.peers.lan.authorize(source, { type: "WatchRemoteRun", runId: command.runId });
@@ -68,6 +76,7 @@ export class HostedRuns {
     const { command, source, native, streamId, streams, sink, disconnected, lifetime } = run;
     if (lifetime.signal.aborted) return;
     this.live.delete(key(source, command.runId));
+    this.mark();
     this.mcp.delete(run.token);
     sink.output.off("close", disconnected);
     lifetime.abort();
@@ -278,6 +287,7 @@ export class HostedRuns {
           if (run.streamId && !run.lifetime.signal.aborted) streams.pushRun(run.streamId, event);
         };
         const current = run.active = new HostedTurn(turn, push, run.lifetime.signal);
+        this.mark();
         void current.drive(native, mode => {
           if (run.active !== current || run.lifetime.signal.aborted) return;
           const { config, unattended } = run.record;
@@ -288,6 +298,7 @@ export class HostedRuns {
         }).then(data => {
           current.cancel();
           run.active = undefined;
+          this.mark();
           push({ type: "RemoteRunEvent", runId, turnId: turn.id, data });
         }).catch(() => this.stop(run));
       }

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { nodeEnv } from "../node.js";
 import { paths } from "../paths.js";
 
 function run(command: string, ...args: string[]) {
@@ -15,7 +16,7 @@ function run(command: string, ...args: string[]) {
 function environment() {
   return {
     platform: process.platform, uid: process.getuid?.(), userHome: homedir(), home: dirname(paths().run),
-    node: process.execPath, cli: fileURLToPath(new URL("../cli.js", import.meta.url)), path: process.env.PATH ?? "", run,
+    node: process.execPath, cli: fileURLToPath(new URL("../cli.js", import.meta.url)), path: process.env.PATH ?? "", nodeEnv, run,
   };
 }
 
@@ -39,7 +40,7 @@ export function serviceInstalled() {
   return (process.platform === "darwin" || process.platform === "linux") && installed(location(environment()));
 }
 
-function unit({ node, cli, path, home }: Environment) {
+function unit({ node, cli, path, home, nodeEnv }: Environment) {
   const quote = (value: string) => JSON.stringify(value.replaceAll("%", "%%"));
   // ':' 禁止 systemd 对参数里的 $ 做变量替换。
   return `[Unit]
@@ -49,21 +50,23 @@ Description=Tenon daemon
 ExecStart=${quote(`:${node}`)} ${quote(cli)} daemon start
 Environment=${quote(`PATH=${path}`)}
 Environment=${quote(`TENON_HOME=${home}`)}
-Restart=on-failure
+${Object.entries(nodeEnv).map(([key, value]) => `Environment=${quote(`${key}=${value}`)}\n`).join("")}Restart=on-failure
 
 [Install]
 WantedBy=default.target
 `;
 }
 
-function plist({ node, cli, path, home }: Environment, name: string, log: string) {
+function plist({ node, cli, path, home, userHome, nodeEnv }: Environment, name: string, log: string) {
   const string = (value: string) => `<string>${value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</string>`;
+  // 默认目录不写出来，否则会话里从源码运行桌面端时，会被当成用户指定了数据目录。
+  const env = { PATH: path, ...(home === join(userHome, ".tenon") ? {} : { TENON_HOME: home }), ...nodeEnv };
+  // 代理和 API key 等不写进文件，由 daemon 启动时从登录 shell 读取。
   return `<plist version="1.0"><dict>
   <key>Label</key>${string(name)}
-  <key>ProgramArguments</key><array>${[node, cli, "daemon", "start"].map(string).join("")}</array>
+  <key>ProgramArguments</key><array>${[node, cli, "daemon", "start", "--shell-env"].map(string).join("")}</array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key>${string(path)}
-    <key>TENON_HOME</key>${string(home)}
+    ${Object.entries(env).map(([key, value]) => `<key>${key}</key>${string(value)}`).join("\n    ")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -73,10 +76,12 @@ function plist({ node, cli, path, home }: Environment, name: string, log: string
 `;
 }
 
-export async function service(action: "install" | "status" | "uninstall", env = environment()) {
+/** nextLogin 只改登录项文件，不碰正在运行的 daemon，下次登录时生效。 */
+export async function service(action: "install" | "status" | "uninstall", env = environment(), nextLogin = false) {
   const { platform, uid, run, home } = env;
   if (platform !== "linux" && platform !== "darwin") throw new Error(`tenon service supports only Linux and macOS (current platform: ${platform})`);
   if (uid === 0) throw new Error("Run tenon service as a non-root user");
+  if (nextLogin && platform !== "darwin") throw new Error("--next-login supports only macOS");
   const config = location(env);
   const { mac, name, file, marker, domain, log } = config;
   const target = `${domain}/${name}`;
@@ -100,7 +105,7 @@ export async function service(action: "install" | "status" | "uninstall", env = 
     const running = !!exists && (mac ? /\bstate = running\b/.test(launchJob() ?? "") : manager("is-active", "--quiet", name).code === 0);
     return { installed: !!exists, file, running, logs: mac ? log : `journalctl --user -u ${name}` };
   }
-  if (mac && exists && launchJob() !== undefined) {
+  if (!nextLogin && mac && exists && launchJob() !== undefined) {
     requireSuccess("bootout", target);
     // bootout 返回时旧进程可能仍在退出，等标签释放后再加载。
     const deadline = Date.now() + 10_000;
@@ -123,6 +128,7 @@ export async function service(action: "install" | "status" | "uninstall", env = 
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, `${marker}\n${content}`, { mode: 0o600, flag: "wx" });
   renameSync(temporary, file);
+  if (nextLogin) return { installed: true, file };
   if (mac) {
     requireSuccess("bootstrap", domain, file);
   } else {

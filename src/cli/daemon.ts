@@ -1,21 +1,32 @@
 import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
+import { nodeEnv } from "../node.js";
 import { paths } from "../paths.js";
 import { serviceInstalled } from "./service.js";
+import { loadShellEnv } from "./shell-env.js";
 
-export async function startForeground() {
+export async function startForeground(shellEnv = false) {
+  if (shellEnv) await loadShellEnv();
   const { startDaemon } = await import("../api/server.js");
   const { localClaudeDrivers } = await import("../runtime/claude/index.js");
   const { localCodexDrivers } = await import("../runtime/codex/index.js");
   const { localAcpDrivers } = await import("../runtime/acp/index.js");
   const { localPiDrivers } = await import("../runtime/pi/index.js");
   const builtins = fileURLToPath(new URL("../builtins/", import.meta.url));
-  const daemon = await startDaemon({ builtins, drivers: [
-    ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
-  ] });
+  let daemon;
+  try {
+    daemon = await startDaemon({ builtins, drivers: [
+      ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
+    ] });
+  } catch (error) {
+    // 登录项遇到已经在运行的 daemon 要正常退出，否则 launchd 会一直重试。
+    if (process.send || (error as Error).message !== "Daemon already running") throw error;
+    return console.error("Daemon already running");
+  }
   const stop = () => {
     void daemon.close().catch(error => {
       console.error(error);
@@ -27,9 +38,9 @@ export async function startForeground() {
   process.send?.("ready");
 }
 
-export async function startDetached() {
-  const child = fork(new URL("../cli.js", import.meta.url), ["daemon", "start"], {
-    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+export async function startDetached(shellEnv = false) {
+  const child = fork(new URL("../cli.js", import.meta.url), ["daemon", "start", ...(shellEnv ? ["--shell-env"] : [])], {
+    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
   });
   const ready = Promise.withResolvers<void>();
   const timer = setTimeout(() => ready.reject(new Error("Daemon start timed out")), 15_000);
@@ -54,12 +65,23 @@ export async function startDetached() {
 
 function readPid(path: string) {
   try {
-    const pid = Number(readFileSync(path, "utf8"));
+    const [first, version] = readFileSync(path, "utf8").split("\n");
+    const pid = Number(first);
     if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid daemon PID");
-    return pid;
+    return { pid, version };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
+  }
+}
+
+/** 直接读数据库，旧版 daemon 也能判断有没有进行中的轮次。 */
+function busy(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare("SELECT 1 FROM turns WHERE status IS NULL LIMIT 1").get() !== undefined;
+  } finally {
+    db.close();
   }
 }
 
@@ -68,9 +90,9 @@ export async function status() {
   try {
     const client = await Client.connect(files.socket);
     client.close();
-    const pid = readPid(files.pid);
-    if (!pid) return { running: false } as const;
-    return { running: true, pid } as const;
+    const daemon = readPid(files.pid);
+    if (!daemon) return { running: false } as const;
+    return { running: true, ...daemon, busy: existsSync(files.hosted) || busy(files.database) } as const;
   } catch (err) {
     if (["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "")) {
       return { running: false } as const;
@@ -79,8 +101,8 @@ export async function status() {
   }
 }
 
-export async function stop() {
-  if (serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
+export async function stop(force = false) {
+  if (!force && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
   process.kill(current.pid, "SIGTERM");
@@ -89,7 +111,7 @@ export async function stop() {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     await delay(50);
-    if (readPid(file) !== current.pid) return { running: false } as const;
+    if (readPid(file)?.pid !== current.pid) return { running: false } as const;
   }
   throw new Error("Daemon stop timed out");
 }

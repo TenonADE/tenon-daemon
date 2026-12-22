@@ -19,6 +19,7 @@ import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
 import { workspace } from "../workspaces/metadata.js";
 import type { Dialogs } from "./dialogs.js";
+import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { estimate, tenonEvent } from "./history.js";
 import { basePrompt, join, missing, resultPrompt, same, type Instruction, type Instructions } from "./instructions.js";
@@ -246,8 +247,7 @@ export class Runs {
 
   servers(args: string[]): OpenSession["mcpServers"] {
     const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
-    const env: Record<string, string> = { TENON_HOME: dirname(this.config) };
-    if (process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = "1";
+    const env = { TENON_HOME: dirname(this.config), ...nodeEnv };
     return { tenon: { command: process.execPath, args: [entry, "mcp", ...args], env } };
   }
 

@@ -414,7 +414,11 @@ tenon service uninstall
 - Linux：写入 ~/.config/systemd/user/，通过 systemd 用户服务启动，失败时重启。若需开机即运行、注销后继续运行，按提示自行执行 `loginctl enable-linger $USER`。没有 systemd 用户服务时用 `tenon daemon start` 前台运行。
 - macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。标准输出和错误写入 TENON_HOME 下的 daemon.log。
 - 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志路径或 journalctl 命令）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
-- 安装后 `tenon daemon stop` 只提示管理方式。uninstall 停止服务并移除服务配置，保留日志和数据。
+- 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
+- macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
+- `tenon daemon status` 返回 running、pid、version 和 busy（有没有进行中的轮次，含其他电脑借这台运行的）。桌面端据此决定是否更换 daemon。
+
+daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`），桌面端安装包就是这样做的。daemon 启动后从自己的环境里去掉这个变量，只在再次启动自己和插件时带上，助手和用户命令看不到它。
 
 ## 局域网直连
 
