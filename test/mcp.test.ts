@@ -150,15 +150,18 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   expect(await mcp.call("cancel", {}, true)).toMatchObject({ code: "InvalidArguments" });
 });
 
-it("超大快照走有界订阅，读到当前水位后释放流，输出仅含主线", async () => {
+it("超大快照走有界订阅，读到当前水位后释放流，分页拼回主线全文", async () => {
   const { client, files, sessionId } = await fixture();
   await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
   await client.request({ type: "SendTurn", sessionId, text: "huge" });
   const mcp = await stdio(files.socket, sessionId);
   const read = await mcp.call("read_session", { sessionId });
-  expect(read.items).toHaveLength(2);
-  expect(read.items[1].text).toBe('🦊中文\n"\\'.repeat(150_000));
-  expect(read.cursor).toBeGreaterThan(5);
+  expect(read).toMatchObject({ items: [{ type: "agentMessage" }], nextCursor: expect.any(String), note: expect.stringContaining("nextCursor") });
+  const { text } = read.items[0];
+  expect(text.length).toBeLessThanOrEqual(24_000);
+  const next = await mcp.call("read_session", { sessionId, cursor: read.nextCursor });
+  const full = '🦊中文\n"\\'.repeat(150_000);
+  expect(full.endsWith(next.items[0].text + text)).toBe(true);
 }, 10_000);
 
 it("缺少会话 MCP 时默认可发消息，显式开启才报错，保留偏好和真实注入量", async () => {
@@ -363,19 +366,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(615);
+  const original = await measure(660);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("d648d9bd188fd2c4b56b4483833a2e7118ffb485b9083b22b8ef39c1395af79e");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("c1ca726417efd9ba6cfc824c436b3d3baaf853994f01dc22595f6bcf12ec9c49");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(690);
+  await measure(735);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(690);
+  await measure(735);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(615)).toBe(original);
+  expect(await measure(660)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {

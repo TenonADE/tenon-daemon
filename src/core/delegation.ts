@@ -1,7 +1,7 @@
 import { tenonEvent } from "./history.js";
 import { randomUUID } from "node:crypto";
 import {
-  canTransitionDelegation, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
+  canTransitionDelegation, clipText, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
   type Delegation, type DelegationItem, type DelegationPermissionMode, type DelegationReceipt, type DelegationState,
   type DelegationTree, type DelegationPermissionRequest, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef,
 } from "@tenonade/protocol";
@@ -30,6 +30,14 @@ export function update(item: DelegationItem): NewEvent {
 }
 
 export function notificationText({ id, receipt }: Notification) {
+  if (receipt.summary) {
+    const { submitted, text, ...result } = receipt.summary;
+    const { revision, status, reason } = receipt;
+    return tenonEvent("receipt", JSON.stringify({ delegationId: id, revision, status,
+      ...(reason && { reason: clipText(reason, 300) }), ...result, summary: text }) +
+      (submitted ? "" : "\nNo result was submitted. This summary is cut from the last reply.") +
+      "\nFull reply: read_session with this delegationId.");
+  }
   const data = JSON.stringify({ delegationId: id, ...receipt });
   if (Buffer.byteLength(data) < 128 * 1024) return tenonEvent("receipt", data);
   return tenonEvent("receipt", JSON.stringify({ delegationId: id, revision: receipt.revision, status: receipt.status,
@@ -55,8 +63,8 @@ export function delegatedTitle(task: string) {
 }
 
 export function checkCard(item: DelegationItem) {
-  // 任务原文不能分段。为后续子链接、回执元数据、失败原因留空间。
-  if (!fits(item.delegation.parentSessionId, { type: "ItemAdded", item: { ...item, reason: " ".repeat(2048) } })) {
+  // 任务原文不能分段。为后续子链接、回执元数据和摘要、失败原因留空间。
+  if (!fits(item.delegation.parentSessionId, { type: "ItemAdded", item: { ...item, reason: " ".repeat(18 * 1024) } })) {
     fail("FrameTooLarge", "Delegation metadata and task exceed the event budget");
   }
 }
@@ -168,6 +176,17 @@ export class Delegations {
     return link && !link.peerId ? this.store.work.get(link.sessionId, link.delegationId) : undefined;
   }
 
+  // 由 Super Agent 直接派出，回执只给它摘要。
+  supervised(sessionId: string) {
+    return !!this.store.session(sessionId).delegatedFrom?.submitResult;
+  }
+
+  // 没有子轮次，因而没有回执可交。
+  reportUnstarted({ delegation: { id: delegationId, parentSessionId, state: status }, notification, reason }: DelegationItem) {
+    if (notification === "none") return;
+    this.store.work.addMessage(parentSessionId, tenonEvent("receipt", JSON.stringify({ delegationId, status, reason })));
+  }
+
   waiting(sessionId: string, waiting: boolean) {
     const item = this.incoming(sessionId);
     if (item && item.delegation.state === (waiting ? "running" : "awaiting_input")) {
@@ -185,22 +204,22 @@ export class Delegations {
       return;
     }
     const { work } = this.store;
-    if (work.reported(item.delegation, turnId)) return;
+    const settled = work.settle({ turnId, status, reason, text: finalText ?? (status === "completed" ? work.finalReply(turnId) : "") },
+      this.supervised(sessionId));
+    if (work.reported(item.delegation, settled.turnId)) return;
     const { id, parentSessionId } = item.delegation;
     // ACP 会在轮次中报告模式变化。回执和卡片一起采用本轮最后确认的档位。
     const permissionMode = nativeMode ?? item.delegation.permissionMode;
     const revision = item.delegation.revision + 1;
-    const receipt: DelegationReceipt | undefined = item.notification === "none" ? undefined : {
-      revision, turnId, status, permissionMode, text: finalText ?? (status === "completed" ? work.finalReply(turnId) : ""), reason,
-    };
-    const reported = { ...transition(item, "reported", { revision, permissionMode }), receipt, reason };
-    const complete = transition(reported, status);
+    const receipt: DelegationReceipt | undefined = item.notification === "none" ? undefined : { ...settled, revision, permissionMode };
+    const reported = { ...transition(item, "reported", { revision, permissionMode }), receipt, reason: settled.reason };
+    const complete = transition(reported, settled.status);
     const pending = receipt && !muted && item.notification !== "none"
       ? { id, notification: item.notification, receipt } : undefined;
     this.store.commitBatch([{ sessionId, drafts },
       { sessionId: parentSessionId, drafts: [update(reported), update(complete)] }],
     undefined, () => {
-      work.report(complete.delegation, turnId, pending);
+      work.report(complete.delegation, settled.turnId, pending);
       this.treeChanged(parentSessionId);
     });
     return pending && parentSessionId;
@@ -215,11 +234,15 @@ export class Delegations {
 
   recover() {
     this.store.remote.recover();
+    this.store.work.recoverMessages();
     for (const item of this.store.work.unfinished()) {
       const { parentSessionId, childSessionId, state } = item.delegation;
       if (state === "queued" && item.delegation.permissionRequest && !item.delegation.permissionRequest.decision) continue;
       if (state === "queued" || state === "accepted") {
-        this.store.commit(parentSessionId, [update({ ...transition(item, "failed"), reason: "Daemon interrupted before start" })]);
+        const failed = { ...transition(item, "failed"), reason: "Daemon interrupted before start" };
+        this.store.commit(parentSessionId, [update(failed)]);
+        // 用户批准后才创建的委派没有等待结果的工具调用，只能另行通知。
+        if (item.delegation.permissionRequest?.decision) this.reportUnstarted(failed);
         continue;
       }
       if (state === "reported") {
@@ -230,7 +253,7 @@ export class Delegations {
       const turns = this.store.work.unreported(item.delegation);
       if (childSessionId && turns.length) {
         for (const turn of turns) if (turn.status !== "running") {
-          this.finish(childSessionId, turn.id, turn.status, turn.reason, [], true, turn.status === "failed" ? "" : undefined);
+          this.finish(childSessionId, turn.id, turn.status, turn.reason, [], !this.supervised(childSessionId), turn.status === "failed" ? "" : undefined);
         }
       } else if (state !== "unknown") {
         this.store.commit(parentSessionId, [update(transition(item, "unknown"))]);

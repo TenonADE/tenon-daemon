@@ -145,13 +145,13 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     if (!("type" in edge) || edge.type !== "Delegation") throw new Error("Missing delegation");
     expect(edge.projectId).toBe("b");
     const child = { sessionId: edge.childSessionId! };
-    expect(await one.invoke("read_session", child)).toMatchObject(child);
+    expect(await one.invoke("read_session", child)).toMatchObject({ items: [{ text: "work" }, { text: "work" }] });
     await expect(two.invoke("read_session", child)).rejects.toMatchObject(denied);
     await expect(one.invoke("read_session", { sessionId: unrelated.id })).rejects.toMatchObject(denied);
     await expect(one.invoke("delegate", { ...job, projectId: "c", delegationId: "outside" })).rejects.toMatchObject(denied);
     await one.data("task", { op: "upsert", title: "Build", delegationIds: ["d"] });
-    expect((await one.data("task", { op: "list" })).versions).toHaveLength(1);
-    expect((await two.data("task", { op: "list" })).versions).toHaveLength(0);
+    expect((await one.data("task", { op: "list" })).tasks).toMatchObject([{ title: "Build", delegations: [{ delegationId: "d" }] }]);
+    expect((await two.data("task", { op: "list" })).tasks).toEqual([]);
     expect(await one.invoke("send_message", { ...child, text: "continue" })).toMatchObject({ type: "Turn" });
     await expect(client.request({ type: "SetSessionPlugins", ...child, plugins: managed }))
       .rejects.toMatchObject({ detail: { code: "InvalidPlugin" } });

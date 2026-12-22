@@ -31,6 +31,17 @@ export function sessionProbe(messages = true, id = "probe") {
   return path;
 }
 
+/** 只保留协调和消息权限的总管插件。 */
+export function bossPlugin() {
+  const path = tempHome();
+  cpSync("test/fixtures/plugins/probe", path, { recursive: true });
+  const file = join(path, "tenon-plugin.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
+  const { actions } = manifest.contributes;
+  writeFileSync(file, JSON.stringify({ ...manifest, id: "boss", contributes: { coordinator: true, sessionMessages: true, actions } }));
+  return path;
+}
+
 export function testProject(path = tempHome()): Project {
   return { type: "Project", id: "work", deviceId: "test", name: "Work", path };
 }

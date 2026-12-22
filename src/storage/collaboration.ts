@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  decodeItem, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt, type HistoryMessage,
-  type Turn,
+  decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
+  type HistoryMessage, type ResultSummary, type Turn,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -12,6 +12,12 @@ export interface Notification {
   id: string;
   notification: "steer" | "after_turn";
   receipt: DelegationReceipt;
+}
+
+export interface SessionMessage {
+  messageId: number;
+  pluginId?: string;
+  text: string;
 }
 
 export interface Replay {
@@ -91,9 +97,11 @@ export class CollaborationStore {
   unreported({ parentSessionId, id, childSessionId }: Delegation): Turn[] {
     if (!childSessionId) return [];
     return this.db.prepare(`SELECT t.payload FROM turns t JOIN runs r ON r.id = t.run_id
-      WHERE r.session_id = ? AND t.status IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM reports WHERE session_id = ? AND id = ? AND turn_id = t.id
-      ) ORDER BY t.rowid`).all(childSessionId, parentSessionId, id).map(row => JSON.parse(String(row.payload)));
+      LEFT JOIN task_results w ON w.turn_id = t.id
+      WHERE r.session_id = ? AND t.status IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_results WHERE work_turn = t.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM reports WHERE session_id = ? AND id = ? AND turn_id = coalesce(w.work_turn, t.id)
+        ) ORDER BY t.rowid`).all(childSessionId, parentSessionId, id).map(row => JSON.parse(String(row.payload)));
   }
 
   savePoint(turnId: string, nativeId: string, item?: "input" | { id: string }) {
@@ -139,6 +147,71 @@ export class CollaborationStore {
     return String(row?.text ?? "");
   }
 
+  submitResult(turnId: string, result: ResultSummary) {
+    this.db.prepare(`INSERT INTO task_results(turn_id, result) VALUES (?, ?)
+      ON CONFLICT(turn_id) DO UPDATE SET result = excluded.result`).run(turnId, JSON.stringify(result));
+  }
+
+  submitted(turnId: string) {
+    return !!this.db.prepare("SELECT 1 FROM task_results WHERE turn_id = ? AND result IS NOT NULL").get(turnId);
+  }
+
+  saveReminder(turnId: string, workTurn: string, text: string) {
+    this.db.prepare("INSERT INTO task_results(turn_id, work_turn, work_text) VALUES (?, ?, ?)").run(turnId, workTurn, text);
+  }
+
+  // 提醒轮只补交摘要，回执描述的仍是原来那一轮，与提醒轮自身的结局无关。
+  settle(end: Pick<DelegationReceipt, "turnId" | "status" | "reason" | "text">, summarize: boolean):
+    Pick<DelegationReceipt, "turnId" | "status" | "reason" | "text" | "summary"> {
+    const row = this.db.prepare("SELECT result, work_turn, work_text FROM task_results WHERE turn_id = ?").get(end.turnId);
+    const work = row?.work_turn ? { turnId: String(row.work_turn), status: "completed" as const, text: String(row.work_text) } : end;
+    if (!summarize) return work;
+    return { ...work, summary: row?.result ? JSON.parse(String(row.result)) : receiptSummary(work) };
+  }
+
+  // 后台子任务、派出的下级或待送达的消息都会让会话稍后再开一轮。
+  hasBackground(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND status IN ('pending', 'running')
+        AND json_extract(payload, '$.type') IN ('subagent', 'delegation') AND json_extract(payload, '$.delegation.state') IS NOT 'unknown'
+      UNION ALL SELECT 1 FROM reports WHERE session_id = ? AND pending IS NOT NULL
+      UNION ALL SELECT 1 FROM session_messages WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId, sessionId, sessionId);
+  }
+
+  addMessage(sessionId: string, text: string, pluginId?: string, unknown?: Delegation) {
+    this.db.prepare(`INSERT OR IGNORE INTO session_messages(session_id, plugin_id, text, delegation_id, revision) VALUES (?, ?, ?, ?, ?)`)
+      .run(sessionId, pluginId ?? null, text, unknown?.id ?? null, unknown?.revision ?? null);
+  }
+
+  nextMessage(sessionId: string): SessionMessage | undefined {
+    // 排队期间已恢复联系的委派会照常交回执，不再为它单独唤醒一次。
+    this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending' AND delegation_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
+        WHERE k.session_id = session_messages.session_id AND k.id = delegation_id
+        AND json_extract(i.payload, '$.delegation.state') = 'unknown')`).run(sessionId);
+    const row = this.db.prepare(`SELECT id, plugin_id, text FROM session_messages
+      WHERE session_id = ? AND state = 'pending' ORDER BY id LIMIT 1`).get(sessionId);
+    return row && { messageId: Number(row.id), text: String(row.text), ...(row.plugin_id !== null && { pluginId: String(row.plugin_id) }) };
+  }
+
+  steeringMessage({ messageId }: SessionMessage, steering: boolean) {
+    this.db.prepare("UPDATE session_messages SET state = ? WHERE id = ?").run(steering ? "steering" : "pending", messageId);
+  }
+
+  finishMessage({ messageId }: SessionMessage) {
+    if (this.db.prepare("DELETE FROM session_messages WHERE id = ? AND delegation_id IS NULL").run(messageId).changes) return;
+    this.db.prepare("UPDATE session_messages SET state = 'sent' WHERE id = ?").run(messageId);
+  }
+
+  // 插话确认前进程退出时无法判断是否送达，不重发。
+  recoverMessages() {
+    this.db.prepare("UPDATE session_messages SET state = 'sent' WHERE state = 'steering'").run();
+  }
+
+  waitingSessions() {
+    return this.db.prepare(`SELECT session_id FROM reports WHERE pending IS NOT NULL
+      UNION SELECT session_id FROM session_messages WHERE state = 'pending'`).all().map(row => String(row.session_id));
+  }
+
   reported({ parentSessionId, id }: Delegation, turnId: string) {
     return !!this.db.prepare("SELECT 1 FROM reports WHERE session_id = ? AND id = ? AND turn_id = ?")
       .get(parentSessionId, id, turnId);
@@ -165,6 +238,7 @@ export class CollaborationStore {
 
   mute(sessionId: string) {
     this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND pending IS NOT NULL").run(sessionId);
+    this.db.prepare("DELETE FROM session_messages WHERE session_id = ? AND state = 'pending'").run(sessionId);
   }
 
   override(sessionId: string) {

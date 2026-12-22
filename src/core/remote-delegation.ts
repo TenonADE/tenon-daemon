@@ -77,6 +77,8 @@ export class RemoteDelegations {
         if (this.connected.has(peerId)) return;
         this.connected.add(peerId);
         for (const key of runs.store.remote.outboundKeys(peerId)) void this.watch(peerId, key);
+        // 会话本身在对端运行时，之前的回执可能因断线没有送达。
+        for (const id of runs.store.work.waitingSessions()) this.notify(id);
       } else if (this.connected.delete(peerId)) this.disconnected(peerId);
     });
     peers.on("stream", (peerId, frame) => {
@@ -99,7 +101,6 @@ export class RemoteDelegations {
 
   recover() {
     this.disconnected();
-    for (const id of this.runs.store.remote.pendingParents()) this.notify(id);
   }
 
   private disconnected(peerId?: string) {
@@ -353,6 +354,7 @@ export class RemoteDelegations {
     const request: AcceptRemoteDelegation = {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,
       task, canDelegate, config: command.config, notification, parentContext,
+      ...(notification !== "none" && this.runs.scope(current).coordinator && { submitResult: true }),
     };
     const item: DelegationItem = {
       type: "delegation", id: prior?.id ?? randomUUID(), status: "pending", turnId, notification, task,
@@ -555,7 +557,8 @@ export class RemoteDelegations {
         type: "Session", id, projectId, workspaceId: workspace.id, runtimeId: runtime.id, title: delegatedTitle(task),
         kind: "main", titleSource: "delegation", readOnly: false, config, canDelegate, unattended,
         delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId,
-          ...(parentContext.authorizedMode && { authorizedMode: parentContext.authorizedMode }) },
+          ...(parentContext.authorizedMode && { authorizedMode: parentContext.authorizedMode }),
+          ...(request.submitResult && { submitResult: true }) },
       };
       live = await openDelegated(this.runs, child, runtime, request, operation);
       checkCancelled(operation);

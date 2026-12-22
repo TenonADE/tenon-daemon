@@ -11,7 +11,7 @@ import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { RuntimeEvent } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { sessionProbe, tempHome } from "./helpers.js";
+import { bossPlugin, sessionProbe, tempHome } from "./helpers.js";
 import { launch, subscribe } from "./socket.js";
 
 const pluginId = "probe";
@@ -323,6 +323,36 @@ it("agy 暂不开放镜像，目录不列提供者，创建和委派都明确拒
     workspaceProvider: pluginId, task: "x", canDelegate: false, delegationId: "d" })).rejects.toMatchObject(error);
   await expect(client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote })).rejects.toMatchObject(error);
   expect(start).not.toHaveBeenCalled();
+});
+
+it("总管派出的镜像子会话在 B 上提交，结果写回 A 的回执", async () => {
+  const { client, remote, runtimeId, targetRuntimeId, snap, start, driver, files } = await setup();
+  const path = bossPlugin();
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  const { id: root } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, plugins: [{ pluginId: "boss" }],
+    config: { permissionMode: "auto" } });
+  const open = FakeRuntime.prototype.startSession.bind(driver);
+  start.mockImplementation(async input => {
+    const session = await open(input);
+    const send = session.sendTurn.bind(session);
+    session.sendTurn = (turn, callbacks) => send({ ...turn, text: "wait" }, callbacks);
+    return session;
+  });
+  const { childSessionId } = await client.request({ type: "Delegate", sessionId: root, targetRuntimeId, targetPeerId: remote.peerId,
+    workspaceProvider: pluginId, task: "work", canDelegate: false, delegationId: "mirror" });
+  await driver.ready.promise;
+  const mcp = await Client.connect(files.socket, { sessionId: "remote-run", runId: start.mock.calls[0]![0].mcpServers!.tenon!.args.at(-1) });
+  onTestFinished(() => mcp.close());
+  const call = (name: string, values = {}) => mcp.request({ type: "CallPluginTool", name, arguments: values });
+  expect(JSON.parse((await call("tools/list")).text).map((t: { name: string }) => t.name)).toContain("submit_result");
+  expect(JSON.parse((await call("call:submit_result", { outcome: "done", summary: "mirrored" })).text)).toEqual({ type: "toolCall", text: '{"type":"Ok"}' });
+  const turn = (await snap(childSessionId!)).entities.find(e => e.type === "Turn")!;
+  await client.request({ type: "SteerTurn", sessionId: childSessionId!, turnId: turn.id, text: "full text" });
+  await wait(async () => expect((await snap(root)).items.find(i => i.type === "delegation")).toMatchObject({ receipt: {
+    revision: 1, text: "full text", summary: { submitted: true, outcome: "done", text: "mirrored" }, deliveredToTurnId: expect.any(String) } }));
+  expect(driver.turns).toHaveLength(1);
 });
 
 it("B 的门面只列 A 给的工具，A 对伪造回调、错误参数和取消后调用再检查", async () => {

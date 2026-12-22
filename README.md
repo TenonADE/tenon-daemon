@@ -246,6 +246,8 @@ tenon session cancel "$ROOT"
 - 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 本机、跨机和镜像委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
+- Super Agent 直接派出的子会话另有 `submit_result` 工具和一句说明，唤醒 Super Agent 的消息只带提交的摘要，全文留在回执和子会话。漏交时在子会话追加一次提醒轮，仍未提交就截取最后回复的 1200 个字符并注明。用户直接发起、取消、出错或还有后台任务的轮次不提醒。跨机与镜像委派相同，对端版本旧时由本机截取。
+- 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
 
 ## 跨机配对与委派
@@ -323,7 +325,8 @@ tenon mcp --session "$ROOT"
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
-| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。读取单个会话的主线和子任务卡片，不展开其他会话、工具或思考 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
+| `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 仅交接或分叉且有省略历史时提供，独立于委派开关 |
@@ -332,9 +335,9 @@ tenon mcp --session "$ROOT"
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，启用了工作区提供者时 742 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 660 tokens，开启时 735 tokens，启用了工作区提供者时 787 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 435 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 447 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -358,7 +361,7 @@ tenon instructions set --base off
 | 层 | `source` / `name` | 条件 |
 | --- | --- | --- |
 | 基础说明 | `tenon` / `base` | 默认开启，约 80 tokens，没有委派工具时约 52 tokens。开关存于 `config.json` 的 `instructions.base` |
-| 角色说明 | `tenon` / `role` | 内核入口 `Runs.roleInstructions(session)` 返回内容时 |
+| 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
 
@@ -560,6 +563,7 @@ TENON_SMOKE=1 node test/smoke/stdio.mjs pi
 TENON_SMOKE=1 node test/smoke/attachments.mjs claude
 # 在已隔离并配置登录态的 CLAUDE_CONFIG_DIR、CODEX_HOME 中执行
 TENON_SMOKE_DELEGATION=1 node test/smoke/delegation.mjs
+TENON_SMOKE_RESULT=1 node test/smoke/result-submission.mjs
 node test/record/native.mjs codex plan-mode
 ```
 

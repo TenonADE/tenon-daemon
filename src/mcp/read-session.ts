@@ -1,0 +1,92 @@
+import { clipText, receiptSummary, type DelegationItem, type SessionItem } from "@tenonade/protocol";
+import { fail } from "../core/errors.js";
+
+const maxTurns = 5;
+const maxCharacters = 24_000;
+const maxMatches = 20;
+
+type Entry = { id: string; turnId?: string; text?: string; body: string; view: object };
+
+export function mainline(item: SessionItem) {
+  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
+}
+
+// 子任务的完整内容在各自会话里，这里只留能判断是否继续读的部分。
+export function sessionEntries(items: SessionItem[]): Entry[] {
+  return items.filter(mainline).map(item => {
+    const { id, turnId, type, status } = item;
+    const base = { id, turnId };
+    if (item.type === "userMessage" || item.type === "agentMessage") {
+      const text = item.text ?? "";
+      return { ...base, text, body: text, view: item };
+    }
+    if (item.type === "delegation") {
+      const { delegation: { id: delegationId, childSessionId, state, revision }, task, receipt, reason } = item;
+      return { ...base, body: [task, receipt?.text].join("\n"), view: { type, id, turnId, status, delegationId, childSessionId, state, revision,
+        reason, task: clipText(task, 300), ...(receipt && { summary: receiptSummary(receipt) }) } };
+    }
+    if (item.type === "subagent") {
+      const { childSessionId, task, result = "", reason } = item;
+      return { ...base, body: [task, result].join("\n"), view: { type, id, turnId, status, childSessionId, reason,
+        task: clipText(task, 300), result: clipText(result, 1200) } };
+    }
+    return { ...base, body: JSON.stringify(item), view: item };
+  });
+}
+
+export function replyEntries({ delegation, receipt }: DelegationItem): Entry[] {
+  if (!receipt) return [];
+  const { revision, status, reason, text } = receipt;
+  return [{ id: delegation.id + "@" + revision, text, body: text, view: { type: "reply", revision, status, reason } }];
+}
+
+// 从最近的内容向前翻。游标是下一条要读的条目及其尚未读取的长度。
+export function sessionPage(entries: Entry[], cursor?: string, query?: string) {
+  let index = entries.length - 1;
+  let unread: number | undefined;
+  if (cursor !== undefined) {
+    const split = cursor.lastIndexOf(":");
+    index = entries.findIndex(entry => entry.id === cursor.slice(0, split));
+    unread = Number(cursor.slice(split + 1));
+    if (index < 0 || !Number.isSafeInteger(unread) || unread < 0) fail("InvalidHistoryCursor", "Invalid or expired cursor");
+  }
+  const at = ({ id, text = "" }: Entry, length = text.length) => id + ":" + length;
+  const items: object[] = [];
+  const page = () => ({ items: items.reverse(), ...(index >= 0 && {
+    nextCursor: at(entries[index]!, unread), note: "Earlier content omitted. Pass nextCursor to continue or query to search.",
+  }) });
+  if (query !== undefined) {
+    const needle = query.toLowerCase();
+    for (; index >= 0 && items.length < maxMatches; index--, unread = undefined) {
+      const entry = entries[index]!;
+      const found = entry.body.toLowerCase().indexOf(needle);
+      if (found < 0) continue;
+      const start = Math.max(0, found - 120);
+      items.push({ turnId: entry.turnId, cursor: at(entry), excerpt: entry.body.slice(start, found + needle.length + 180) });
+    }
+    return page();
+  }
+  const turns = new Set<string | undefined>();
+  let room = maxCharacters;
+  for (; index >= 0; index--, unread = undefined) {
+    const { text, turnId, view } = entries[index]!;
+    if (!turns.has(turnId) && turns.size === maxTurns) break;
+    const rest = text?.slice(0, unread);
+    const size = rest?.length ?? JSON.stringify(view).length;
+    if (size > room) {
+      if (items.length) break;
+      if (rest !== undefined) {
+        // 单条正文超过一页时先给末段，不拆开代理对。
+        let start = size - room;
+        if (rest.codePointAt(start - 1)! > 0xffff) start--;
+        items.push({ ...view, text: rest.slice(start) });
+        unread = start;
+        break;
+      }
+    }
+    turns.add(turnId);
+    room -= size;
+    items.push(rest === undefined ? view : { ...view, text: rest });
+  }
+  return page();
+}

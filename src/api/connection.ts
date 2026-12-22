@@ -110,6 +110,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         }
       case "ReadReference": case "ReplyToReference":
       case "DecideAgentApproval":
+      case "SubmitResult":
       case "CallPluginTool": fail("PermissionDenied", "Requires an MCP connection");
       case "BindDelegationPeer":
         if (local) fail("Forbidden", "Requires a paired user");
@@ -162,7 +163,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "Unsubscribe":
         streams.end(command.streamId);
         return { type: "Ok" };
-      default: return core.request(request, signal);
+      default: return core.request(request, signal, !!mcp);
     }
   }
 

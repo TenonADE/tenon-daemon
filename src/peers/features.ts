@@ -5,11 +5,12 @@ export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
-  builtinPlugins: false,
+  builtinPlugins: false, resultSubmission: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
-  lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true };
+  lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
+  resultSubmission: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -38,6 +39,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "SetPluginEnabled" && command.autoBind !== undefined && !features.builtinPlugins) {
     fail("PeerUnsupported", "Upgrade the daemon to choose which sessions use a plugin");
   }
+  if (command.type === "SubmitResult" && !features.resultSubmission) fail("PeerUnsupported", "Upgrade the daemon to submit results");
   if (!features.sessionCollaboration && (
     ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||
     command.type === "SendTurn" && command.references ||

@@ -103,6 +103,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         send({ id, method: "host.sendMessage", params: { sessionId, text: parts.join(":") } });
         break;
       }
+      if (text.startsWith("unknown:")) {
+        const [, sessionId, unknownDelegationId] = text.split(":");
+        send({ id, method: "host.sendMessage", params: { sessionId, text: "still unknown", unknownDelegationId } });
+        break;
+      }
       if (text.startsWith("read:")) {
         const [, type, sessionId, cursor = 0] = text.split(":");
         const command = type === "Subscribe" ? { type, sessionId, cursor: Number(cursor) } : { type, sessionId };

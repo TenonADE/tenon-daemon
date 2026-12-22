@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, remoteReceiptOrder, unattendedDecision,
+  appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, receiptSummary, remoteReceiptOrder, unattendedDecision,
   type AcceptRemoteDelegation, type AckRemoteReceipt, type AttentionRef, type CancelRemoteDelegation,
   type Delegate, type Delegation, type DelegationItem, type DelegationPermissionMode, type PeerAccess,
   type PeerEvent, type PeerId, type RemoteDelegationChanged, type RemoteDelegationKey, type RemoteReceipt,
@@ -14,7 +14,8 @@ import type { Store } from "./store.js";
 type Change = Exclude<PeerEvent, { type: "RemoteRunEvent" }>;
 type Key = RemoteDelegationKey;
 type Fragment = ReturnType<typeof appendRemoteReceipt>;
-export type RemoteResult = { text?: string; permissionMode?: DelegationPermissionMode };
+// deferred 表示紧接着开了提醒轮，本轮的回执等提醒轮结束再交。
+export type RemoteResult = { text?: string; permissionMode?: DelegationPermissionMode; deferred?: boolean };
 export type RemoteBinding = {
   childSessionId: string;
   workspaceId?: string;
@@ -74,6 +75,10 @@ export class RemoteStore {
     this.filters.set(turnId, filter);
   }
 
+  redact(turnId: string, text: string) {
+    return this.filters.get(turnId)?.(text) ?? text;
+  }
+
   subscribe(childId: string, wake: () => void) {
     const listeners = this.listeners.get(childId) ?? new Set();
     this.listeners.set(childId, listeners);
@@ -87,9 +92,8 @@ export class RemoteStore {
   // 原生插话没有幂等键。在确认窗口崩溃时保留卡片供核对，不能再次自动插话。
   steering(parent: string, { id, receipt }: Notification, turnId: string | null) {
     this.db.prepare(`UPDATE reports SET pending = json_set(pending, '$.steeringTo', ?)
-      WHERE session_id = ? AND id = ? AND revision = ? AND pending IS NOT NULL
-      AND EXISTS (SELECT 1 FROM remote_links WHERE session_id = ? AND id = ?)`)
-      .run(turnId, parent, id, receipt.revision, parent, id);
+      WHERE session_id = ? AND id = ? AND revision = ? AND pending IS NOT NULL`)
+      .run(turnId, parent, id, receipt.revision);
   }
 
   recover() {
@@ -109,11 +113,6 @@ export class RemoteStore {
       AND NOT EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = d.child_id)`).all();
     for (const row of interrupted) this.change(String(row.child_id),
       { state: "failed", reason: "Daemon interrupted before first turn" });
-  }
-
-  pendingParents() {
-    return this.db.prepare(`SELECT DISTINCT session_id FROM reports JOIN remote_links USING(session_id,id)
-      WHERE pending IS NOT NULL`).all().map(row => String(row.session_id));
   }
 
   unconfirmed(key: Key): AckRemoteReceipt[] {
@@ -258,6 +257,8 @@ export class RemoteStore {
         .run(JSON.stringify(full), parentSessionId, delegationId);
       return;
     }
+    // 对端版本旧时不带摘要，在本机截取。
+    if (receipt && link.request.submitResult) receipt.summary = receiptSummary(receipt);
     delegation.revision = revision;
     if (changeSeq >= link.changeSeq) {
       delegation.state = receipt?.status ?? "reported";
@@ -449,6 +450,10 @@ export class RemoteStore {
     if (!this.db.isTransaction) throw new Error("TurnEnded requires a transaction");
     const record = this.byChild(sessionId);
     if (!record) return;
+    if (result?.deferred) {
+      this.filters.delete(turnId);
+      return;
+    }
     const d = record.delegation;
     const revision = ++d.revision;
     const permissionMode = result?.permissionMode ?? d.permissionMode;
@@ -456,15 +461,13 @@ export class RemoteStore {
     d.state = "reported";
     const filter = this.filters.get(turnId);
     if (reason && filter) reason = filter(reason);
-    record.reason = reason;
-    let receipt: RemoteReceipt["receipt"];
-    if (record.request.notification !== "none") {
-      // 进程中断后已失去回调和密文匹配值，不能把未过滤的本机消息当作终稿。
-      const text = result?.text ?? (status === "failed" && !result ? "" : this.store.work.finalReply(turnId));
-      receipt = { revision, turnId, status, reason, permissionMode, text: filter ? filter(text) : text };
-    }
+    // 进程中断后已失去回调和密文匹配值，不能把未过滤的本机消息当作终稿。
+    const text = result?.text ?? (status === "failed" && !result ? "" : this.store.work.finalReply(turnId));
+    const work = this.store.work.settle({ turnId, status, reason, text: filter ? filter(text) : text }, !!record.request.submitResult);
+    record.reason = work.reason;
+    const receipt = record.request.notification === "none" ? undefined : { ...work, revision, permissionMode };
     this.append(record, { type: "RemoteReceipt", key: record.request.key,
-      changeSeq: ++record.changeSeq, revision, turnId, receipt });
+      changeSeq: ++record.changeSeq, revision, turnId: work.turnId, receipt });
     this.filters.delete(turnId);
   }
 

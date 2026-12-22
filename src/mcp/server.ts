@@ -2,20 +2,16 @@ import { on } from "node:events";
 import { Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
-  applyItemDelta, decodeCommand, type PluginTool, type PluginToolArguments, type RemoteToolResult, type SessionItem, type StreamData, type StreamEnd,
+  applyItemDelta, decodeCommand, type Command, type PluginTool, type PluginToolArguments, type RemoteToolResult, type SessionItem, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import { mainline, replyEntries, sessionEntries, sessionPage } from "./read-session.js";
 import { definitions, mirrorSource, remoteSource } from "./tools.js";
 
-function mainline(item: SessionItem) {
-  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
-}
-
-async function readSession(client: Client, sessionId: string) {
+async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
-    const snapshot = await client.request({ type: "GetSnapshot", sessionId });
-    return { sessionId, cursor: snapshot.cursor, items: snapshot.items.filter(mainline) };
+    return (await client.request({ type: "GetSnapshot", sessionId })).items;
   } catch (error) {
     if (!isFrameTooLarge(error)) throw error;
   }
@@ -32,14 +28,14 @@ async function readSession(client: Client, sessionId: string) {
       const { event } = frame;
       if (event.type === "SnapshotRequired") {
         ended = true;
-        return readSession(client, sessionId);
+        return sessionItems(client, sessionId);
       }
       if ("item" in event && mainline(event.item)) items.set(event.item.id, event.item);
       if (event.type === "ItemDelta") {
         const before = items.get(event.itemId);
         if (before) items.set(event.itemId, applyItemDelta(before, event));
       }
-      if (event.seq === highWater) return { sessionId, cursor: highWater, items: [...items.values()] };
+      if (event.seq === highWater) return [...items.values()];
       if (event.seq + 32 <= highWater) client.credit(streamId, 1);
     }
     throw new Error("Incomplete session replay");
@@ -54,7 +50,8 @@ async function catalog(client: Client, sessionId: string) {
     items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource),
     client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
-    items.some(item => item.source === "tenon" && item.name === "session_reference"));
+    items.some(item => item.source === "tenon" && item.name === "session_reference"),
+    client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools };
 }
@@ -115,9 +112,25 @@ export async function call(client: Client, sessionId: string, name: string, args
       return send(targets);
     }
     case "list_sessions": return send({ type: "ListSessions", ...args });
-    case "read_session":
-      if (typeof args.sessionId !== "string" || !args.sessionId) fail("InvalidArguments", "Expected sessionId");
-      return readSession(client, args.sessionId);
+    case "read_session": {
+      const { delegationId, cursor, query } = args;
+      if (Object.values(args).some(value => typeof value !== "string" || !value) || (args.sessionId === undefined) === (delegationId === undefined)) {
+        fail("InvalidArguments", "Specify either sessionId or delegationId");
+      }
+      const items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
+      if (delegationId === undefined) return sessionPage(sessionEntries(items), cursor as string, query as string);
+      const card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);
+      if (card?.type !== "delegation") fail("NotFound", "Unknown delegation");
+      return sessionPage(replyEntries(card), cursor as string, query as string);
+    }
+    case "submit_result": {
+      let command: Command | undefined;
+      try {
+        command = decodeCommand({ type: "SubmitResult", sessionId, ...args });
+      } catch { /* 校验原文很长，只告诉模型限制。 */ }
+      if (!command) fail("InvalidArguments", "Limits: summary 1200 characters, openIssues 5 items of 200, decision 300. outcome: done, partial or blocked");
+      return client.request(command);
+    }
     case "send_message": return send({ type: args.turnId === undefined ? "SendTurn" : "SteerTurn", ...args });
     case "cancel":
       if ((args.delegationId === undefined) === (args.sessionId === undefined)) {

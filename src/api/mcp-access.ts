@@ -76,6 +76,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (!live.references || !live.active?.turn.references?.includes(command.sessionId)) deny();
     return core.reference(live, command, signal);
   }
+  if (command.type === "SubmitResult") {
+    if (command.sessionId !== sessionId || !live.submits) deny();
+    return core.submitResult(live, command);
+  }
   const scope = runs.scope(parent);
   const allowed = (id: string) => scope.projectIds.includes(id);
   if (command.type === "ListProjects") {

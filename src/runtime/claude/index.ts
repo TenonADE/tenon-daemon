@@ -290,7 +290,11 @@ class ClaudeSession implements RuntimeSession {
       // 是否实际给建议由 Claude 的用户设置、环境变量及额度决定。
       promptSuggestions: this.promptSuggestions,
       // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。
-      ...(this.attachments ? { allowedTools: [`Read(/${this.attachments}/**)`] } : {}),
+      ...(this.attachments || this.servers ? { allowedTools: [
+        ...(this.attachments ? [`Read(/${this.attachments}/**)`] : []),
+        // 提交结果只写回执摘要，不为它询问用户。
+        ...(this.servers ? ["mcp__tenon__submit_result"] : []),
+      ] } : {}),
       systemPrompt: { type: "preset", preset: "claude_code", append: this.instructions },
       ...(mode ? { permissionMode: mode } : {}),
       ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { Session } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { resultPrompt } from "../src/core/instructions.js";
 import { approvalPrompt } from "../src/mcp/tools.js";
 import { baseInstructions } from "../src/paths.js";
 import { inspect } from "../src/plugins/install.js";
@@ -143,17 +144,26 @@ it("初始化时退回无 MCP 的连接，说明同步去掉委派一条", async
   expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base + delegation, base]);
 });
 
-it("角色说明入口只作用于指定会话，委派出的子会话首轮即可看到", async () => {
-  const c = setup(true);
-  c.core.runs.roleInstructions = session => session.delegatedFrom ? "Submit a summary." : undefined;
+it.each([true, false])("总管派出的子会话多一层提交说明，系统提示可用：%s", async system => {
+  const c = setup(system);
+  const scope = c.core.runs.scope.bind(c.core.runs);
+  vi.spyOn(c.core.runs, "scope").mockImplementation(session => ({ ...scope(session), coordinator: !session.delegatedFrom }));
   const id = await c.create(true);
-  const child = await c.call({ type: "Delegate", sessionId: id, delegationId: "d", targetRuntimeId: c.runtime.id,
-    canDelegate: false, task: "work", notification: "none" });
-  if (child.type !== "Delegation") throw new Error();
-  await c.settled(child.childSessionId!);
-  expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base + delegation, base + "\n\nSubmit a summary."]);
-  expect(c.texts()).toEqual(["work"]);
-  expect((await c.prompts(child.childSessionId!)).map(i => i[1])).toEqual(["base", "role"]);
+  const delegate = async (delegationId: string, notification: "none" | "after_turn") => {
+    const child = await c.call({ type: "Delegate", sessionId: id, delegationId, targetRuntimeId: c.runtime.id,
+      canDelegate: false, task: delegationId, notification });
+    if (child.type !== "Delegation") throw new Error();
+    return child.childSessionId!;
+  };
+  const quiet = await delegate("quiet", "none");
+  await c.settled(quiet);
+  expect((await c.prompts(quiet)).map(i => i[1])).toEqual(["base"]);
+  const child = await delegate("work", "after_turn");
+  expect(c.start.mock.lastCall![0].instructions).toBe(system ? base + "\n\n" + resultPrompt : undefined);
+  await vi.waitFor(() => expect(c.texts().filter(text => text.includes('kind="result"'))).toHaveLength(1));
+  expect(c.texts()).toContain(system ? "work" : note(base, resultPrompt) + "work");
+  expect(c.texts().filter(text => text.includes(resultPrompt))).toHaveLength(system ? 0 : 1);
+  expect((await c.prompts(child)).map(i => i[1])).toEqual(["base", "submitResult"]);
 });
 
 it("CLI 查询和修改基础说明开关，默认开启，保留其他配置", async () => {

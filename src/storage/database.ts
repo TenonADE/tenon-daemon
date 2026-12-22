@@ -54,6 +54,17 @@ const collaboration = `
     FOREIGN KEY (session_id, id) REFERENCES delegation_keys(session_id, id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS pending_reports ON reports(session_id) WHERE pending IS NOT NULL;
+  -- 同一轮只留最后一次提交。漏交时另开提醒轮，work 两列冻结原来那一轮及其回复。
+  CREATE TABLE IF NOT EXISTS task_results (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id), result TEXT,
+    work_turn TEXT UNIQUE REFERENCES turns(id), work_text TEXT
+  ) STRICT;
+  -- 插件提醒和未开轮的委派结果。提醒某条委派状态不明的记录送达后保留，用于去重。
+  CREATE TABLE IF NOT EXISTS session_messages (
+    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), plugin_id TEXT, text TEXT NOT NULL,
+    delegation_id TEXT, revision INTEGER, state TEXT NOT NULL DEFAULT 'pending',
+    UNIQUE (session_id, plugin_id, delegation_id, revision)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS session_tools (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), enabled INTEGER NOT NULL
   ) STRICT;
