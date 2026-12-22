@@ -158,15 +158,17 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。重启后仍沿用原工作区，原生分叉即使没有新输入也必须续接已经复制的上下文。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
 - 取消后给原生端 2 秒收尾。Claude、ACP 和 Pi 超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。Codex 多个线程共用一个进程，超时只废弃对应连接。
 
-### 自动命名
+### 自动命名和输入建议
 
-每台 daemon 在自己的 `config.json` 保存 `assist.title`。本机和已配对的用户客户端协商 `assistSettings` 后可读写，peer 和 MCP 不可用。
+每台 daemon 在自己的 `config.json` 保存 `assist.title` 和 `assist.suggestion`，缺省均为 `auto`。本机和已配对的用户客户端协商 `assistSettings` 后可读写标题设置，读写建议设置还要协商 `inputSuggestions`。可单独修改一项或同时修改两项。peer 和 MCP 不可用。
 
 ```sh
 tenon assist status
 tenon assist set --title auto
 tenon assist set --title model --runtime "$RUNTIME_ID" --model "$MODEL_ID"
 tenon assist set --title off
+tenon assist set --suggestion model --runtime "$RUNTIME_ID" --model "$MODEL_ID"
+tenon assist set --title auto --suggestion off
 ```
 
 创建普通会话时省略 `--title`。首次 `send` 立即显示首个非空行的前 40 个 Unicode 码点（`titleSource: "prompt"`）。首轮启动后，daemon 在后台同时接收原生标题和尝试一次独立命名，不阻塞首轮或续聊。结果通过 `SessionUpdated` 和列表变化通知交付，来源为 `generated`。
@@ -190,6 +192,12 @@ Claude 独立命名从用户设置读取 `env` 和 `apiKeyHelper` 等认证配�
 Codex 沿用 `CODEX_HOME` 下的用户配置和认证。Pi 沿用 `PI_CODING_AGENT_DIR` 的 `models.json`、`auth.json` 和环境变量。两者都支持用户配置的 provider 和服务地址。Pi 独立命名不加载扩展，仅由扩展注册的 provider 无法用于命名。
 
 独立调用失败时，daemon 的 `Title generation failed` 信息日志只附带 `harness`、`model` 和失败类别 `kind`，不包含消息、标题、凭据或原始错误。正常取消不记录失败。
+
+协商 `inputSuggestions` 后，客户端可用 `SuggestInput { sessionId, turnId }` 拉取最新一轮的下一句建议。响应为 `InputSuggestion { text? }`，没有建议时省略正文。只处理最新 Run 中正常结束的最新轮次。只读子会话、受托会话和插件唤醒的轮次不提供建议。同一轮并发读取共用一次调用，结果只在内存中缓存，换轮或改变建议设置即失效。
+
+- Claude 的普通会话启用 SDK 的 `promptSuggestions`，沿用 Claude 的用户设置、环境变量和额度限制。SDK 在 `result` 后才可能给出建议，读取最多等 3 秒，不影响轮次结束。首轮、计划模式等情况下可能没有建议。自动模式下 Claude 没给就不补调。关闭 Tenon 生成仍接收原生建议。
+- 没有原生建议时，`auto` 对 Codex 和 Pi 沿用自动命名的小模型选择规则，镜像 Run、agy 和 Grok 不自动调用。当前 agy、Grok 的 ACP 接口没有提供下一句建议。指定 `model` 可以让其他本机 Runtime 代为生成。
+- Tenon 仅在用户客户端请求后调用独立模型，限时约 10 秒。只从同一轮取最后一次用户输入的前 2000 个码点和最终回复的末 2000 个码点，排除工具、思考、附件及注入内容。**指定其他提供方会把这些片段发送给它。** 空、多行或超过 200 个码点的结果不显示。建议失败日志只记分类，不记对话和输出。
 
 ## MCP 表单与链接
 

@@ -193,10 +193,11 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
   for (const command of [{ type: "UpdateSession", sessionId: child, archived: false }, { type: "AddProject", path: tempHome() }] as Command[]) {
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
-  expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, lanControl: false });
+  expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
+    { type: "SuggestInput", sessionId, turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
   ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });

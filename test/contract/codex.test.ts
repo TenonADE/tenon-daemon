@@ -84,9 +84,9 @@ it("Codex 读取改名通知，隔离命名使用另一进程，未确认隔离�
   await run(session, "native-title").events;
   expect(await session.readTitle!(input.signal)).toBe("Codex title");
   const params = { cwd: testProject().path, instructions: "Title", data: '"sample"', signal: input.signal };
-  expect(await driver.generateTitle!({ ...params, model: "first" })).toEqual({ kind: "isolation_failed" });
+  expect(await driver.generateAssist!({ ...params, model: "first" })).toEqual({ kind: "isolation_failed" });
   expect(requests("turn/start")).toHaveLength(1);
-  expect(await driver.generateTitle!({ ...params, model: "demo-mini" })).toBe(params.data);
+  expect(await driver.generateAssist!({ ...params, model: "demo-mini" })).toBe(params.data);
   expect(requests("thread/start").at(-1)?.params).toMatchObject({ cwd: params.cwd, model: "demo-mini", ephemeral: true,
     isolatedDynamicTools: true, dynamicTools: [], environments: [], approvalPolicy: "never", sandbox: "read-only",
     allowProviderModelFallback: false });
@@ -104,7 +104,7 @@ it("Codex 命名保留 provider 配置和认证环境，只返回失败分类", 
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const { driver, envs } = fixture();
   const input = { model: "demo-mini", instructions: "Title", data: "quota-error", cwd: testProject().path, signal: AbortSignal.timeout(5000) };
-  expect(await driver.generateTitle!(input)).toMatchObject({ kind: "quota_exhausted" });
+  expect(await driver.generateAssist!(input)).toMatchObject({ kind: "quota_exhausted" });
   expect(envs[0]?.CODEX_HOME).toBe(home);
   expect(envs[0]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
 });

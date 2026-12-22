@@ -128,13 +128,13 @@ it("Claude 只认原生标题，独立命名保留用户认证，禁用自定义
   expect(await session.readTitle!(input.signal)).toBe("Custom");
   vi.mocked(query).mockImplementationOnce(() => (async function* () { yield result; })() as unknown as Query);
   const cwd = testProject().path;
-  expect(await driver.generateTitle!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
+  expect(await driver.generateAssist!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
   const { prompt, options } = vi.mocked(query).mock.calls.at(-1)![0];
   expect(prompt).toBe('"sample"');
   const { env, ...settings } = options!;
   expect(env?.DISABLE_AUTOUPDATER).toBe("1");
   expect(settings).toEqual({ cwd, pathToClaudeCodeExecutable: "claude", abortController: expect.any(AbortController),
-    model: "haiku", systemPrompt: "Title", title: "Title", maxTurns: 1, persistSession: false, verbatimPrompts: true,
+    model: "haiku", systemPrompt: "Title", title: "Tenon Assist", maxTurns: 1, persistSession: false, verbatimPrompts: true,
     tools: [], permissionMode: "dontAsk", strictMcpConfig: true, settingSources: ["user"],
     extraArgs: { "safe-mode": null, "disable-slash-commands": null },
     settings: { disableAllHooks: true }, settingsDelivery: "initialize" });
@@ -146,7 +146,7 @@ it("Claude 命名失败只返回分类，错误正文不能当作标题", async 
     yield { ...result, is_error: true, result: "Not logged in · private" };
   })() as unknown as Query);
   const input = { model: "haiku", instructions: "Title", data: '"sample"', cwd: testProject().path, signal: AbortSignal.timeout(5000) };
-  expect(await driver.generateTitle!(input)).toEqual({ kind: "authentication_failed" });
+  expect(await driver.generateAssist!(input)).toEqual({ kind: "authentication_failed" });
 });
 
 it("Claude 空闲退出后首条输入直接续接，只发送一次", async () => {
@@ -193,6 +193,7 @@ it("缺少 claude 时也登记，安装后，使用原生设置和提示，不�
   expect(vi.mocked(query).mock.calls[1]![0].options).toEqual({
     pathToClaudeCodeExecutable: path, cwd: input.project.path, sessionId: session.nativeSessionId,
     systemPrompt: { type: "preset", preset: "claude_code" }, settingSources: ["user", "project", "local"],
+    promptSuggestions: true,
     onElicitation: expect.any(Function), canUseTool: expect.any(Function), spawnClaudeCodeProcess: expect.any(Function), includePartialMessages: true,
     extraArgs: { "replay-user-messages": null },
   });
@@ -617,6 +618,7 @@ it("异步子任务先于任务声明发帧，启动回执和通知摘要不充�
     yield { type: "user", tool_use_result: { status: "async_launched", agentId: "agent" },
       message: { content: [{ type: "tool_result", tool_use_id: "spawn", content: "launch receipt" }] } };
     yield result;
+    yield { type: "prompt_suggestion", suggestion: "中间建议" };
     yield { type: "system", subtype: "task_notification", status: "completed", summary: "summary", task_id: "agent" };
   });
   vi.mocked(getSubagentMessages).mockResolvedValue([{
@@ -836,4 +838,76 @@ it("Claude 首条输入和引导附带图片，附件目录只放行读取", asy
   await events;
   expect(sent.map(p => p.message.content)).toEqual(["one", "two"].map(text => [{ type: "text", text },
     { type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from("png").toString("base64") } }]));
+});
+
+it("Claude 的建议只在 result 之后读取，既不推迟轮次结束也不进入时间线", async () => {
+  const release = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts, options) {
+    for await (const _ of prompts) {
+      yield result;
+      yield { type: "command_lifecycle", state: "completed", command_uuid: randomUUID() };
+      await release.promise;
+      yield { type: "prompt_suggestion", suggestion: "继续改", session_id: options.sessionId };
+    }
+  });
+  const events = await run(session);
+  expect(events.at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" });
+  expect(JSON.stringify(events)).not.toContain("继续改");
+  expect(await session.readSuggestion!("old", input.signal)).toBeUndefined();
+  const suggestion = session.readSuggestion!("turn", input.signal);
+  release.resolve();
+  expect(await suggestion).toBe("继续改");
+  expect(await session.readSuggestion!("turn", input.signal)).toBe("继续改");
+  expect(session.alive).toBe(true);
+  expect((await run(session)).at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" });
+});
+
+it.each(["不拉取", "取消等待", "开始下一轮", "关闭"] as const)("Claude %s 时未到的建议不抢占下一帧", async how => {
+  const { session } = await open(async function* (prompts, options) {
+    let round = 0;
+    for await (const _ of prompts) {
+      round++;
+      if (round === 2) yield { type: "prompt_suggestion", suggestion: "迟到", session_id: options.sessionId };
+      yield { ...result, result: "reply " + round };
+    }
+  });
+  await run(session);
+  const stop = new AbortController();
+  const waiting = how === "不拉取" ? undefined : session.readSuggestion!("turn", stop.signal);
+  if (how === "取消等待") {
+    stop.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+  }
+  if (how === "关闭") {
+    await session.close();
+    expect(await waiting).toBeUndefined();
+    return;
+  }
+  const second = await run(session);
+  if (how === "开始下一轮") expect(await waiting).toBeUndefined();
+  expect(second.at(-1)).toMatchObject({ type: "TurnEnded", status: "completed", finalText: "reply 2" });
+  expect(JSON.stringify(second)).not.toContain("迟到");
+});
+
+it("Claude 没给建议时不强改用户开关，非建议消息留给下一轮", async () => {
+  vi.stubEnv("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false");
+  const { session, input } = await open(async function* (_prompts, options) {
+    expect(options.env?.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION ?? process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBe("false");
+    expect(options.settings ?? {}).not.toHaveProperty("promptSuggestionEnabled");
+    yield result;
+    yield { ...result, result: "other" };
+  });
+  await run(session);
+  expect(await session.readSuggestion!("turn", input.signal)).toBeUndefined();
+  expect((await run(session)).at(-1)).toMatchObject({ status: "completed", finalText: "other" });
+});
+
+it("Claude 不为受托会话开启原生建议", async () => {
+  const { driver } = mockSdk(async function* () { yield result; });
+  const input = opening();
+  const session = await driver.startSession({ ...input, session: {
+    ...input.session, delegatedFrom: { sessionId: "parent", delegationId: "child" },
+  } });
+  onTestFinished(() => session.close());
+  expect(vi.mocked(query).mock.calls[0]![0].options?.promptSuggestions).toBe(false);
 });

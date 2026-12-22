@@ -25,6 +25,7 @@ import { requireCapability, requireConfig, type RuntimeRegistry } from "../runti
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { promptTitle, startTitle } from "./titles.js";
+import { Suggestions } from "./suggestions.js";
 import { Approvals, type Review } from "./approvals.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
@@ -53,6 +54,7 @@ export class Core {
   private readonly notifying = new Map<string, Promise<void>>();
   private readonly watching = new Set<Promise<void>>();
   private readonly titles = new Map<string, ReturnType<typeof startTitle>>();
+  private readonly suggestions: Suggestions;
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
@@ -95,6 +97,7 @@ export class Core {
     });
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerPlugins(peers, this.plugins));
+    this.suggestions = new Suggestions(this.runs, logger);
     this.links = new Delegations(store);
     this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session));
     this.plugins.on("plugin", () => this.approvals.recheck());
@@ -164,6 +167,7 @@ export class Core {
       }
       case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetAssistSettings": return assistSettings(this.runs.config);
+      case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
       case "GetGlobalDelegationTools": return this.runs.global();
       case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
       case "ReadHistory":
@@ -239,11 +243,14 @@ export class Core {
         return result;
       }
       case "SetAssistSettings": {
-        if (command.title.mode === "model" && !this.registry.get(command.title.runtimeId!).driver.generateTitle) {
-          fail("InvalidArguments", "This Runtime does not support isolated title generation");
+        for (const setting of [command.title, command.suggestion]) {
+          if (setting?.mode === "model" && !this.registry.get(setting.runtimeId!).driver.generateAssist) {
+            fail("InvalidArguments", "This Runtime does not support isolated generation");
+          }
         }
         const result = assistSettings(this.runs.config, command);
-        if (command.title.mode === "off") for (const task of this.titles.values()) task.disable();
+        if (command.title?.mode === "off") for (const task of this.titles.values()) task.disable();
+        if (command.suggestion) this.suggestions.clear();
         this.store.commitBatch([], { request, result });
         return result;
       }
@@ -739,6 +746,7 @@ export class Core {
 
   private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = [], titleText?: string) {
     const { sessionId } = live.run;
+    this.suggestions.clear(sessionId);
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
@@ -991,7 +999,7 @@ export class Core {
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled([this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
+    await Promise.allSettled([this.suggestions.close(), this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
       ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);
     const closing: Promise<void>[] = [];

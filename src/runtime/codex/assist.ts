@@ -1,12 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import type { TitleInput, TitleResult } from "../driver.js";
+import type { AssistInput, AssistResult } from "../driver.js";
 import { turnError } from "../failure.js";
 import { object, string, untilAbort } from "../stdio.js";
 import { AppServer } from "./rpc.js";
 
 // 单独的 app-server 和临时线程，不借用主会话的工具、上下文或缓存。
-export async function generateTitle(child: ChildProcessWithoutNullStreams, { model, instructions, data, cwd, signal }: TitleInput): Promise<TitleResult> {
-  const result = Promise.withResolvers<TitleResult>();
+export async function generateAssist(child: ChildProcessWithoutNullStreams, { model, instructions, data, cwd, signal }: AssistInput): Promise<AssistResult> {
+  const result = Promise.withResolvers<AssistResult>();
   let threadId: string | undefined;
   let text: string | undefined;
   const server = new AppServer(child, ({ method, params, id }) => {
@@ -37,7 +37,7 @@ export async function generateTitle(child: ChildProcessWithoutNullStreams, { mod
     if (!threadId || started.isolatedDynamicTools !== true || thread.ephemeral !== true || started.model !== model) {
       return { kind: "isolation_failed" };
     }
-    // 独立命名不沿用主会话的高推理档位，避免短标题耗尽整轮超时。
+    // 独立调用使用低推理档，避免超时。
     await untilAbort(server.request("turn/start", { threadId, effort: "low", input: [{ type: "text", text: data, text_elements: [] }] }), signal);
     return await untilAbort(result.promise, signal);
   } finally {

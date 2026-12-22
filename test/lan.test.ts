@@ -167,7 +167,12 @@ it("已配对用户协商目录能力后能浏览和登记项目，管理操作�
   symlinkSync("file", join(root, "file-link"));
   const { link } = await pair();
   const old = await dial(link);
-  await old.hello({ sessionManagement: true });
+  await old.hello({ sessionManagement: true, assistSettings: true });
+  const legacy = await old.call({ type: "GetAssistSettings" });
+  expect(legacy).toMatchObject({ type: "Response", result: { title: { mode: "auto" } } });
+  expect(legacy).not.toHaveProperty("result.suggestion");
+  expect(await old.call({ type: "SetAssistSettings", suggestion: { mode: "off" } })).toMatchObject({ error: { code: "PeerUnsupported" } });
+  expect(await old.call({ type: "SuggestInput", sessionId: "s", turnId: "t" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   const add = { type: "AddProject" as const, path: alias };
   const read = { type: "ListDirectory" as const, path: root };
   for (const command of [add, read]) expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
@@ -202,7 +207,10 @@ it("已配对用户协商目录能力后能浏览和登记项目，管理操作�
   expect(await remote.call({ type: "GetPeerIdentity" })).toMatchObject({ error: { code: "Forbidden" } });
   expect(await remote.call({ type: "GetAssistSettings" })).toMatchObject({ result: { title: { mode: "auto" } } });
   expect(await remote.call({ type: "SetAssistSettings", title: { mode: "off" } })).toMatchObject({ result: { title: { mode: "off" } } });
-  expect(await local.request({ type: "GetAssistSettings" })).toMatchObject({ title: { mode: "off" } });
+  expect(await remote.call({ type: "SetAssistSettings", suggestion: { mode: "off" } })).toMatchObject({
+    result: { title: { mode: "off" }, suggestion: { mode: "off" } },
+  });
+  expect(await local.request({ type: "GetAssistSettings" })).toMatchObject({ title: { mode: "off" }, suggestion: { mode: "off" } });
 });
 
 it("已配对用户能订阅插件列表和变更，不能远端预览、安装、启停或移除", async () => {
@@ -347,6 +355,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   for (const command of [
     { type: "AddProject", path: "/" }, { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: false },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
+    { type: "SuggestInput", sessionId: "s", turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();

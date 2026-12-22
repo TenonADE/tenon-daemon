@@ -4,11 +4,11 @@ import { fail } from "../core/errors.js";
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
-  sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false,
+  sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
-  lanControl: true, projectDirectories: true, assistSettings: true };
+  lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -30,6 +30,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "ListDirectory" && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the daemon to browse directories");
   if ((command.type === "GetAssistSettings" || command.type === "SetAssistSettings") && !features.assistSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to configure automatic titles");
+  }
+  if (!features.inputSuggestions && (command.type === "SuggestInput" || command.type === "SetAssistSettings" && command.suggestion)) {
+    fail("PeerUnsupported", "Upgrade the daemon to support input suggestions");
   }
   if (!features.sessionCollaboration && (
     ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||

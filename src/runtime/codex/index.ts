@@ -7,7 +7,7 @@ import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { object, string } from "../stdio.js";
-import { generateTitle } from "./title.js";
+import { generateAssist } from "./assist.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { receivers } from "./children.js";
@@ -43,7 +43,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
 
   return {
     harness: "codex", accountId: "default",
-    generateTitle: input => generateTitle((options.launch ?? launchCodex)(probeEnv("codex"), input.cwd), input),
+    generateAssist: input => generateAssist((options.launch ?? launchCodex)(probeEnv("codex"), input.cwd), input),
     capabilities: {
       quotaReport: true, refreshQuota: true,
       resume: true, steer: true, permissionRequest: true, usageReport: true,

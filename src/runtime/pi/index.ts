@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TitleResult, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, AssistResult, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
@@ -63,11 +63,11 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   return {
     harness: "pi", accountId: "default", waitForMcpTools: true,
-    async generateTitle({ model, instructions, data, cwd, signal }) {
+    async generateAssist({ model, instructions, data, cwd, signal }) {
       const rpc = start(cwd, ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
         "--no-prompt-templates", "--no-context-files", "--no-approve", "--no-themes", "--offline",
         "--model", model, "--system-prompt", instructions], probeEnv("pi"));
-      const result = Promise.withResolvers<TitleResult>();
+      const result = Promise.withResolvers<AssistResult>();
       rpc.disconnected = () => result.resolve({ kind: "transport" });
       rpc.incoming = frame => {
         const message = object(frame.message);

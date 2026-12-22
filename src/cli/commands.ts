@@ -317,13 +317,19 @@ export function program() {
     });
   const assist = cli.command("assist");
   assist.command("status").action(() => withClient(client => client.request({ type: "GetAssistSettings" })));
-  assist.command("set").addOption(new Option("--title <mode>").choices(["auto", "model", "off"]).makeOptionMandatory())
+  assist.command("set").addOption(new Option("--title <mode>").choices(["auto", "model", "off"]))
+    .addOption(new Option("--suggestion <mode>").choices(["auto", "model", "off"]))
     .option("--runtime <id>").option("--model <id>")
-    .action(({ title: mode, runtime, model }) => {
-      if (mode === "model" ? !runtime || !model : runtime !== undefined || model !== undefined) {
-        throw new Error("Use --runtime and --model together with --title model only");
+    .action(({ title, suggestion, runtime, model }) => {
+      if (!title && !suggestion) throw new Error("Provide --title or --suggestion");
+      const specified = title === "model" || suggestion === "model";
+      if (specified ? !runtime || !model : runtime !== undefined || model !== undefined) {
+        throw new Error("Use --runtime and --model together with --title model or --suggestion model");
       }
-      return withClient(client => client.request({ type: "SetAssistSettings", title: { mode, runtimeId: runtime, model } }));
+      const choice = (mode: "auto" | "model" | "off") => mode === "model" ? { mode, runtimeId: runtime, model } : { mode };
+      return withClient(client => client.request({ type: "SetAssistSettings",
+        ...(title && { title: choice(title) }), ...(suggestion && { suggestion: choice(suggestion) }),
+      }));
     });
   const approval = cli.command("agent-approval");
   approval.command("status").action(() => withClient(client => client.request({ type: "GetAgentApproval" })));

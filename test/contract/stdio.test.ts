@@ -98,7 +98,7 @@ it.each(["agy", "grok", "pi"])("%s 读取当前会话实际返回的原生标题
   const { finished, signal } = run(native, "native-title");
   await finished;
   expect(await native.readTitle!(signal)).toBe(harness === "pi" ? "Pi title" : "ACP title");
-  if (harness !== "pi") expect(f.driver.generateTitle).toBeUndefined();
+  if (harness !== "pi") expect(f.driver.generateAssist).toBeUndefined();
 });
 
 it.each(["agy", "grok"])("%s 在首轮结束前采用 ACP 推送的标题", async harness => {
@@ -134,9 +134,9 @@ it("Pi 命名进程隔离工具和存档，模型不匹配时不发送提示", a
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const f = fixture("pi");
   const params = { cwd: testProject().path, signal: f.input.signal, instructions: "Title", data: '"sample"' };
-  expect(await f.driver.generateTitle!({ ...params, model: "two/b" })).toEqual({ kind: "isolation_failed" });
+  expect(await f.driver.generateAssist!({ ...params, model: "two/b" })).toEqual({ kind: "isolation_failed" });
   expect(f.sent("prompt")).toHaveLength(0);
-  expect(await f.driver.generateTitle!({ ...params, model: "one/a" })).toBe(params.data);
+  expect(await f.driver.generateAssist!({ ...params, model: "one/a" })).toBe(params.data);
   expect(f.sent("prompt")).toMatchObject([{ message: params.data }]);
   expect(f.launches[1]!.args).toEqual(expect.arrayContaining(["--no-session", "--no-tools", "--no-extensions",
     "--no-mcp", "--no-skills", "--no-context-files", "--no-approve", "--no-prompt-templates", "--offline"]));
@@ -144,7 +144,7 @@ it("Pi 命名进程隔离工具和存档，模型不匹配时不发送提示", a
   expect(f.envs[1]?.PI_CODING_AGENT_DIR).toBe(home);
   expect(f.envs[1]?.TENON_TEST_PROVIDER_KEY).toBe("fake");
   expect(f.launches[1]!.servers).toBeUndefined();
-  expect(await f.driver.generateTitle!({ ...params, model: "one/a", data: "quota-error" })).toMatchObject({ kind: "quota_exhausted" });
+  expect(await f.driver.generateAssist!({ ...params, model: "one/a", data: "quota-error" })).toMatchObject({ kind: "quota_exhausted" });
 });
 
 const mcpServers = {

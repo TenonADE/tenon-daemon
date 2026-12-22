@@ -202,6 +202,22 @@ export class Store {
     return run;
   }
 
+  /** 只查当前 Run 的最后一轮，换助手后也不能把旧对话自动发给新助手。 */
+  canSuggest(sessionId: string, turnId: string) {
+    const row = this.db.prepare(`SELECT id, status, json_extract(payload, '$.origin.kind') AS origin FROM turns
+      WHERE run_id = (SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1)
+      ORDER BY rowid DESC LIMIT 1`).get(sessionId);
+    return row?.id === turnId && row.status === "completed" && row.origin !== "plugin";
+  }
+
+  /** 直接取用户条目的原文，避免带入回放、插件指令、引用详情或附件路径。 */
+  lastInput(turnId: string) {
+    const row = this.db.prepare(`SELECT substr(json_extract(payload, '$.text'), 1, 2000) AS text FROM items
+      WHERE turn_id = ? AND json_extract(payload, '$.type') = 'userMessage'
+      AND json_extract(payload, '$.replyFrom') IS NULL ORDER BY rowid DESC LIMIT 1`).get(turnId);
+    return String(row?.text ?? "");
+  }
+
   highWater(id: string): number {
     const row = this.db.prepare("SELECT max(seq) AS seq FROM events WHERE session_id = ?").get(id);
     return Number(row!.seq ?? 0);

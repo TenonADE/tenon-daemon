@@ -44,8 +44,8 @@ export interface NativeFork {
   latest: boolean;
 }
 
-/** 独立的无工具调用。只提供首条消息片段，不传会话、历史和项目路径。 */
-export interface TitleInput {
+/** 独立的无工具调用。只提供命名或输入建议所需的片段，不传会话和项目路径。 */
+export interface AssistInput {
   model: string;
   instructions: string;
   data: string;
@@ -53,8 +53,8 @@ export interface TitleInput {
   signal: AbortSignal;
 }
 
-/** 命名失败只上报分类，不透传可能含提示词或凭据的原生错误。 */
-export type TitleResult = string | { kind: TurnError["kind"] | "isolation_failed" } | undefined;
+/** 独立调用失败只上报分类，不透传可能含提示词或凭据的原生错误。 */
+export type AssistResult = string | { kind: TurnError["kind"] | "isolation_failed" } | undefined;
 
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
@@ -63,7 +63,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
-  generateTitle?(input: TitleInput): Promise<TitleResult>;
+  generateAssist?(input: AssistInput): Promise<AssistResult>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
@@ -111,6 +111,8 @@ export interface RuntimeSession {
   readonly nativeSessionId: string;
   /** 仅读取原生标题。首轮中可以等待推送，结束时读取最终快照。 */
   readTitle?(signal: AbortSignal, duringTurn?: boolean): Promise<string | undefined>;
+  /** 仅读取该轮原生建议，不能占用下一轮的消息。 */
+  readSuggestion?(turnId: string, signal: AbortSignal): Promise<string | undefined>;
   readonly modelId?: string;
   /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
   readonly alive?: boolean;

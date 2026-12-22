@@ -174,8 +174,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     const controller = new AbortController();
     requests.set(requestId, controller);
     try {
-      const result = await route(request, controller.signal);
+      let result = await route(request, controller.signal);
       if (!output.writable) return;
+      if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
       send({ type: "Response", requestId, result });
     } catch (err) {
       if (!output.writable) return;
@@ -209,7 +210,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         }
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
-        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp,
+        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

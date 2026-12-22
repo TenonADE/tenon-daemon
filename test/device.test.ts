@@ -9,7 +9,7 @@ vi.mock("node:os", async importOriginal => ({
 }));
 
 it("同名设备按数据目录区分，主机名变成 IP 后重启仍能用原 Runtime 续聊", async () => {
-  const driver = Object.assign(new FakeRuntime(), { generateTitle: vi.fn(async () => "Title") });
+  const driver = Object.assign(new FakeRuntime(), { generateAssist: vi.fn(async () => "Title") });
   const { home, files, daemon, client, runtime, create, connect } = await launch(driver);
   const { id: sessionId } = await create();
   await client.request({ type: "SendTurn", sessionId, text: "first" });
@@ -35,7 +35,7 @@ it("同名设备按数据目录区分，主机名变成 IP 后重启仍能用原
   expect(driver.turns.map(turn => turn.text)).toEqual(["first", "second"]);
   const scratch = await next.request({ type: "CreateSession", runtimeId: runtime.id });
   await next.request({ type: "SendTurn", sessionId: scratch.id, text: "new" });
-  await vi.waitFor(() => expect(driver.generateTitle).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(driver.generateAssist).toHaveBeenCalledOnce());
   const { projects } = await next.request({ type: "ListProjects" });
   expect(projects.map(project => project.deviceId)).toEqual([runtime.deviceId, runtime.deviceId]);
   const other = await launch();

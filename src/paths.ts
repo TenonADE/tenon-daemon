@@ -114,14 +114,18 @@ export function readProjects(file: string, deviceId = loadDevice(dirname(file)).
 
 export function assistSettings(file: string, change?: SetAssistSettings): AssistSettings {
   const config = readConfig(file);
+  const settings = decodeCommand({
+    type: "SetAssistSettings",
+    title: change?.title ?? config.assist?.title ?? { mode: "auto" },
+    suggestion: change?.suggestion ?? config.assist?.suggestion ?? { mode: "auto" },
+  });
+  if (settings?.type !== "SetAssistSettings" || !settings.title || !settings.suggestion) throw new Error("Invalid assist configuration");
+  const { title, suggestion } = settings;
   if (change) {
-    config.assist = { title: change.title };
+    config.assist = { title, suggestion };
     writePrivateJson(file, config);
   }
-  if (config.assist === undefined) return { type: "AssistSettings", title: { mode: "auto" } };
-  const settings = decodeCommand({ type: "SetAssistSettings", title: config.assist.title });
-  if (settings?.type !== "SetAssistSettings") throw new Error("Invalid assist configuration");
-  return { type: "AssistSettings", title: settings.title };
+  return { type: "AssistSettings", title, suggestion };
 }
 
 export function agentApproval(file: string, change?: SetAgentApproval): AgentApproval {
