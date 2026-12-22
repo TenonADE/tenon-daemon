@@ -146,7 +146,7 @@ export class Timeline {
     };
     const drafts: NewEvent[] = [{ type: "SessionCreated", session }, { type: "RunStarted", run }];
     // 原生子轮次不再执行输入。没有原文或输入超帧时仅指向父条目，不伪造用户消息。
-    if (task && fits(id, { type: "TurnStarted", turn })) drafts.push(...startTurn(turn));
+    if (task && fits(id, { type: "TurnStarted", turn: { ...turn, startedAt: Date.now() } })) drafts.push(...startTurn(turn));
     else drafts.push({ type: "TurnStarted", turn: { ...turn, text: "tenon:item:" + parentItemId } });
     this.store.commitBatch([
       { sessionId: id, drafts },
@@ -189,7 +189,7 @@ export class Timeline {
     const reason = this.redact(status === "failed" ? missing ?? event.reason : event.reason);
     const item = this.redact({ ...card, task, status, reason: missing ?? reason, result: event.result });
     // 空任务不能开启 running 增量流，超帧时仅卡片缺结果，子会话保留实际终态。
-    if (!task && !fits(parent.sessionId, { type: "ItemAdded", item })) {
+    if (!task && !fits(parent.sessionId, { type: "ItemAdded", item: { ...item, startedAt: Date.now() } })) {
       item.status = "failed";
       item.reason += "; result too long, see the child session";
       delete item.result;

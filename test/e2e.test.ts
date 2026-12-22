@@ -365,7 +365,7 @@ it("包含转义和 Unicode 的超长文本按整帧分段，断点续传直达�
     current = applyItemDelta(current, event);
   }
   expect(terminal).toBe(1);
-  expect(current).toEqual({ ...start.item, text: '🦊中文\n"\\'.repeat(150_000), status: "completed" });
+  expect(current).toEqual({ ...start.item, text: '🦊中文\n"\\'.repeat(150_000), status: "completed", endedAt: expect.any(Number) });
 }, 15_000);
 it("CLI 委派省略授权时发送 false，只有明确开启才允许子会话继续委派", async () => {
   const { home, create, runtime, client } = await launch();

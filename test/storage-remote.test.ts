@@ -8,7 +8,7 @@ import type {
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteBinding } from "../src/storage/remote.js";
 import { Store } from "../src/storage/store.js";
-import { tempHome } from "./helpers.js";
+import { tempHome, untimed } from "./helpers.js";
 
 const source = "B".repeat(42) + "A";
 const target = "C".repeat(42) + "A";
@@ -286,7 +286,7 @@ it("跨两轮补推与 ACK 独立于变化水位和真实送达，旧 ACK 不覆
   expect(a.work.next(parent.id, false)?.receipt).toEqual(second.receipt);
   expect(a.remote.outbound(key)?.item.receipt).toEqual(second.receipt);
   expect(a.remote.outboundKeys()).toEqual([key]);
-  expect(a.listSessions()).toEqual([parent]);
+  expect(untimed(a.listSessions())).toEqual([untimed(parent)]);
 });
 
 it("none 只保留回执元数据，待办和树变化在同一 revision 下有独立序号", () => {

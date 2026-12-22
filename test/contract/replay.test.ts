@@ -10,7 +10,7 @@ import { createClaudeDriver } from "../../src/runtime/claude/index.js";
 import { createCodexDriver } from "../../src/runtime/codex/index.js";
 import { createPiDriver } from "../../src/runtime/pi/index.js";
 import { Store } from "../../src/storage/store.js";
-import { testCore, testProject } from "../helpers.js";
+import { testCore, testProject, untimed } from "../helpers.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: vi.fn(), getSessionMessages: async () => [], getSubagentMessages: async () => [],
@@ -54,26 +54,26 @@ function seedParent(store: Store, child: Session, task: string) {
 
 const samples = new URL("../../../protocol/fixtures/events/", import.meta.url);
 it.each(readdirSync(samples).filter(path => path.endsWith(".ndjson")))("协议样本 %s 能按原顺序入库并还原投影", path => {
-  const rows = readFileSync(new URL(path, samples), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const rows = untimed(readFileSync(new URL(path, samples), "utf8").trimEnd().split("\n").map(line => JSON.parse(line)));
   const store = new Store(":memory:");
   try {
     const id = rows[0].sessionId;
     const items = project(rows);
     seedParent(store, rows[0].session, rows.find(row => row.type === "TurnStarted").turn.text);
-    for (const row of rows) store.commit(id, [row]);
+    for (const row of structuredClone(rows)) store.commit(id, [row]);
     const events = store.events(id, 0, rows.length + 5);
     // 失败样本可以只提供 TurnEnded，Store 会在它之前补写可重试的错误卡片。
     const end = rows.at(-2);
     if (end.status === "failed" && !items.some(item => item.type === "error" && item.turnId === end.turnId)) {
       const added = { type: "ItemAdded", sessionId: id, seq: end.seq, item: { type: "error", id: expect.any(String),
         turnId: end.turnId, status: "failed", message: end.reason, retryable: true } };
-      expect(events).toEqual([...rows.slice(0, -2), added, { ...end, seq: end.seq + 1 },
+      expect(untimed(events)).toEqual([...rows.slice(0, -2), added, { ...end, seq: end.seq + 1 },
         { ...rows.at(-1), seq: end.seq + 2 }]);
-    } else expect(events).toEqual(rows);
+    } else expect(untimed(events)).toEqual(rows);
     const snapshot = store.snapshot(id);
     expect(snapshot.items).toEqual(project(events));
     expect(snapshot.usage).toEqual(events.findLast(event => event.type === "UsageUpdated"));
-    expect(snapshot.entities[0]).toEqual(rows.findLast(row => row.type === "SessionUpdated" || row.type === "SessionCreated").session);
+    expect(untimed(snapshot.entities[0])).toEqual(rows.findLast(row => row.type === "SessionUpdated" || row.type === "SessionCreated").session);
     expect(snapshot.entities.at(-1)).toMatchObject({ status: rows.at(-2).status });
   } finally {
     store.close();

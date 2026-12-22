@@ -36,6 +36,7 @@ export class Store {
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
   private readonly listeners = new Map<string, Set<Listener>>();
+  private recovering = false;
 
   constructor(path: string) {
     this.db = openDatabase(path);
@@ -229,6 +230,7 @@ export class Store {
         let attentionChanged = false;
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
+          draft = this.stamp(sessionId, draft);
           for (const part of segments(sessionId, draft, id => this.item(sessionId, id))) {
             const event = decodeEvent({ ...part, sessionId, seq: ++seq });
             if (!event || event.type !== part.type) fail("InvalidEvent", "Invalid event");
@@ -242,6 +244,7 @@ export class Store {
           }
         };
         for (const draft of drafts) {
+          if (draft.type === "SessionUpdated") this.keepTimes(sessionId, draft.session);
           if (draft.type === "SessionUpdated" && isDeepStrictEqual(this.session(sessionId), JSON.parse(JSON.stringify(draft.session)))) continue;
           if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
           append(draft);
@@ -258,6 +261,37 @@ export class Store {
     });
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
+  }
+
+  // 会话快照可能在写入前取得，时间只认库里的值。
+  private keepTimes(sessionId: string, session: Session) {
+    const { createdAt, updatedAt } = this.session(sessionId);
+    Object.assign(session, { createdAt, updatedAt });
+  }
+
+  // 时间只在这里写。会话和轮次直接改原对象，它们随后会作为命令结果返回。
+  private stamp(sessionId: string, draft: NewEvent): NewEvent {
+    const now = Date.now();
+    // 重启时间不是中断的轮次和条目的结束时间。
+    const endedAt = this.recovering ? undefined : now;
+    switch (draft.type) {
+      case "SessionCreated":
+        Object.assign(draft.session, { createdAt: now, updatedAt: now });
+        return draft;
+      case "TurnStarted":
+        draft.turn.startedAt = now;
+        return draft;
+      case "TurnEnded": return { ...draft, endedAt };
+      case "ItemDelta": return draft.endStatus ? { ...draft, endedAt } : draft;
+      case "ItemAdded": return { ...draft, item: { ...draft.item, startedAt: now, endedAt: undefined } };
+      case "ItemUpdated": {
+        const before = this.item(sessionId, draft.item.id);
+        const open = (status?: string) => status === "pending" || status === "running";
+        return { ...draft, item: { ...draft.item, startedAt: before?.startedAt,
+          endedAt: open(draft.item.status) ? undefined : open(before?.status) ? endedAt : before?.endedAt } };
+      }
+      default: return draft;
+    }
   }
 
   private finishItems(sessionId: string, end: Extract<NewEvent, { type: "TurnEnded" }>, append: (event: NewEvent) => void) {
@@ -287,8 +321,18 @@ export class Store {
     } });
   }
 
+  recover(links?: () => void) {
+    this.recovering = true;
+    try {
+      this.interrupt();
+      links?.();
+    } finally {
+      this.recovering = false;
+    }
+  }
+
   // 上一进程异常退出。旧 turn 的外部副作用可能已发生，绝不重发。
-  recover() {
+  private interrupt() {
     const open = this.db.prepare(`
       SELECT r.session_id, r.id AS run_id, t.id AS turn_id FROM runs r
       LEFT JOIN turns t ON t.run_id = r.id AND t.status IS NULL WHERE r.status IS NULL
@@ -329,6 +373,11 @@ export class Store {
     this.remote.rebuildAttention();
   }
 
+  private touch(sessionId: string, updatedAt?: number) {
+    if (updatedAt !== undefined) this.db.prepare("UPDATE sessions SET payload = json_set(payload, '$.updatedAt', ?) WHERE id = ?")
+      .run(updatedAt, sessionId);
+  }
+
   // 返回本次投影是否改变待办，整组事件落库后再发全量，避免工具和挂接对话重复计数。
   private project(event: SessionEvent) {
     const { sessionId } = event;
@@ -354,6 +403,7 @@ export class Store {
         `).run(event.turn.id, JSON.stringify(event.turn), event.turn.runId, sessionId).changes) {
           fail("RunClosed", "Run is not active");
         }
+        this.touch(sessionId, event.turn.startedAt);
         break;
       }
       case "RunEnded":
@@ -364,10 +414,12 @@ export class Store {
         if (!db.prepare(`
           UPDATE ${table} SET status = ?, payload = json_patch(payload, ?)
           WHERE id = ? AND ${owner} AND status IS NULL
-        `).run(event.status, JSON.stringify({ status: event.status, reason: event.reason, error: run ? undefined : event.error }),
+        `).run(event.status, JSON.stringify({ status: event.status, reason: event.reason, error: run ? undefined : event.error,
+          endedAt: run ? undefined : event.endedAt }),
           run ? event.runId : event.turnId, sessionId).changes) {
           fail(run ? "RunClosed" : "TurnClosed", "Execution is not active");
         }
+        if (!run) this.touch(sessionId, event.endedAt);
         break;
       }
       case "ItemAdded": {

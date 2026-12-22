@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Timeline } from "../src/core/timeline.js";
 import { encodeFrame, maxFrameBytes } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
-import { request, tempHome } from "./helpers.js";
+import { request, tempHome, untimed } from "./helpers.js";
 
 const session: Session = { type: "Session", id: "s", projectId: "project", runtimeId: "runtime", kind: "main", readOnly: false, canDelegate: true, config: {} };
 const run: Run = { type: "Run", id: "r", sessionId: "s", runtimeId: "runtime", nativeSessionId: "native", status: "running" };
@@ -108,8 +108,8 @@ it("超长任务、结果、命令输出和更正终稿完整回放，终态只�
     { field: "result", endStatus: "completed" }, { field: "output", exitCode: 0, endStatus: "completed" },
     { field: "text", endStatus: "completed" },
   ]);
-  expect(replay.get("child")).toEqual({ ...initial, result: text, status: "completed" });
-  expect(replay.get("exec")).toEqual({ ...command, status: "completed", output: text, exitCode: 0 });
+  expect(untimed(replay.get("child"))).toEqual({ ...initial, result: text, status: "completed" });
+  expect(untimed(replay.get("exec"))).toEqual({ ...command, status: "completed", output: text, exitCode: 0 });
   expect(replay.get("m")).toMatchObject({ status: "completed", text });
   for (const [id, item] of replay) expect(store.item(session.id, id)).toEqual(item);
 }, 15_000);
@@ -126,7 +126,7 @@ it("运行中的快照可直接接后续增量，不接受跨条目或跨轮更�
     { type: "UsageUpdated", runId: run.id, inputTokens: 12, outputTokens: 4, contextUsedTokens: 3 },
   ]);
   const snapshot = store.snapshot(session.id);
-  expect(snapshot.items).toEqual([{ ...item, text: "partial" }]);
+  expect(untimed(snapshot.items)).toEqual([{ ...item, text: "partial" }]);
   expect(snapshot).not.toHaveProperty("delegations");
   expect(snapshot.usage).toMatchObject({ contextUsedTokens: 3, inputTokens: 12 });
   expect(() => store.commit(session.id, [{ type: "ItemUpdated", item: { ...item, turnId: "another" } }])).toThrow();

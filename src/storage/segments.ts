@@ -12,7 +12,7 @@ export function fits(sessionId: string, event: NewEvent) {
 }
 
 function* split(sessionId: string, event: Delta): Generator<NewEvent> {
-  const { delta, endStatus, exitCode, ...base } = event;
+  const { delta, endStatus, exitCode, endedAt, ...base } = event;
   let start = 0;
   while (start < delta.length) {
     // 一个 UTF-16 码元最多编码为六个字节，二分找能容纳的最大前缀。
@@ -27,7 +27,7 @@ function* split(sessionId: string, event: Delta): Generator<NewEvent> {
     yield { ...(lo === delta.length ? event : base), delta: delta.slice(start, lo) };
     start = lo;
   }
-  if (!delta && endStatus) yield { ...base, delta, endStatus, exitCode };
+  if (!delta && endStatus) yield { ...base, delta, endStatus, exitCode, endedAt };
 }
 
 // diff 只有展示截断标记，没有增量协议。尽可能保留路径、计数和原生输入。
@@ -55,12 +55,13 @@ export function* segments(
   if (event.type !== "ItemAdded" && event.type !== "ItemUpdated") fail("FrameTooLarge", "Event exceeds 1 MiB");
   const { type, item } = event;
   const previous = type === "ItemUpdated" ? current(item.id) : undefined;
-  const { status, id: itemId } = item;
+  const { status, id: itemId, endedAt } = item;
   const endStatus = status === "completed" || status === "failed" || status === "cancelled" ? status : undefined;
   const changes: Delta[] = [];
   function append(field: Delta["field"], delta: string, finish = true, exitCode?: number) {
     if (delta || (finish && endStatus)) changes.push({
-      type: "ItemDelta", itemId, field, delta, endStatus: finish ? endStatus : undefined, exitCode,
+      type: "ItemDelta", itemId, field, delta, exitCode,
+      ...(finish && endStatus && { endStatus, endedAt }),
     });
   }
   let base: SessionItem;
@@ -76,19 +77,19 @@ export function* segments(
     case "agentMessage":
     case "plan":
     case "reasoning":
-      base = { ...item, status: "running", text: "" };
+      base = { ...item, status: "running", endedAt: undefined, text: "" };
       append("text", item.text ?? "");
       break;
     case "tool": {
       const executable = item.kind === "execute";
-      base = compactTool(executable ? { ...item, status: "running", output: "", exitCode: undefined } : item,
+      base = compactTool(executable ? { ...item, status: "running", endedAt: undefined, output: "", exitCode: undefined } : item,
         tool => fits(sessionId, { type, item: tool }));
       if (executable) append("output", item.output ?? "", true, item.exitCode);
       break;
     }
     case "subagent": {
       const first = String.fromCodePoint(item.task.codePointAt(0)!);
-      base = { ...item, status: "running", task: first, result: undefined };
+      base = { ...item, status: "running", endedAt: undefined, task: first, result: undefined };
       append("task", item.task.slice(first.length), item.result === undefined);
       if (item.result !== undefined) append("result", item.result);
       break;
@@ -103,7 +104,7 @@ export function* segments(
     const full = String(Reflect.get(item, last.field) ?? "");
     if (full.startsWith(prefix) && isDeepStrictEqual(
       JSON.parse(JSON.stringify({ ...previous, ...(last.exitCode === undefined ? {} : { exitCode: last.exitCode }),
-        status, [last.field]: full })), JSON.parse(JSON.stringify(item)),
+        status, endedAt, [last.field]: full })), JSON.parse(JSON.stringify(item)),
     )) {
       yield* split(sessionId, { ...last, delta: full.slice(prefix.length) });
       return;

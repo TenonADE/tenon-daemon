@@ -4,7 +4,7 @@ import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome, testCore, testProject } from "./helpers.js";
+import { tempHome, testCore, testProject, untimed } from "./helpers.js";
 
 it.each([true, false])("开启与人工回答竞争，自动先到 %s，只提交一次并保留来源", async first => {
   const driver = new FakeRuntime();
@@ -25,9 +25,9 @@ it.each([true, false])("开启与人工回答竞争，自动先到 %s，只提�
   expect(approval()).toMatchObject({ status: "answered", decidedBy: first ? "unattended" : "user", decision });
   expect(store.session(sessionId)).toMatchObject({ unattended: true, config: { permissionMode: "approval-required" } });
   const events = store.events(sessionId, 0, store.highWater(sessionId));
-  expect(events.filter(e => e.type === "SessionUpdated").map(e => e.session)).toEqual([
+  expect(untimed(events.filter(e => e.type === "SessionUpdated").map(e => e.session))).toEqual(untimed([
     { ...store.session(sessionId), unattended: false }, store.session(sessionId),
-  ]);
+  ]));
   expect(events.filter(e => e.type === "UnattendedChanged")).toHaveLength(1);
   expect(events.filter(e => e.type === "ItemUpdated" && e.item.type === "approval")).toHaveLength(1);
 });

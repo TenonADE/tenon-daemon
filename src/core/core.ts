@@ -109,8 +109,7 @@ export class Core {
         }
       };
     }
-    store.recover();
-    this.links.recover();
+    store.recover(() => this.links.recover());
     this.remote?.recover();
   }
 

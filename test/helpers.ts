@@ -56,3 +56,9 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   }
   return { core, store, registry, runtime, call, create };
 }
+
+/** 去掉 Store 写入的时间，用于比较其余字段。 */
+export function untimed<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (key, field) =>
+    ["createdAt", "updatedAt", "startedAt", "endedAt"].includes(key) ? undefined : field));
+}
