@@ -154,7 +154,7 @@ export class Core {
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
-            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands"].includes(request.command.type)) {
+            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -184,8 +184,9 @@ export class Core {
       case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
       case "ListCommands": return this.commands.list(command, signal);
       case "SearchFiles": {
-        const project = this.runs.projects().find(p => p.id === command.projectId) ?? fail("NotFound", "Unknown project");
-        return { type: "FileMatches", paths: await searchFiles(project.path, command.query, command.limit,
+        const path = command.sessionId ? this.runs.projectRoot(this.store.session(command.sessionId))
+          : this.runs.projects().find(p => p.id === command.projectId)?.path ?? fail("NotFound", "Unknown project");
+        return { type: "FileMatches", paths: await searchFiles(path, command.query, command.limit,
           join(dirname(this.runs.config), "run", "empty.git"), signal) };
       }
       case "GetGlobalDelegationTools": return this.runs.global();

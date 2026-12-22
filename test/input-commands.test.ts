@@ -106,7 +106,7 @@ it("不能单独列举的 Runtime 只列同目录已打开会话的命令", asyn
 });
 
 it.each([true, false])("查找项目文件时遵守忽略规则，不越出项目，Git 仓库：%s", async git => {
-  const { client, home } = await setup(async () => []);
+  const { client, home, runtime, cli } = await setup(async () => []);
   const root = join(home, "app");
   mkdirSync(join(root, "src", "reader"), { recursive: true });
   mkdirSync(join(root, "ignored"));
@@ -124,8 +124,12 @@ it.each([true, false])("查找项目文件时遵守忽略规则，不越出项�
   expect(await search("srcidx")).toEqual(["src/reader/index.ts"]);
   expect(await search("说明")).toEqual(["src/中文 说明.md"]);
   expect(await search("")).toHaveLength(5);
-  await expect(client.request({ type: "SearchFiles", projectId: "missing", query: "", limit: 1 }))
-    .rejects.toMatchObject({ detail: { code: "NotFound" } });
+  const { id: sessionId } = await client.request({ type: "CreateSession", projectId, runtimeId: runtime.id });
+  expect(await cli("session", "files", sessionId, "srcidx")).toEqual({ type: "FileMatches", paths: ["src/reader/index.ts"] });
+  for (const target of [{}, { projectId: "missing" }, { sessionId: "missing" }]) {
+    await expect(client.request({ type: "SearchFiles", ...target, query: "", limit: 1 }))
+      .rejects.toMatchObject({ detail: { code: "NotFound" } });
+  }
   const controller = new AbortController();
   const cancelled = client.request({ type: "SearchFiles", projectId, query: "read", limit: 1 }, undefined, controller.signal);
   controller.abort();

@@ -250,6 +250,9 @@ export function program() {
       withClient(client => client.request({ type: "ListCommands", sessionId: session, projectId: project, runtimeId: runtime })));
 
   const session = cli.command("session");
+  session.command("files <sessionId> [query]").description("Find files in the directory a session works in, skipping ignored ones")
+    .option("--limit <count>", "Maximum number of files", "20").action((sessionId, query = "", { limit }) =>
+      withClient(client => client.request({ type: "SearchFiles", sessionId, query, limit: Number(limit) })));
   session.command("fork <sessionId>").option("--turn <id>").option("--item <id>").option("--title <title>")
     .option("--budget <tokens>").action((sessionId, args) => {
       if (!!args.turn === !!args.item) throw new Error("Specify either --turn or --item");

@@ -100,6 +100,8 @@ it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端
   const { commands } = await client.request({ type: "ListCommands", sessionId });
   expect(commands.every(c => c.source === "tenon" || c.source === "plugin")).toBe(true);
   expect(listCommands).not.toHaveBeenCalled();
+  writeFileSync(join(a.home, "mirrored.ts"), "");
+  expect(await client.request({ type: "SearchFiles", sessionId, query: "mirrored", limit: 1 })).toMatchObject({ paths: ["mirrored.ts"] });
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
   const handoff = { type: "Handoff", sessionId, toRuntimeId: targetRuntimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AcceptRemoteDelegation, Delegate, PeerAccess, PermissionMode } from "@tenonade/protocol";
@@ -150,6 +151,11 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
   expect(await target.client.request({ type: "OpenPluginPanel", pluginId, viewId: "web", sessionId: sessions[0]!.id })).toMatchObject({
     context: { cwd: child.project.path, projectRoot: clone },
   });
+  // 找文件也一样。
+  writeFileSync(join(child.project.path, "only-here.ts"), "");
+  const search = { type: "SearchFiles", query: "only-here", limit: 5 } as const;
+  expect(await target.client.request({ ...search, sessionId: sessions[0]!.id })).toMatchObject({ paths: ["only-here.ts"] });
+  expect(await target.client.request({ ...search, projectId: "b" })).toMatchObject({ paths: [] });
   expect(sessions[0]!.workspace).not.toHaveProperty("branch");
   expect((await target.client.request({ type: "ListProjects" })).projects[0]!.repository).toMatchObject({ branch: "main", worktree: false });
   commit();
