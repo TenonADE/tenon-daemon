@@ -72,6 +72,10 @@ const collaboration = `
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), run_id TEXT NOT NULL REFERENCES runs(id),
     omitted_through INTEGER NOT NULL, prompt TEXT NOT NULL, sent INTEGER NOT NULL
   ) STRICT;
+  -- 当前原生会话的说明。换新的原生会话时整行替换。
+  CREATE TABLE IF NOT EXISTS native_instructions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), native_id TEXT NOT NULL, payload TEXT NOT NULL
+  ) STRICT;
   -- 未发送的附件到期清理，sent 与用户消息在同一事务写入。
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0

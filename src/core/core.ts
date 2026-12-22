@@ -6,7 +6,6 @@ import type {
   DecideDelegation, DelegationItem, ReadReference, ReplyToReference, SetDelegationTools, SetSessionPlugins, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { approvalPrompt } from "../mcp/tools.js";
 import { addProject, agentApproval, assistSettings, createScratch, listDirectory } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
@@ -608,8 +607,7 @@ export class Core {
       });
     });
     if (child.remote) this.sessionBound(child);
-    const prompt = plugins.map(p => p.contributes.session?.instructions).filter(Boolean).join("\n");
-    this.begin(live, prompt ? { ...turn, text: prompt + "\n" + task } : turn, plugins);
+    this.begin(live, turn, plugins);
   }
 
   private turn(run: Run, text: string, config: Session["config"]): Turn {
@@ -725,11 +723,6 @@ export class Core {
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
         let prompt = replay && !replay.sent ? replay.prompt : "";
-        if (plugins.length && !this.store.work.hasHistory(sessionId, live.run.nativeSessionId)) {
-          for (const { contributes: { session } } of plugins) {
-            if (session?.instructions) prompt += session.instructions + (session.instructions.endsWith("\n") ? "" : "\n");
-          }
-        }
         this.store.commitBatch(groups, request && { request, result: turn }, () => {
           if (link) this.links.treeChanged(link.delegation.parentSessionId, sessionId);
           if (session.delegatedFrom?.peerId) this.store.remote.change(sessionId, { state: "running", permissionMode: mode });
@@ -834,11 +827,7 @@ export class Core {
     const { native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     try {
-      let input = turn;
-      if (live.approval && !live.approvalSent && this.approvals.enabled(this.store.session(live.run.sessionId))) {
-        input = { ...turn, text: approvalPrompt + "\n" + turn.text };
-        live.approvalSent = true;
-      }
+      const input = { ...turn, text: this.runs.withInstructions(live, turn.text) };
       for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
         if (event.type === "TurnEnded") return event;
@@ -848,6 +837,8 @@ export class Core {
           requireCapability(runtime, "subagents", native);
         }
         timeline.accept(event, id => dialogs.closeTool(id));
+        if ((event.type === "ItemAdded" || event.type === "ItemUpdated") && !event.route &&
+            event.item.type === "compaction" && event.item.status === "completed") this.runs.compacted(live);
         dialogs.observe(event);
       }
       return { type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event", error: { kind: "transport" } };

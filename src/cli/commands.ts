@@ -8,7 +8,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
-import { addProject, paths, readLan, readProjects, setLan } from "../paths.js";
+import { addProject, baseInstructions, paths, readLan, readProjects, setLan } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { projectList, repository } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection } from "./input.js";
@@ -345,6 +345,12 @@ export function program() {
       if (![sessions, superAgent].every(value => value === "on" || value === "off")) throw new Error("Expected on or off");
       return withClient(client => client.request({ type: "SetAgentApproval", sessions: sessions === "on", superAgent: superAgent === "on" }));
     });
+  const instructions = cli.command("instructions").description("View or change the built-in instructions added to new sessions");
+  instructions.command("status").action(() => print({ base: baseInstructions(paths().config) }));
+  instructions.command("set").requiredOption("--base <state>").action(({ base }) => {
+    if (base !== "on" && base !== "off") throw new Error("Expected on or off");
+    print({ base: baseInstructions(paths().config, base === "on") });
+  });
   const delegation = cli.command("delegation");
   delegation.command("targets").requiredOption("--from <sessionId>").option("--peer <peerId>").option("--source-project <id>")
     .action(({ from, peer, sourceProject }) => withClient(client => client.request({

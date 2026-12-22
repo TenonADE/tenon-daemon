@@ -22,7 +22,7 @@ export async function sparePort() {
 export async function launch(driver = new FakeRuntime(), ...others: FakeRuntime[]) {
   const home = tempHome();
   const files = paths(home);
-  writeFileSync(files.config, JSON.stringify({ projects: [{ id: "work", path: home }] }));
+  writeFileSync(files.config, JSON.stringify({ projects: [{ id: "work", path: home }], instructions: { base: false } }));
   const daemon = await startDaemon({ home, drivers: [driver, ...others] });
   onTestFinished(() => daemon.close());
   async function connect() {

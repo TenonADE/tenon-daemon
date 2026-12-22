@@ -108,7 +108,7 @@ tenon plugin remove probe
 
 客户端需协商 `plugins`。预览、安装、移除，以及启停非内置插件，仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。再协商 `builtinPlugins` 后，可启停内置插件及其跨机开关。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
 
-`CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明在每个新原生上下文首轮发送一次。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
+`CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明的送达方式见[会话说明](#会话说明)。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
 - 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，`Subscribe` 每次从游标取下一帧。
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
@@ -310,7 +310,7 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭时增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
+本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭后工具立即收回。已打开的原生会话保留这条说明，新的原生会话增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
 
 会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
@@ -334,7 +334,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 615 tokens，开启时 690 tokens，启用了工作区提供者时 742 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 160 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 435 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -344,7 +344,35 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 目标缺少 `sessionMcp`，或 ACP、Pi 打开原生会话后 10 秒内未请求当前 Run 的工具清单时，默认跳过委派工具，同一 Run 后续发送不再等待。`injections` 保留两级偏好，只统计当前生效的注入。显式开启会话委派工具或交接、分叉超预算需要 `read_history` 时，缺少能力会返回 `UnsupportedCapability`（`capability: "sessionMcp"`）并保留原 Run。
 
-`injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。无注入时为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
+`injections` 按实际工具定义 JSON 和回放提示逐项计算，每 4 个 Unicode 字符估算 1 token，逐项向上取整。`estimated` 恒为 true。说明按层列为 `prompt`，已进入当前原生会话的层在关闭后仍计入。无注入时为 0。延迟加载由 harness 与模型决定，清单总量不代表每次模型请求的实际用量。
+
+### 会话说明
+
+```sh
+tenon instructions status
+tenon instructions set --base off
+```
+
+每个 Tenon 会话按固定顺序取以下各层，`injections` 逐层列出：
+
+| 层 | `source` / `name` | 条件 |
+| --- | --- | --- |
+| 基础说明 | `tenon` / `base` | 默认开启，约 80 tokens，没有委派工具时约 52 tokens。开关存于 `config.json` 的 `instructions.base` |
+| 角色说明 | `tenon` / `role` | 内核入口 `Runs.roleInstructions(session)` 返回内容时 |
+| 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
+| 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
+
+| harness | 送达方式 |
+| --- | --- |
+| Claude | `systemPrompt` 预设的 `append` |
+| Codex | `developerInstructions`，与用户配置里的 `developer_instructions` 合并 |
+| Pi | `--append-system-prompt`，同时带上用户全局的 `APPEND_SYSTEM.md` |
+| Grok | `session/new` 的 `_meta.rules`，由原生会话保存。`agent stdio` 会忽略 `--rules` |
+| agy、其他 ACP、远端 Run | 放进 `<tenon-event kind="instructions">`，随首条消息发送，压缩后在下一条消息补发一次 |
+
+- 同一原生会话的系统提示保持不变，续接时原样再传。中途新增的层随下一条消息发送一次，已有的层不因设置变化而改写或撤回。以斜杠命令开头的消息不附带说明，顺延到下一条。
+- 交接、重开等新的原生会话按当时的设置重新取。Claude 和 Codex 的原生分叉会沿用源会话的系统提示，只补发缺少或改过的层，已关闭的层要到压缩后才消失。
+- agy 压缩时不发 ACP 通知，按原生记录里的 `CHECKPOINT` 识别，并显示为压缩条目。
 
 `TENON_SMOKE_V4=1 node test/smoke/v4.mjs` 使用隔离的临时工作区，以五轮真实输入验证两级 MCP 委派、无人值守、无项目会话和 Claude、Codex 原生分叉。运行前先构建并隔离原生配置目录，会消耗模型额度。脚本只报告模型返回的额度窗口。
 

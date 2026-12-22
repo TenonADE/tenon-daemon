@@ -10,6 +10,7 @@ import type {
 export class FakeRuntime implements RuntimeDriver {
   readonly harness = "fake";
   readonly accountId = "test";
+  systemInstructions = true;
   readonly capabilities: RuntimeCapabilities = {
     resume: true, steer: true, sessionMcp: true, disableBuiltinTools: false,
     nativeRemoteExec: false, permissionRequest: true, subSessions: true, usageReport: true,
@@ -53,7 +54,7 @@ class FakeSession implements RuntimeSession {
     driver.turns.push(turn);
     const messageId = randomUUID();
     const items = new Items();
-    let text = turn.text;
+    let text = turn.text.replace(/^<tenon-event kind="instructions">\n[\s\S]*?\n<\/tenon-event>\n/, "");
     if (text === "large-tools") {
       for (let i = 0; i < 2501; i++) {
         const call = tool(String(i), "read", "read", null);
@@ -62,6 +63,11 @@ class FakeSession implements RuntimeSession {
       }
       yield { type: "TurnEnded", status: "completed" };
       return;
+    }
+    if (text === "compact") {
+      const compaction = { type: "compaction", id: "compaction", status: "running" } as const;
+      yield items.put(compaction);
+      yield items.put({ ...compaction, status: "completed" });
     }
     if (text === "crash") {
       const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);

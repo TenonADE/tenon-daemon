@@ -22,6 +22,8 @@ export interface OpenSession {
   readonly project: Readonly<Project>;
   /** 在计划期间重启时，原生默认值可能与进入计划前的选择不同。 */
   readonly permissionBeforePlan?: PermissionMode;
+  /** Tenon 的说明，同一原生会话每次打开都相同。仅传给声明 systemInstructions 的驱动。 */
+  readonly instructions?: string;
   /** 仅本次原生会话的 stdio 服务。ACP 用 session/new 的 mcpServers。 */
   readonly mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
   /** 仅限本次打开操作。取消时驱动须释放未交付的原生会话。 */
@@ -58,6 +60,8 @@ export type AssistResult = string | { kind: TurnError["kind"] | "isolation_faile
 
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
+  /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
+  readonly systemInstructions?: boolean;
   /** 打开会话时就会请求工具清单，内核可据此核实注入。 */
   readonly waitForMcpTools?: boolean;
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */

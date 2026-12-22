@@ -5,6 +5,7 @@ import {
   type Turn,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
+import type { Instructions } from "../core/instructions.js";
 import type { Attachments } from "./attachments.js";
 
 export interface Notification {
@@ -217,6 +218,19 @@ export class CollaborationStore {
       };
       yield { index: count + Number(row.rowid), message };
     }
+  }
+
+  /** 省略 nativeId 时取最近一次 Run 的原生会话。 */
+  instructions(sessionId: string, nativeId?: string): Instructions | undefined {
+    const row = this.db.prepare(`SELECT payload FROM native_instructions WHERE session_id = ? AND native_id = coalesce(?,
+      (SELECT json_extract(payload, '$.nativeSessionId') FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1))`)
+      .get(sessionId, nativeId ?? null, sessionId);
+    return row && JSON.parse(String(row.payload));
+  }
+
+  saveInstructions(sessionId: string, nativeId: string, value: Instructions) {
+    this.db.prepare("INSERT OR REPLACE INTO native_instructions(session_id,native_id,payload) VALUES (?,?,?)")
+      .run(sessionId, nativeId, JSON.stringify(value));
   }
 
   replay(sessionId: string): Replay | undefined {

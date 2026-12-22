@@ -949,3 +949,19 @@ it("Claude 不为受托会话开启原生建议", async () => {
   onTestFinished(() => session.close());
   expect(vi.mocked(query).mock.calls[0]![0].options?.promptSuggestions).toBe(false);
 });
+
+it("Claude 把说明追加到预设系统提示，续接和换权限重开时原样再传，没有说明时不追加", async () => {
+  const sdk = mockSdk(async function* () { yield result; });
+  const input = opening();
+  const first = await sdk.driver.startSession({ ...input, instructions: "Tenon rules" });
+  onTestFinished(() => first.close());
+  await first.configure!({ permissionMode: "full-access" }, input.signal);
+  const next = await sdk.driver.resumeSession!({ ...input, instructions: "Tenon rules" }, first.nativeSessionId);
+  onTestFinished(() => next.close());
+  const plain = await sdk.driver.startSession(input);
+  onTestFinished(() => plain.close());
+  const preset = { type: "preset", preset: "claude_code" };
+  const append = "Tenon rules";
+  expect(vi.mocked(query).mock.calls.map(([{ options }]) => options!.systemPrompt))
+    .toEqual([{ ...preset, append }, { ...preset, append }, { ...preset, append }, preset]);
+});

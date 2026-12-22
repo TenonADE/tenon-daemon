@@ -15,6 +15,9 @@ import { launch } from "./socket.js";
 
 const pluginId = "probe";
 const plugins = [{ pluginId }];
+const note = "<tenon-event kind=\"instructions\">\nUse probe_echo to echo text.\n</tenon-event>\n";
+// 未声明系统提示入口的驱动，说明随消息发送。
+const viaMessage = () => Object.assign(new FakeRuntime(), { systemInstructions: false });
 const outside = { text: "Session outside plugin scope" };
 
 async function setup(driver = new FakeRuntime(), messages = true, ...others: FakeRuntime[]) {
@@ -48,13 +51,13 @@ async function setup(driver = new FakeRuntime(), messages = true, ...others: Fak
 }
 
 it("绑定持久化，首轮说明与每轮钩子按原生上下文生效，换 Run 续接不重复", async () => {
-  const { driver, home, files, root, send, done, calls, bind, daemon } = await setup();
+  const { driver, home, files, root, send, done, calls, bind, daemon } = await setup(viaMessage());
   await send("one");
   await done();
   await bind(plugins);
   await send("two");
   await done(2);
-  expect(driver.turns.map(turn => turn.text)).toEqual(["Use probe_echo to echo text.\none", "two"]);
+  expect(driver.turns.map(turn => turn.text)).toEqual([note + "one", "two"]);
   expect(calls().map(c => c.method)).toEqual(["initialize", "session.bound", "turn.starting", "turn.ending",
     "session.bound", "turn.starting", "turn.ending"]);
   expect(calls("session.bound")[0].params).toEqual({ sessionId: root, projectRoot: home });
@@ -94,7 +97,7 @@ it.each(["starting", "ending"])("等待 %s 时可见、拒绝改绑定和引导�
 });
 
 it.each(["starting", "ending"])("%s 钩子失败结算 plugin 错误，未发送的首轮不消耗说明", async phase => {
-  const { config, calls, send, done, driver } = await setup();
+  const { config, calls, send, done, driver } = await setup(viaMessage());
   config({ ["turn." + phase]: { fail: true } });
   await send("first");
   expect(await done()).toMatchObject({ status: "failed", error: { kind: "plugin" }, reason: expect.stringContaining("probe failure") });
@@ -103,7 +106,7 @@ it.each(["starting", "ending"])("%s 钩子失败结算 plugin 错误，未发送
   config({});
   await send("retry");
   await done(2);
-  expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? "Use probe_echo to echo text.\nretry" : "retry");
+  expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? note + "retry" : "retry");
 });
 
 it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都交给人", async () => {
@@ -176,7 +179,7 @@ it.each([true, false])("忙时发信遵从 steer 能力 %s，排队消息在原�
 });
 
 it("交接到新原生上下文重新发送说明，与交接回放都只发送一次", async () => {
-  const target = Object.assign(new FakeRuntime(), { harness: "other" });
+  const target = Object.assign(viaMessage(), { harness: "other" });
   const { send, done, client, root } = await setup(new FakeRuntime(), true, target);
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes.find(r => r.harness === "other")!.id;
   await send("first");
@@ -186,8 +189,9 @@ it("交接到新原生上下文重新发送说明，与交接回放都只发送�
   await done(2);
   await send("third");
   await done(3);
-  expect(target.turns[0]?.text).toContain('<tenon-event kind="handoff">');
-  expect(target.turns[0]?.text).toMatch(/Use probe_echo to echo text\.\nsecond$/);
+  const { text } = target.turns[0]!;
+  expect(text.startsWith(note + '<tenon-event kind="handoff">')).toBe(true);
+  expect(text.endsWith("</tenon-event>\nsecond")).toBe(true);
   expect(target.turns[1]?.text).toBe("third");
 });
 

@@ -91,6 +91,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
     ] }], { request, result: session }, () => {
       store.work.setTools(session.id, preference);
       store.work.savePrefix(session.id, prefix);
+      store.work.saveInstructions(session.id, live.run.nativeSessionId, live.instructions);
       if (replay) store.work.saveReplay(session.id, { ...replay, runId: live.run.id });
     });
     runs.live.set(session.id, live);

@@ -19,7 +19,7 @@ const denied = { detail: { code: "PermissionDenied" } };
 async function setup() {
   const home = tempHome(), files = paths(home);
   const projects = ["a", "b", "c"].map(id => ({ id, name: id, path: tempHome() }));
-  writePrivateJson(files.config, { projects });
+  writePrivateJson(files.config, { projects, instructions: { base: false } });
   const driver = new FakeRuntime();
   const pi = Object.assign(new FakeRuntime(), { harness: "pi" as string });
   pi.capabilities.permissionModes = ["full-access"];

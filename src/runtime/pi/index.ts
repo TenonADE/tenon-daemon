@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
@@ -32,10 +33,16 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   function open(input: OpenSession, resume?: string): Promise<PiSession>;
   function open(input: OpenSession, resume: string, fork: NativeFork): Promise<PiSession | undefined>;
-  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string, fork?: NativeFork) {
+  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
     const args = resume ? ["--session", resume] : [];
+    if (instructions) {
+      // 传参后 Pi 不再自动读取用户的 APPEND_SYSTEM.md，需要一并带上。
+      const user = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "APPEND_SYSTEM.md");
+      if (existsSync(user)) args.push("--append-system-prompt", user);
+      args.push("--append-system-prompt", instructions);
+    }
     if (mcpServers) args.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
     const env = mcpServers ? { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) } : undefined;
     const rpc = start(project.path, args, env);
@@ -62,7 +69,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   }
 
   return {
-    harness: "pi", accountId: "default", waitForMcpTools: true,
+    harness: "pi", accountId: "default", waitForMcpTools: true, systemInstructions: true,
     async generateAssist({ model, instructions, data, cwd, signal }) {
       const rpc = start(cwd, ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
         "--no-prompt-templates", "--no-context-files", "--no-approve", "--no-themes", "--offline",

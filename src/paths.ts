@@ -139,6 +139,17 @@ export function agentApproval(file: string, change?: SetAgentApproval): AgentApp
   return { type: "AgentApproval", sessions, superAgent };
 }
 
+export function baseInstructions(file: string, enabled?: boolean): boolean {
+  const config = readConfig(file);
+  if (enabled !== undefined) {
+    config.instructions = { base: enabled };
+    writePrivateJson(file, config);
+  }
+  const { base } = config.instructions ?? { base: true };
+  if (typeof base !== "boolean") throw new Error("Invalid instructions configuration");
+  return base;
+}
+
 function delegationConfig(value: { tools?: boolean } = {}) {
   const { tools = true } = value;
   if (typeof value !== "object" || Array.isArray(value) || typeof tools !== "boolean") {

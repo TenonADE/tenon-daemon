@@ -62,7 +62,7 @@ async function drainDiscovery(sdk: Query, signal: AbortSignal) {
 }
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
-  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments }: OpenSession, resume?: string) {
+  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -74,7 +74,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
       session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume),
-        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments);
+        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -89,7 +89,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
   }
 
   return {
-    harness: "claude", accountId: "default",
+    harness: "claude", accountId: "default", systemInstructions: true,
     async generateAssist({ model, instructions, data, signal, cwd }) {
       const abortController = new AbortController();
       const abort = () => abortController.abort();
@@ -225,6 +225,7 @@ class ClaudeSession implements RuntimeSession {
     private readonly binary: string, private hasHistory: boolean, private readonly promptSuggestions: boolean,
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
+    private readonly instructions?: string,
   ) {}
 
   get alive() {
@@ -290,7 +291,7 @@ class ClaudeSession implements RuntimeSession {
       promptSuggestions: this.promptSuggestions,
       // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。
       ...(this.attachments ? { allowedTools: [`Read(/${this.attachments}/**)`] } : {}),
-      systemPrompt: { type: "preset", preset: "claude_code" },
+      systemPrompt: { type: "preset", preset: "claude_code", append: this.instructions },
       ...(mode ? { permissionMode: mode } : {}),
       ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
       ...(config.modelId ? { model: config.modelId } : {}),

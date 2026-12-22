@@ -875,3 +875,83 @@ it.each(["agy", "grok", "pi"])("%s 首条输入附带图片，支持引导时同
       (steer ? ["wait", "more"] : ["one"]).map(text => [{ type: "text", text }, image]));
   }
 });
+
+it("Pi 用 --append-system-prompt 送说明，保留用户的 APPEND_SYSTEM.md，续接时原样再传", async () => {
+  const f = fixture("pi");
+  const home = f.input.project.path;
+  vi.stubEnv("PI_CODING_AGENT_DIR", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const input = { ...f.input, instructions: "Tenon rules" };
+  await (await f.driver.startSession(input)).close();
+  const file = join(home, "APPEND_SYSTEM.md");
+  writeFileSync(file, "User rule");
+  await (await f.driver.resumeSession!(input, "native")).close();
+  await (await f.driver.startSession(f.input)).close();
+  const ours = ["--append-system-prompt", "Tenon rules"];
+  expect(f.launches.map(l => l.args)).toEqual([
+    ["--mode", "rpc", ...ours], ["--mode", "rpc", "--session", "native", "--append-system-prompt", file, ...ours], ["--mode", "rpc"],
+  ]);
+});
+
+it("Grok 新建时用 _meta.rules 送说明，与权限同传，续接沿用原生保存的内容", async () => {
+  const f = fixture("grok");
+  const input = { ...f.input, instructions: "Tenon rules",
+    session: { ...f.input.session, config: { permissionMode: "full-access" as const } } };
+  await (await f.driver.startSession(input)).close();
+  await (await f.driver.resumeSession!(input, "native")).close();
+  const access = { autoMode: false, yoloMode: true };
+  expect(f.sent("session/new")[0]!.params).toMatchObject({ _meta: { ...access, rules: "Tenon rules" } });
+  expect((f.sent("session/resume")[0]!.params as Fields)._meta).toEqual(access);
+});
+
+it("agy 首条消息带说明，原生记录出现 CHECKPOINT 后下一条补发一次", async () => {
+  const f = fixture("agy");
+  const root = f.input.project.path;
+  vi.stubEnv("ANTIGRAVITY_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const dir = join(root, "brain/native/.system_generated/logs");
+  const file = join(dir, "transcript.jsonl");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, "");
+  const { create, call, store } = testCore(f.driver, f.input.project, ":memory:", true);
+  const { id: sessionId } = await create();
+  const send = async (text: string) => {
+    const turn = await call({ type: "SendTurn", sessionId, text });
+    if (turn.type !== "Turn") throw new Error();
+    return () => vi.waitFor(() => expect(store.snapshot(sessionId).entities.find(e => e.type === "Turn" && e.id === turn.id))
+      .toMatchObject({ status: "completed" }));
+  };
+  await (await send("one"))();
+  await (await send("two"))();
+  const done = await send("wait");
+  await vi.waitFor(() => expect(f.sent("session/prompt")).toHaveLength(3));
+  appendFileSync(file, JSON.stringify({ type: "CHECKPOINT", source: "SYSTEM", status: "DONE", step_index: 7, content: "summary" }) + "\n");
+  const { id: turnId } = store.snapshot(sessionId).entities.findLast(e => e.type === "Turn")!;
+  await call({ type: "SteerTurn", sessionId, turnId, text: "more" });
+  await done();
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "compaction")).toMatchObject([{ status: "completed" }]);
+  await (await send("four"))();
+  await (await send("five"))();
+  const note = expect.stringMatching(/^<tenon-event kind="instructions">\nYou are running in Tenon[^]*<\/tenon-event>\n(one|four)$/);
+  expect(f.sent("session/prompt").map(r => (r.params as { prompt: { text: string }[] }).prompt[0]!.text))
+    .toEqual([note, "two", "wait", "more", note, "five"]);
+});
+
+it("agy 首条输入在原生记录里被截短时仍能确认插话", async () => {
+  const f = fixture("agy");
+  const root = f.input.project.path;
+  vi.stubEnv("ANTIGRAVITY_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { create, call } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
+  if (turn.type !== "Turn") throw new Error();
+  await f.whenRunning();
+  const dir = join(root, "brain/native/.system_generated/logs");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "transcript.jsonl"), ["a\n<truncated 900 bytes>\nb", "log-only"].map((s, step_index) => JSON.stringify({
+    type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", step_index, content: "<USER_REQUEST>\n" + s + "\n</USER_REQUEST>",
+    ...(step_index === 0 && { truncated_fields: ["content"] }),
+  }) + "\n").join(""));
+  expect(await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "log-only" })).toEqual({ type: "Ok" });
+});

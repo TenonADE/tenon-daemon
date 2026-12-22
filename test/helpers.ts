@@ -6,6 +6,7 @@ import { pino } from "pino";
 import { onTestFinished } from "vitest";
 import { Core } from "../src/core/core.js";
 import type { RuntimeDriver } from "../src/runtime/driver.js";
+import { baseInstructions } from "../src/paths.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import { Store } from "../src/storage/store.js";
 
@@ -38,12 +39,15 @@ export function request(command: Command, requestId: string = randomUUID()): Req
   return { type: "Request", requestId, command };
 }
 
-export function testCore(driver: RuntimeDriver, project = testProject(), db = ":memory:") {
+// 默认关闭基础说明，让驱动和内核用例只看自己的输入。送达由 instructions.test.ts 覆盖。
+export function testCore(driver: RuntimeDriver, project = testProject(), db = ":memory:", base = false) {
+  const config = join(project.path, "config.json");
+  baseInstructions(config, base);
   const registry = new RuntimeRegistry(project.deviceId);
   const runtime = registry.register(driver);
   const store = new Store(db);
   const logger = pino({ level: "silent" });
-  const core = new Core(store, () => [project], registry, logger, join(project.path, "config.json"));
+  const core = new Core(store, () => [project], registry, logger, config);
   onTestFinished(async () => {
     await core.close();
     store.close();

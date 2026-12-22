@@ -44,7 +44,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   }
 
   return {
-    harness: "codex", accountId: "default",
+    harness: "codex", accountId: "default", systemInstructions: true,
     async generateAssist(input) {
       const launch = options.launch ?? launchCodex;
       const env = probeEnv("codex");
@@ -170,14 +170,18 @@ class CodexRuntime {
 
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
   open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
-  async open({ signal, project, mcpServers, reportQuota, session: { config, runtimeId } }: OpenSession,
+  async open({ signal, project, mcpServers, reportQuota, instructions, session: { config, runtimeId } }: OpenSession,
     resumeId?: string, fork?: NativeFork) {
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
       signal.throwIfAborted();
+      // 请求参数会整个替换用户配置里的 developer_instructions，合并后再传。
+      const native = instructions && fields((await untilAbort(this.server.request("config/read",
+        { cwd: project.path, includeLayers: false }), signal)).config);
       const params = {
         cwd: project.path,
+        ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
         ...(mcpServers ? { config: { mcp_servers: mcpServers } } : {}),
         ...threadOptions(config),
       };

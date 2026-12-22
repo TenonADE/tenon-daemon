@@ -11,7 +11,7 @@ import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AgyChildren } from "./children.js";
 import { AcpPrompts } from "./prompts.js";
-import { agyLog } from "./agy-log.js";
+import { agyLog, AgyReader } from "./agy-log.js";
 import { AcpConfig } from "./config.js";
 import { elicit } from "../elicitation.js";
 import { approve, cancelled } from "./dialogs.js";
@@ -86,7 +86,7 @@ function idle(frame: Fields, rpc: Stdio) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers }: { resume?: string; fork?: NativeFork; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
+  { resume, fork, discover, mcpServers, instructions }: { instructions?: string; resume?: string; fork?: NativeFork; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
@@ -115,7 +115,11 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const access = grok && config.permissionMode && !config.planMode ? config.permissionMode : undefined;
     const params = catalog ? { cwd } : {
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
-      ...(access ? { _meta: { autoMode: access === "auto", yoloMode: access === "full-access" } } : {}),
+      // Grok 把 rules 随会话保存，续接时沿用。agent stdio 会忽略 --rules 参数。
+      ...(access || instructions && !resume ? { _meta: {
+        ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
+        ...(instructions && !resume ? { rules: instructions } : {}),
+      } } : {}),
     };
     const version = string(harness === "grok" ? object(info._meta).agentVersion : object(info.agentInfo).version);
     if (fork && (!canFork || !fork.latest || (await agyLog(fork.nativeSessionId))?.stamp !== fork.boundaryId)) {
@@ -135,7 +139,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     await settings.apply(config, signal);
     signal.throwIfAborted();
     return { rpc, id: id ?? "", settings, full, version, mcpServers, close: Boolean(sessions.close),
-      capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, subagents: agyNative, subSessions: agyNative } };
+      capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
@@ -167,12 +171,12 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, signal, mcpServers }: OpenSession, resume?: string, fork?: NativeFork) {
-    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork });
+  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork, instructions });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
   return {
-    harness, accountId: "default", capabilities, waitForMcpTools: true,
+    harness, accountId: "default", capabilities, waitForMcpTools: true, systemInstructions: harness === "grok",
     async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
       try {
@@ -386,7 +390,17 @@ class AcpSession implements RuntimeSession {
       this.active = undefined;
     }
     if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
-    if (children) yield* children.finish(end.status);
+    if (children) {
+      yield* children.finish(end.status);
+      // agy 压缩时不发 ACP 通知，只在自己的记录里写 CHECKPOINT。
+      const compactions: RuntimeEvent[] = [];
+      await new AgyReader(sessionId, initial?.size).read(row => {
+        if (row.type === "CHECKPOINT" && row.source === "SYSTEM") {
+          compactions.push(items.put({ type: "compaction", id: "compaction:" + row.step_index, status: "completed" }));
+        }
+      });
+      yield* compactions;
+    }
     yield* items.finish(end.status);
     if (end.status === "completed" && this.connection.capabilities.fork) {
       const log = await agyLog(sessionId);

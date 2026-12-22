@@ -899,3 +899,19 @@ it("Codex 首条输入和引导附带本地图片", async () => {
     ]);
   }
 });
+
+it("Codex 新建和续接都带说明，保留用户自己的 developer_instructions，没有说明时不覆盖", async () => {
+  const f = fixture();
+  const first = await f.driver.startSession({ ...f.input, instructions: "Tenon rules" });
+  await first.close();
+  const next = await f.driver.resumeSession!({ ...f.input, instructions: "Tenon rules" }, first.nativeSessionId);
+  await next.close();
+  const plain = await f.driver.startSession(f.input);
+  await plain.close();
+  const developerInstructions = "User rule.\n\nTenon rules";
+  expect(f.requests("thread/start")[0]!.params).toMatchObject({ developerInstructions });
+  expect(f.requests("thread/resume")[0]!.params).toMatchObject({ developerInstructions });
+  expect(f.requests("thread/start")[1]!.params).not.toHaveProperty("developerInstructions");
+  expect(f.requests("config/read").map(r => r.params)).toEqual(
+    Array(2).fill({ cwd: f.input.project.path, includeLayers: false }));
+});

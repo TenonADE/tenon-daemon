@@ -91,7 +91,8 @@ export class AcpPrompts {
       const text = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
       if (text === undefined) return;
       if (this.initial) {
-        if (text === this.input) this.initial = false;
+        // 原生记录会截短较长的输入，首条就是本轮输入。
+        if (text === this.input || row.truncated_fields) this.initial = false;
       } else this.confirm(text, "log");
     });
   }

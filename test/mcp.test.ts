@@ -495,7 +495,7 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
 });
 
 it("审批工具和说明随实际委派注入，按 stdio 定义计量，关闭增量为零", async () => {
-  const { client, files, sessionId, driver } = await fixture();
+  const { client, files, sessionId, driver, start } = await fixture();
   const get = () => client.request({ type: "GetSessionInjections", sessionId });
   const baseline = await get();
   expect(await client.request({ type: "GetAgentApproval" })).toEqual({ type: "AgentApproval", sessions: false, superAgent: true });
@@ -505,18 +505,21 @@ it("审批工具和说明随实际委派注入，按 stdio 定义计量，关闭
   const mcp = await stdio(files.socket, sessionId);
   const tools = (await mcp.list()).slice(-2);
   expect(tools.map(t => t.name)).toEqual(["approve", "escalate"]);
-  const prompt = driver.turns[0]!.text.split("\n")[0]!;
+  const prompt = start.mock.calls.at(-1)![0].instructions!;
+  expect(driver.turns[0]!.text).toBe("hello");
   expect(prompt).toMatch(/^Escalate data deletion, spending, pushes to main/);
   const tokens = [...tools.map(t => JSON.stringify(t)), prompt].map(t => Math.ceil([...t].length / 4));
   expect(tokens).toEqual([67, 62, 30]);
   expect((await get()).items.slice(-3).map(i => i.estimatedTokens)).toEqual(tokens);
   expect((await get()).totalEstimatedTokens - baseline.totalEstimatedTokens).toBe(159);
   await set(false);
-  expect(await get()).toEqual(baseline);
+  // 工具立即收回。说明已在原生会话的系统提示里，换新的原生会话才会去掉。
+  const kept = { source: "tenon", name: "agentApproval", kind: "prompt", estimatedTokens: 30 };
+  expect(await get()).toEqual({ ...baseline, items: [...baseline.items, kept], totalEstimatedTokens: baseline.totalEstimatedTokens + 30 });
   expect((await mcp.list()).map(t => t.name)).toEqual(baseline.items.map(i => i.name));
   await set(true);
   await client.request({ type: "SetGlobalDelegationTools", enabled: false });
-  expect((await get()).totalEstimatedTokens).toBe(0);
+  expect((await get()).items).toEqual([kept]);
   expect(await mcp.list()).toEqual([]);
 });
 

@@ -198,7 +198,7 @@ it("断线中断 B 的在途轮次，A 下一轮重验工作区并续接，不�
   await send(id, "third");
   await done(id, 3);
   expect(driver.resumed).toEqual(driver.started);
-  expect(driver.turns.map(t => t.text)).toEqual(["Use probe_echo to echo text.\nfirst", "wait", "third"]);
+  expect(driver.turns.map(t => t.text)).toEqual(['<tenon-event kind="instructions">\nUse probe_echo to echo text.\n</tenon-event>\nfirst', "wait", "third"]);
   expect(calls("workspace.prepare").map(c => c.params.resume)).toEqual([false, true]);
   expect(calls("turn.ending")).toHaveLength(2);
   expect((await snap(id)).entities.filter(e => e.type === "Run")).toHaveLength(2);

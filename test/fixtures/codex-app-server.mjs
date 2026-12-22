@@ -184,6 +184,7 @@ function receive(frame) {
   switch (method) {
     case "account/rateLimits/read": return reply({ rateLimits: { secondary: { usedPercent: 50 } } });
     case "account/read": return reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
+    case "config/read": return reply({ config: { developer_instructions: "User rule." } });
     case "configRequirements/read":
       return reply({ requirements: null });
     case "model/list":

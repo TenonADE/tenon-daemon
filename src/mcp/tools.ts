@@ -68,7 +68,6 @@ export function injections(sessionId: string, enabled: boolean, readHistory: boo
     source: mirror && definition.name === "delegate" ? mirrorSource : remote && (definition.name === "delegate" || definition.name === "list_runtimes") ? remoteSource : "tenon",
     name: definition.name, kind: "mcpTool", estimatedTokens: estimate(JSON.stringify(definition)),
   }));
-  if (enabled && approval) items.push({ source: "tenon", name: "agentApproval", kind: "prompt", estimatedTokens: estimate(approvalPrompt) });
   if (prompt) items.push({ source: "tenon", name: "handoff", kind: "prompt", estimatedTokens: estimate(prompt) });
   return { type: "SessionInjections", sessionId, delegationToolsEnabled: enabled, estimated: true,
     items, totalEstimatedTokens: items.reduce((sum, item) => sum + item.estimatedTokens, 0) };
