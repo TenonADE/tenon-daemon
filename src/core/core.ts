@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
@@ -7,7 +7,7 @@ import type {
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { approvalPrompt } from "../mcp/tools.js";
-import { agentApproval, createScratch, device } from "../paths.js";
+import { addProject, agentApproval, createScratch, device } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -66,7 +66,7 @@ export class Core {
     this.plugins = new PluginHost(dirname(config), logger, (source, id) => {
       switch (source) {
         case "project": return this.runs.projects().some(project => project.id === id && project.kind !== "scratch");
-        case "session": return store.listSessions().some(session => session.id === id);
+        case "session": return store.listSessions(undefined, true).some(session => session.id === id);
         case "peer": return !!peers?.list().some(peer => peer.peerId === id);
         default: return false;
       }
@@ -88,7 +88,7 @@ export class Core {
       return null;
     }, builtins);
     this.plugins.on("ready", id => {
-      for (const session of store.listSessions()) if (bound(session, id)) this.sessionBound(session, id);
+      for (const session of store.listSessions(undefined, true)) if (bound(session, id)) this.sessionBound(session, id);
     });
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerPlugins(peers, this.plugins));
@@ -134,7 +134,7 @@ export class Core {
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
-            "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime"].includes(request.command.type)) {
+            "RefreshQuota", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -151,7 +151,7 @@ export class Core {
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
-      case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId) };
+      case "ListSessions": return { type: "ListSessionsResult", sessions: this.store.listSessions(command.projectId, command.includeArchived) };
       case "GetSnapshot": return this.store.snapshot(command.sessionId);
       case "GetDelegationTree": {
         const session = this.store.session(command.sessionId);
@@ -228,6 +228,7 @@ export class Core {
         if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
         return result;
       }
+      case "UpdateSession": return this.store.updateSession(request, command);
       case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
         const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);
@@ -304,6 +305,7 @@ export class Core {
     const live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
     try {
       checkCancelled(signal);
+      this.store.keepListFields(session);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
         { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ] }], { request, result: session }, () => {
@@ -369,6 +371,18 @@ export class Core {
     if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
+  }
+
+  addProject(path: string) {
+    if (!isAbsolute(path)) fail("InvalidArguments", "Project path must be absolute");
+    let project: Project;
+    try {
+      project = addProject(this.runs.config, path);
+    } catch (error) {
+      fail("InvalidArguments", (error as Error).message);
+    }
+    this.store.lists.emit("changed", "projects");
+    return project;
   }
 
   pendingDelegation(sessionId: string, delegationId: string) {
@@ -533,6 +547,7 @@ export class Core {
   private startChild(child: Session, live: LiveRun, task: string, parent?: { sessionId: string; drafts: NewEvent[] }) {
     const turn = this.turn(live.run, task, child.config);
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
+    this.store.keepListFields(child);
     this.store.commitBatch([
       { sessionId: child.id, drafts: [{ type: child.remote ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn)] },

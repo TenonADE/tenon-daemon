@@ -226,7 +226,8 @@ it("工作区 ID 唯一，远端来源和工作区随会话投影、日志和快
   onTestFinished(() => next.close());
   expect(next.getWorkspace("w")).toEqual(workspace);
   expect(next.events(child.id, 0, 1)[0]).toMatchObject({ session: child });
-  const saved = { ...child, unattended: true };
+  // 开始轮次把 updatedAt 推到轮次起点，可能比创建晚 1 毫秒。
+  const saved = { ...child, unattended: true, updatedAt: turn.startedAt };
   expect(next.session(child.id)).toEqual(saved);
   expect(next.listSessions()).toEqual([saved]);
   expect(next.snapshot(child.id).entities[0]).toEqual(saved);

@@ -1,11 +1,13 @@
 // 事务提交后发布的语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { dirname, join } from "node:path";
+import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
+  type ListChanged, type UpdateSession,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -33,11 +35,20 @@ export type HostedRecord = Pick<OpenRemoteRun,
   "sessionId" | "runtimeId" | "workspaceProvider" | "workspaceKey" | "config" | "unattended"> &
   Pick<RemoteRun, "nativeSessionId" | "permissionMode"> & { cwd: string };
 
+const localParent = (session: Session) =>
+  session.parentSessionId ?? (session.delegatedFrom?.peerId ? undefined : session.delegatedFrom?.sessionId);
+
+const restored = (session: Session): { sessionId: string; drafts: NewEvent[] } => ({
+  sessionId: session.id, drafts: [{ type: "SessionUpdated", session: { ...session, archived: undefined } }],
+});
+
 export class Store {
   private readonly db;
   readonly attachments: Attachments;
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
+  /** 列表内容有变化，只作提示，由连接重新读取。 */
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -68,20 +79,64 @@ export class Store {
 
   saveScratch(project: Project) {
     this.db.prepare("INSERT INTO scratch_projects(id, payload) VALUES (?, ?)").run(project.id, JSON.stringify(project));
+    this.lists.emit("changed", "projects");
   }
 
-  listSessions(projectId?: string): Session[] {
-    const rows = this.db.prepare(
-      "SELECT payload FROM sessions WHERE (? IS NULL OR project_id = ?) ORDER BY rowid DESC",
-    ).all(projectId ?? null, projectId ?? null);
-    return rows.map(entity).filter((item) => item.type === "Session");
+  listSessions(projectId?: string, includeArchived = false): Session[] {
+    const sessions = this.db.prepare("SELECT payload FROM sessions ORDER BY rowid DESC").all()
+      .map(entity).filter((item) => item.type === "Session");
+    const byId = new Map(sessions.map(session => [session.id, session]));
+    const hidden = (session?: Session): boolean =>
+      !!session && (!!session.archived || hidden(byId.get(localParent(session) ?? "")));
+    return sessions.filter(session => (!projectId || session.projectId === projectId) && (includeArchived || !hidden(session)));
+  }
+
+  /** 会话自身和本机上级里已归档的，不在本库的上级到此为止。 */
+  private archived(session: Session): Session[] {
+    const parent = this.find(localParent(session) ?? "");
+    return [...(session.archived ? [session] : []), ...(parent ? this.archived(parent) : [])];
+  }
+
+  /** 打开 Run 期间用户可能改了名字、归档或置顶，写回整个会话前取当前值。 */
+  keepListFields(session: Session) {
+    const current = this.find(session.id);
+    if (!current) return;
+    const { title, archived, pinned } = current;
+    Object.assign(session, { title, archived, pinned });
+  }
+
+  updateSession(request: Request, { sessionId, title, archived, pinned }: UpdateSession) {
+    const session = this.session(sessionId);
+    if (archived && !session.archived && this.busy(sessionId)) fail("SessionBusy", "Session or a descendant is still active");
+    if (title !== undefined) session.title = title.trim();
+    if (archived !== undefined) session.archived = archived || undefined;
+    if (pinned !== undefined) session.pinned = pinned || undefined;
+    const parents = archived === false ? this.archived(session) : [];
+    this.commitBatch([{ sessionId, drafts: [{ type: "SessionUpdated", session }] }, ...parents.map(restored)],
+      { request, result: session });
+    return session;
+  }
+
+  // 包含全部本机下级。对方离线时委派停在 unknown，不能因此永远无法归档。
+  private busy(sessionId: string) {
+    return !!this.db.prepare(`WITH RECURSIVE tree(id) AS (
+        SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'),
+          CASE WHEN json_extract(s.payload, '$.delegatedFrom.peerId') IS NULL
+            THEN json_extract(s.payload, '$.delegatedFrom.sessionId') END)
+      ) SELECT 1 FROM tree WHERE EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
+          WHERE r.session_id = tree.id AND t.status IS NULL)
+        OR EXISTS (SELECT 1 FROM items WHERE session_id = tree.id AND status IN ('pending', 'running')
+          AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') LIMIT 1`).get(sessionId);
   }
 
   session(id: string): Session {
+    return this.find(id) ?? fail("SessionNotFound", `Unknown session: ${id}`);
+  }
+
+  private find(id: string) {
     const row = this.db.prepare("SELECT payload FROM sessions WHERE id = ?").get(id);
     const session = row && entity(row);
-    if (session?.type !== "Session") fail("SessionNotFound", `Unknown session: ${id}`);
-    return session;
+    return session?.type === "Session" ? session : undefined;
   }
 
   delegationPath(session: Session) {
@@ -225,12 +280,13 @@ export class Store {
   // 父卡片和子会话的正反向链接必须一起可见。
   commitBatch(groups: { sessionId: string; drafts: NewEvent[]; remoteResult?: RemoteResult }[], receipt?: Receipt, persist?: () => void) {
     const committed = new Map<string, number>();
+    let listed = false;
     const result = transaction(this.db, () => {
       if (receipt) {
         const previous = this.receipt(receipt.request);
         if (previous) return previous;
       }
-      for (const { sessionId, drafts, remoteResult } of groups) {
+      const write = ({ sessionId, drafts, remoteResult }: (typeof groups)[number]) => {
         let attentionChanged = false;
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
@@ -241,6 +297,7 @@ export class Store {
             const payload = JSON.stringify(event);
             checkEventSize(payload);
             if (this.project(event)) attentionChanged = true;
+            listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
             // 正常结束和 recover 补写的中断轮次走同一条事务路径。
             if (event.type === "TurnEnded") this.remote.recordTurn(event, remoteResult);
@@ -254,6 +311,11 @@ export class Store {
           append(draft);
         }
         if (attentionChanged) this.remote.syncAttention(sessionId);
+      };
+      groups.forEach(write);
+      // 隐藏的会话开始新一轮时回到列表，不在看不见的地方运行。
+      for (const { sessionId, drafts } of groups) {
+        if (drafts.some(draft => draft.type === "TurnStarted")) this.archived(this.session(sessionId)).map(restored).forEach(write);
       }
       persist?.();
       if (receipt) {
@@ -263,6 +325,7 @@ export class Store {
         return result;
       }
     });
+    if (listed) this.lists.emit("changed", "sessions");
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
   }

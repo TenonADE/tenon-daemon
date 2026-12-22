@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
   type Command, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
-  type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
+  type ListChanged, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { checkCancelled, RequestError } from "../core/errors.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
@@ -14,7 +14,7 @@ import { readFrames } from "./frames.js";
 export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
 
 export class Client extends EventEmitter<{
-  plugin: [PluginUpdated]; pluginView: [PluginViewChanged];
+  plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]];
   runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; close: [];
 }> {
@@ -82,6 +82,8 @@ export class Client extends EventEmitter<{
       this.emit("plugin", message);
     } else if (message.type === "PluginViewChanged" && this.features.plugins) {
       this.emit("pluginView", message);
+    } else if (message.type === "ListChanged") {
+      this.emit("list", message.list);
     } else if (message.type === "RuntimeUpdated") {
       this.emit("runtime", message.runtime);
     } else if (message.type === "PeerUpdated") {

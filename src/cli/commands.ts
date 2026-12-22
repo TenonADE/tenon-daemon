@@ -18,6 +18,8 @@ function print(value: unknown) {
   console.log(JSON.stringify(value));
 }
 
+const offline = (error: unknown) => ["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "");
+
 async function withClient(use: (client: Client) => Promise<unknown>) {
   const client = await Client.connect(paths().socket);
   try {
@@ -194,12 +196,19 @@ export function program() {
       client.request({ type: "InvokePluginAction", pluginId, actionId, values: JSON.parse(values) })));
 
   const project = cli.command("project");
-  project.command("add <path>").action((path: string) => print(addProject(paths().config, path)));
+  project.command("add <path>").action(async (path: string) => {
+    try {
+      return await withClient(client => client.request({ type: "AddProject", path: resolve(path) }));
+    } catch (error) {
+      if (!offline(error)) throw error;
+      print(addProject(paths().config, path));
+    }
+  });
   project.command("list").action(async () => {
     try {
       return await withClient(client => client.request({ type: "ListProjects" }));
     } catch (error) {
-      if (!["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      if (!offline(error)) throw error;
       print({ type: "ListProjectsResult", projects: readProjects(paths().config) });
     }
   });
@@ -218,8 +227,14 @@ export function program() {
   });
   session.command("cancel <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "CancelSession", sessionId })));
-  session.command("list").option("--project <id>").action(({ project }) =>
-    withClient(client => client.request({ type: "ListSessions", projectId: project })));
+  session.command("list").option("--project <id>").option("--archived", "Include archived sessions").action(({ project, archived }) =>
+    withClient(client => client.request({ type: "ListSessions", projectId: project, includeArchived: archived })));
+  session.command("rename <sessionId> <title>").action((sessionId, title) =>
+    withClient(client => client.request({ type: "UpdateSession", sessionId, title })));
+  for (const [action, change] of Object.entries({ archive: { archived: true }, unarchive: { archived: false }, pin: { pinned: true }, unpin: { pinned: false } })) {
+    session.command(action + " <sessionId>").action(sessionId =>
+      withClient(client => client.request({ type: "UpdateSession", sessionId, ...change })));
+  }
   const runtime = cli.command("runtime");
   runtime.command("check-update <runtimeId>").action(runtimeId =>
     withClient(client => client.request({ type: "CheckRuntimeUpdate", runtimeId })));
@@ -249,7 +264,7 @@ export function program() {
   bindingOptions(session.command("plugins <sessionId>")).option("--clear", "Unbind all session plugins")
     .action((sessionId, args) => withClient(async client => {
       if (!!args.clear === !!(args.plugin || args.managedProject)) throw new Error("Specify bindings or --clear");
-      const project = args.managedProject && (await client.request({ type: "ListSessions" })).sessions
+      const project = args.managedProject && (await client.request({ type: "ListSessions", includeArchived: true })).sessions
         .find(s => s.id === sessionId)?.projectId;
       return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings(args, project) });
     }));

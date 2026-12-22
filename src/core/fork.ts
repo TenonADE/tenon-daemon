@@ -84,6 +84,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
   const live = native ?? await runs.open(session, signal, { preference, replay });
   try {
     checkCancelled(signal);
+    store.keepListFields(session);
     store.commitBatch([{ sessionId: session.id, drafts: [
       { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
     ] }], { request, result: session }, () => {

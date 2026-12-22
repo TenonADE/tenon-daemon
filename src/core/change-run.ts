@@ -91,6 +91,7 @@ export async function changeRun(
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });
       }
     }
+    store.keepListFields(session);
     if (binding || handoff) drafts.push({ type: "SessionUpdated", session });
     const result = handoff ? { type: "Ok" as const } : binding ? session : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {

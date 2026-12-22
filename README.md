@@ -48,7 +48,7 @@ pnpm test
 
 ## 运行与配置
 
-`TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置，已打开的桌面端可刷新查看。
+`TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
 
 省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
 
@@ -294,6 +294,8 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 `TENON_SMOKE_V4=1 node test/smoke/v4.mjs` 使用隔离的临时工作区，以五轮真实输入验证两级 MCP 委派、无人值守、无项目会话和 Claude、Codex 原生分叉。运行前先构建并隔离原生配置目录，会消耗模型额度。脚本只报告模型返回的额度窗口。
 
 ## 会话分叉
+
+`tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档只把会话和它在本机的下级从列表收起，历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。
 
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
 

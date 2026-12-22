@@ -314,6 +314,16 @@ it("父轮结束后观察原生子 agent，明细和终稿只写到 A", async ()
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
 });
 
+it("远端会话打开期间改的名字和置顶不被写回覆盖", async () => {
+  const { client, create, snap, start, driver } = await setup();
+  start.mockImplementationOnce(async input => {
+    await client.request({ type: "UpdateSession", sessionId: input.session.id, title: "新名字", pinned: true });
+    return FakeRuntime.prototype.startSession.call(driver, input);
+  });
+  const { id } = await create();
+  expect((await snap(id)).entities[0]).toMatchObject({ title: "新名字", pinned: true });
+});
+
 it("工作区准备期间可撤销，镜像委派保持 accepted 并在准备失败时结算", async () => {
   const { client, a, settings, calls, remote, runtimeId, snap, start } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,

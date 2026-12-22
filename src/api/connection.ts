@@ -141,6 +141,15 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         // 只有 Unix socket 入口持有管理权限。邀请不进入业务回执或事件日志。
         if (!local) fail("Forbidden", "Requires the local Unix socket");
         return lan.request(command);
+      case "AddProject":
+        if (!local) fail("Forbidden", "Requires the local Unix socket");
+        return core.addProject(command.path);
+      case "ListProjects":
+      case "ListSessions":
+        if (command.subscribe !== undefined) {
+          streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe);
+        }
+        return core.request(request, signal);
       case "ListRuntimes":
         if (command.subscribe !== undefined) streams.watchRuntimes(core.registry, command.subscribe);
         return core.request(request, signal);

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  AttentionRef, Credit, GetPluginView, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
+  AttentionRef, Credit, GetPluginView, ListChanged, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { PluginHost } from "../plugins/host.js";
@@ -61,6 +61,8 @@ export class Subscriptions {
   private readonly runtimeUpdates = new Map<string, Runtime>();
   private readonly pluginUpdates = new Map<string, PluginUpdated | PluginViewChanged>();
   private readonly stopViews = new Map<string, () => void>();
+  private readonly stopLists = new Map<ListChanged["list"], () => void>();
+  private readonly listUpdates = new Set<ListChanged["list"]>();
   private stopPlugins?: () => void;
   private stopRuntimes?: () => void;
   private scheduled = false;
@@ -69,6 +71,7 @@ export class Subscriptions {
     sink.output.on("drain", () => this.schedule());
     sink.output.once("close", () => {
       this.stopPlugins?.();
+      for (const stop of this.stopLists.values()) stop();
       for (const stop of this.stopViews.values()) stop();
       this.stopRuntimes?.();
       for (const stream of this.streams.values()) stream.dispose();
@@ -129,6 +132,23 @@ export class Subscriptions {
       if (this.stopViews.get(pluginId) === stop) this.stopViews.delete(pluginId);
       throw error;
     }
+  }
+
+  watchList(list: ListChanged["list"], enabled: boolean) {
+    if (!enabled) {
+      this.stopLists.get(list)?.();
+      this.stopLists.delete(list);
+      this.listUpdates.delete(list);
+      return;
+    }
+    if (this.stopLists.has(list)) return;
+    const changed = (which: ListChanged["list"]) => {
+      if (which !== list) return;
+      this.listUpdates.add(list);
+      this.schedule();
+    };
+    this.store.lists.on("changed", changed);
+    this.stopLists.set(list, () => this.store.lists.off("changed", changed));
   }
 
   watchRuntimes(registry: RuntimeRegistry, enabled: boolean) {
@@ -294,6 +314,11 @@ export class Subscriptions {
       if (this.sink.output.writableNeedDrain) return;
       this.runtimeUpdates.delete(id);
       if (!this.sink.send({ type: "RuntimeUpdated", runtime })) return;
+    }
+    for (const list of this.listUpdates) {
+      if (this.sink.output.writableNeedDrain) return;
+      this.listUpdates.delete(list);
+      if (!this.sink.send({ type: "ListChanged", list })) return;
     }
     for (const [streamId, stream] of this.streams) {
       if (this.sink.output.writableNeedDrain) return;
