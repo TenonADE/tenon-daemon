@@ -353,7 +353,7 @@ tenon mcp --session "$ROOT"
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
-| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
@@ -363,7 +363,7 @@ tenon mcp --session "$ROOT"
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 660 tokens，开启时 735 tokens，启用了工作区提供者时 787 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 742 tokens，启用了工作区提供者时 794 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 447 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
@@ -609,7 +609,7 @@ node test/record/native.mjs codex plan-mode
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
    插话交给原生端后，断线或撤回请求不会取消送达确认。同 ID 重试共用这次执行，确认后按原 turnId 写入用户消息和成功回执。无法确认送达时返回 `SteerUnconfirmed`，客户端不得自动改发新轮次。该错误只在当前 daemon 进程内去重，重启后只能恢复已写入的成功回执。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
-4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。
+4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。MCP 连接始终逐条回放，不发 `SnapshotRequired`。
 5. 快照 `items` 按首次出现排序，含委派的最新卡片和交接条目。`entities` 包含会话、运行和轮次状态，`usage` 为最新用量。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出、子任务原文和委派回执按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。单次回读大快照时用 `Subscribed.highWater` 判断何时退订。
 6. 请求撤回、中断、重启使待答条目 `expired`。不同请求 ID 不能重复回答。密文重试只核对会话和题目 ID，不保存可供比较的答案或摘要。只信任本机私有 socket 和已配对客户端，无法识别是否由真人操作。
 

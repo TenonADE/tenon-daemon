@@ -15,6 +15,11 @@ async function sessionItems(client: Client, sessionId: string): Promise<SessionI
   } catch (error) {
     if (!isFrameTooLarge(error)) throw error;
   }
+  return replay(client, sessionId);
+}
+
+// 从头回放到订阅时的水位，遇到 found 命中的条目提前结束。
+async function replay(client: Client, sessionId: string, found?: (item: SessionItem) => boolean): Promise<SessionItem[]> {
   const { streamId, highWater } = await client.request({ type: "Subscribe", sessionId, cursor: 0 });
   let ended = false;
   try {
@@ -26,15 +31,13 @@ async function sessionItems(client: Client, sessionId: string): Promise<SessionI
       if (frame.streamId !== streamId) continue;
       if (frame.type === "StreamEnd") { ended = true; break; }
       const { event } = frame;
-      if (event.type === "SnapshotRequired") {
-        ended = true;
-        return sessionItems(client, sessionId);
-      }
-      if ("item" in event && mainline(event.item)) items.set(event.item.id, event.item);
+      let item = "item" in event && mainline(event.item) ? event.item : undefined;
       if (event.type === "ItemDelta") {
         const before = items.get(event.itemId);
-        if (before) items.set(event.itemId, applyItemDelta(before, event));
+        if (before) item = applyItemDelta(before, event);
       }
+      if (item) items.set(item.id, item);
+      if (item && found?.(item)) return [item];
       if (event.seq === highWater) return [...items.values()];
       if (event.seq + 32 <= highWater) client.credit(streamId, 1);
     }
@@ -113,14 +116,23 @@ export async function call(client: Client, sessionId: string, name: string, args
     }
     case "list_sessions": return send({ type: "ListSessions", ...args });
     case "read_session": {
-      const { delegationId, cursor, query } = args;
-      if (Object.values(args).some(value => typeof value !== "string" || !value) || (args.sessionId === undefined) === (delegationId === undefined)) {
-        fail("InvalidArguments", "Specify either sessionId or delegationId");
+      const { revision, ...ids } = args;
+      const { delegationId, cursor, query } = ids;
+      if (Object.values(ids).some(value => typeof value !== "string" || !value) || (args.sessionId === undefined) === (delegationId === undefined) ||
+          (revision !== undefined && (!Number.isSafeInteger(revision) || delegationId === undefined))) {
+        fail("InvalidArguments", "Specify either sessionId or delegationId. revision is an integer and needs delegationId");
       }
       const items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
       if (delegationId === undefined) return sessionPage(sessionEntries(items), cursor as string, query as string);
-      const card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);
+      let card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);
       if (card?.type !== "delegation") fail("NotFound", "Unknown delegation");
+      if (revision !== undefined && card.receipt?.revision !== revision) {
+        // 卡片只留最新回执，旧的一版在事件日志里。
+        const wanted = (item: SessionItem) => item.type === "delegation" && item.delegation.id === delegationId &&
+          item.receipt?.revision === revision && !item.receipt.partial;
+        card = (await replay(client, sessionId, wanted)).find(wanted);
+        if (card?.type !== "delegation") fail("NotFound", "Unknown revision");
+      }
       return sessionPage(replyEntries(card), cursor as string, query as string);
     }
     case "submit_result": {

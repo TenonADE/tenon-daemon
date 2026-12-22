@@ -109,7 +109,7 @@ it("子会话带说明和工具，同轮以最后一次提交为准，总管只�
   await settled(1);
   expect(reminders()).toEqual([]);
   expect(wakes()[0]).toContain('"outcome":"done"');
-  expect(wakes()[0]).toMatch(/"summary":"second"[^]*read_session with this delegationId/);
+  expect(wakes()[0]).toMatch(/"summary":"second"[^]*read_session with this delegationId and revision/);
   expect(wakes()[0]).not.toMatch(/SECRET|first/);
   expect((await card(root)).receipt).toMatchObject({ revision: 1, text: "SECRET FULL REPLY",
     summary: { submitted: true, outcome: "done", text: "second", openIssues: ["no tests"], decision: "Ship it?" } });
@@ -217,7 +217,41 @@ it("大回复不进总管上下文，按委派 ID 分页读回全文", async () 
   }
   expect(text.length).toBeGreaterThan(60_000);
   expect(full.endsWith(text)).toBe(true);
+
+  // 旧版回执在日志里是分段存的，按版本读回时要先拼完整。
+  const latest = await mcp(root, "read_session", { delegationId: "d" });
+  await client.request({ type: "SendTurn", sessionId: child, text: "again" });
+  await client.request({ type: "SteerTurn", sessionId: child, turnId: driver.turns.at(-1)!.id, text: "short" });
+  await wait(() => expect(wakes()).toHaveLength(2));
+  expect((await mcp(root, "read_session", { delegationId: "d" })).items[0].text).toBe("short");
+  expect(await mcp(root, "read_session", { delegationId: "d", revision: 1 })).toEqual(latest);
 }, 15_000);
+
+it("总管忙时排了两份回执，按版本读回各自的全文，不受事件积压上限影响", async () => {
+  const { delegate, client, mcp, finish, card, root, settled, wakes, snap } = await setup();
+  await client.request({ type: "SendTurn", sessionId: root, text: "busy" });
+  const child = await delegate();
+  await mcp(child, "submit_result", { outcome: "done", summary: "first" });
+  await finish(child, "full one");
+  await wait(async () => expect((await card(root)).delegation.revision).toBe(1));
+  await client.request({ type: "SendTurn", sessionId: child, text: "user chat" });
+  await finish(child, "full two");
+  await wait(async () => expect((await card(root)).delegation.revision).toBe(2));
+  expect(wakes()).toEqual([]);
+  await finish(root, "burst");
+  await settled(2);
+  expect(wakes()[0]).toMatch(/"revision":1.*"summary":"first"/);
+  expect(wakes()[1]).toMatch(/"revision":2.*"summary":"full two"/);
+  expect((await snap(root)).cursor).toBeGreaterThan(5000);
+  const read = (args: object) => mcp(root, "read_session", args);
+  expect((await read({ delegationId: "d", revision: 1 })).items).toMatchObject([{ revision: 1, text: "full one" }]);
+  expect((await read({ delegationId: "d", revision: 2 })).items).toMatchObject([{ revision: 2, text: "full two" }]);
+  expect((await read({ delegationId: "d" })).items).toMatchObject([{ revision: 2, text: "full two" }]);
+  await expect(read({ delegationId: "d", revision: 3 })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  for (const args of [{ delegationId: "d", revision: "1" }, { sessionId: child, revision: 1 }]) {
+    await expect(read(args)).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+  }
+});
 
 it("重启后补发未送达的回执和插件提醒，再次重启不重复。退出时在跑的子任务也有交代", async () => {
   const { delegate, driver, mcp, finish, client, root, home, files, daemon, wakes } = await setup();
@@ -304,7 +338,7 @@ async function remote() {
 }
 
 it("跨机子会话在对端提醒，提醒有结果后才交一份回执", async () => {
-  const { delegate, driver, wakes, card, root, b } = await remote();
+  const { delegate, driver, wakes, card, root, b, mcp } = await remote();
   const start = vi.spyOn(driver, "startSession");
   const child = await delegate("work");
   await wait(() => expect(wakes()).toHaveLength(1));
@@ -313,6 +347,11 @@ it("跨机子会话在对端提醒，提醒有结果后才交一份回执", asyn
   expect((await b.request({ type: "GetSnapshot", sessionId: child })).entities[0]).toMatchObject({ delegatedFrom: { submitResult: true } });
   expect((await card(root)).receipt).toMatchObject({ revision: 1, text: "work", summary: { submitted: false } });
   expect(wakes()[0]).toContain("No result was submitted");
+
+  await b.request({ type: "SendTurn", sessionId: child, text: "second" });
+  await wait(() => expect(wakes()).toHaveLength(2));
+  expect((await mcp(root, "read_session", { delegationId: "d", revision: 1 })).items).toMatchObject([{ revision: 1, text: "work" }]);
+  expect((await mcp(root, "read_session", { delegationId: "d" })).items).toMatchObject([{ revision: 2, text: "second" }]);
 });
 
 it("对端版本旧时忽略新字段，本机截取全文回执", async () => {

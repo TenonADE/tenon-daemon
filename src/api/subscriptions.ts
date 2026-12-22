@@ -234,11 +234,11 @@ export class Subscriptions {
     });
   }
 
-  start({ sessionId, cursor }: Subscribe): Subscribed {
+  start({ sessionId, cursor }: Subscribe, replayOnly = false): Subscribed {
     this.store.session(sessionId);
     const streamId = randomUUID();
     // 先监听提交，再取 H。监听器只记最新水位，事件正文始终从日志按序读取。
-    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0, replayOnly: false };
+    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0, replayOnly };
     const dispose = this.store.subscribe(sessionId, seq => {
       if (seq <= stream.highWater) return;
       stream.latest = Math.max(stream.latest, seq);

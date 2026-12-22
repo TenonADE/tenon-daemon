@@ -170,7 +170,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "ListRuntimes":
         if (command.subscribe !== undefined) streams.watchRuntimes(core.registry, command.subscribe);
         return core.request(request, signal);
-      case "Subscribe": return streams.start(command);
+      // MCP 只为读日志里的历史而订阅，积压再多也不能换成快照。
+      case "Subscribe": return streams.start(command, !!mcp);
       case "Unsubscribe":
         streams.end(command.streamId);
         return { type: "Ok" };

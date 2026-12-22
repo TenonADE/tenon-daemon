@@ -36,7 +36,7 @@ export function notificationText({ id, receipt }: Notification) {
     return tenonEvent("receipt", JSON.stringify({ delegationId: id, revision, status,
       ...(reason && { reason: clipText(reason, 300) }), ...result, summary: text }) +
       (submitted ? "" : "\nNo result was submitted. This summary is cut from the last reply.") +
-      "\nFull reply: read_session with this delegationId.");
+      "\nFull reply: read_session with this delegationId and revision.");
   }
   const data = JSON.stringify({ delegationId: id, ...receipt });
   if (Buffer.byteLength(data) < 128 * 1024) return tenonEvent("receipt", data);
