@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
   GetPluginAsset, GetPluginView, InstallPlugin, InvokePluginAction, JsonValue, OpenPluginPanel, PluginActionField,
@@ -60,9 +60,15 @@ export class PluginHost extends EventEmitter<{
     const saved: PluginInfo[] = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
     for (const info of saved) {
       if (info.builtin) continue;
-      const { id } = decodePluginManifest(info.manifest);
+      try {
+        decodePluginManifest(info.manifest);
+      } catch (err) {
+        // 清单不符合现行格式时只跳过这一个，数据目录保留，重新安装即可恢复。
+        this.logger.warn({ err, pluginId: info.manifest.id }, "Skipped an incompatible plugin");
+        continue;
+      }
       delete info.autoBind;
-      this.plugins.set(id, create(info));
+      this.plugins.set(info.manifest.id, create(info));
     }
     // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
     if (builtins && existsSync(builtins)) for (const id of readdirSync(builtins)) {
@@ -157,9 +163,9 @@ export class PluginHost extends EventEmitter<{
       if (this.closing) fail("Cancelled", "Daemon is stopping");
       const { id } = manifest;
       const target = join(this.directory, id);
-      if (this.plugins.has(id) || lstatSync(target, { throwIfNoEntry: false })) {
-        fail("AlreadyExists", "Plugin already installed");
-      }
+      if (this.plugins.has(id)) fail("AlreadyExists", "Plugin already installed");
+      // 没有登记的目录是因不兼容而跳过的旧安装。链接安装只删链接。
+      rmSync(target, { recursive: true, force: true });
       const plugin = create({ type: "PluginInfo", manifest, enabled: false, peer: false, status: "disabled" });
       const { info } = plugin;
       renameSync(staged, target);

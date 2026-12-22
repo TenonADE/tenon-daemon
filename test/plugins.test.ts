@@ -245,3 +245,24 @@ it("daemon 重启恢复已启用插件和独立数据目录", async () => {
   await vi.waitFor(async () => expect((await local.request({ type: "ListPlugins" })).plugins[0]?.status).toBe("running"));
   expect(starts()).toHaveLength(2);
 });
+
+it("登记的旧清单不兼容时只跳过这个插件，重新安装后沿用数据目录", async () => {
+  const { daemon, home, client, install, path, data, files } = await setup();
+  await install();
+  await client.request(enable);
+  await client.request(disable);
+  await daemon.close();
+  const file = join(home, "data", "plugins.json");
+  const [saved] = JSON.parse(readFileSync(file, "utf8"));
+  saved.manifest.contributes.view = { title: "Old" };
+  writeFileSync(file, JSON.stringify([saved]));
+  const next = await startDaemon({ home });
+  onTestFinished(() => next.close());
+  const local = await Client.connect(files.socket);
+  onTestFinished(() => local.close());
+  expect((await local.request({ type: "ListPlugins" })).plugins).toEqual([]);
+  const { digest } = await local.request({ type: "InspectPlugin", path });
+  await local.request({ type: "InstallPlugin", path, digest });
+  expect((await local.request({ type: "ListPlugins" })).plugins).toHaveLength(1);
+  expect(existsSync(join(data, "starts"))).toBe(true);
+});

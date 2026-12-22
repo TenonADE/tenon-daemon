@@ -125,7 +125,8 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       }
     },
     async listCommands(cwd, signal) {
-      const rpc = start(cwd, ["--no-session"], probeEnv("pi"));
+      // 用户只是打开菜单，不能因此运行项目里的扩展。
+      const rpc = start(cwd, ["--no-session", "--no-extensions", "--no-mcp"], probeEnv("pi"));
       try {
         const { commands } = await untilAbort(rpc.request("get_commands", {}, 30_000), signal);
         // 扩展命令大多依赖终端界面，RPC 也不说明哪些能用，只列会展开成消息的技能和模板。

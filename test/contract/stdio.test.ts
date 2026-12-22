@@ -962,7 +962,7 @@ it("只列非终端环境可用的命令，不发送消息", async () => {
     { source: "skill", name: "skill:docs", text: "/skill:docs", description: "Write docs" },
     { source: "skill", name: "review", text: "/review" },
   ]);
-  expect(pi.launches[0]!.args).toContain("--no-session");
+  expect(pi.launches[0]!.args).toEqual(expect.arrayContaining(["--no-session", "--no-extensions", "--no-mcp"]));
   const acp = fixture("agy", undefined, "commands");
   expect(acp.driver.listCommands).toBeUndefined();
   const native = await acp.open();
