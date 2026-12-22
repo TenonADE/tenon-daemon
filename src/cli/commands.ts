@@ -210,9 +210,15 @@ export function program() {
   }
   plugin.command("remove <pluginId>").action(pluginId =>
     withClient(client => client.request({ type: "RemovePlugin", pluginId })));
+  plugin.command("view <pluginId> <viewId>").description("Read a native panel, card or page")
+    .option("--session <sessionId>").option("--project <projectId>")
+    .action((pluginId, viewId, { session, project }) => withClient(client =>
+      client.request({ type: "GetPluginView", pluginId, viewId, sessionId: session, projectId: project })));
   plugin.command("run <pluginId> <actionId>").option("--values <json>", "JSON object keyed by field ID", "{}")
-    .action((pluginId, actionId, { values }) => withClient(client =>
-      client.request({ type: "InvokePluginAction", pluginId, actionId, values: JSON.parse(values) })));
+    .option("--view <viewId>").option("--item <itemId>").option("--session <sessionId>").option("--project <projectId>")
+    .action((pluginId, actionId, { values, view, item, session, project }) => withClient(client =>
+      client.request({ type: "InvokePluginAction", pluginId, actionId, viewId: view, itemId: item, sessionId: session, projectId: project,
+        values: JSON.parse(values) })));
 
   const project = cli.command("project");
   project.command("add <path>").action(async (path: string) => {

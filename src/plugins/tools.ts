@@ -41,3 +41,6 @@ export function pluginInjections({ id, contributes: { session } }: PluginManifes
   });
   return items;
 }
+
+export const estimatedTokens = (manifest: PluginManifest) =>
+  pluginInjections(manifest).reduce((sum, item) => sum + item.estimatedTokens, 0);

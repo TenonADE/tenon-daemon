@@ -14,7 +14,7 @@ import { launch } from "./socket.js";
 
 const probe = resolve("test/fixtures/plugins/probe");
 const pluginId = "probe";
-const view = { type: "GetPluginView", pluginId } as const;
+const view = { type: "GetPluginView", pluginId, viewId: "recent" } as const;
 const enable = { type: "SetPluginEnabled", pluginId, enabled: true } as const;
 const disable = { ...enable, enabled: false };
 const remove = { type: "RemovePlugin", pluginId } as const;
@@ -112,11 +112,11 @@ it("目录与视图可重复订阅、取消，动作完成推送刷新，移除�
   const updated = vi.fn(), changed = vi.fn();
   client.on("plugin", updated);
   client.on("pluginView", changed);
-  for (let i = 0; i < 2; i++) expect(await client.request({ ...view, subscribe: true })).toMatchObject({ items: [] });
+  for (let i = 0; i < 2; i++) expect(await client.request({ ...view, subscribe: true })).toMatchObject({ content: { items: [] } });
   const refresh = once(client, "pluginView");
   expect(await run("你好")).toEqual({ type: "PluginActionResult", text: "你好" });
-  expect(await refresh).toEqual([{ type: "PluginViewChanged", pluginId }]);
-  expect(await client.request({ ...view, subscribe: false })).toMatchObject({ items: [{ title: "你好" }] });
+  expect(await refresh).toEqual([{ type: "PluginViewChanged", pluginId, viewId: "recent" }]);
+  expect(await client.request({ ...view, subscribe: false })).toMatchObject({ content: { items: [{ title: "你好" }] } });
   await run("second");
   await client.request(disable);
   expect(changed).toHaveBeenCalledTimes(1);

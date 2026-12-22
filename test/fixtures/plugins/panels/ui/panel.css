@@ -1,0 +1,6 @@
+body { margin: 0; padding: 16px; }
+p { margin: 0 0 12px; color: var(--tn-text-secondary); overflow-wrap: anywhere; }
+form { display: flex; gap: 8px; margin-bottom: 12px; }
+input { flex: 1; min-width: 0; padding: 5px 8px; font: inherit; color: inherit; background: var(--tn-surface-sunken); border: 1px solid var(--tn-border-default); border-radius: var(--tn-radius-md); }
+button { padding: 5px 12px; font: inherit; color: var(--tn-accent-text); background: var(--tn-accent-default); border: 0; border-radius: var(--tn-radius-md); }
+pre { margin: 0; font: 12px/1.6 var(--tn-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

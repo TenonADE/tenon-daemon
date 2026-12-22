@@ -142,6 +142,14 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
   expect((await client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
   const sessions = (await target.client.request({ type: "ListSessions" })).sessions;
   expect(sessions).toMatchObject([{ workspace: { path: child.project.path, worktree: true }, titleSource: "delegation" }]);
+  const path = "test/fixtures/plugins/panels", pluginId = "panels";
+  const { digest } = await target.client.request({ type: "InspectPlugin", path });
+  await target.client.request({ type: "InstallPlugin", path, digest });
+  await target.client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  // 面板拿到的是委派任务自己的 worktree，不是登记的项目目录。
+  expect(await target.client.request({ type: "OpenPluginPanel", pluginId, viewId: "web", sessionId: sessions[0]!.id })).toMatchObject({
+    context: { cwd: child.project.path, projectRoot: clone },
+  });
   expect(sessions[0]!.workspace).not.toHaveProperty("branch");
   expect((await target.client.request({ type: "ListProjects" })).projects[0]!.repository).toMatchObject({ branch: "main", worktree: false });
   commit();

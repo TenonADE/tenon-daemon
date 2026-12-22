@@ -6,11 +6,12 @@ export const peerFeatures: Required<PeerFeatures> = {
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
+  pluginPanels: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
-  resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true };
+  resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, pluginPanels: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -62,6 +63,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
+  if (["GetPluginAsset", "OpenPluginPanel", "PluginPanelMessage", "ClosePluginPanel"].includes(command.type)) {
+    if (!features.pluginPanels) fail("PeerUnsupported", "Upgrade the daemon to support plugin panels");
+    return;
+  }
   if (command.type === "PluginRequest") {
     if (!features.pluginPeer) fail("PeerUnsupported", "Peer plugin channel unavailable");
     return;

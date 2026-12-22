@@ -2,8 +2,10 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  AttentionRef, Credit, GetPluginView, ListChanged, PeerEvent, RemoteRunEvent, PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
+  AttentionRef, Credit, GetPluginView, JsonValue, ListChanged, OpenPluginPanel, PeerEvent, PluginContext, PluginPanelMessage, PluginPanelOpened, RemoteRunEvent,
+  PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
+import type { PanelClose, ViewChanged } from "@tenonade/protocol/plugin-rpc";
 import { fail, isFrameTooLarge } from "../core/errors.js";
 import type { PluginHost } from "../plugins/host.js";
 import type { RuntimeRegistry } from "../runtime/registry.js";
@@ -33,6 +35,12 @@ interface PeerStream {
   dispose: () => void;
 }
 
+interface PanelStream {
+  credit: number;
+  pending: (PromiseWithResolvers<void> & { payload: JsonValue })[];
+  handle?: Awaited<ReturnType<PluginHost["openPanel"]>>;
+}
+
 function* peerFrames(streamId: string, event: PeerEvent): Generator<PeerEvent> {
   if (event.type !== "RemoteReceipt" || !event.receipt ||
       Buffer.byteLength(JSON.stringify({ type: "PeerStreamData", streamId, event })) <= maxFrameBytes) {
@@ -53,11 +61,14 @@ function* peerFrames(streamId: string, event: PeerEvent): Generator<PeerEvent> {
 }
 
 const maxBacklog = 5000;
+// 正常的插件会等上一条发出，超过说明它没有等待。
+const maxPanelBacklog = 256;
 
 export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
   private readonly peerStreams = new Map<string, PeerStream>();
   private readonly runs = new Map<string, { credit: number; pending: RemoteRunEvent[]; dispose: () => void }>();
+  private readonly panels = new Map<string, PanelStream>();
   private readonly runtimeUpdates = new Map<string, Runtime>();
   private readonly pluginUpdates = new Map<string, PluginUpdated | PluginViewChanged>();
   private readonly stopViews = new Map<string, () => void>();
@@ -80,6 +91,7 @@ export class Subscriptions {
       this.peerStreams.clear();
       for (const stream of this.runs.values()) stream.dispose();
       this.runs.clear();
+      for (const id of this.panels.keys()) this.dropPanel(id, "detached");
     });
   }
 
@@ -100,38 +112,95 @@ export class Subscriptions {
     this.stopPlugins = () => host.off("plugin", changed);
   }
 
-  async pluginView(host: PluginHost, { pluginId, subscribe }: GetPluginView, signal: AbortSignal) {
-    const key = "view:" + pluginId;
+  async pluginView(host: PluginHost, command: GetPluginView, getContext: () => PluginContext, signal: AbortSignal) {
+    const { pluginId, viewId, sessionId, projectId, subscribe } = command;
+    const key = JSON.stringify([pluginId, viewId, sessionId, projectId]);
     if (subscribe === false) {
-      this.stopViews.get(pluginId)?.();
-      this.stopViews.delete(pluginId);
+      this.stopViews.get(key)?.();
+      this.stopViews.delete(key);
       this.pluginUpdates.delete(key);
     }
-    if (!subscribe || this.stopViews.has(pluginId)) return host.view(pluginId, signal);
+    const context = getContext();
+    if (!subscribe || this.stopViews.has(key)) return host.view(command, context, signal);
 
     // 插件可能在异步读取视图期间报告变化。先记下，等快照响应后再推。
     let loading = true, dirty = false;
-    const changed = (update: PluginViewChanged) => {
-      if (update.pluginId !== pluginId) return;
-      if (loading) dirty = true;
-      else {
-        this.pluginUpdates.set(key, update);
-        this.schedule();
-      }
+    const push = () => {
+      this.pluginUpdates.set(key, { type: "PluginViewChanged", pluginId, viewId, sessionId, projectId });
+      this.schedule();
     };
-    const stop = () => host.off("view", changed);
+    const changed = (id: string, change: ViewChanged["params"]) => {
+      if (id !== pluginId || (change.viewId ?? viewId) !== viewId || (change.sessionId ?? sessionId) !== sessionId) return;
+      if (loading) dirty = true;
+      else push();
+    };
+    const release = host.hold(pluginId, sessionId);
+    const stop = () => {
+      host.off("view", changed);
+      release();
+    };
     host.on("view", changed);
-    this.stopViews.set(pluginId, stop);
+    this.stopViews.set(key, stop);
     try {
-      const view = await host.view(pluginId, signal);
+      const view = await host.view(command, context, signal);
       loading = false;
-      if (dirty && this.stopViews.get(pluginId) === stop) changed({ type: "PluginViewChanged", pluginId });
+      if (dirty && this.stopViews.get(key) === stop) push();
       return view;
     } catch (error) {
       stop();
-      if (this.stopViews.get(pluginId) === stop) this.stopViews.delete(pluginId);
+      if (this.stopViews.get(key) === stop) this.stopViews.delete(key);
       throw error;
     }
+  }
+
+  async openPanel(host: PluginHost, command: OpenPluginPanel, context: PluginContext, signal: AbortSignal): Promise<PluginPanelOpened> {
+    const streamId = randomUUID();
+    const panel: PanelStream = { credit: 0, pending: [] };
+    this.panels.set(streamId, panel);
+    try {
+      const handle = await host.openPanel(command, context, streamId, {
+        push: payload => {
+          if (panel.pending.length >= maxPanelBacklog) fail("PanelBusy", "Wait for earlier panel messages");
+          const sent = Promise.withResolvers<void>();
+          panel.pending.push({ ...sent, payload });
+          if (panel.credit) this.schedule();
+          return sent.promise;
+        },
+        end: reason => {
+          if (this.dropPanel(streamId, "detached")) this.sink.send({ type: "StreamEnd", streamId, reason });
+        },
+      }, signal);
+      // 等待期间连接断开，或插件已经停止。
+      if (!this.panels.has(streamId)) {
+        handle.close("detached");
+        fail("PluginUnavailable", "Panel closed while opening");
+      }
+      panel.handle = handle;
+      return { type: "PluginPanelOpened", streamId, context };
+    } catch (error) {
+      this.dropPanel(streamId, "detached");
+      throw error;
+    }
+  }
+
+  sendPanel({ streamId, payload }: PluginPanelMessage) {
+    const handle = this.panels.get(streamId)?.handle;
+    if (!handle) fail("StreamNotFound", "Unknown stream");
+    handle.send(payload);
+  }
+
+  closePanel(streamId: string, reason: PanelClose["params"]["reason"]) {
+    if (!this.dropPanel(streamId, reason)) fail("StreamNotFound", "Unknown stream");
+    this.sink.send({ type: "StreamEnd", streamId });
+  }
+
+  private dropPanel(streamId: string, reason: PanelClose["params"]["reason"]) {
+    const panel = this.panels.get(streamId);
+    if (!panel) return false;
+    this.panels.delete(streamId);
+    for (const { reject } of panel.pending) reject(new Error("Panel closed"));
+    panel.handle?.close(reason);
+    return true;
   }
 
   watchList(list: ListChanged["list"], enabled: boolean) {
@@ -236,13 +305,14 @@ export class Subscriptions {
   }
 
   credit({ streamId, credit }: Credit) {
-    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId) ?? this.runs.get(streamId);
+    const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId) ?? this.runs.get(streamId) ?? this.panels.get(streamId);
     if (!stream) return;
     stream.credit = Math.min(Number.MAX_SAFE_INTEGER, stream.credit + credit);
     this.schedule();
   }
 
   end(streamId: string) {
+    if (this.panels.has(streamId)) return this.closePanel(streamId, "detached");
     const stream = this.streams.get(streamId) ?? this.peerStreams.get(streamId) ?? this.runs.get(streamId);
     if (!stream) fail("StreamNotFound", "Unknown stream");
     this.runs.delete(streamId);
@@ -347,6 +417,21 @@ export class Subscriptions {
         if (!this.sink.send({ type: "StreamData", streamId, event })) return;
       }
       if (stream.credit && stream.cursor < latest) this.schedule();
+    }
+    // 面板可能一直有输出，排在会话事件之后。
+    for (const [streamId, panel] of this.panels) {
+      while (panel.credit && panel.pending.length) {
+        if (this.sink.output.writableNeedDrain) return;
+        const { payload, resolve, reject } = panel.pending.shift()!;
+        try {
+          this.sink.send({ type: "PluginPanelData", streamId, payload });
+          panel.credit--;
+          resolve();
+        } catch (error) {
+          if (!isFrameTooLarge(error)) throw error;
+          reject(error);
+        }
+      }
     }
   }
 }

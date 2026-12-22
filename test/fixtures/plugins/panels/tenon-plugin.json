@@ -1,0 +1,97 @@
+{
+  "id": "panels",
+  "name": {
+    "zh": "面板样例",
+    "en": "Panel sample"
+  },
+  "description": {
+    "zh": "测试用，显示各种面板。",
+    "en": "Shows every kind of panel for tests."
+  },
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "main.mjs",
+  "activation": "onDemand",
+  "contributes": {
+    "panels": [
+      {
+        "id": "list",
+        "title": {
+          "zh": "列表",
+          "en": "List"
+        },
+        "icon": "list",
+        "kind": "native"
+      },
+      {
+        "id": "detail",
+        "title": {
+          "zh": "详情",
+          "en": "Details"
+        },
+        "icon": "search",
+        "kind": "native",
+        "requires": "session"
+      },
+      {
+        "id": "form",
+        "title": {
+          "zh": "表单",
+          "en": "Form"
+        },
+        "icon": "tool",
+        "kind": "native"
+      },
+      {
+        "id": "web",
+        "title": {
+          "zh": "网页",
+          "en": "Web"
+        },
+        "icon": "globe",
+        "kind": "web",
+        "entry": "ui/index.html",
+        "multiple": true,
+        "requires": "project"
+      }
+    ],
+    "openers": [
+      {
+        "accepts": [
+          "file",
+          "diff",
+          "url"
+        ],
+        "panel": "web"
+      }
+    ],
+    "actions": [
+      {
+        "id": "add",
+        "title": {
+          "zh": "添加",
+          "en": "Add"
+        },
+        "fields": [
+          {
+            "id": "title",
+            "title": {
+              "zh": "名称",
+              "en": "Name"
+            },
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "remove",
+        "title": {
+          "zh": "移除",
+          "en": "Remove"
+        },
+        "item": true,
+        "fields": []
+      }
+    ]
+  }
+}

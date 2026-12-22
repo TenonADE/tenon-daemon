@@ -5,11 +5,12 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { InstallPlugin, PluginInfo, PluginPreview } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import { checkCancelled, fail } from "../core/errors.js";
-import { checkTools, pluginInjections } from "./tools.js";
+import { checkTools, estimatedTokens } from "./tools.js";
+import { checkManifest } from "./views.js";
 import { privateDirectory } from "../paths.js";
 import { maxFrameBytes } from "../wire.js";
 
-function inside(root: string, path: string) {
+export function inside(root: string, path: string) {
   const part = relative(root, path);
   return part !== ".." && !part.startsWith(".." + sep) && !isAbsolute(part);
 }
@@ -30,9 +31,9 @@ export async function inspect(path: string, signal: AbortSignal): Promise<Plugin
   const bytes = await readFile(file, { signal });
   const manifest = decodePluginManifest(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)));
   pluginEntry(root, manifest.entry);
-  const actions = manifest.contributes.actions ?? [];
-  for (const items of [actions, ...actions.map(action => action.fields)]) {
-    if (new Set(items.map(item => item.id)).size !== items.length) fail("InvalidPlugin", "Duplicate action or field ID");
+  checkManifest(manifest);
+  for (const { entry } of [...manifest.contributes.panels ?? [], ...manifest.contributes.pages ?? []]) {
+    if (entry) pluginEntry(root, entry);
   }
 
   const commands = manifest.contributes.commands ?? [];
@@ -65,8 +66,7 @@ export async function inspect(path: string, signal: AbortSignal): Promise<Plugin
   }
   await visit(root);
   checkTools([manifest]);
-  const estimatedTokens = pluginInjections(manifest).reduce((sum, item) => sum + item.estimatedTokens, 0);
-  return { type: "PluginPreview", manifest, digest: "sha256:" + hash.digest("hex"), estimatedTokens };
+  return { type: "PluginPreview", manifest, digest: "sha256:" + hash.digest("hex"), estimatedTokens: estimatedTokens(manifest) };
 }
 
 // 临时目录只属于本次安装。复核实际副本后由宿主同步登记，避免并发覆盖。

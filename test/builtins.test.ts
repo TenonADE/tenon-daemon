@@ -30,6 +30,7 @@ async function setup() {
     const client = await Client.connect(files.socket);
     onTestFinished(() => client.close());
     const list = async () => (await client.request({ type: "ListPlugins" })).plugins;
+    const memoryInfo = async () => (await list()).find(p => p.manifest.id === "memory");
     const runtimeId = (await client.request({ type: "ListRuntimes" })).runtimes[0]!.id;
     const enable = (pluginId: string, enabled = true, autoBind?: boolean) =>
       client.request({ type: "SetPluginEnabled", pluginId, enabled, autoBind });
@@ -48,7 +49,7 @@ async function setup() {
       }
       return { invoke, data };
     }
-    return { daemon, client, list, runtimeId, enable, create, agent };
+    return { daemon, client, list, memoryInfo, runtimeId, enable, create, agent };
   }
   return { ...await start(), home, projects, driver, start };
 }
@@ -114,7 +115,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     for (const project of projects) expect(readdirSync(project.path)).toEqual([]);
     await daemon.close();
     const after = await start();
-    await vi.waitFor(async () => expect((await after.list())[0]?.status).toBe("running"));
+    await vi.waitFor(async () => expect((await after.memoryInfo())?.status).toBe("running"));
     const reader = await after.create("a", [memory]);
     expect(await reader.data("memory_search", { keyword: "baseline" })).toEqual([{ id: "build", lines: [entry.content] }]);
     await after.enable("memory", false);
@@ -129,7 +130,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await expect(enable("super-agent", true, true)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     await daemon.close();
     const after = await start();
-    await vi.waitFor(async () => expect((await after.list())[0]).toMatchObject({ status: "running", autoBind: true }));
+    await vi.waitFor(async () => expect(await after.memoryInfo()).toMatchObject({ status: "running", autoBind: true }));
     expect(await (await after.create()).data("memory_list")).toEqual([]);
     expect(await after.enable("memory", true, false)).toMatchObject({ enabled: true, autoBind: false });
     await expect((await after.create()).data("memory_list")).rejects.toMatchObject(denied);
@@ -139,13 +140,13 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
   });
 
   it("多个负责人可同时负责相同项目，任务、会话和私有记忆隔离，读写项目记忆受绑定限制", async () => {
-    const { create, client, enable, list, runtimeId } = await setup();
+    const { create, client, enable, memoryInfo, runtimeId } = await setup();
     const before = await create();
     expect((await enable("super-agent")).status).toBe("running");
     const one = await create("a", managed);
     const two = await create("b", managed);
     // 创建 Super Agent 只为它自己打开记忆。
-    expect((await list())[0]).toMatchObject({ enabled: true, status: "running", autoBind: false });
+    expect(await memoryInfo()).toMatchObject({ enabled: true, status: "running", autoBind: false });
     for (const session of [before, await create()]) await expect(session.data("memory_list")).rejects.toMatchObject(denied);
     const unrelated = await create("b", [memory]);
     expect(await one.invoke("list_projects")).toEqual([{ id: "a", name: "a" }, { id: "b", name: "b" }]);

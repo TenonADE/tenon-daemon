@@ -7,6 +7,7 @@ import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
+import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -84,9 +85,10 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     switch (command.type) {
       case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin":
       case "ListPlugins": case "GetPluginView": case "InvokePluginAction":
+      case "GetPluginAsset": case "OpenPluginPanel": case "PluginPanelMessage": case "ClosePluginPanel":
         const toggle = command.type === "SetPluginEnabled" && features.builtinPlugins &&
           core.plugins.list().some(p => p.builtin && p.manifest.id === command.pluginId);
-        if (mcp || (!local && !toggle && !["ListPlugins", "GetPluginView", "InvokePluginAction"].includes(command.type))) {
+        if (mcp || (!local && !toggle && ["InspectPlugin", "InstallPlugin", "SetPluginEnabled", "RemovePlugin"].includes(command.type))) {
           fail("Forbidden", "Requires the local Unix socket");
         }
         try {
@@ -100,8 +102,16 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             case "ListPlugins":
               if (command.subscribe !== undefined) streams.watchPlugins(core.plugins, command.subscribe);
               return { type: "PluginList", plugins: core.plugins.list() };
-            case "GetPluginView": return await streams.pluginView(core.plugins, command, signal);
-            case "InvokePluginAction": return await core.plugins.invoke(command, signal);
+            case "GetPluginView": return await streams.pluginView(core.plugins, command, () => pluginContext(core, command), signal);
+            case "InvokePluginAction": return await core.plugins.invoke(command, pluginContext(core, command), signal);
+            case "GetPluginAsset": return await core.plugins.asset(command);
+            case "OpenPluginPanel": return await streams.openPanel(core.plugins, command, pluginContext(core, command), signal);
+            case "PluginPanelMessage":
+              streams.sendPanel(command);
+              return { type: "Ok" };
+            case "ClosePluginPanel":
+              streams.closePanel(command.streamId, "closed");
+              return { type: "Ok" };
           }
         } catch (error) {
           checkCancelled(signal);

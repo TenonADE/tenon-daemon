@@ -293,6 +293,31 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
   expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === hand)?.enabled).toBe(true);
 });
 
+it("已配对用户可以打开面板、读取界面文件并收到输出，旧客户端被拒绝", async () => {
+  const { local, dial, pair, home } = await launchLan();
+  const path = "test/fixtures/plugins/panels", pluginId = "panels";
+  const { digest } = await local.request({ type: "InspectPlugin", path });
+  await local.request({ type: "InstallPlugin", path, digest });
+  await local.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  const project = (await local.request({ type: "ListProjects" })).projects[0]!;
+  const open = { type: "OpenPluginPanel", pluginId, viewId: "web", projectId: project.id } as const;
+  const { link } = await pair();
+  const remote = await dial(link);
+  await remote.hello({ plugins: true });
+  expect(await remote.call(open)).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const current = await dial(parsePairingLink(link).publicKey);
+  await current.hello({ plugins: true, pluginPanels: true });
+  expect(await current.call({ type: "GetPluginAsset", pluginId, path: "ui/index.html" })).toMatchObject({ result: { type: "PluginAsset" } });
+  expect(await current.call({ type: "GetPluginAsset", pluginId, path: "main.mjs" })).toMatchObject({ error: { code: "Forbidden" } });
+  const opened = await current.call(open);
+  expect(opened).toMatchObject({ result: { type: "PluginPanelOpened", context: { projectId: project.id, cwd: home } } });
+  if (opened.type !== "Response" || opened.result.type !== "PluginPanelOpened") throw new Error("Expected panel");
+  const { streamId } = opened.result;
+  current.send({ type: "Credit", streamId, credit: 1 });
+  expect(await current.call({ type: "PluginPanelMessage", streamId, payload: { hi: 1 } })).toMatchObject({ result: { type: "Ok" } });
+  expect(await current.next()).toEqual({ type: "PluginPanelData", streamId, payload: { hi: 1 } });
+});
+
 it("远端先收到 Runtime 列表，再收到探测结果，无需会话和 Credit", async () => {
   const { pair, dial } = await launchLan();
   const remote = await dial((await pair()).link);
@@ -729,4 +754,28 @@ it("旧 v4 daemon 没有协商能力，连接池报告 PeerUnsupported 且不试
     .rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect(frames).toHaveBeenCalledTimes(1);
   expect(frames).toHaveBeenCalledWith(expect.objectContaining({ type: "Hello", features: peerFeatures }));
+});
+
+it("按需启动的内置插件默认启用，停用后重启仍停用；远程停用会结束面板并通知其他客户端", async () => {
+  const builtins = tempHome();
+  cpSync("test/fixtures/plugins/panels", join(builtins, "panels"), { recursive: true });
+  cpSync("test/fixtures/plugins/probe", join(builtins, "probe"), { recursive: true });
+  const { daemon, start, local, dial, pair } = await launchLan(builtins);
+  const pluginId = "panels";
+  expect((await local.request({ type: "ListPlugins", subscribe: true })).plugins).toMatchObject([
+    { builtin: true, enabled: true, status: "idle" }, { builtin: true, enabled: false, status: "disabled" },
+  ]);
+  const seen: unknown[] = [];
+  local.on("plugin", ({ plugin }) => seen.push(plugin?.enabled));
+  local.on("panel", ({ type }) => seen.push(type));
+  const project = (await local.request({ type: "ListProjects" })).projects[0]!;
+  await local.request({ type: "OpenPluginPanel", pluginId, viewId: "web", projectId: project.id });
+  seen.length = 0;
+  const remote = await dial((await pair()).link);
+  await remote.hello({ plugins: true, builtinPlugins: true });
+  expect(await remote.call({ type: "SetPluginEnabled", pluginId, enabled: false })).toMatchObject({ result: { enabled: false } });
+  await vi.waitFor(() => expect(seen.toSorted()).toEqual(["StreamEnd", false]));
+  await daemon.close();
+  const { local: after } = await start();
+  expect((await after.request({ type: "ListPlugins" })).plugins[0]).toMatchObject({ enabled: false, status: "disabled" });
 });

@@ -21,7 +21,7 @@ pnpm build:bundled
 pnpm test
 ```
 
-`pnpm build` 会同时构建已检出的内置插件。单仓开发未检出插件时仍可编译 daemon。`pnpm build:bundled` 必须同时构建 memory、remote-hand 和 super-agent，发行目录在 `dist/builtins/`。构建后运行测试会包含内置插件集成用例。
+`pnpm build` 会同时构建已检出的内置插件。单仓开发未检出插件时仍可编译 daemon。`pnpm build:bundled` 要求全部内置插件都已检出，发行目录在 `dist/builtins/`。名单只写在 `build-plugins.mjs`，daemon 加载发行目录里的全部插件。构建后运行测试会包含内置插件集成用例。
 
 本仓库使用 `"@tenonade/protocol": "link:../protocol/ts"`。已在 MacBook 用 Node 24、pnpm 12 实测模块导入和 TypeScript 类型解析。协议包的 exports 指向构建产物，改过协议后也要在 protocol 根目录重新构建。线上类型和解码都由这个包提供。版本协商、结果配对和兼容规则见同级 protocol 的 `docs/compatibility.md`。
 
@@ -107,17 +107,20 @@ tenon plugin install test/fixtures/plugins/probe
 tenon plugin list
 tenon plugin enable probe
 tenon plugin run probe echo --values '{"text":"你好"}'
+tenon plugin view probe recent
 tenon plugin disable probe
 tenon plugin remove probe
 ```
 
 默认复制到 `$TENON_HOME/plugins/<id>/`，`--link` 链接源目录，修改代码在下次启动时生效。目录内的符号链接须为指向目录内的相对链接。清单变更需要移除后重装。移除会保留源目录和 `$TENON_HOME/plugin-data/<id>/` 中的运行数据。安装后插件与跨机开关均关闭。启用后 daemon 重启会恢复进程。崩溃只按清单的 `restart` 声明重启，状态为 `failed` 时重新执行 `enable` 可重试。
 
-客户端需协商 `plugins`。预览、安装、移除，以及启停非内置插件，仅限本机用户。已配对的远端用户也能查看插件列表和视图、执行动作。再协商 `builtinPlugins` 后，可启停内置插件及其跨机开关。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。
+客户端需协商 `plugins`。预览、安装、移除，以及启停非内置插件，仅限本机用户。已配对的远端用户也能查看插件列表和视图、打开面板、执行动作。再协商 `builtinPlugins` 后，可启停内置插件及其跨机开关。`ListPlugins` 和 `GetPluginView` 传 `subscribe: true` 订阅，分别接收 `PluginUpdated` 和 `PluginViewChanged`，传 `false` 取消。动作按字段 ID 提交全部值，无字段时可省略 `--values`。`plugin view` 和 `plugin run` 用 `--session` 或 `--project` 指定任务或项目，对列表里的一项执行动作时加 `--view` 和 `--item`。
+
+插件提供面板的写法见[写一个面板插件](../protocol/docs/plugin-panels.md)，`test/fixtures/plugins/panels` 是测试用的样例。声明 `activation: "onDemand"` 的插件在打开面板、读取视图或执行动作时启动，全部结束 30 秒后停止。
 
 `CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明的送达方式见[会话说明](#会话说明)。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
-- 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，`Subscribe` 每次从游标取下一帧。
+- 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，以及正在为其显示面板或视图的会话，`Subscribe` 每次从游标取下一帧。
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 

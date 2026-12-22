@@ -1,37 +1,58 @@
 import { EventEmitter } from "node:events";
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  InstallPlugin, InvokePluginAction, PluginActionField, PluginActionResult, PluginInfo, PluginUpdated,
-  PluginView, PluginViewChanged, SetPluginEnabled, Session, SessionPlugin,
+  GetPluginAsset, GetPluginView, InstallPlugin, InvokePluginAction, JsonValue, OpenPluginPanel, PluginActionField,
+  PluginActionResult, PluginContext, PluginInfo, PluginUpdated, PluginView, SetPluginEnabled, Session, SessionPlugin,
 } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
-import type { ViewGetResult } from "@tenonade/protocol/plugin-rpc";
+import type { PanelClose, ViewChanged, ViewGetResult } from "@tenonade/protocol/plugin-rpc";
 import type { Logger } from "pino";
 import { fail } from "../core/errors.js";
 import { privateDirectory, writePrivateJson } from "../paths.js";
 import { install, pluginEntry } from "./install.js";
-import { checkTools } from "./tools.js";
-import { PluginRpc, type HostHandler } from "./rpc.js";
+import { checkTools, estimatedTokens } from "./tools.js";
+import { PluginRpc, type CoreCall, type HostHandler } from "./rpc.js";
+import { checkContext, checkManifest, findView, readAsset } from "./views.js";
 
 interface Plugin {
   info: PluginInfo;
   rpc?: PluginRpc;
+  launching?: Promise<void>;
   stopping?: Promise<void>;
   restarts: number[];
+  /** 打开的面板、订阅的视图和在途请求。按需启动的插件没有使用者时停下，任务也只在使用期间可读。 */
+  uses: Set<{ sessionId?: string }>;
+  panels: Map<string, PanelClient>;
+  keepAlive?: boolean;
+  idle?: NodeJS.Timeout;
 }
+
+/** 面板所在的客户端连接。push 在消息真正发出后完成，插件据此控制输出速度。 */
+export interface PanelClient {
+  push(payload: JsonValue): Promise<void>;
+  end(reason?: string): void;
+}
+
+const create = (info: PluginInfo): Plugin => ({
+  info: { ...info, estimatedTokens: estimatedTokens(info.manifest) }, restarts: [], uses: new Set(), panels: new Map(),
+});
 
 type Selector = (source: PluginActionField["source"], id: string) => boolean;
 
-export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginUpdated]; view: [PluginViewChanged] }> {
+export class PluginHost extends EventEmitter<{
+  ready: [string]; plugin: [PluginUpdated]; view: [string, ViewChanged["params"]];
+}> {
   private readonly plugins = new Map<string, Plugin>();
   private readonly directory;
   private readonly data;
   private readonly file;
   private closing = false;
+  /** 按需启动的插件最后一次使用后保留多久。 */
+  idleMs = 30_000;
 
   constructor(home: string, private readonly logger: Logger, private readonly selectable: Selector,
-    private readonly handler: (pluginId: string) => HostHandler, private readonly builtins?: string) {
+    private readonly handler: (pluginId: string) => HostHandler<CoreCall>, private readonly builtins?: string) {
     super();
     this.directory = join(home, "plugins");
     this.data = join(home, "plugin-data");
@@ -41,29 +62,34 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
       if (info.builtin) continue;
       const { id } = decodePluginManifest(info.manifest);
       delete info.autoBind;
-      this.plugins.set(id, { info, restarts: [] });
+      this.plugins.set(id, create(info));
     }
     // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
-    if (builtins) for (const id of ["memory", "remote-hand", "super-agent"]) {
+    if (builtins && existsSync(builtins)) for (const id of readdirSync(builtins)) {
       const path = join(builtins, id, "tenon-plugin.json");
       if (this.plugins.has(id) || !existsSync(path)) continue;
       const manifest = decodePluginManifest(JSON.parse(readFileSync(path, "utf8")));
       if (manifest.id !== id) fail("InvalidPlugin", "Invalid builtin plugin ID");
+      checkManifest(manifest);
       checkTools([manifest]);
       const previous = saved.find(info => info.builtin && info.manifest.id === id);
-      const enabled = previous?.enabled ?? false;
+      // 按需启动的插件不注入、不占进程，默认启用。
+      const enabled = previous?.enabled ?? !!manifest.activation;
       const { session, coordinator, workspaceProvider } = manifest.contributes;
       const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true, peer: previous?.peer ?? false,
         status: enabled ? "starting" : "disabled",
         // 协调角色和工作区提供者各有绑定方式，其余会话工具才能对所有会话生效。
         ...(session && !coordinator && !workspaceProvider && { autoBind: enabled && !!previous?.autoBind }) };
-      this.plugins.set(id, { info, restarts: [] });
+      this.plugins.set(id, create(info));
     }
   }
 
   start() {
     for (const plugin of this.plugins.values()) {
-      if (plugin.info.enabled && plugin.info.status !== "failed") void this.launch(plugin);
+      const { enabled, status, manifest } = plugin.info;
+      if (!enabled) continue;
+      if (manifest.activation) plugin.info = { ...plugin.info, status: "idle", error: undefined };
+      else if (status !== "failed") void this.launch(plugin);
     }
   }
 
@@ -134,7 +160,8 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
       if (this.plugins.has(id) || lstatSync(target, { throwIfNoEntry: false })) {
         fail("AlreadyExists", "Plugin already installed");
       }
-      const info: PluginInfo = { type: "PluginInfo", manifest, enabled: false, peer: false, status: "disabled" };
+      const plugin = create({ type: "PluginInfo", manifest, enabled: false, peer: false, status: "disabled" });
+      const { info } = plugin;
       renameSync(staged, target);
       try {
         writePrivateJson(this.file, [...this.list(), info]);
@@ -142,7 +169,7 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
         renameSync(target, staged);
         throw error;
       }
-      this.plugins.set(id, { info, restarts: [] });
+      this.plugins.set(id, plugin);
       this.publish(id, info);
       return info;
     });
@@ -159,15 +186,16 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     const info = { ...old, enabled, peer: peer ?? (opening || old.peer),
       ...(old.autoBind !== undefined && { autoBind: enabled && (autoBind ?? old.autoBind) }) };
     if (!enabled || start) {
-      info.status = enabled ? "starting" : "disabled";
+      info.status = !enabled ? "disabled" : info.manifest.activation ? "idle" : "starting";
       delete info.error;
       plugin.restarts = [];
     }
     writePrivateJson(this.file, this.list().map(item => item === old ? info : item));
     plugin.info = info;
-    if (!enabled) await this.stop(plugin);
-    if (start) await this.launch(plugin);
+    // 先通知再停止，其他客户端的开关和面板马上变化，不用等进程退出。
+    if (start && !info.manifest.activation) await this.launch(plugin);
     else this.publish(pluginId, info);
+    if (!enabled) await this.stop(plugin);
     return plugin.info;
   }
 
@@ -181,20 +209,41 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     this.publish(pluginId);
   }
 
-  private async launch(plugin: Plugin) {
+  private launch(plugin: Plugin) {
+    return plugin.launching = this.spawn(plugin);
+  }
+
+  private async spawn(plugin: Plugin) {
     const { manifest } = plugin.info;
     const { id } = manifest;
-    plugin.info = { ...plugin.info, status: "starting" };
+    plugin.info = { ...plugin.info, status: "starting", error: undefined };
     this.publish(id, plugin.info);
     const dataDir = join(this.data, id);
     let rpc: PluginRpc;
+    const handler = this.handler(id);
     try {
-      const entry = pluginEntry(join(plugin.info.builtin ? this.builtins! : this.directory, id), manifest.entry);
+      const entry = pluginEntry(this.path(plugin), manifest.entry);
       privateDirectory(this.data);
       privateDirectory(dataDir);
-      rpc = new PluginRpc(entry, dataDir, this.logger.child({ pluginId: id }), () => {
-        if (manifest.contributes.view && plugin.rpc === rpc) this.emit("view", { type: "PluginViewChanged", pluginId: id });
-      }, this.handler(id));
+      rpc = new PluginRpc(entry, dataDir, this.logger.child({ pluginId: id }), event => {
+        if (plugin.rpc !== rpc) return;
+        if (event.method === "view.changed") this.emit("view", id, event.params);
+        else {
+          plugin.keepAlive = event.params.active;
+          this.settle(plugin);
+        }
+      }, async (call, signal) => {
+        if (call.method !== "host.panelMessage" && call.method !== "host.closePanel") return handler(call, signal);
+        const { streamId } = call.params;
+        const panel = plugin.panels.get(streamId);
+        if (!panel) fail("StreamNotFound", "Panel closed");
+        if (call.method === "host.panelMessage") await panel.push(call.params.payload);
+        else {
+          plugin.panels.delete(streamId);
+          panel.end(call.params.reason);
+        }
+        return null;
+      });
     } catch (error) {
       this.failed(plugin, error as Error);
       return;
@@ -203,8 +252,9 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
     void rpc.closed.then(error => {
       if (plugin.rpc !== rpc) return;
       plugin.rpc = undefined;
+      this.endPanels(plugin, error.message);
       const { restart } = manifest;
-      if (restart) {
+      if (restart && !manifest.activation) {
         const now = Date.now();
         plugin.restarts = plugin.restarts.filter(time => time > now - restart.windowSec * 1000);
         if (plugin.restarts.length < restart.max) {
@@ -241,9 +291,63 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
   private stop(plugin: Plugin) {
     if (plugin.stopping) return plugin.stopping;
     const rpc = plugin.rpc;
+    this.endPanels(plugin, "Plugin stopped");
     plugin.rpc = undefined;
     plugin.stopping = (rpc?.shutdown() ?? Promise.resolve()).finally(() => { plugin.stopping = undefined; });
     return plugin.stopping;
+  }
+
+  private endPanels(plugin: Plugin, reason: string) {
+    for (const panel of plugin.panels.values()) panel.end(reason);
+    plugin.keepAlive = false;
+    clearTimeout(plugin.idle);
+  }
+
+  private path({ info }: Plugin) {
+    return join(info.builtin ? this.builtins! : this.directory, info.manifest.id);
+  }
+
+  /** 登记一次使用，返回的函数结束它，可重复调用。 */
+  hold(pluginId: string, sessionId?: string) {
+    const plugin = this.plugins.get(pluginId);
+    if (!plugin) fail("NotFound", "Unknown plugin");
+    const use = { sessionId };
+    plugin.uses.add(use);
+    clearTimeout(plugin.idle);
+    return () => {
+      if (plugin.uses.delete(use)) this.settle(plugin);
+    };
+  }
+
+  /** 插件正在为这个任务显示界面。 */
+  viewing(pluginId: string, sessionId: string) {
+    return [...this.plugins.get(pluginId)?.uses ?? []].some(use => use.sessionId === sessionId);
+  }
+
+  private settle(plugin: Plugin) {
+    clearTimeout(plugin.idle);
+    if (!plugin.info.manifest.activation || !plugin.rpc || plugin.uses.size || plugin.keepAlive) return;
+    plugin.idle = setTimeout(() => {
+      void this.stop(plugin);
+      plugin.info = { ...plugin.info, status: "idle" };
+      this.publish(plugin.info.manifest.id, plugin.info);
+    }, this.idleMs).unref();
+  }
+
+  private manifest(pluginId: string) {
+    const plugin = this.plugins.get(pluginId);
+    if (!plugin) fail("NotFound", "Unknown plugin");
+    return plugin.info.manifest;
+  }
+
+  /** 等插件可用。按需启动的插件在这里启动，上次崩溃后再打开就是重试。 */
+  private async ready(pluginId: string, start = true) {
+    const current = this.plugins.get(pluginId);
+    if (current?.info.enabled) await current.stopping;
+    const plugin = this.get(pluginId);
+    if (start && plugin.info.enabled && plugin.info.manifest.activation && !plugin.rpc) void this.launch(plugin);
+    await plugin.launching;
+    return this.running(pluginId);
   }
 
   close() {
@@ -253,22 +357,66 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
 
   running(pluginId: string) {
     const { rpc, info } = this.get(pluginId);
-    if (!rpc || info.status !== "running") fail("PluginUnavailable", "Plugin is not running");
+    if (!rpc || info.status !== "running") fail("PluginUnavailable", info.error ?? "Plugin is not running");
     return { rpc, manifest: info.manifest, peer: info.peer, dataDir: join(this.data, pluginId) };
   }
 
-  async view(pluginId: string, signal: AbortSignal): Promise<PluginView> {
-    const { rpc, manifest } = this.running(pluginId);
-    if (!manifest.contributes.view) fail("NotFound", "No plugin view");
-    const { items } = await rpc.request({ method: "view.get", params: {} }, signal) as ViewGetResult;
-    return { type: "PluginView", pluginId, items };
+  async view({ pluginId, viewId, subscribe }: GetPluginView, context: PluginContext, signal: AbortSignal): Promise<PluginView> {
+    checkContext(findView(this.manifest(pluginId), viewId, false), context);
+    const release = this.hold(pluginId, context.sessionId);
+    try {
+      const { rpc } = await this.ready(pluginId, subscribe !== false);
+      const { content } = await rpc.request({ method: "view.get", params: { viewId, context } }, signal) as ViewGetResult;
+      return { type: "PluginView", pluginId, viewId, content };
+    } finally {
+      release();
+    }
   }
 
-  async invoke({ pluginId, actionId, values }: InvokePluginAction, signal: AbortSignal) {
-    const { rpc, manifest } = this.running(pluginId);
+  asset(command: GetPluginAsset) {
+    const plugin = this.get(command.pluginId);
+    if (!plugin.info.enabled) fail("PluginUnavailable", "Plugin is disabled");
+    return readAsset(this.path(plugin), plugin.info.manifest, command);
+  }
+
+  async openPanel({ pluginId, viewId, state }: OpenPluginPanel, context: PluginContext, streamId: string, client: PanelClient,
+    signal: AbortSignal) {
+    checkContext(findView(this.manifest(pluginId), viewId, true), context);
+    const release = this.hold(pluginId, context.sessionId);
+    try {
+      const { rpc } = await this.ready(pluginId);
+      const { panels } = this.get(pluginId);
+      const close = (reason: PanelClose["params"]["reason"]) => {
+        if (panels.delete(streamId)) rpc.notify({ jsonrpc: "2.0", method: "panel.close", params: { streamId, reason } });
+        release();
+      };
+      panels.set(streamId, client);
+      try {
+        await rpc.request({ method: "panel.open", params: { streamId, viewId, context, state } }, signal);
+      } catch (error) {
+        // 撤销时插件可能已经打开，补一次关闭。插件自己拒绝的不用再通知。
+        if (signal.aborted) close("detached");
+        panels.delete(streamId);
+        throw error;
+      }
+      return {
+        send: (payload: JsonValue) => rpc.notify({ jsonrpc: "2.0", method: "panel.message", params: { streamId, payload } }),
+        close,
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async invoke(command: InvokePluginAction, context: PluginContext, signal: AbortSignal) {
+    const { pluginId, actionId, viewId, itemId, values } = command;
+    const manifest = this.manifest(pluginId);
     const { actions } = manifest.contributes;
     const action = actions?.find(item => item.id === actionId);
     if (!action) fail("NotFound", "Unknown plugin action");
+    if (viewId) findView(manifest, viewId, false);
+    if (action.item && !(viewId && itemId)) fail("InvalidArguments", "This action requires a view item");
     if (Object.keys(values).length !== action.fields.length) fail("InvalidArguments", "Unexpected action fields");
     for (const field of action.fields) {
       const value = values[field.id];
@@ -276,7 +424,13 @@ export class PluginHost extends EventEmitter<{ ready: [string]; plugin: [PluginU
         fail("InvalidArguments", "Invalid action field: " + field.id);
       }
     }
-    return await rpc.request({ method: "action.invoke", params: { actionId, values } }, signal) as PluginActionResult;
+    const release = this.hold(pluginId, context.sessionId);
+    try {
+      const { rpc } = await this.ready(pluginId);
+      return await rpc.request({ method: "action.invoke", params: { actionId, viewId, itemId, context, values } }, signal) as PluginActionResult;
+    } finally {
+      release();
+    }
   }
 
   private validField(field: PluginActionField, value: unknown) {

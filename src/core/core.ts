@@ -230,7 +230,7 @@ export class Core {
   private async execute(request: Request, signal: AbortSignal, byAgent: boolean): Promise<CommandResult> {
     const { command } = request;
     checkCancelled(signal);
-    if ("sessionId" in command && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
+    if ("sessionId" in command && command.sessionId && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
         this.store.session(command.sessionId).readOnly) {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }

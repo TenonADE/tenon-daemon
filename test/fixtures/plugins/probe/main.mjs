@@ -63,7 +63,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "view.get":
       if (existsSync("change-during-read")) send({ method: "view.changed", params: {} });
-      send({ id, result: { items } });
+      send({ id, result: { content: { type: "list", items } } });
       break;
     case "$/cancelRequest":
       writeFileSync("cancelled", String(params.id));
@@ -114,7 +114,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         send({ id, method: "host.request", params: { command } });
         break;
       }
-      items = [{ title: text || "empty" }];
+      items = [{ id: "last", title: text || "empty" }];
       send({ method: "view.changed", params: {} });
       reply(id, text);
       break;

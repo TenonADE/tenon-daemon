@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { EndStatus, PluginManifest, Session, StreamData, PluginActivityItem } from "@tenonade/protocol";
+import type { EndStatus, OpenPluginPanel, PluginContext, PluginManifest, Session, StreamData, PluginActivityItem } from "@tenonade/protocol";
 import type { HostRequest } from "@tenonade/protocol/plugin-rpc";
 import { fail } from "./errors.js";
 import type { Store } from "../storage/store.js";
@@ -11,6 +11,23 @@ export function bound(session: Session, pluginId: string) {
     (session.remote?.workspaceProvider === pluginId ? { pluginId } : undefined);
 }
 
+/** 插件看到的任务和目录只由宿主填写。子会话沿用上级任务的工作目录。在别的电脑上执行的任务没有本机目录。 */
+export function pluginContext({ store, runs }: Core,
+  { sessionId, projectId, locale }: Pick<OpenPluginPanel, "sessionId" | "projectId" | "locale">): PluginContext {
+  if (sessionId) {
+    let owner = store.session(sessionId);
+    while (owner.parentSessionId) owner = store.session(owner.parentSessionId);
+    projectId = owner.projectId;
+    if (owner.remote) return { sessionId, projectId, locale };
+    const projectRoot = runs.projects().find(project => project.id === projectId)?.path;
+    return { sessionId, projectId, projectRoot, cwd: runs.projectRoot(owner), locale };
+  }
+  if (!projectId) return { locale };
+  const project = runs.projects().find(project => project.id === projectId);
+  if (!project) fail("NotFound", "Unknown project");
+  return { projectId, projectRoot: project.path, cwd: project.path, locale };
+}
+
 export async function readSession(core: Core, pluginId: string, { params: { command } }: HostRequest, signal: AbortSignal) {
   const { store, links } = core;
   const { sessionId } = command;
@@ -18,7 +35,9 @@ export async function readSession(core: Core, pluginId: string, { params: { comm
   const check = () => {
     let owner = session;
     while (owner.parentSessionId) owner = store.session(owner.parentSessionId);
-    if (!links.path(owner).some(id => bound(store.session(id), pluginId))) {
+    // 用户打开了这个任务的面板或视图时，插件可以读它和它派出的任务。
+    if (!core.plugins.viewing(pluginId, sessionId) && !links.path(owner).some(id =>
+      bound(store.session(id), pluginId) || core.plugins.viewing(pluginId, id))) {
       fail("PermissionDenied", "Session outside plugin scope");
     }
   };

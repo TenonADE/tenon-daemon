@@ -2,15 +2,18 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   checkPluginRpcResult, decodePluginRpc, type PluginRpcId, type PluginRpcMessage,
-  type PluginRpcRequest, type PluginRpcResult,
+  type PluginRpcNotification, type PluginRpcRequest, type PluginRpcResult,
 } from "@tenonade/protocol/plugin-rpc";
 import type { Logger } from "pino";
 import { checkCancelled, fail } from "../core/errors.js";
 import { nodeArgs, nodeEnv } from "../node.js";
 import { lineReader, maxFrameBytes } from "../wire.js";
 
-export type HostCall = Extract<PluginRpcRequest, { method: "host.peerRequest" | "host.request" | "host.sendMessage" }>;
-export type HostHandler = (call: HostCall, signal: AbortSignal) => Promise<PluginRpcResult>;
+export type HostCall = Extract<PluginRpcRequest, { method: `host.${string}` }>;
+/** 面板消息由插件管理器自己处理，其余交给 Core。 */
+export type CoreCall = Exclude<HostCall, { method: "host.panelMessage" | "host.closePanel" }>;
+export type PluginEvent = Extract<PluginRpcNotification, { method: "view.changed" | "keepAlive" }>;
+export type HostHandler<T = HostCall> = (call: T, signal: AbortSignal) => Promise<PluginRpcResult>;
 
 type Call<T = PluginRpcRequest> = T extends PluginRpcRequest ? Pick<T, "method" | "params"> : never;
 type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcRequest; progress?: (text: string) => void };
@@ -42,7 +45,7 @@ export class PluginRpc {
   readonly closed = this.stopped.promise;
   private failure?: Error;
 
-  constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly changed: () => void,
+  constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly event: (event: PluginEvent) => void,
     private readonly handle: HostHandler) {
     const child = this.child = spawn(process.execPath, [...nodeArgs, entry], {
       cwd: dataDir, env: environment(), detached: true, stdio: ["pipe", "pipe", "ignore"],
@@ -75,6 +78,10 @@ export class PluginRpc {
     const line = JSON.stringify(message);
     if (Buffer.byteLength(line) > maxFrameBytes) fail("FrameTooLarge", "Plugin RPC exceeds 1 MiB");
     this.child.stdin.write(line + "\n");
+  }
+
+  notify(message: Extract<PluginRpcNotification, { method: "panel.message" | "panel.close" }>) {
+    if (!this.failure) this.write(message);
   }
 
   async request(call: Call, signal?: AbortSignal, progress?: (text: string) => void) {
@@ -116,7 +123,7 @@ export class PluginRpc {
     }
 
     switch (message.method) {
-      case "view.changed": return this.changed();
+      case "view.changed": case "keepAlive": return this.event(message);
       case "log": {
         const { level, message: text } = message.params;
         this.logger[level](text);
@@ -135,9 +142,13 @@ export class PluginRpc {
       case "host.peerRequest":
       case "host.sendMessage":
       case "host.request":
+      case "host.panelMessage":
+      case "host.closePanel":
         if (this.incoming.has(message.id)) throw new Error("Duplicate plugin request");
         void this.respond(message).catch(error => this.stop(error));
         return;
+      case "panel.message": case "panel.close":
+        throw new Error("Unexpected notification: " + message.method);
       default:
         this.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not implemented" } });
     }
