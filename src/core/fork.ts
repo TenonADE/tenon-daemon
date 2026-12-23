@@ -14,7 +14,7 @@ function settled(item: SessionItem) {
 }
 
 // 条目按首次插入排序，水位按首次终态确定。两者之间仍收前面条目的增量，不收新插入的内容。
-function capture(store: Store, sessionId: string, at: ForkPoint) {
+export function capture(store: Store, sessionId: string, at: ForkPoint) {
   const messages = new Map<string, SessionItem>();
   const high = store.highWater(sessionId);
   let throughSeq = 0;
@@ -68,9 +68,9 @@ export interface Opened {
   replay?: Omit<Replay, "runId">;
 }
 
-/** 按来源会话的某一点打开 session，并写好它的 forkedFrom。不能原生分叉或换了 Runtime 时回放。 */
-export async function openFork(runs: Runs, session: Session, sessionId: string, at: ForkPoint, signal: AbortSignal,
-  { preference, replayBudgetTokens = 16_000 }: { preference?: boolean; replayBudgetTokens?: number } = {}): Promise<Opened> {
+/** 按来源会话的某一点打开 session，并写好它的 forkedFrom。不能原生分叉或截点前换过 Runtime 时回放。 */
+async function openFork(runs: Runs, session: Session, sessionId: string, at: ForkPoint, signal: AbortSignal,
+  preference: boolean, replayBudgetTokens = 16_000): Promise<Opened> {
   const { store } = runs;
   const source = store.session(sessionId);
   const { throughSeq, prefix, run, point } = capture(store, sessionId, at);
@@ -110,7 +110,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
     canDelegate: source.canDelegate, unattended: false,
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
   };
-  const opened = await openFork(runs, session, sessionId, at, signal, { preference, replayBudgetTokens });
+  const opened = await openFork(runs, session, sessionId, at, signal, preference, replayBudgetTokens);
   try {
     checkCancelled(signal);
     saveOpened(runs, request, session, opened, undefined, undefined, preference);

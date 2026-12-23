@@ -4,6 +4,7 @@ import type { PluginToolArguments, SessionPlugin } from "@tenonade/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
+import { Runs } from "../src/core/runs.js";
 import { call } from "../src/mcp/server.js";
 import { paths, writePrivateJson } from "../src/paths.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -220,6 +221,16 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect((await main.data("task", { op: "list" })).tasks).toHaveLength(1);
     const { items } = await client.request({ type: "GetSessionInjections", sessionId: topic.id });
     expect(items.map(i => i.name).sort()).toEqual(["memory_item", "memory_list", "memory_search", "read_session", "submit_topic", "task", "topic"]);
+    // 从主对话的消息分出时，也带上它的私有记忆和任务清单。
+    const turn = await client.request({ type: "SendTurn", sessionId: main.id, text: "聊登录" });
+    if (turn.type !== "Turn") throw new Error("Expected a turn");
+    const caller = vi.spyOn(Runs.prototype, "pluginCaller");
+    const forked = await vi.waitFor(() => client.request({ type: "OpenTopic", sessionId: main.id, at: { kind: "turn", id: turn.id } }));
+    expect(caller.mock.results.slice(-2).map(r => r.value)).toMatchObject(Array(2).fill({ source: { id: main.id }, scope: { readOnly: true, projectIds: ["a", "b"] } }));
+    const [context] = (await client.request({ type: "GetSnapshot", sessionId: forked.id })).items;
+    if (context?.type !== "contextRefresh") throw new Error("Expected collected context");
+    expect(context.sections).toMatchObject([{ pluginId: "memory", text: expect.stringContaining("private") },
+      { pluginId: "super-agent", text: expect.stringContaining("Build") }, { kind: "userMessages" }, { kind: "recentMessages", text: expect.stringContaining("User: 聊登录") }]);
     await enable("super-agent", false);
     await expect(invoke("task", { op: "list" })).rejects.toMatchObject(denied);
   });

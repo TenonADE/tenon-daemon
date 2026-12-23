@@ -2,8 +2,6 @@ export interface Instruction {
   source: string;
   name: string;
   text: string;
-  /** 随消息送达时的事件水位，分叉时据此判断它是否在截点之前。系统提示里的没有。 */
-  seq?: number;
 }
 
 /** 按原生会话保存。system 每次打开都原样传入，known 是模型上下文里已有的各层。 */
@@ -25,7 +23,7 @@ export function basePrompt(tools: boolean) {
   return tools ? base + "\n" + delegation : base;
 }
 
-/** forked 表示历史来自主对话，里面有派活记录和总管的说明。 */
+/** forked 表示带来了主对话的消息，里面有派活记录。 */
 export function topicPrompt(name = "", forked = false) {
   return `You are in a topic: a side conversation of the user's Super Agent${name && ` "${name}"`}. Your job is to settle one matter with the user.
 - Discuss the approach only. The main conversation does the implementation and delegation.
@@ -33,7 +31,7 @@ export function topicPrompt(name = "", forked = false) {
 - Write down the agreed approach where the user or project keeps such documents, if they want one.
 - For background, read the main conversation, its task list or memory only when needed.
 - Once settled, call submit_topic with the conclusion, evidence, open issues and paths of files you wrote. Do not submit while questions remain.`
-    + (forked ? "\nEarlier history is from the main conversation. These instructions replace its Super Agent instructions, including any role the user wrote for it, and its tasks are not yours." : "");
+    + (forked ? "\nEarlier messages are from the main conversation. Its tasks are not yours." : "");
 }
 
 export function same(a: Instruction, b: Instruction) {

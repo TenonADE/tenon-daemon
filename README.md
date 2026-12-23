@@ -315,6 +315,7 @@ tenon topic open "$ROOT" --proposal "$ITEM_ID:$PROPOSAL_ID" --runtime "$CODEX"
 tenon topic list "$ROOT"
 ```
 
+- `--turn` 或 `--item` 从主对话的某条消息分出，`--continue` 接着旧话题开。两者都不用原生分叉，按[更换上下文](#更换上下文)的规则拼出带过去的内容，第一个条目列出明细。从消息分出时只带截点之前的消息，更早的用 `read_history` 回读。
 - 总管默认在主对话里解决，只有要反复讨论、又会占用大量上下文的事才用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
 - 交回只把结论、遗留问题和目录位置送给主对话：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
@@ -449,7 +450,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 799 tokens，启用了工作区提供者时 851 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 489 tokens。话题没有委派工具，增加 `submit_topic` 171、`read_session` 79 和话题说明约 160 tokens（从消息分出时约 204），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 489 tokens。话题没有委派工具，增加 `submit_topic` 171、`read_session` 79 和话题说明约 160 tokens（从消息分出时约 179，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 `SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
 
@@ -479,9 +480,9 @@ tenon instructions set --base off
 | 基础说明 | `tenon` / `base` | 默认开启，约 85 tokens，没有委派工具时约 56 tokens。开关存于 `config.json` 的 `instructions.base` |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
-| 话题说明 | `tenon` / `topic` | 话题，约 160 tokens，从消息分出时约 204 tokens |
+| 话题说明 | `tenon` / `topic` | 话题，约 160 tokens，从消息分出时约 179 tokens |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
-| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。从消息分出的话题，历史里可能留有截点前已发的那份，由话题说明声明取代，明细照实列出。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
+| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 
 | harness | 送达方式 |
 | --- | --- |
@@ -492,7 +493,7 @@ tenon instructions set --base off
 | agy、其他 ACP、远端 Run | 放进 `<tenon-event kind="instructions">`，随首条消息发送，压缩后在下一条消息补发一次 |
 
 - 同一原生会话的系统提示保持不变，续接时原样再传。中途新增的层随下一条消息发送一次，已有的层不因设置变化而改写或撤回。以斜杠命令开头的消息不附带说明和交接回放，两者都留到下一条。引用只对当轮有效，始终放在正文后面。
-- 交接、重开等新的原生会话按当时的设置重新取。原生分叉沿用源会话的系统提示和截点前随消息发送的层，只补发缺少或改过的层，已关闭的层要到压缩后才消失。
+- 交接、重开等新的原生会话按当时的设置重新取。Claude 和 Codex 的原生分叉会沿用源会话的系统提示，只补发缺少或改过的层，已关闭的层要到压缩后才消失。
 - agy 压缩时不发 ACP 通知，按原生记录里的 `CHECKPOINT` 识别，并显示为压缩条目。
 
 `TENON_SMOKE_V4=1 node test/smoke/v4.mjs` 使用隔离的临时工作区，以五轮真实输入验证两级 MCP 委派、无人值守、无项目会话和 Claude、Codex 原生分叉。运行前先构建并隔离原生配置目录，会消耗模型额度。脚本只报告模型返回的额度窗口。

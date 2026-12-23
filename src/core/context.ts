@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ContextRefreshItem, ContextSection, ContextStatus, Session } from "@tenonade/protocol";
+import type { ContextRefreshItem, ContextSection, ContextStatus, HistoryMessage, Session } from "@tenonade/protocol";
 import type { ContextCollectResult } from "@tenonade/protocol/plugin-rpc";
 import { contextSettings } from "../paths.js";
 import type { Replay } from "../storage/collaboration.js";
@@ -8,7 +8,8 @@ import { tenonEvent } from "./history.js";
 import type { Runs } from "./runs.js";
 
 // 各部分先留出自己的份额，插件用不完的才让给用户原话。标题和说明另占 margin。
-const limits = { total: 16_000, margin: 500, plugins: 8_000, plugin: 4_000, recent: 3_000, message: 800, recentMessages: 12 };
+export const contextBudget = 16_000;
+const limits = { total: contextBudget, margin: 500, plugins: 8_000, plugin: 4_000, recent: 3_000, message: 800, recentMessages: 12 };
 const collectTimeout = 5_000;
 const defaultTtlSeconds = 3_600;
 
@@ -86,10 +87,10 @@ async function collectPlugins(runs: Runs, session: Session, signal: AbortSignal)
   }));
 }
 
-function collectMessages(runs: Runs, session: Session, budget: number, more: string) {
+function collectMessages(newestFirst: Iterable<{ index: number; message: HistoryMessage }>, budget: number, more: string) {
   const recent: string[] = [], users: string[] = [];
   let left = Math.min(limits.recent, budget), newest = 0, skipped = 0, full = false;
-  for (const { index, message: { role, text } } of runs.store.work.messages(session.id, true)) {
+  for (const { index, message: { role, text } } of newestFirst) {
     newest ||= index;
     // 插件和审批的唤醒消息也存成用户条目，不是用户说的话。
     if (!text || text.startsWith("<tenon-event ")) continue;
@@ -115,12 +116,15 @@ function collectMessages(runs: Runs, session: Session, budget: number, more: str
   return { newest, latest, quoted: section({ kind: "userMessages" }, kept, more) };
 }
 
-export async function collectContext(runs: Runs, session: Session, trigger: ContextRefreshItem["trigger"], signal: AbortSignal): Promise<NewContext> {
+/** 传入 prefix 时整理给另一个新会话，只收这些消息，更早的也只能从它自己的历史里回读。 */
+export async function collectContext(runs: Runs, session: Session, trigger: ContextRefreshItem["trigger"], signal: AbortSignal,
+  prefix?: HistoryMessage[]): Promise<NewContext> {
   const plugins = await collectPlugins(runs, session, signal);
   const used = plugins.reduce((sum, p) => sum + p.section.estimatedTokens, 0);
-  const search = runs.enabled(session) ? `Search older messages with read_session, sessionId ${session.id} and a query, or page` : "Page";
+  const search = !prefix && runs.enabled(session) ? `Search older messages with read_session, sessionId ${session.id} and a query, or page` : "Page";
   const more = search + " through read_history.";
-  const { newest, latest, quoted } = collectMessages(runs, session, limits.total - limits.margin - used, more);
+  const messages = prefix ? prefix.map((message, index) => ({ index: index + 1, message })).reverse() : runs.store.work.messages(session.id, true);
+  const { newest, latest, quoted } = collectMessages(messages, limits.total - limits.margin - used, more);
   const parts = [...plugins, { title: "What the user said earlier, oldest first", section: quoted },
     { title: "Latest messages, oldest first", section: latest }];
   const body = parts.flatMap(({ title, section: { text, error } }) =>

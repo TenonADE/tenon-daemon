@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { RequestError } from "../src/core/errors.js";
+import { Runs } from "../src/core/runs.js";
 import { recordName } from "../src/core/topics.js";
 import { call as callTool } from "../src/mcp/server.js";
 import type { NativeFork, OpenSession } from "../src/runtime/driver.js";
@@ -222,70 +223,81 @@ it("话题无法用任何入口委派，工具清单只有交回和只读主对�
   await finish(topic.id);
 });
 
-it("从主对话的消息分出：原生分叉和回放都补上话题说明，换助手一律回放", async () => {
+it("从主对话的消息分出：不用原生分叉，按整理规则只带截点前的内容，更早的能回读，主对话在回复时也能开", async () => {
   const driver = new TopicRuntime();
   driver.capabilities.fork = true;
-  const { main, open, send, start, finish, turns, piId, pi, client } = await setup(driver);
+  const { main, open, send, start, finish, turns, items, piId, pi, sessions, tool } = await setup(driver);
   const first = await send(main.id, "第一件事");
-  await send(main.id, "第二件事");
-  const at = { kind: "turn", id: first.id } as const;
+  await send(main.id, "第二件事" + "很长".repeat(9000));
+  const cut = await send(main.id, "第三件事");
+  await send(main.id, "截点之后的事");
   const fork = vi.spyOn(driver, "forkSession");
-  const topic = await open({ at, message: { text: "只聊第一件" } });
-  expect(topic.forkedFrom).toMatchObject({ sessionId: main.id, at, method: "native", replayedTokens: 0 });
-  expect(fork).toHaveBeenCalledOnce();
-  const { text } = driver.turns.at(-1)!;
-  expect(text).toMatch(/^<tenon-event kind="instructions">\nYou are in a topic/);
-  expect(text).toContain("These instructions replace its Super Agent instructions, including any role the user wrote for it, and its tasks are not yours.");
-  expect(text).toMatch(/<\/tenon-event>\n只聊第一件$/);
-
-  // 主对话正在回复时也可以开，只取已经落定的内容。
   await start(main.id, "wait");
   const active = (await turns()).at(-1)!;
-  await expect(open({ at: { kind: "turn", id: active.id } })).rejects.toMatchObject(error("InvalidForkPoint"));
-  await expect(open({ at: { kind: "item", id: "gone" } })).rejects.toMatchObject(error("InvalidForkPoint"));
-  const replayed = await open({ at, runtimeId: piId, config: {}, message: { text: "继续" } });
-  expect(replayed.forkedFrom).toMatchObject({ method: "replay", replayBudgetTokens: 16000 });
-  expect(pi.opened.at(-1)!.instructions).toContain("You are in a topic");
-  expect(pi.turns[0]!.text).toContain('{"role":"user","text":"第一件事"}');
-  expect(pi.turns[0]!.text).not.toContain("第二件事");
+  for (const at of [{ kind: "turn", id: active.id }, { kind: "item", id: "gone" }] as const) {
+    await expect(open({ at })).rejects.toMatchObject(error("InvalidForkPoint"));
+  }
+
+  const at = { kind: "turn", id: cut.id } as const;
+  const topic = await open({ at });
+  const [item] = await items("contextRefresh", topic.id);
+  expect((await items("contextRefresh", topic.id))).toHaveLength(1);
+  expect(item).toMatchObject({ trigger: "manual", status: "completed" });
+  expect(topic.forkedFrom).toEqual({ sessionId: main.id, at, throughSeq: expect.any(Number), method: "replay",
+    replayBudgetTokens: 16000, replayedTokens: item!.estimatedTokens });
+  expect(driver.opened.at(-1)!.instructions).toMatch(/\nEarlier messages are from the main conversation\. Its tasks are not yours\.$/);
+  await send(topic.id, "只聊第三件");
+  const { text } = driver.turns.at(-1)!;
+  expect(text).toMatch(/^<tenon-event kind="context">/);
+  expect(text).toMatch(/<\/tenon-event>\n只聊第三件$/);
+  for (const included of ["User: 第一件事", "User: 第三件事", "[truncated]", "Page through read_history."]) expect(text).toContain(included);
+  expect(text).not.toMatch(/截点之后|read_session/);
+  await start(topic.id, "wait");
+  const pages = [await tool(topic.id, "read_history")];
+  while (pages.at(-1).nextCursor) pages.push(await tool(topic.id, "read_history", { cursor: pages.at(-1).nextCursor }));
+  const users = pages.flatMap(page => page.messages).filter(m => m.role === "user").map(m => m.text);
+  expect(users).toEqual(["第一件事", "第二件事" + "很长".repeat(9000), "第三件事"]);
+  await finish(topic.id);
+
+  // 截在用户的消息上时，不带这一轮的回复。换助手走同一套。
+  const asked = (await items("userMessage")).find(i => i.turnId === first.id)!;
+  const other = await open({ at: { kind: "item", id: asked.id }, runtimeId: piId, config: {}, message: { text: "继续" } });
+  await wait(() => expect(pi.turns).toHaveLength(1));
+  expect(pi.turns[0]!.text).toContain("User: 第一件事");
+  expect(pi.turns[0]!.text).not.toMatch(/You: |第三件事/);
+  expect(other.forkedFrom).toMatchObject({ method: "replay" });
   await finish(main.id);
-  vi.spyOn(driver, "forkSession").mockRejectedValue(new Error("native"));
-  const count = (await client.request({ type: "ListSessions", includeArchived: true })).sessions.length;
-  await expect(open({ at })).rejects.toMatchObject(error("ForkFailed"));
-  expect((await client.request({ type: "ListSessions", includeArchived: true })).sessions).toHaveLength(count);
+
+  const before = await sessions(true);
+  const collect = vi.spyOn(Runs.prototype, "toolPlugins").mockImplementation(() => { throw new Error("collect"); });
+  await expect(open({ at })).rejects.toMatchObject(error("ContextRefreshFailed"));
+  collect.mockRestore();
+  driver.broken = true;
+  await expect(open({ at })).rejects.toMatchObject(error("ContextRefreshFailed"));
+  expect(await sessions(true)).toEqual(before);
+  expect(fork).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("分出的话题不补发角色说明，注入明细只列截点前已在历史里的，压缩和接着开都不再带上，系统入口 %s", async systemInstructions => {
+it.each([true, false])("分出和接着开的话题都不带总管的内置说明和角色说明，压缩后也不带，系统入口 %s", async systemInstructions => {
   const driver = Object.assign(new TopicRuntime(), { systemInstructions });
   driver.capabilities.fork = true;
   const { client, main, open, send } = await setup(driver);
-  const role = (roleInstructions: string) => client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions });
-  const prompts = async (id: string) => (await client.request({ type: "GetSessionInjections", sessionId: id })).items
-    .filter(i => i.kind === "prompt").map(i => [i.name, i.estimatedTokens]);
-  const before = await send(main.id, "还没有角色说明");
-  await role("Answer in haiku.");
-  const after = await send(main.id, "已有角色说明");
+  await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });
+  const turn = await send(main.id, "已有角色说明");
   expect(driver.turns.at(-1)!.text).toContain("Answer in haiku.");
-  // 之后再改，历史里留下的仍是旧的那份。
-  await role("Always delegate to Codex first.");
-  const count = driver.opened.length, sent = driver.turns.length;
-  const early = await open({ at: { kind: "turn", id: before.id } });
-  const late = await open({ at: { kind: "turn", id: after.id } });
-  const topic = ["topic", expect.any(Number)], rules = [["agentApproval", 30], ["instructions", 3]];
-  for (const _ of [1, 2]) {
-    expect(await prompts(early.id)).toEqual([...rules, topic]);
-    expect(await prompts(late.id)).toEqual([...rules, ["roleInstructions", 4], topic]);
-    for (const { id } of [early, late]) await send(id, "聊聊");
-  }
-  await send(late.id, "compact");
-  expect(await prompts(late.id)).toEqual([topic]);
-  await send(late.id, "继续");
-  const next = await open({ continueFrom: late.id });
+  const opened = driver.opened.length, sent = driver.turns.length;
+  const prompts = async (id: string) => (await client.request({ type: "GetSessionInjections", sessionId: id })).items
+    .filter(i => i.kind === "prompt").map(i => i.name);
+  const topic = await open({ at: { kind: "turn", id: turn.id } });
+  expect(await prompts(topic.id)).toEqual(["handoff", "topic"]);
+  for (const text of ["聊聊", "compact", "继续"]) await send(topic.id, text);
+  const next = await open({ continueFrom: topic.id });
   await send(next.id, "接着聊");
-  expect(await prompts(next.id)).toEqual([["handoff", expect.any(Number)], topic]);
-  const texts = [...driver.opened.slice(count).map(o => o.instructions ?? ""), ...driver.turns.slice(sent).map(t => t.text)].join("\n");
-  expect(texts).toContain("including any role the user wrote for it");
-  expect(texts).not.toMatch(/haiku|Always delegate|Boss rules/);
+  for (const { id } of [topic, next]) expect(await prompts(id)).toEqual(["handoff", "topic"]);
+  const texts = [...driver.opened.slice(opened).map(o => o.instructions ?? ""), ...driver.turns.slice(sent).map(t => t.text)].join("\n");
+  expect(texts).toContain("You are in a topic");
+  expect(texts).toContain("User: 已有角色说明");
+  expect(texts).not.toMatch(/haiku|Boss rules/);
 });
 
 it("接着旧话题开：第一条是整理记录，更早的能回读，可同时归档。旧话题忙或不属于它时拒绝，失败不留痕迹", async () => {

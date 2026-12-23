@@ -234,14 +234,9 @@ export class Runs {
     const current = this.currentInstructions(session, tools, approval, submits);
     const system = driver.systemInstructions ? current : [];
     // 原生分叉和未登记过的旧会话沿用原有历史，压缩前不会采用新传的系统提示。
-    // 分叉带走源会话的系统提示和截点前随消息送达的层，改过的层随下一条消息补上。
+    // 分叉只认源会话系统提示里的内容，改过的层随下一条消息补上。
     const source = fork && this.store.work.instructions(session.forkedFrom!.sessionId, fork.nativeSessionId);
-    if (source) {
-      const { throughSeq } = session.forkedFrom!;
-      const inherited = source.known.filter(item => item.seq === undefined ? source.system.some(old => same(old, item)) : item.seq <= throughSeq);
-      return { system, known: inherited.filter(old => !current.some(item => same(old, item) && old.text !== item.text))
-        .map(item => ({ ...item, seq: 0 })) };
-    }
+    if (source) return { system, known: source.system.filter(old => !current.some(item => same(old, item) && old.text !== item.text)) };
     return { system, known: previous || fork ? [] : [...system] };
   }
 
@@ -253,8 +248,7 @@ export class Runs {
       live.approval && this.approvalEnabled(session), live.submits), instructions.known);
     // 斜杠命令必须位于开头，有的不经过模型，附加内容留到下一条消息。
     const command = /^\/[\w:.-]+(?:\s|$)/.test(text);
-    const seq = this.store.highWater(sessionId);
-    if (!command) instructions.known.push(...pending.map(item => ({ ...item, seq })));
+    if (!command) instructions.known.push(...pending);
     this.store.work.saveInstructions(sessionId, nativeSessionId, instructions);
     if (command) return text;
     const replay = this.replay(sessionId);

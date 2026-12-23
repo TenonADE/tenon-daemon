@@ -8,10 +8,10 @@ import type {
 import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
 import type { NewEvent } from "../storage/store.js";
-import { collectContext } from "./context.js";
+import { collectContext, contextBudget } from "./context.js";
 import { permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
-import { openFork, saveOpened, type Opened } from "./fork.js";
+import { capture, saveOpened, type Opened } from "./fork.js";
 import { tenonEvent } from "./history.js";
 import { redacted, type Runs } from "./runs.js";
 
@@ -106,18 +106,23 @@ export class Topics {
     check();
     const drafts: NewEvent[] = [];
     let opened: Opened;
-    if (at) opened = await openFork(runs, session, main.id, at, signal);
-    else if (previous) {
-      const context = await collectContext(runs, previous, "manual", signal);
-      const prefix = Array.from(store.work.messages(previous.id), row => row.message);
-      const replay = { ...context.replay, omittedThrough: prefix.length };
+    // 记忆和任务清单以话题的身份收集，和它平时读取时一样只读。
+    const source = at ? { ...main, topicOf: main.id } : previous;
+    if (source) {
+      const point = at && capture(store, source.id, at);
+      const prefix = point?.prefix ?? Array.from(store.work.messages(source.id), row => row.message);
       try {
+        const { item, replay } = await collectContext(runs, source, "manual", signal, prefix);
+        if (point) {
+          session.forkedFrom = { sessionId: source.id, at: at!, throughSeq: point.throughSeq, method: "replay",
+            replayBudgetTokens: contextBudget, replayedTokens: item.estimatedTokens };
+        }
+        drafts.push({ type: "ItemAdded", item });
         opened = { live: await runs.open(session, signal, { runtime, replay }), prefix, replay };
       } catch (error) {
         checkCancelled(signal);
         fail("ContextRefreshFailed", error instanceof RequestError ? error.message : "Runtime start failed");
       }
-      drafts.push({ type: "ItemAdded", item: context.item });
     } else opened = { live: await runs.open(session, signal, { runtime }) };
     try {
       checkCancelled(signal);
