@@ -243,7 +243,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
   expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false,
-    instructionSettings: false, steerReferences: false, inputCommands: false, fileSearch: false, projectRemoval: false, daemonControl: false });
+    instructionSettings: false, steerReferences: false, inputCommands: false, fileSearch: false, projectRemoval: false, daemonControl: false, logManagement: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
@@ -251,6 +251,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
     { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
+    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" },
   ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });

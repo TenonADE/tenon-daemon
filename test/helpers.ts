@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Command, Project, Request } from "@tenonade/protocol";
 import { pino } from "pino";
@@ -14,6 +14,12 @@ export function tempHome() {
   const home = mkdtempSync(join(process.cwd(), ".tenon-"));
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   return home;
+}
+
+export function logRecords(home: string, kind: "daily" | "test") {
+  const dir = join(home, "logs");
+  return readdirSync(dir).filter(name => name.startsWith(kind + "-") && name.endsWith(".jsonl"))
+    .flatMap(name => readFileSync(join(dir, name), "utf8").trim().split("\n").map(line => JSON.parse(line)));
 }
 
 export function sessionProbe(messages = true, id = "probe", contributes: object = {}) {

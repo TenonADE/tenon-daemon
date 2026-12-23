@@ -134,7 +134,7 @@ export class PluginRpc {
       case "view.changed": case "keepAlive": return this.event(message);
       case "log": {
         const { level, message: text } = message.params;
-        this.logger[level](text);
+        this.logger[level]({ text }, "Plugin log");
         return;
       }
       case "progress": {
@@ -143,7 +143,7 @@ export class PluginRpc {
         if (pending?.progress) return pending.progress(text);
         const request = pending?.request;
         if (request) this.logger.info({ requestId: id, method: request.method,
-          sessionId: request.method === "workspace.prepare" ? request.params.sessionId : undefined }, text);
+          sessionId: request.method === "workspace.prepare" ? request.params.sessionId : undefined, text }, "Plugin progress");
         return;
       }
       case "$/cancelRequest": return this.incoming.get(message.params.id)?.abort();

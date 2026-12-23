@@ -1,3 +1,4 @@
+import { logging } from "../logging/index.js";
 import { supportsRemoteDelegation } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel, type HostPeer,
@@ -16,6 +17,8 @@ function failure(code: string) {
 }
 
 async function dial(address: string, secretKey: Uint8Array, name: string, target: Target, signal: AbortSignal) {
+  const logs = logging.getStore();
+  const connectionId = logs?.nextConnection();
   const ws = new WebSocket("ws://" + address, {
     perMessageDeflate: false, maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), handshakeTimeout: 3000,
   });
@@ -40,12 +43,18 @@ async function dial(address: string, secretKey: Uint8Array, name: string, target
     role: "client", staticSecretKey: secretKey, name, clientId: keyId(secretKey), ...target,
     onReady(host) {
       error = failure("TargetOffline");
-      const link = new Client(message => channel.sendFrame(Buffer.from(encodeFrame(message))), terminate);
+      const link = new Client(message => {
+        logs?.protocol("send", message, connectionId!);
+        channel.sendFrame(Buffer.from(encodeFrame(message)));
+      }, terminate);
       client = link;
       link.hello().then(() => ready.resolve({ host, client: link }), ready.reject);
     },
     onFrame(frame) {
-      if (!signal.aborted) client!.receive(decodeFrame(frame));
+      if (signal.aborted) return;
+      const message = decodeFrame(frame);
+      if (message) logs?.protocol("receive", message, connectionId!);
+      client!.receive(message);
     },
     onError(cause) {
       if (cause instanceof ConnectionRejected) {

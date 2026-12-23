@@ -199,6 +199,21 @@ it("新邀请替换旧邀请，过期时拒绝登记", async () => {
   expect((await local.request({ type: "ListTrustedClients" })).clients).toEqual([]);
 });
 
+it("已配对用户协商日志管理后可开关和清理，未协商时拒绝", async () => {
+  const { pair, dial, local } = await launchLan();
+  const { link } = await pair();
+  const old = await dial(link);
+  await old.hello();
+  expect(await old.call({ type: "GetLogStatus" })).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const remote = await dial(parsePairingLink(link).publicKey);
+  await remote.hello({ logManagement: true });
+  expect(await remote.call({ type: "SetTestLogging", enabled: true })).toMatchObject({ result: { testEnabled: true } });
+  const { testExpiresAt } = await local.request({ type: "GetLogStatus" });
+  expect(await remote.call({ type: "ClearLogs" })).toMatchObject({ result: { sizeBytes: 0, testExpiresAt } });
+  expect(await remote.call({ type: "GetLogStatus" })).toMatchObject({ result: { testEnabled: true, testExpiresAt } });
+  expect(await remote.call({ type: "SetTestLogging", enabled: false })).toMatchObject({ result: { testEnabled: false } });
+});
+
 it("受信远端同样需要 Hello，配对管理请求均拒绝，业务连接仍可用", async () => {
   const { dial, pair } = await launchLan();
   const { link } = await pair();
@@ -506,7 +521,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   expect(await old.next()).toMatchObject({ type: "Reject", reason: "PeerUnsupported" });
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
-  await remote.hello({ ...peerFeatures, agentApproval: false });
+  await remote.hello({ ...peerFeatures, agentApproval: false, logManagement: true });
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },
     approvalId: "a", decision: "escalate" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "ListSessions" })).toMatchObject({ error: { code: "PermissionDenied" } });
@@ -517,6 +532,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
+    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();

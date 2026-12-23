@@ -227,6 +227,7 @@ export class PluginHost extends EventEmitter<{
   private async spawn(plugin: Plugin) {
     const { manifest } = plugin.info;
     const { id } = manifest;
+    this.logger.info({ pluginId: id }, "Plugin starting");
     plugin.info = { ...plugin.info, status: "starting", error: undefined };
     this.publish(id, plugin.info);
     const dataDir = join(this.data, id);
@@ -259,6 +260,7 @@ export class PluginHost extends EventEmitter<{
         return null;
       });
     } catch (error) {
+      this.logger.error({ pluginId: id, err: error }, "Plugin start failed");
       this.failed(plugin, error as Error);
       return;
     }
@@ -266,6 +268,7 @@ export class PluginHost extends EventEmitter<{
     void rpc.closed.then(error => {
       if (plugin.rpc !== rpc) return;
       plugin.rpc = undefined;
+      this.logger.error({ pluginId: id, err: error }, "Plugin crashed");
       this.endPanels(plugin, error.message);
       const { restart } = manifest;
       if (restart && !manifest.activation) {
@@ -283,6 +286,7 @@ export class PluginHost extends EventEmitter<{
       if (plugin.rpc !== rpc) return;
       plugin.info = { ...plugin.info, status: "running" };
       this.publish(id, plugin.info);
+      this.logger.info({ pluginId: id }, "Plugin started");
       this.emit("ready", id);
     } catch (error) {
       if (plugin.rpc !== rpc) return;
@@ -305,6 +309,7 @@ export class PluginHost extends EventEmitter<{
   private stop(plugin: Plugin) {
     if (plugin.stopping) return plugin.stopping;
     const rpc = plugin.rpc;
+    if (rpc) this.logger.info({ pluginId: plugin.info.manifest.id }, "Plugin stopping");
     this.endPanels(plugin, "Plugin stopped");
     plugin.rpc = undefined;
     plugin.stopping = (rpc?.shutdown() ?? Promise.resolve()).finally(() => { plugin.stopping = undefined; });

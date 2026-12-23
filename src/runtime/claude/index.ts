@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
+import { logging } from "../../logging/index.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { localDriver, probeEnv } from "../discovery.js";
@@ -70,7 +71,11 @@ function rejectMode(runtimeId: string, config: SessionConfig): never {
 async function drainDiscovery(sdk: Query, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   try {
-    while (!(await withSignal(deadline, () => sdk.next())).done) { /* 排空最后的状态通知。 */ }
+    for (;;) {
+      const result = await withSignal(deadline, () => sdk.next());
+      if (result.done) break;
+      logging.getStore()?.frame("claude", result.value);
+    }
   } catch {
     if (deadline.aborted) await sdk.return().catch(() => {});
   }
@@ -129,6 +134,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         } });
         let code: string | undefined;
         for await (const frame of sdk) {
+          logging.getStore()?.frame("claude", frame);
           if (frame.type === "assistant") code = frame.error;
           if (frame.type === "result") {
             if (frame.subtype === "success" && !frame.is_error) return frame.result;
@@ -156,6 +162,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       try {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
         const result = await withSignal(deadline, () => sdk.initializationResult());
+        logging.getStore()?.frame("claude", result);
         const { models, account, claude_code_version: cliVersion } = result;
         if (account?.tokenSource === "none" && (!account.apiProvider || account.apiProvider === "firstParty") &&
             (!account.apiKeySource || account.apiKeySource === "none") && !account.email && !account.subscriptionType) {
@@ -181,7 +188,9 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, settingsDelivery: "initialize",
       } });
       try {
-        const { commands } = await withSignal(signal, () => sdk.initializationResult());
+        const result = await withSignal(signal, () => sdk.initializationResult());
+        logging.getStore()?.frame("claude", result);
+        const { commands } = result;
         return (commands as ClaudeCommand[]).filter(({ name, builtin }) => !builtin || builtins.has(name))
           .map(({ name, builtin, description, descriptionEnding, menuDescription, argumentHint }) => ({
             source: builtin ? "runtime" as const : "skill" as const, name, text: "/" + name, argumentHint: argumentHint || undefined,
@@ -252,11 +261,23 @@ interface ClaudeQuery extends Query {
   interrupt(options?: { cancelQueued: true }): ReturnType<Query["interrupt"]>;
 }
 
+function* converted(frameId: number | undefined, events: Iterable<RuntimeEvent>) {
+  if (frameId === undefined) return yield* events;
+  const summary = [];
+  for (const event of events) {
+    const item = "item" in event ? event.item : undefined;
+    summary.push({ type: event.type, itemId: item?.id, itemType: item?.type, status: item?.status });
+    yield event;
+  }
+  logging.getStore()?.detail("Converted events", { frameId, events: summary });
+}
+
 class ClaudeSession implements RuntimeSession {
   private child?: ChildProcess;
   private input!: PassThrough;
   private sdk!: ClaudeQuery;
-  private pendingFrame?: ReturnType<ClaudeQuery["next"]>;
+  private pendingFrame?: ReturnType<ClaudeSession["readFrame"]>;
+
   private suggestion?: { turnId: string; text?: string };
   private readonly usage = new ClaudeUsage();
   private active?: ActiveTurn;
@@ -286,9 +307,15 @@ class ClaudeSession implements RuntimeSession {
     return info.customTitle ?? (info.summary !== info.firstPrompt ? info.summary : undefined);
   }
 
+  private async readFrame() {
+    const result = await this.sdk.next();
+    const frameId = !result.done ? logging.getStore()?.frame("claude", result.value, this.active?.id) : undefined;
+    return { ...result, frameId };
+  }
+
   // SDK 的 next 没有单次取消。建议超时后保留同一次读取，由下一轮接手，不能吞掉它的首帧。
   private peek() {
-    return this.pendingFrame ??= this.sdk.next();
+    return this.pendingFrame ??= this.readFrame();
   }
 
   async readSuggestion(turnId: string, signal: AbortSignal) {
@@ -325,7 +352,13 @@ class ClaudeSession implements RuntimeSession {
     const options: Options = {
       pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
-        return child = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+        const subprocess = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+        const logger = logging.getStore()?.logger;
+        subprocess.once("error", err => logger?.error({ harness: "claude", err }, "Harness process error"));
+        subprocess.once("exit", (code, signal) => {
+          if (code || signal) logger?.warn({ harness: "claude", code, signal }, "Harness exited");
+        });
+        return child = subprocess;
       },
       ...(this.servers ? {
         mcpServers: Object.fromEntries(Object.entries(this.servers).map(([name, server]) =>
@@ -352,6 +385,7 @@ class ClaudeSession implements RuntimeSession {
       includePartialMessages: true,
       extraArgs: { "replay-user-messages": null },
       onElicitation: async (request, options) => {
+        logging.getStore()?.frame("claude", { type: "elicitation", requestId: options.requestId, request }, this.active?.id);
         const active = this.active;
         if (!active || active.interrupt) return { action: "cancel" };
         const signal = AbortSignal.any([active.callbacks.signal, active.done.signal, options.signal]);
@@ -359,6 +393,7 @@ class ClaudeSession implements RuntimeSession {
         return elicit(request, call, active.callbacks, signal, { synthetic: true });
       },
       canUseTool: async (...args) => {
+        logging.getStore()?.frame("claude", { type: "canUseTool", tool_name: args[0], input: args[1], toolUseID: args[2].toolUseID }, this.active?.id);
         const active = this.active;
         if (!active || active.interrupt) throw new Error("No active Claude turn");
         const { callbacks, done, output } = active;
@@ -374,6 +409,7 @@ class ClaudeSession implements RuntimeSession {
     const sdk: ClaudeQuery = this.api.query({ prompt: input, options });
     try {
       const init = await withSignal(signal, () => sdk.initializationResult());
+      logging.getStore()?.frame("claude", init);
       if (this.servers && init.mcp_servers_applied !== true) {
         throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "sessionMcp" });
       }
@@ -495,14 +531,14 @@ class ClaudeSession implements RuntimeSession {
       callbacks.forkPoint?.(active.promptId, "input");
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
-        const { done, value: frame } = await withSignal(active.deadline.signal, () => this.peek());
+        const { done, value: frame, frameId } = await withSignal(active.deadline.signal, () => this.peek());
         this.pendingFrame = undefined;
         if (done && end && output.waiting) break;
         if (done) throw new Error("Claude exited before returning a result");
         // 上一轮的迟到建议或同轮插话前一段的建议都不参与轮次判定。
         if (frame.type === "prompt_suggestion") continue;
         if ("parent_tool_use_id" in frame && frame.parent_tool_use_id) {
-          yield* output.read(frame);
+          yield* converted(frameId, output.read(frame));
           continue;
         }
         if ("session_id" in frame && frame.session_id && frame.session_id !== this.nativeSessionId) {
@@ -529,7 +565,7 @@ class ClaudeSession implements RuntimeSession {
         if (frame.type !== "result") {
           yield* this.usage.observe(frame);
           // 上一段已经结束，排队的引导全被撤销，原生端不会再发结果。
-          yield* output.read(frame);
+          yield* converted(frameId, output.read(frame));
           if (end && !active.steers.size && !output.waiting) break;
           continue;
         }
@@ -538,7 +574,7 @@ class ClaudeSession implements RuntimeSession {
         // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
         const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
         if (!queued) this.active = undefined;
-        yield* output.read(frame);
+        yield* converted(frameId, output.read(frame));
         const usage = await withSignal(active.deadline.signal, () => this.usage.read(frame, this.sdk));
         if (usage) yield usage;
         if (!queued) break;

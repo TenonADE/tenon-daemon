@@ -13,7 +13,8 @@ export const peerFeatures: Required<PeerFeatures> = {
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
-  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true, displaySettings: true };
+  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
+  displaySettings: true, logManagement: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -32,6 +33,9 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (["GetLogStatus", "SetTestLogging", "ClearLogs"].includes(command.type) && !features.logManagement) {
+    fail("PeerUnsupported", "Log management unavailable");
+  }
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
   if (command.type === "ListDirectory" && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the daemon to browse directories");
   if ((command.type === "GetAssistSettings" || command.type === "SetAssistSettings") && !features.assistSettings) {

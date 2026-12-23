@@ -14,7 +14,9 @@ import {
 } from "@tenonade/protocol";
 import { repository } from "./workspaces/metadata.js";
 
-export function paths(home = process.env.TENON_HOME || join(homedir(), ".tenon")) {
+export const defaultHome = () => process.env.TENON_HOME || join(homedir(), ".tenon");
+
+export function paths(home = defaultHome()) {
   const root = resolve(home);
   const run = join(root, "run");
   const data = join(root, "data");

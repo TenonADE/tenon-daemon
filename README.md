@@ -101,6 +101,17 @@ node dist/cli.js answer "$SECRET_QUESTION_ID" --stdin
 node dist/cli.js daemon stop
 ```
 
+### daemon 日志
+
+前台、App 后台启动、launchd 和 systemd 都由 daemon 写入 `$TENON_HOME/logs/`。目录权限 0700，文件 0600。每行一条 JSON，启动失败时可查 `Daemon startup failed` 的阶段和错误码。
+
+- `daily-*.jsonl` 默认记录版本、启停、连接和配对、命令类型、请求 ID、耗时、错误码、会话状态变化、插件启停和进程异常。保留 7 天，合计最多 20 MB。
+- `test-*.jsonl` 默认关闭。开启后额外记录状态前后差异、协议收发摘要和五个 harness 在过滤前的帧结构。Claude 的 `Harness frame` 和 `Converted events` 可按进程与 `frameId` 对照，空事件列表表示该帧未生成条目。保留 3 天，合计最多 50 MB。
+- 两类都省略密钥、令牌、环境变量值和配对邀请。路径用代号，正文、命令、输出、异常信息和堆栈只记类型和长度。过大的帧限制深度和字段数。原文请查本机任务记录。
+- 单文件达到 2 MB 前轮转，启动、轮转和每小时清理。异步队列拥塞时先丢测试记录，日常日志记录丢弃数量。剩余空间低于 1 GB 暂停测试记录，低于 256 MB 或写入失败暂停全部记录，每分钟检查恢复。
+
+本机用户和已配对用户协商 `logManagement` 后可调用 `GetLogStatus`、`SetTestLogging { enabled }` 和 `ClearLogs`。委派连接和 MCP 不开放。每次开启测试日志有效 2 小时，重启沿用原到期时间。清理只删这两类日志，保留开关和任务记录。三条命令均返回 `LogStatus`，包含 `testEnabled`、开启时的 `testExpiresAt`（Unix 毫秒）、合计 `sizeBytes` 和全部停写标记 `writeStopped`。
+
 ### 本地插件
 
 只安装信任的本地目录。插件以当前用户身份运行，没有系统级隔离。预览只读清单和目录，显示全部贡献、SHA-256 摘要和绑定时的估算注入量。安装再次预览，确认后复核摘要。脚本可用 `--yes` 跳过确认。
@@ -466,8 +477,8 @@ tenon service uninstall
 ```
 
 - Linux：写入 ~/.config/systemd/user/，通过 systemd 用户服务启动，失败时重启。若需开机即运行、注销后继续运行，按提示自行执行 `loginctl enable-linger $USER`。没有 systemd 用户服务时用 `tenon daemon start` 前台运行。
-- macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。标准输出和错误写入 TENON_HOME 下的 daemon.log。
-- 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志路径或 journalctl 命令）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
+- macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。新版登录项不再重定向到 `daemon.log`。已有登录项在重新安装后生效，原文件保留。
+- 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志目录）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
 - 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
 - macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
 - `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，以及插件用 `keepAlive` 报告的后台工作，例如 remote hand 还在跑的命令。旧版 daemon 答不上来时按忙处理。

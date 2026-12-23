@@ -5,9 +5,9 @@ import {
   chmodSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { pino } from "pino";
+import { logging, Logs } from "../logging/index.js";
 import { Core } from "../core/core.js";
-import { loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
+import { defaultHome, loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
 import { Store } from "../storage/store.js";
@@ -37,9 +37,23 @@ async function removeStaleSocket(path: string) {
   unlinkSync(path);
 }
 
-export async function startDaemon(options: { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; builtins?: string } = {}) {
+type Options = { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; builtins?: string };
+
+export async function startDaemon(options: Options = {}) {
+  const logs = await new Logs(options.home ?? defaultHome()).start();
+  logs.logger.info({ version }, "Daemon starting");
+  try {
+    return await logging.run(logs, () => listen(options, logs));
+  } catch (err) {
+    await logs.startupFailed(err);
+    throw err;
+  }
+}
+
+async function listen(options: Options, logs: Logs) {
+  const { logger } = logs;
+  logs.phase = "socket";
   const files = paths(options.home);
-  const logger = pino({ name: "tenon-daemon" }, process.stderr);
   privateDirectory(files.run);
   await removeStaleSocket(files.socket);
   const clients = new Set<Socket>();
@@ -54,7 +68,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logger, peers, { setLan: lan.setLan, stop });
+    }, core, logs, peers, { setLan: lan.setLan, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -65,21 +79,31 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     chmodSync(files.socket, 0o600);
     // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
     rmSync(files.assist, { recursive: true, force: true });
+    logs.phase = "device";
     const device = loadDevice(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
+    logs.phase = "peers";
     peers = new PeerManager(files, device);
+    peers.on("update", ({ deviceId, state, outboundEnabled, access }) =>
+      logger.info({ deviceId, state, outboundEnabled, access }, "Peer changed"));
+    logs.phase = "database";
     privateDirectory(files.data);
     store = new Store(files.database);
+    logs.phase = "core";
     core = new Core(store, () => readProjects(files.config, device.id), registry, logger, files.config, peers, options.builtins);
+    logs.phase = "pid";
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
       if (!previous.isFile()) throw new Error("Unsafe daemon PID file");
       unlinkSync(files.pid);
     }
-    lan = await startLan(peers, core, logger, options.lanBind);
+    logs.phase = "lan";
+    lan = await startLan(peers, core, logs, options.lanBind);
     // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
+    logs.phase = "pid";
     writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });
+    logs.phase = "services";
     peers.start();
     core.plugins.start();
     ready = true;
@@ -108,10 +132,20 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     }
   }
   let closed: Promise<void> | undefined;
-  const shutdown = () => closed ??= close();
-  function stop() {
-    void shutdown().catch(err => {
+  const shutdown = () => closed ??= logging.run(logs, async () => {
+    logger.info("Daemon stopping");
+    try {
+      await close();
+      logger.info("Daemon stopped");
+    } catch (err) {
       logger.error({ err }, "Shutdown failed");
+      throw err;
+    } finally {
+      await logs.close();
+    }
+  });
+  function stop() {
+    void shutdown().catch(() => {
       process.exitCode = 1;
     });
   }

@@ -1,5 +1,6 @@
 // 双向 RPC 和按字节限长的读取参考 Paseo app-server-transport.ts、provider-line-reader.ts。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
+import { logging } from "../logging/index.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
@@ -71,7 +72,7 @@ export async function untilAbort<T>(result: Promise<T>, signal: AbortSignal): Pr
 }
 
 // 原生输出可能包含完整补丁或 MCP 结果。只在 LF 处分帧，收齐一行后再解码 UTF-8。
-function readLines(receive: (value: Fields) => void) {
+function readLines(receive: (value: unknown) => void) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let bytes = 0;
   let parts: Buffer[] = [];
@@ -87,7 +88,7 @@ function readLines(receive: (value: Fields) => void) {
       const line = decoder.decode(Buffer.concat(parts, bytes));
       parts = [];
       bytes = 0;
-      if (line.trim()) receive(fields(JSON.parse(line)));
+      if (line.trim()) receive(JSON.parse(line));
       offset = lf + 1;
     }
   };
@@ -112,8 +113,12 @@ export class Stdio {
 
   get alive() { return !this.failure; }
 
-  constructor(private child: ChildProcessWithoutNullStreams, private protocol: "ACP" | "Pi" | "Codex") {
-    const read = readLines(value => this.receive(value));
+  constructor(private child: ChildProcessWithoutNullStreams, private protocol: "ACP" | "Pi" | "Codex", harness = protocol.toLowerCase()) {
+    const logs = logging.getStore();
+    const read = readLines(value => {
+      logs?.frame(harness, value);
+      this.receive(fields(value));
+    });
     child.stdout.on("data", (data: Buffer) => {
       if (this.failure) return;
       try {
@@ -124,11 +129,15 @@ export class Stdio {
     });
     // 不记录可能含凭据的原始协议和 stderr。
     child.stderr.resume();
-    child.once("error", error => this.stop(error));
+    child.once("error", err => {
+      logs?.logger.error({ harness, err }, "Harness process error");
+      this.stop(err);
+    });
     child.stdin.on("error", error => this.stop(error));
     child.stdout.on("error", error => this.stop(error));
     child.stderr.on("error", error => this.stop(error));
     const exited = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (!this.failure) logs?.logger.warn({ harness, code, signal }, "Harness exited unexpectedly");
       this.exited.resolve();
       this.stop(new Error(`${protocol} exited (${signal ?? code})`));
     };

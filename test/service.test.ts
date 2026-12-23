@@ -46,7 +46,7 @@ it("更新 systemd 用户服务，未启用 linger 时仅提示", async () => {
   await service("install", { ...env, path: "/updated" });
   expect(readFileSync(file, "utf8")).toContain("PATH=/updated");
   expect(env.run).toHaveBeenCalledWith("systemctl", "--user", "restart", "tenon-daemon.service");
-  expect(await service("status", env)).toMatchObject({ running: true, logs: "journalctl --user -u tenon-daemon.service" });
+  expect(await service("status", env)).toMatchObject({ running: true, logs: join(env.home, "logs") });
   await service("uninstall", env);
   expect(env.run).toHaveBeenCalledWith("systemctl", "--user", "disable", "--now", "tenon-daemon.service");
   expect(existsSync(file)).toBe(false);
@@ -67,10 +67,10 @@ it("LaunchAgent 按 TENON_HOME 隔离并在重装前卸载", async () => {
   expect(content).toContain("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/>");
   expect(content).toContain("<key>PATH</key><string>/a%:/bin</string>");
   expect(content).toContain(`<key>TENON_HOME</key><string>${env.userHome}/a&amp;b</string>`);
-  expect(content.match(/a&amp;b\/daemon.log/g)).toHaveLength(2);
+  expect(content).not.toMatch(/StandardOutPath|StandardErrorPath|daemon\.log/);
   await service("install", env);
   expect(env.run.mock.calls.map(call => call[1])).toEqual(["bootstrap", "print", "bootout", "print", "bootstrap"]);
-  expect(await service("status", env)).toMatchObject({ installed: true, running: true });
+  expect(await service("status", env)).toMatchObject({ installed: true, running: true, logs: join(env.home, "logs") });
   await service("uninstall", env);
   await service("uninstall", env);
   expect(await service("status", env)).toMatchObject({ installed: false, running: false });

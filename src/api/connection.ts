@@ -2,7 +2,7 @@ import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
   type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
 } from "@tenonade/protocol";
-import type { Logger } from "pino";
+import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import type { FrameSink } from "./frames.js";
@@ -16,11 +16,18 @@ import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
 type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus>; stop(): void };
 
-export function serveConnection(sink: FrameSink, core: Core, logger: Logger, peers: PeerManager, caller: Caller) {
+export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, caller: Caller) {
   const local = "setLan" in caller;
   const { lan } = peers;
   let features = negotiatePeerFeatures();
-  const { output, send } = sink;
+  const { logger } = logs;
+  const connectionId = logs.nextConnection();
+  const { output } = transport;
+  const send = (message: Message) => {
+    logs.protocol("send", message, connectionId);
+    return transport.send(message);
+  };
+  const sink = { send, output };
   const streams = new Subscriptions(sink, core.store);
   const requests = new Map<string, AbortController>();
   let ready = false;
@@ -68,6 +75,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
   }
   output.on("drain", flushPeers);
   output.once("close", () => {
+    logger.info({ connectionId, ready }, "Disconnected");
     watchPeers(false);
     peers.off("device", deviceChanged);
     for (const controller of requests.values()) controller.abort();
@@ -164,6 +172,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             peers.forget(command.peerId);
             return { type: "Ok" };
         }
+      case "GetLogStatus": return logs.status();
+      case "SetTestLogging": return logs.status(command.enabled);
+      case "ClearLogs": return logs.status("clear");
       case "GetDaemonStatus":
       case "StopDaemon":
       case "SetLanEnabled":
@@ -216,6 +227,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       output.destroy();
       return;
     }
+    const start = performance.now();
+    let code: string | undefined;
     const controller = new AbortController();
     requests.set(requestId, controller);
     try {
@@ -224,6 +237,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
       send({ type: "Response", requestId, result });
     } catch (err) {
+      code = err instanceof RequestError ? (err.detail.type === "CommandError" ? err.detail.code : err.detail.type) : "InternalError";
       if (!output.writable) return;
       if (!(err instanceof RequestError)) logger.error({ err, requestId }, "Request failed");
       const error = err instanceof RequestError ? err.detail : {
@@ -236,11 +250,16 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         send({ type: "Error", requestId, error: { type: "CommandError", code: "FrameTooLarge", message: "Error exceeds 1 MiB" } });
       }
     } finally {
+      const { command } = request;
+      logger.info({ connectionId, requestId, commandType: command.type, code,
+        sessionId: "sessionId" in command ? command.sessionId : undefined,
+        durationMs: Math.round(performance.now() - start) }, "Command");
       requests.delete(requestId);
     }
   }
 
   function receive(message: Message | undefined) {
+    if (message) logs.protocol("receive", message, connectionId);
     if (!output.writable) return;
     if (!ready) {
       if (message?.type !== "Hello") return reject("expected-hello");
@@ -257,7 +276,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
-        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp, displaySettings: !mcp,
+        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
+        displaySettings: !mcp, logManagement: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
@@ -273,6 +293,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (features.displaySettings) peers.on("device", deviceChanged);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, features });
       ready = true;
+      logger.info({ connectionId, role: mcp ? "mcp" : local ? "local" : "sourcePeerId" in caller ? "peer" : "user" }, "Connected");
       return;
     }
     if (!message) return;

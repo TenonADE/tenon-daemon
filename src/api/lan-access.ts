@@ -1,3 +1,4 @@
+import { logging } from "../logging/index.js";
 import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
@@ -77,6 +78,7 @@ export class LanAccess {
         const client = this.clients.find(item => item.clientId === command.clientId);
         if (!client) fail("UnknownClient", "Unknown trusted client");
         this.save(this.clients.filter(item => item !== client));
+        logging.getStore()?.logger.info("Client revoked");
         if (client.binding) this.removeBinding(client.binding);
         for (const [disconnect, caller] of this.connections) {
           if ("clientId" in caller && caller.clientId === command.clientId) disconnect();
@@ -118,6 +120,7 @@ export class LanAccess {
       if (this.authenticate(peer)) return true;
       if (this.clients.some(item => item.clientId === clientId || item.publicKey === publicKey)) return false;
       this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now(), initialGrant: true }]);
+      logging.getStore()?.logger.info("Client paired");
       return true;
     },
   };

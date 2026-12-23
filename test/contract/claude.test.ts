@@ -10,7 +10,8 @@ import {
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createClaudeDriver, localClaudeDrivers } from "../../src/runtime/claude/index.js";
 import type { OpenSession, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
-import { request, testCore, testProject } from "../helpers.js";
+import { logging, Logs } from "../../src/logging/index.js";
+import { logRecords, request, tempHome, testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract } from "./adapter-contract.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn(), forkSession: vi.fn(), getSessionInfo: vi.fn(), getSubagentMessages: vi.fn(), getSessionMessages: vi.fn() }));
@@ -688,7 +689,22 @@ it("Bash 心跳带有父工具 ID，轮末只保留命令输出，不创建子�
     yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "cmd", content: "done" }] } };
     yield result;
   });
-  const events = await run(session);
+  const home = tempHome();
+  const logs = await new Logs(home).start();
+  await logs.status(true);
+  const events = await logging.run(logs, () => run(session));
+  await logs.close();
+  const rows = logRecords(home, "test");
+  const heartbeat = rows.find(row => row.frame?.type === "tool_progress");
+  expect(heartbeat).toMatchObject({ harness: "claude", turnId: "turn", frame: {
+    tool_use_id: "cmd-heartbeat-0", tool_name: "Bash", parent_tool_use_id: "cmd", heartbeat: true,
+  } });
+  expect(rows).toContainEqual(expect.objectContaining({ frameId: heartbeat.frameId, events: [] }));
+  expect(rows.find(row => row.events?.[0]?.type === "ItemUpdated")).toMatchObject({
+    frameId: rows.find(row => row.frame?.type === "user").frameId,
+    events: [{ itemId: "cmd", itemType: "tool", status: "completed" }],
+  });
+  expect(JSON.stringify(rows)).not.toMatch(/sleep 36|done/);
   expect(events.filter(e => e.type === "ItemUpdated")).toMatchObject([
     { item: { type: "tool", id: "cmd", title: "Bash", kind: "execute", status: "completed", output: "done" } },
   ]);

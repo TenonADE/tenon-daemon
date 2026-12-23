@@ -1,0 +1,209 @@
+import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { startDaemon } from "../src/api/server.js";
+import { Stdio } from "../src/runtime/stdio.js";
+import { Logs, logging } from "../src/logging/index.js";
+import { LogFiles } from "../src/logging/files.js";
+import { logRecords, tempHome } from "./helpers.js";
+import { launch } from "./socket.js";
+
+afterEach(() => vi.useRealTimers());
+
+async function start(home: string, space?: () => Promise<number>) {
+  const logs = await new Logs(home, space).start();
+  onTestFinished(() => logs.close());
+  return logs;
+}
+
+it("测试开关只保留两小时，重启不续期，清空后保留到期时间", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const home = tempHome();
+  const first = await start(home);
+  expect(await first.status()).toEqual({ type: "LogStatus", testEnabled: false, writeStopped: false, sizeBytes: 0 });
+  first.frame("pi", { type: "hidden" });
+  const until = Date.now() + 7_200_000;
+  expect(await first.status(true)).toMatchObject({ testEnabled: true, testExpiresAt: until });
+  first.frame("pi", { type: "visible" });
+  await first.close();
+  expect(logRecords(home, "test").map(r => r.frame.type)).toEqual(["visible"]);
+  vi.setSystemTime(until - 1);
+  const second = await start(home);
+  expect(await second.status("clear")).toMatchObject({ sizeBytes: 0, testEnabled: true, testExpiresAt: until });
+  vi.setSystemTime(until);
+  second.frame("pi", { type: "expired" });
+  expect(await second.status()).toEqual({ type: "LogStatus", testEnabled: false, writeStopped: false, sizeBytes: 0 });
+  await second.close();
+  expect(await (await start(home)).status()).not.toHaveProperty("testExpiresAt");
+});
+
+it("按批次大小轮转，两类预算分别为 20 MB、50 MB，启动和每小时清过期文件", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const home = tempHome();
+  const dir = join(home, "logs");
+  mkdirSync(dir);
+  const files = new LogFiles(dir, "daily");
+  const row = JSON.stringify({ data: "x".repeat(999_990) }) + "\n";
+  await files.append([row]);
+  await files.append([row]);
+  expect(readdirSync(dir)).toHaveLength(2);
+  await files.scan(true);
+  const day = 86_400_000;
+  const now = Date.now();
+  for (const [kind, limit, days] of [["daily", 20_000_000, 7], ["test", 50_000_000, 3]] as const) {
+    for (const age of [days, days - 1, 0]) {
+      const file = join(dir, kind + "-" + (now - age * day) + "-abc.jsonl");
+      writeFileSync(file, "{}\n");
+      if (!age) truncateSync(file, limit - 10);
+    }
+  }
+  const logs = await start(home);
+  const status = await logs.status();
+  expect(status.sizeBytes).toBeLessThanOrEqual(70_000_000);
+  expect(readdirSync(dir).filter(name => name.includes(String(now - 7 * day)) || name.includes(String(now - 3 * day)))).toEqual([]);
+  await logs.status(true);
+  logs.logger.info("Ready");
+  logs.frame("pi", { type: "event" });
+  const bytes = (await logs.status()).sizeBytes;
+  expect(bytes).toBeLessThan(1000);
+  expect(bytes).toBe(readdirSync(dir).filter(name => name.endsWith(".jsonl")).reduce((size, name) => size + statSync(join(dir, name)).size, 0));
+  vi.setSystemTime(now + 3 * day);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect((await logs.status()).sizeBytes).toBeLessThan(bytes);
+  expect(logRecords(home, "daily")).toHaveLength(1);
+  expect(logRecords(home, "test")).toEqual([]);
+});
+
+it("低空间分级暂停，写失败停写，恢复后继续且不延长测试期限", async () => {
+  let mb = 2000;
+  const home = tempHome();
+  const logs = await start(home, async () => mb * 1024 ** 2);
+  const { testExpiresAt } = await logs.status(true);
+  mb = 900;
+  logs.frame("pi", { type: "dropped" });
+  logs.logger.info("Daily only");
+  expect(await logs.status()).toMatchObject({ testEnabled: true, writeStopped: false });
+  expect(logRecords(home, "test")).toEqual([]);
+  expect(logRecords(home, "daily")).toHaveLength(1);
+  mb = 255;
+  logs.logger.info("No space");
+  expect(await logs.status()).toMatchObject({ writeStopped: true });
+  expect(logRecords(home, "daily")).toHaveLength(1);
+  mb = 2000;
+  await logs.maintain();
+  expect(await logs.status()).toMatchObject({ writeStopped: false, testExpiresAt });
+  const dir = join(home, "logs");
+  renameSync(dir, dir + "-saved");
+  logs.logger.info("Write failure");
+  expect(await logs.status()).toMatchObject({ writeStopped: true });
+  renameSync(dir + "-saved", dir);
+  await logs.maintain();
+  logs.frame("codex", { method: "item/completed" });
+  expect(await logs.status()).toMatchObject({ writeStopped: false, testExpiresAt });
+  expect(logRecords(home, "test")).toMatchObject([{ frame: { method: "item/completed" } }]);
+});
+
+it("两类文件仅属主可读写，路径代号一致，错误、插件和工具嵌套字段不泄漏", async () => {
+  const home = tempHome();
+  const logs = await start(home);
+  await logs.status(true);
+  const path = "/private/data/PRIVATE_PATH";
+  const frame = { type: "assistant", id: path, cwd: path, projectId: path, prompt: "PRIVATE_PROMPT", unknown: "PRIVATE_UNKNOWN",
+    content: [{ type: "tool_use", name: "Bash", input: { command: "PRIVATE_COMMAND", id: "PRIVATE_ARGUMENT" } },
+      { type: "tool_result", content: [{ type: "PRIVATE_OUTPUT" }] }],
+    custom: { id: "PRIVATE_ID", type: "PRIVATE_TYPE" }, key: "PRIVATE_KEY", token: "PRIVATE_TOKEN", env: { type: "PRIVATE_ENV", port: 567890 },
+    link: "tenon://PRIVATE_OFFER", peerId: "PRIVATE_PUBLIC", headers: { authorization: "PRIVATE_AUTH" } };
+  logs.frame("claude", frame);
+  logs.logger.child({ pluginId: "probe" }).error({ err: Object.assign(new Error("PRIVATE_EXCEPTION"), { code: "EACCES" }), text: "PRIVATE_PLUGIN", projectId: path }, "Plugin failed");
+  await logs.close();
+  const dir = join(home, "logs");
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+  for (const name of readdirSync(dir)) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
+  const daily = logRecords(home, "daily");
+  const test = logRecords(home, "test");
+  expect(JSON.stringify({ daily, test })).not.toMatch(/PRIVATE_|567890/);
+  const alias = daily[0].projectId;
+  expect(alias).toMatch(/^path#/);
+  expect(test[0].frame).toMatchObject({ type: "assistant", id: alias, cwd: alias, projectId: alias,
+    unknown: { type: "string", length: 15 } });
+  expect(daily[0]).toMatchObject({ pluginId: "probe", err: { code: "EACCES", message: { type: "string" }, stack: { type: "string" } } });
+  chmodSync(dir, 0o755);
+  await start(home);
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+});
+
+it("拥塞优先丢测试帧并汇报数量", async () => {
+  const home = tempHome();
+  const logs = await start(home);
+  await logs.status(true);
+  for (let n = 0; n < 10000; n++) logs.frame("pi", { type: "delta", n });
+  logs.logger.info("Keep");
+  await logs.close();
+  const daily = logRecords(home, "daily");
+  expect(daily[0].msg).toBe("Keep");
+  const count = logRecords(home, "test").length;
+  expect(count).toBeLessThan(10000);
+  expect(daily[1]).toMatchObject({ test: 10000 - count, daily: 0 });
+});
+
+it("设备和项目改名只记录命令类型，日常和测试日志均不含名称", async () => {
+  const { home, client } = await launch();
+  expect(client.features).toMatchObject({ displaySettings: true, logManagement: true });
+  await client.request({ type: "SetTestLogging", enabled: true });
+  await client.request({ type: "UpdateDevice", name: "PRIVATE_DEVICE" });
+  await client.request({ type: "UpdateProject", projectId: "work", name: "PRIVATE_PROJECT" });
+  await client.request({ type: "GetLogStatus" });
+  for (const kind of ["daily", "test"] as const) {
+    const records = logRecords(home, kind);
+    expect(records.map(row => row.commandType)).toEqual(expect.arrayContaining(["UpdateDevice", "UpdateProject"]));
+    expect(JSON.stringify(records)).not.toMatch(/PRIVATE_DEVICE|PRIVATE_PROJECT/);
+  }
+});
+
+it("本机协议记录请求、错误和提交后的状态，清理不动会话", async () => {
+  const { home, client, create } = await launch();
+  expect(client.features.logManagement).toBe(true);
+  await client.request({ type: "SetTestLogging", enabled: true });
+  const { id: sessionId } = await create();
+  await client.request({ type: "UpdateSession", sessionId, pinned: true }, "pin");
+  await expect(client.request({ type: "GetSnapshot", sessionId: "missing" }, "bad")).rejects.toThrow();
+  await client.request({ type: "GetLogStatus" });
+  expect(logRecords(home, "daily")).toContainEqual(expect.objectContaining({
+    commandType: "GetSnapshot", requestId: "bad", code: expect.any(String), durationMs: expect.any(Number),
+  }));
+  const rows = logRecords(home, "test");
+  expect(rows.filter(r => r.requestId === "pin" && r.msg === "Protocol").map(r => r.direction)).toEqual(["receive", "send"]);
+  expect(rows).toContainEqual(expect.objectContaining({ type: "SessionUpdated", sessionId, after: expect.objectContaining({ pinned: true }) }));
+  expect(await client.request({ type: "ClearLogs" })).toMatchObject({ sizeBytes: 0, testEnabled: true });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).sessionId).toBe(sessionId);
+});
+
+it("启动失败记录阶段和原因，不写路径", async () => {
+  const home = tempHome();
+  mkdirSync(join(home, "run"));
+  writeFileSync(join(home, "run", "daemon.sock"), "keep");
+  await expect(startDaemon({ home })).rejects.toThrow("Refusing");
+  const rows = logRecords(home, "daily");
+  expect(rows.at(-1)).toMatchObject({ phase: "socket", code: "UnsafeSocket" });
+  expect(JSON.stringify(rows)).not.toContain(home);
+});
+
+it("stdio 在区分通知和无主回复前记录四个 harness 的帧，异常退出保留退出码", async () => {
+  const home = tempHome();
+  const logs = await start(home);
+  await logs.status(true);
+  const harnesses = ["codex", "pi", "grok", "agy"];
+  await logging.run(logs, () => Promise.all(harnesses.map(async harness => {
+    const child = spawn(process.execPath, ["-e", 'console.log(JSON.stringify({id:99,type:"response",result:{text:"PRIVATE_RAW"}})); process.exitCode=9']);
+    const rpc = new Stdio(child, harness === "codex" ? "Codex" : harness === "pi" ? "Pi" : "ACP", harness);
+    await new Promise<void>(resolve => { rpc.disconnected = () => resolve(); });
+    await rpc.close();
+  })));
+  await logs.close();
+  const frames = logRecords(home, "test");
+  expect(frames.map(r => r.harness).sort()).toEqual(harnesses.sort());
+  expect(frames.every(row => row.frame.id === 99)).toBe(true);
+  expect(JSON.stringify(frames)).not.toContain("PRIVATE_RAW");
+  expect(logRecords(home, "daily").map(row => row.code)).toEqual([9, 9, 9, 9]);
+});

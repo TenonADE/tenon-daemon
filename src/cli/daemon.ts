@@ -5,11 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
 import { RequestError } from "../core/errors.js";
 import { nodeEnv } from "../node.js";
-import { paths } from "../paths.js";
+import { Logs } from "../logging/index.js";
+import { defaultHome, paths } from "../paths.js";
 import { serviceInstalled } from "./service.js";
 import { loadShellEnv } from "./shell-env.js";
 
-export async function startForeground(shellEnv = false) {
+async function bootstrap(shellEnv: boolean) {
   if (shellEnv) await loadShellEnv();
   const { startDaemon } = await import("../api/server.js");
   const { localClaudeDrivers } = await import("../runtime/claude/index.js");
@@ -17,11 +18,20 @@ export async function startForeground(shellEnv = false) {
   const { localAcpDrivers } = await import("../runtime/acp/index.js");
   const { localPiDrivers } = await import("../runtime/pi/index.js");
   const builtins = fileURLToPath(new URL("../builtins/", import.meta.url));
+  return { startDaemon, builtins, drivers: [
+    ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
+  ] };
+}
+
+export async function startForeground(shellEnv = false) {
   let daemon;
   try {
-    daemon = await startDaemon({ builtins, drivers: [
-      ...localClaudeDrivers(), ...localCodexDrivers(), ...localAcpDrivers(), ...localPiDrivers(),
-    ] });
+    const { startDaemon, ...options } = await bootstrap(shellEnv).catch(async err => {
+      const logs = await new Logs(defaultHome()).start();
+      await logs.startupFailed(err);
+      throw err;
+    });
+    daemon = await startDaemon(options);
   } catch (error) {
     // 登录项遇到已经在运行的 daemon 要正常退出，否则 launchd 会一直重试。
     if (process.send || (error as Error).message !== "Daemon already running") throw error;

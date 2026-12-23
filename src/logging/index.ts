@@ -1,0 +1,198 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { LogStatus, Message } from "@tenonade/protocol";
+import { pino } from "pino";
+import { freeBytes, LogFiles, prepare, type Category } from "./files.js";
+import { redact } from "./redact.js";
+
+// 同一进程可启动多个隔离的 daemon。子进程、SDK 和网络回调沿用各自的上下文。
+export const logging = new AsyncLocalStorage<Logs>();
+const hour = 3_600_000;
+const maxQueue = 1_000_000;
+
+export class Logs {
+  private dir: string;
+  private state: string;
+  private daily: LogFiles;
+  private test: LogFiles;
+  private expires = 0;
+  private dirty = false;
+  private stopped = false;
+  private low = false;
+  private closed = false;
+  private nextScan = 0;
+  private timer?: NodeJS.Timeout;
+  private work = Promise.resolve();
+  private scheduled = false;
+  private queue = { daily: [] as string[], test: [] as string[] };
+  private bytes = 0;
+  private dropped = { daily: 0, test: 0 };
+  private sequence = 0;
+  phase = "bootstrap";
+  nextConnection() { return ++this.sequence; }
+
+  async startupFailed(err: unknown) {
+    const message = err instanceof Error ? err.message : "";
+    const code = message === "Daemon already running" ? "AlreadyRunning"
+      : message.startsWith("Refusing to replace non-socket") ? "UnsafeSocket"
+      : message.startsWith("TENON_HOME is too long") ? "SocketPathTooLong"
+      : message.startsWith("Unsupported database version") ? "UnsupportedDatabase"
+      : message === "Invalid device ID" ? "InvalidDeviceId"
+      : message === "Unsafe daemon PID file" ? "UnsafePidFile"
+      : undefined;
+    this.logger.error({ err, code, phase: this.phase }, "Daemon startup failed");
+    await this.close();
+  }
+
+  readonly logger = this.writer("daily");
+  private trace = this.writer("test");
+
+  constructor(root: string, private space = freeBytes) {
+    this.dir = join(root, "logs");
+    this.state = join(root, "test-logging-until");
+    this.daily = new LogFiles(this.dir, "daily");
+    this.test = new LogFiles(this.dir, "test");
+  }
+
+  private writer(kind: Category) {
+    return pino({ base: { pid: process.pid }, formatters: { log: redact, bindings: fields => ({ ...redact(fields) }) } },
+      { write: line => this.enqueue(kind, line) });
+  }
+
+  async start() {
+    await this.maintain();
+    this.timer = setInterval(() => void this.maintain(), 60_000).unref();
+    return this;
+  }
+
+  private serial(action: () => Promise<void>) {
+    return this.work = this.work.then(action).catch(() => { this.stopped = true; });
+  }
+
+  private async checkSpace() {
+    const free = await this.space(this.dir);
+    this.low = free < 1024 ** 3;
+    if (free < 256 * 1024 ** 2) this.stopped = true;
+    return free >= 256 * 1024 ** 2;
+  }
+
+  private async persist() {
+    if (this.expires <= Date.now()) {
+      await rm(this.state, { force: true });
+    } else {
+      const temp = this.state + "." + randomUUID();
+      try {
+        await writeFile(temp, String(this.expires), { mode: 0o600, flag: "wx" });
+        await rename(temp, this.state);
+      } catch (err) {
+        await rm(temp, { force: true });
+        throw err;
+      }
+    }
+    this.dirty = false;
+  }
+
+  maintain() {
+    return this.serial(async () => {
+      if (this.stopped || Date.now() >= this.nextScan) {
+        await prepare(this.dir);
+        await this.daily.scan();
+        await this.test.scan();
+        if (!this.dirty) {
+          const until = Number(await readFile(this.state, "utf8").catch(err => {
+            if (err.code !== "ENOENT") throw err;
+            return 0;
+          }));
+          this.expires = Number.isSafeInteger(until) ? until : 0;
+        }
+        this.nextScan = Date.now() + hour;
+      }
+      if (!await this.checkSpace()) return;
+      if (this.dirty) await this.persist();
+      if (this.stopped) {
+        await this.daily.append([JSON.stringify({ time: Date.now(), msg: "Logging resumed" }) + "\n"]);
+        this.stopped = false;
+      }
+    });
+  }
+
+  get testing() { return !this.closed && !this.stopped && !this.low && this.expires > Date.now(); }
+
+  detail(msg: string, fields: object) {
+    if (this.testing) this.trace.info(fields, msg);
+  }
+
+  frame(harness: string, frame: unknown, turnId?: string) {
+    if (!this.testing) return;
+    const frameId = ++this.sequence;
+    this.detail("Harness frame", { harness, turnId, frameId, frame });
+    return frameId;
+  }
+
+  protocol(direction: "send" | "receive", message: Message, connectionId: number) {
+    if (!this.testing) return;
+    const { type } = message;
+    this.detail("Protocol", { direction, connectionId, type,
+      requestId: "requestId" in message ? message.requestId : undefined,
+      streamId: "streamId" in message ? message.streamId : undefined,
+      commandType: type === "Request" ? message.command.type : undefined,
+      resultType: type === "Response" ? message.result.type : undefined,
+      errorType: type === "Error" ? message.error.type : undefined });
+  }
+
+  private enqueue(kind: Category, line: string) {
+    if (this.closed || this.stopped) return;
+    const size = Buffer.byteLength(line);
+    if (kind === "daily") {
+      while (this.bytes + size > maxQueue && this.queue.test.length) {
+        this.bytes -= Buffer.byteLength(this.queue.test.pop()!);
+        this.dropped.test++;
+      }
+    }
+    if (this.bytes + size > maxQueue) this.dropped[kind]++;
+    else {
+      this.queue[kind].push(line);
+      this.bytes += size;
+    }
+    if (this.scheduled) return;
+    this.scheduled = true;
+    void this.serial(async () => {
+      this.scheduled = false;
+      const { daily, test } = this.queue;
+      this.queue = { daily: [], test: [] };
+      this.bytes = 0;
+      if (this.dropped.daily || this.dropped.test) {
+        daily.push(JSON.stringify({ time: Date.now(), msg: "Log records dropped", ...this.dropped }) + "\n");
+        this.dropped = { daily: 0, test: 0 };
+      }
+      if (this.stopped || !await this.checkSpace()) return;
+      await this.daily.append(daily);
+      if (!this.low) await this.test.append(test);
+    });
+  }
+
+  async status(action?: "clear" | boolean): Promise<LogStatus> {
+    await this.serial(async () => {
+      if (action === "clear") {
+        await prepare(this.dir);
+        await this.daily.scan(true);
+        await this.test.scan(true);
+      } else if (typeof action === "boolean") {
+        this.expires = action ? Date.now() + 2 * hour : 0;
+        this.dirty = true;
+        if (!action || await this.checkSpace()) await this.persist();
+      }
+    });
+    const testEnabled = this.expires > Date.now();
+    return { type: "LogStatus", testEnabled, ...(testEnabled && { testExpiresAt: this.expires }),
+      sizeBytes: this.daily.size + this.test.size, writeStopped: this.stopped };
+  }
+
+  async close() {
+    clearInterval(this.timer);
+    this.closed = true;
+    await this.work;
+  }
+}

@@ -5,7 +5,7 @@ import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
 import Bonjour from "bonjour-service";
-import type { Logger } from "pino";
+import type { Logs } from "../logging/index.js";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Core } from "../core/core.js";
 import { fail } from "../core/errors.js";
@@ -14,7 +14,7 @@ import { serveConnection } from "./connection.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
 
-function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
+function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -51,7 +51,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logger, peers, caller);
+      }, core, logs, peers, caller);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。
@@ -66,6 +66,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
       handler.receive(message);
     },
     onError(error) {
+      logs.logger.warn({ err: error }, "LAN connection failed");
       // 拒绝原因已经加密入队，等它发完再关连接。
       if (error instanceof ConnectionRejected) output.end();
       else output.destroy();
@@ -88,20 +89,20 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
 
 export type LanBind = { host: string; port: number };
 
-async function listen(peers: PeerManager, core: Core, logger: Logger, port: number, host?: string) {
+async function listen(peers: PeerManager, core: Core, logs: Logs, port: number, host?: string) {
   const { peerId: pk, deviceId } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
-  server.on("connection", ws => accept(ws, peers, core, logger));
+  server.on("connection", ws => accept(ws, peers, core, logs));
   await once(server, "listening");
-  server.on("error", err => logger.error({ err }, "LAN listener failed"));
+  server.on("error", err => logs.logger.error({ err }, "LAN listener failed"));
   // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing LAN address");
   port = address.port;
-  const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
+  const bonjour = new Bonjour({}, () => logs.logger.warn("mDNS unavailable"));
   function publish() {
     // TXT 单项限 255 字节，扣除 name=，只截取完整的 UTF-8 字符。
     const bytes = Buffer.alloc(250);
@@ -121,7 +122,7 @@ async function listen(peers: PeerManager, core: Core, logger: Logger, port: numb
     service = publish();
   }
   peers.on("device", refresh);
-  logger.info({ port }, "Encrypted LAN listener ready");
+  logs.logger.info({ port }, "Encrypted LAN listener ready");
   async function close() {
     peers.off("device", refresh);
     const closed = once(server, "close");
@@ -134,7 +135,7 @@ async function listen(peers: PeerManager, core: Core, logger: Logger, port: numb
   return { port, close };
 }
 
-export async function startLan(peers: PeerManager, core: Core, logger: Logger, bind?: LanBind) {
+export async function startLan(peers: PeerManager, core: Core, logs: Logs, bind?: LanBind) {
   const access = peers.lan;
   let listener: Awaited<ReturnType<typeof listen>> | undefined;
   let initialPort = bind?.port;
@@ -144,7 +145,7 @@ export async function startLan(peers: PeerManager, core: Core, logger: Logger, b
     if (enabled === !!listener && (port === undefined || port === current.port)) return { type: "LanStatus", ...current };
     // 先占新端口，再原子写配置。两步都成功才替换旧监听，不碰出站连接。
     const number = port ?? initialPort ?? current.port;
-    const next = enabled ? await listen(peers, core, logger, number, bind?.host).catch(error => {
+    const next = enabled ? await listen(peers, core, logs, number, bind?.host).catch(error => {
       fail("LanListenFailed", `Cannot listen on LAN port ${number}: ${error.message}`);
     }) : undefined;
     const actual = next?.port ?? port ?? current.port;
@@ -166,7 +167,7 @@ export async function startLan(peers: PeerManager, core: Core, logger: Logger, b
       await change({ type: "SetLanEnabled", enabled: true });
     } catch (err) {
       // 开机时原端口可能已被其他程序占用，保留本机管理入口。
-      logger.error({ err }, "LAN disabled during startup");
+      logs.logger.error({ err }, "LAN disabled during startup");
       access.configure(false, access.config.port);
     }
   }

@@ -1,5 +1,7 @@
 // 事务提交后发布的语义参考 t3code EventSink.ts，独立实现。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
+import { logging } from "../logging/index.js";
+import { stateChange } from "../logging/state.js";
 import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
@@ -45,6 +47,7 @@ const restored = (session: Session): { sessionId: string; drafts: NewEvent[] } =
 });
 
 export class Store {
+  private readonly logs = logging.getStore();
   private readonly db;
   readonly attachments: Attachments;
   readonly work: CollaborationStore;
@@ -339,6 +342,8 @@ export class Store {
   // 父卡片和子会话的正反向链接必须一起可见。
   commitBatch(groups: { sessionId: string; drafts: NewEvent[]; remoteResult?: RemoteResult }[], receipt?: Receipt, persist?: () => void) {
     const committed = new Map<string, number>();
+    const logs = this.logs;
+    const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
     let listed = false;
     const result = transaction(this.db, () => {
       if (receipt) {
@@ -355,6 +360,15 @@ export class Store {
             if (!event || event.type !== part.type) fail("InvalidEvent", "Invalid event");
             const payload = JSON.stringify(event);
             checkEventSize(payload);
+            if (logs) {
+              let previous;
+              if (logs.testing && event.type === "SessionUpdated") previous = this.session(sessionId);
+              if (logs.testing && event.type === "ItemUpdated" && ["approval", "question", "delegation"].includes(event.item.type)) {
+                previous = this.item(sessionId, event.item.id);
+              }
+              const change = stateChange(event, previous);
+              if (change) changes.push(change);
+            }
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
@@ -384,6 +398,11 @@ export class Store {
         return result;
       }
     });
+    if (logs) for (const { before, after, ...event } of changes) {
+      const context = { ...event, requestId: receipt?.request.requestId };
+      logs.logger.info({ ...context, ...after }, "State changed");
+      logs.detail("State transition", { ...context, before, after });
+    }
     if (listed) this.lists.emit("changed", "sessions");
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
