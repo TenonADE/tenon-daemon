@@ -103,7 +103,7 @@ it("任一下级在运行或等授权时拒绝归档且不改动，结果未知�
 });
 
 it("原生子会话只读，随父会话隐藏，运行中挡住归档", async () => {
-  const { root, change, list, store, runtime } = await setup();
+  const { root, change, list, store, runtime, call } = await setup();
   const run = { type: "Run" as const, id: "run", sessionId: "native", runtimeId: runtime.id, nativeSessionId: "n", status: "running" as const };
   const config = {};
   store.commit("native", [
@@ -112,6 +112,8 @@ it("原生子会话只读，随父会话隐藏，运行中挡住归档", async (
     { type: "RunStarted", run },
     { type: "TurnStarted", turn: { type: "Turn", id: "turn", runId: "run", text: "x", config, status: "running" } },
   ]);
+  await expect(call({ type: "SetSuperAgentSettings", sessionId: "native", agentApproval: true }))
+    .rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
   await expect(change("native", { archived: true })).rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
   await expect(change(root, { archived: true })).rejects.toMatchObject(busy);
   store.commit("native", [{ type: "TurnEnded", turnId: "turn", status: "completed" }]);
@@ -243,11 +245,13 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
   expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false,
-    instructionSettings: false, steerReferences: false, inputCommands: false, fileSearch: false, projectRemoval: false, daemonControl: false, logManagement: false });
+    instructionSettings: false, superAgentSettings: false, steerReferences: false, inputCommands: false, fileSearch: false,
+    projectRemoval: false, daemonControl: false, logManagement: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
     { type: "SuggestInput", sessionId, turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
+    { type: "SetSuperAgentSettings", sessionId, agentApproval: true },
     { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
     { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },

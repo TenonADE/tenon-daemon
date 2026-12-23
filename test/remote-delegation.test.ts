@@ -14,7 +14,7 @@ import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { bossPlugin, tempHome } from "./helpers.js";
 
 const error = (code: string) => ({ detail: { type: "CommandError", code } });
 const denied = error("PermissionDenied");
@@ -992,4 +992,27 @@ it.each(["fake", "pi"])("跨机派 %s 先在来源会话获准，目标不提前
   expect(local).toMatchObject({ state: "running", permissionRequest: { decision: "allowSession" } });
   await grant("full", "collaborate");
   await expect(send({ delegationId: "blocked", ...fields })).rejects.toMatchObject(denied);
+});
+
+it("跨机子会话按本机总管单独开启审批，恢复跟随后丢弃迟到判断", async () => {
+  const { a, client, sessionId, connect, send, origin, card } = await setup();
+  const path = bossPlugin();
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  await client.request({ type: "SetAgentApproval", sessions: false, superAgent: false });
+  await client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId: "boss" }] });
+  const set = (agentApproval: boolean | null) => client.request({ type: "SetSuperAgentSettings", sessionId, agentApproval });
+  await set(true);
+  await connect();
+  await send({ task: "approve" });
+  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
+  const { approvalId } = JSON.parse(origin.turns.at(-1)!.text.split("\n").at(-2)!);
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  await set(null);
+  await set(true);
+  await expect(mcp.request({ type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason: "Read" }))
+    .rejects.toMatchObject(error("NotPending"));
+  expect(card().pending).toMatchObject([{ kind: "approval" }]);
 });

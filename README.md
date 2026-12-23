@@ -275,6 +275,22 @@ Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片
 
 新委派在首次受理时继承父会话当时的设置，之后各自独立切换，交接保留。用 `session list` 查看当前值。
 
+## Super Agent 设置
+
+```sh
+tenon session super-agent "$ROOT"
+tenon session super-agent "$ROOT" --agent-approval on --role "先核对项目范围。"
+tenon session super-agent "$ROOT" --agent-approval off
+tenon session super-agent "$ROOT" --role-file ./role.txt
+tenon session super-agent "$ROOT" --agent-approval follow --clear-role
+```
+
+不带选项时查看完整会话。只修改传入的项，`superAgentSettings` 只列出覆盖值，两项都恢复默认后省略。审批默认 `follow`，跟随全局 `agent-approval` 的 `superAgent` 开关。`on` 和 `off` 优先于全局设置。本机和跨机子任务都看直接上级的有效开关。关闭时正在判断的审批立即交给人。派出更高权限会话仍须用户授权。
+
+角色说明默认留空，不注入。`--role` 和 `--role-file` 二选一，按 UTF-8 读取文件，保留首尾空白和换行。最多 4000 个 Unicode 码点，空串和纯空白无效，用 `--clear-role` 清空。已送达的说明在当前上下文内保持原样，更换上下文后按新设置发送。
+
+本机和已配对用户修改前须协商 `superAgentSettings`。会话须直接绑定声明 `coordinator` 的插件。停用后仍可修改，解绑后只保留设置，重新绑定并启用后生效。MCP、插件和 daemon 间连接不能修改。
+
 ## 本机委派与回执
 
 人的 CLI 入口始终可用。以下命令均输出 JSON，`--from` 指定发起会话，省略 `--project` 沿用其项目。`--task` 和标准输入二选一，管道保留原文。配置选项与 `session create` 相同。
@@ -374,7 +390,7 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时用 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭后工具立即收回。已打开的原生会话保留这条说明，新的原生会话增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
+本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时优先用单会话设置，未设置时用全局 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭后工具立即收回。已打开的原生会话保留这条说明，新的原生会话增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
 
 会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
@@ -430,6 +446,7 @@ tenon instructions set --base off
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
+| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 
 | harness | 送达方式 |
 | --- | --- |
@@ -453,7 +470,7 @@ tenon instructions set --base off
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
-新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
+新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定和 Super Agent 设置。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 
 ## 手动交接
 

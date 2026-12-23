@@ -279,6 +279,22 @@ export function program() {
     if (state !== "on" && state !== "off") throw new Error("Expected on or off");
     return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));
   });
+  session.command("super-agent <sessionId>").description("View or change Super Agent settings")
+    .addOption(new Option("--agent-approval <state>").choices(["follow", "on", "off"]))
+    .addOption(new Option("--role <text>").conflicts(["roleFile", "clearRole"]))
+    .addOption(new Option("--role-file <path>").conflicts("clearRole"))
+    .option("--clear-role", "Remove the custom role instructions")
+    .action((sessionId, { agentApproval, role, roleFile, clearRole }) => withClient(async client => {
+      const roleInstructions = clearRole ? null : roleFile === undefined ? role : await readFile(roleFile, "utf8");
+      if (agentApproval === undefined && roleInstructions === undefined) {
+        const { sessions } = await client.request({ type: "ListSessions", includeArchived: true });
+        const session = sessions.find(s => s.id === sessionId);
+        if (!session) throw new Error("Unknown session: " + sessionId);
+        return session;
+      }
+      return client.request({ type: "SetSuperAgentSettings", sessionId, roleInstructions,
+        agentApproval: agentApproval === undefined ? undefined : agentApproval === "follow" ? null : agentApproval === "on" });
+    }));
   session.command("cancel <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "CancelSession", sessionId })));
   session.command("list").option("--project <id>").option("--archived", "Include archived sessions").action(({ project, archived }) =>

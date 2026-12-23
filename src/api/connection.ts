@@ -277,7 +277,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
-        displaySettings: !mcp, logManagement: !mcp,
+        displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

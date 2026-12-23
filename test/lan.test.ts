@@ -521,7 +521,9 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   expect(await old.next()).toMatchObject({ type: "Reject", reason: "PeerUnsupported" });
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
-  await remote.hello({ ...peerFeatures, agentApproval: false, logManagement: true });
+  await remote.hello({ ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true });
+  expect(await remote.call({ type: "SetSuperAgentSettings", sessionId: "p", agentApproval: true }))
+    .toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },
     approvalId: "a", decision: "escalate" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "ListSessions" })).toMatchObject({ error: { code: "PermissionDenied" } });
@@ -890,4 +892,24 @@ it("按需启动的内置插件默认启用，停用后重启仍停用；远程�
   await daemon.close();
   const { local: after } = await start();
   expect((await after.request({ type: "ListPlugins" })).plugins[0]).toMatchObject({ enabled: false, status: "disabled" });
+});
+
+it("配对用户独立协商总管设置，旧连接只能读取", async () => {
+  const { local, dial, pair, home } = await launchLan();
+  const path = sessionProbe(false);
+  const { digest } = await local.request({ type: "InspectPlugin", path });
+  await local.request({ type: "InstallPlugin", path, digest });
+  const { runtimes } = await local.request({ type: "ListRuntimes" });
+  const { id: sessionId } = await local.request({ type: "CreateSession", projectId: home,
+    runtimeId: runtimes[0]!.id, plugins: [{ pluginId: "probe" }] });
+  const { link } = await pair();
+  const old = await dial(link);
+  await old.hello({ plugins: true, sessionManagement: true, agentApproval: true });
+  const command = { type: "SetSuperAgentSettings", sessionId, agentApproval: false } as const;
+  expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const user = await dial(parsePairingLink(link).publicKey);
+  await user.hello({ superAgentSettings: true });
+  const session = { type: "Session", id: sessionId, superAgentSettings: { agentApproval: false } };
+  expect(await user.call(command)).toMatchObject({ result: session });
+  expect(await old.call({ type: "ListSessions" })).toMatchObject({ result: { sessions: [session] } });
 });

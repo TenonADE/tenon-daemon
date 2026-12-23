@@ -104,12 +104,12 @@ export class Store {
     return [...(session.archived ? [session] : []), ...(parent ? this.archived(parent) : [])];
   }
 
-  /** 打开 Run 期间用户可能改了名字、归档或置顶，写回整个会话前取当前值。 */
+  /** 打开 Run 期间用户仍可修改列表属性和总管设置，写回整个会话前取当前值。 */
   keepListFields(session: Session) {
     const current = this.find(session.id);
     if (!current) return;
-    const { title, titleSource, archived, pinned } = current;
-    Object.assign(session, { title, titleSource, archived, pinned });
+    const { title, titleSource, archived, pinned, superAgentSettings } = current;
+    Object.assign(session, { title, titleSource, archived, pinned, superAgentSettings });
   }
 
   updateSession(request: Request, { sessionId, title, archived, pinned }: UpdateSession) {

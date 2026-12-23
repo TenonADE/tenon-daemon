@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -11,7 +11,8 @@ import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { sessionProbe } from "./helpers.js";
-import { launch } from "./socket.js";
+import { useCli } from "./cli.js";
+import { launch, subscribe } from "./socket.js";
 
 const pluginId = "probe";
 const plugins = [{ pluginId }];
@@ -254,4 +255,88 @@ it("协调插件只影响直接绑定的上级，普通下级不继承", async (
   await client.request({ type: "SetAgentApproval", sessions: true, superAgent: false });
   expect(await approval(direct)).not.toHaveProperty("reviewingSession");
   expect(await names(root)).not.toContain("approve");
+});
+
+it("CLI 部分更新总管设置，有变化才通知，重启保留，逐项恢复后省略字段", async () => {
+  const { root, client, snap, home, daemon, driver, connect } = await setup(new FakeRuntime(), false);
+  const cli = useCli(home);
+  const settings = (...args: string[]) => cli("session", "super-agent", root, ...args);
+  expect(await settings()).not.toHaveProperty("superAgentSettings");
+  const { cursor } = await snap();
+  const stream = await subscribe(client, root, cursor);
+  stream.credit(1);
+  const changed = vi.fn();
+  client.on("list", changed);
+  await client.request({ type: "ListSessions", subscribe: true });
+  const result = await settings("--agent-approval", "off", "--role", " 先问。 ");
+  expect(result).toMatchObject({ id: root, plugins, superAgentSettings: { agentApproval: false, roleInstructions: " 先问。 " } });
+  expect(await stream.event()).toEqual({ type: "SessionUpdated", sessionId: root, seq: cursor + 1, session: result });
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("sessions"));
+  expect(await settings("--agent-approval", "off")).toEqual(result);
+  expect((await snap()).cursor).toBe(cursor + 1);
+  expect(changed).toHaveBeenCalledTimes(1);
+  const file = join(home, "role.txt");
+  const roleInstructions = " \n先核对\r\n再派任务。\n ";
+  writeFileSync(file, roleInstructions);
+  const saved = await settings("--role-file", file);
+  expect(saved.superAgentSettings).toEqual({ agentApproval: false, roleInstructions });
+  await daemon.close();
+  const restarted = await startDaemon({ home, drivers: [driver] });
+  onTestFinished(() => restarted.close());
+  const local = await connect();
+  expect((await local.request({ type: "GetSnapshot", sessionId: root })).entities[0]).toEqual(saved);
+  expect(await settings()).toEqual(saved);
+  expect((await settings("--agent-approval", "on")).superAgentSettings).toEqual({ agentApproval: true, roleInstructions });
+  expect((await settings("--agent-approval", "follow")).superAgentSettings).toEqual({ roleInstructions });
+  expect(await settings("--clear-role")).not.toHaveProperty("superAgentSettings");
+});
+
+it("总管停用后可保存，解绑后保留但拒绝修改，重新绑定启用后才生效", async () => {
+  const { client, root, bind, enable, create } = await setup(new FakeRuntime(), false);
+  const set = { type: "SetSuperAgentSettings", sessionId: root } as const;
+  const forbidden = { detail: { code: "Forbidden" } };
+  await expect(client.request({ ...set, sessionId: (await create()).id, agentApproval: true })).rejects.toMatchObject(forbidden);
+  for (const fields of [{}, { roleInstructions: "" }, { roleInstructions: " \n\t" }, { roleInstructions: "🦊".repeat(4001) }]) {
+    await expect(client.request({ ...set, ...fields })).rejects.toThrow();
+  }
+  await enable(false);
+  const settings = { agentApproval: true, roleInstructions: "🦊".repeat(4000) };
+  const names = async () => (await client.request({ type: "GetSessionInjections", sessionId: root })).items.map(i => i.name);
+  expect((await client.request({ ...set, ...settings })).superAgentSettings).toEqual(settings);
+  expect(await names()).not.toContain("roleInstructions");
+  expect(await names()).not.toContain("approve");
+  expect((await bind([])).superAgentSettings).toEqual(settings);
+  await enable(true);
+  await expect(client.request({ ...set, roleInstructions: null })).rejects.toMatchObject(forbidden);
+  expect(await names()).not.toContain("roleInstructions");
+  expect((await bind(plugins)).superAgentSettings).toEqual(settings);
+  expect(await names()).toContain("roleInstructions");
+  expect(await names()).toContain("approve");
+});
+
+it("总管审批双向覆盖全局，关闭和恢复跟随时按有效值撤回正在判断的请求", async () => {
+  const { client, root: sessionId, delegate, approval } = await setup(new FakeRuntime(), false);
+  const global = (superAgent: boolean) => client.request({ type: "SetAgentApproval", sessions: false, superAgent });
+  const set = (agentApproval: boolean | null) => client.request({ type: "SetSuperAgentSettings", sessionId, agentApproval });
+  const reviewing = { status: "pending", reviewingSession: sessionId };
+  await set(true);
+  const first = await delegate();
+  await vi.waitFor(async () => expect(await approval(first)).toMatchObject(reviewing));
+  await global(false);
+  expect(await approval(first)).toMatchObject(reviewing);
+  await set(null);
+  expect(await approval(first)).not.toHaveProperty("reviewingSession");
+  await set(true);
+  const second = await delegate();
+  await vi.waitFor(async () => expect(await approval(second)).toMatchObject(reviewing));
+  await set(false);
+  expect(await approval(second)).not.toHaveProperty("reviewingSession");
+  await global(true);
+  const third = await delegate();
+  await vi.waitFor(async () => expect(await approval(third)).toMatchObject({ status: "pending" }));
+  expect(await approval(third)).not.toHaveProperty("reviewingSession");
+  await set(null);
+  const fourth = await delegate();
+  await vi.waitFor(async () => expect(await approval(fourth)).toMatchObject(reviewing));
+  expect(await approval(second)).not.toHaveProperty("reviewingSession");
 });

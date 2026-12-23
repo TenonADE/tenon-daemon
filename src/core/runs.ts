@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { delegationToolsEnabled } from "@tenonade/protocol";
+import { agentApprovalEnabled, delegationToolsEnabled } from "@tenonade/protocol";
 import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
 import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
@@ -122,10 +122,11 @@ export class Runs {
 
   scope(session: Session) {
     const coordinator = this.plugins.enabled(session).find(p => p.manifest.contributes.coordinator);
-    const { projectIds: projects, remoteProjects = [] } = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id) ?? {};
+    const binding = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id);
+    const { projectIds: projects, remoteProjects = [] } = binding ?? {};
     const projectIds = projects ? this.projects().filter(p => p.kind !== "scratch" && projects.includes(p.id)).map(p => p.id)
       : [session.projectId];
-    return { projectId: session.projectId, projectIds, remoteProjects, coordinator: !!coordinator };
+    return { projectId: session.projectId, projectIds, remoteProjects, coordinator: !!binding };
   }
 
   memoryScope(session: Session) {
@@ -141,9 +142,7 @@ export class Runs {
   }
 
   approvalEnabled(session: Session) {
-    const config = agentApproval(this.config);
-    const coordinator = this.plugins.enabled(session).some(({ manifest }) => manifest.contributes.coordinator);
-    return coordinator ? config.superAgent : config.sessions;
+    return agentApprovalEnabled(session, this.scope(session).coordinator, agentApproval(this.config));
   }
 
   toolsChanged(session: Session, live: LiveRun) {
@@ -189,6 +188,10 @@ export class Runs {
     for (const { manifest: { id, contributes } } of this.plugins.enabled(session)) {
       const text = contributes.session?.instructions;
       if (text) items.push({ source: "plugin:" + id, name: "instructions", text });
+      const role = session.superAgentSettings?.roleInstructions;
+      if (role && contributes.coordinator && session.plugins?.some(p => p.pluginId === id)) {
+        items.push({ source: "plugin:" + id, name: "roleInstructions", text: role });
+      }
     }
     return items;
   }

@@ -160,7 +160,7 @@ export class Core {
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
-            "SetDelegationTools", "SetSessionPlugins", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
+            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
@@ -314,6 +314,23 @@ export class Core {
       case "RefreshContext":
         return this.exclusive(command.sessionId, signal, operation =>
           this.refresh(command, "manual", operation, request), "SessionBusy");
+      case "SetSuperAgentSettings": {
+        const { sessionId, agentApproval, roleInstructions } = command;
+        const session = this.store.session(sessionId);
+        if (byAgent || !this.plugins.coordinates(session.plugins)) {
+          fail("Forbidden", "Only users can change settings on Super Agent sessions");
+        }
+        const settings = session.superAgentSettings ?? {};
+        if (agentApproval === null) delete settings.agentApproval;
+        else if (agentApproval !== undefined) settings.agentApproval = agentApproval;
+        if (roleInstructions === null) delete settings.roleInstructions;
+        else if (roleInstructions !== undefined) settings.roleInstructions = roleInstructions;
+        if (Object.keys(settings).length) session.superAgentSettings = settings;
+        else delete session.superAgentSettings;
+        this.store.commit(sessionId, [{ type: "SessionUpdated", session }], { request, result: session });
+        this.approvals.recheck();
+        return session;
+      }
       case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
         const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);

@@ -7,14 +7,14 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
-  instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false,
+  instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true };
+  displaySettings: true, logManagement: true, superAgentSettings: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -90,6 +90,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
+  if (command.type === "SetSuperAgentSettings" && !features.superAgentSettings) {
+    fail("PeerUnsupported", "Upgrade the daemon to configure Super Agent sessions");
+  }
   if (["GetPluginAsset", "OpenPluginPanel", "PluginPanelMessage", "ClosePluginPanel"].includes(command.type)) {
     if (!features.pluginPanels) fail("PeerUnsupported", "Upgrade the daemon to support plugin panels");
     return;

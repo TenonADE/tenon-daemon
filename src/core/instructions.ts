@@ -33,5 +33,5 @@ export function missing(current: Instruction[], known: Instruction[]) {
 }
 
 export function join(items: Instruction[]) {
-  return items.map(item => item.text.trim()).join("\n\n");
+  return items.map(item => item.name === "roleInstructions" ? item.text : item.text.trim()).join("\n\n");
 }
