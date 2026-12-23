@@ -3,7 +3,7 @@ import { hash, randomUUID } from "node:crypto";
 import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
-  DecideDelegation, DelegationItem, ListSessions, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
+  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
   SetDelegationTools, SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
@@ -90,7 +90,7 @@ export class Core {
         const { command } = request.params;
         if (command.type !== "ListUsageRequests" && command.type !== "SummarizeUsage") return readSession(this, pluginId, command, signal);
         if (!manifest.contributes.usageHistory) fail("PermissionDenied", "Plugin did not declare usageHistory");
-        return command.type === "SummarizeUsage" ? store.requests.summary(command) : store.requests.list(command);
+        return command.type === "SummarizeUsage" ? store.requests.summary(command) : this.usageRequests(command);
       }
       const { sessionId, text, unknownDelegationId } = request.params;
       if (!manifest.contributes.sessionMessages || !bound(store.session(sessionId), pluginId)) {
@@ -189,7 +189,7 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
-      case "ListUsageRequests": return this.store.requests.list(command);
+      case "ListUsageRequests": return this.usageRequests(command);
       case "SummarizeUsage": return this.store.requests.summary(command);
       case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
       case "ListCommands": return this.commands.list(command, signal);
@@ -487,6 +487,11 @@ export class Core {
   }
 
   // 已移除项目的会话仍在库里，重新添加后再列出。
+  private usageRequests(command: ListUsageRequests) {
+    const projects = this.runs.projects().filter(p => p.kind !== "scratch");
+    return this.store.usageRequests(command, new Map(projects.map(p => [p.id, p.path])));
+  }
+
   private sessions({ projectId, includeArchived }: ListSessions) {
     const projects = new Set(this.runs.projects().map(project => project.id));
     return sessionList(this.store.listSessions(projectId, includeArchived).filter(session => projects.has(session.projectId)));

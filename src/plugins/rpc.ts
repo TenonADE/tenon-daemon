@@ -20,7 +20,9 @@ type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcReque
 
 function environment() {
   const env: NodeJS.ProcessEnv = { ...nodeEnv };
-  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ"]) {
+  // 后一行是各 harness 的数据目录，读本机记录的插件要和 daemon 找到同一处。
+  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ",
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GROK_HOME"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return env;

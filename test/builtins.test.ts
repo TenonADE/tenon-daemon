@@ -11,7 +11,7 @@ import { useCli } from "./cli.js";
 import { tempHome } from "./helpers.js";
 
 const builtins = resolve("dist/builtins");
-const bundled = ["memory", "remote-hand", "super-agent"];
+const bundled = ["memory", "remote-hand", "requests", "super-agent", "usage"];
 const memory: SessionPlugin = { pluginId: "memory" };
 const managed: SessionPlugin[] = [{ pluginId: "super-agent", projectIds: ["a", "b"] }];
 const denied = { detail: { code: "PermissionDenied" } };
@@ -89,8 +89,9 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
   it("默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
     const { daemon, client, projects, home, driver, list, enable, create, start } = await setup();
     expect(await list()).toMatchObject([{ builtin: true, enabled: false, autoBind: false },
-      { builtin: true, enabled: false, peer: false }, { builtin: true, enabled: false }]);
-    expect((await list()).map(p => "autoBind" in p)).toEqual([true, false, false]);
+      { builtin: true, enabled: false, peer: false }, { enabled: true, status: "idle", manifest: { id: "requests" } },
+      { builtin: true, enabled: false }, { enabled: true, status: "idle", manifest: { id: "usage" } }]);
+    expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory"]);
     await expect(client.request({ type: "RemovePlugin", pluginId: "memory" })).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     const original = await create();
     expect(await enable("memory")).toMatchObject({ status: "running", autoBind: false });

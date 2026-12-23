@@ -174,7 +174,8 @@ it("声明 usageHistory 的插件能查全部会话的用量，其他命令仍�
   await done(1, other);
   const result = async (command: object) => JSON.parse((await query(command)).text);
   const page = await result({ type: "ListUsageRequests", limit: 1 });
-  expect(page).toMatchObject({ type: "UsageRequestPage", requests: [{ sessionId: other, request: driver.usageRequest }] });
+  expect(page).toMatchObject({ type: "UsageRequestPage", requests: [{ sessionId: other, request: driver.usageRequest,
+    nativeSessionId: driver.started.at(-1), projectPath: expect.any(String) }] });
   expect(await result({ type: "ListUsageRequests", cursor: page.nextCursor })).toMatchObject({ requests: [{ sessionId: root }] });
   expect(await result({ type: "SummarizeUsage", groupBy: "model" })).toMatchObject({ type: "UsageSummary",
     groups: [{ key: "demo", main: { requests: 2, inputTokens: 6, outputTokens: 14 } }] });

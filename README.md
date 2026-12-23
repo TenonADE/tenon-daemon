@@ -124,11 +124,12 @@ tenon plugin remove probe
 - 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，以及正在为其显示面板或视图的会话，`Subscribe` 每次从游标取下一帧。
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `usageHistory` 才能用 `host.request` 查询[用量记录](#用量记录)，范围是本机全部会话，不含对话内容。
+- 插件进程只继承 `PATH`、`HOME` 等基本环境变量，以及 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`ANTIGRAVITY_HOME`、`GROK_HOME` 这几个数据目录，不含密钥。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
 ### 内置插件
 
-记忆、Super Agent 和 remote hand 随 daemon 提供，默认关闭，不能移除。本机用户和已配对的远端用户都能启停。已有独立安装的同名插件继续使用原安装。
+记忆、Super Agent 和 remote hand 随 daemon 提供，默认关闭，不能移除。“请求”和“用量”也随 daemon 提供，它们不注入内容，默认启用，打开时才启动。本机用户和已配对的远端用户都能启停。已有独立安装的同名插件继续使用原安装。
 
 ```sh
 tenon plugin enable super-agent
@@ -509,7 +510,7 @@ tenon usage list --session "$SESSION_ID" --limit 20
 tenon usage summary --by model --since "$SINCE_MS"
 ```
 
-每次模型请求记一条，按会话保存在 `tenon.db`。每个会话（含其原生子 agent）最多 2,000 条，全库最多 100,000 条，超出时删除最早的。各 harness 只记自己给出的数据。
+每次模型请求记一条，按会话保存在 `tenon.db`。每个会话（含其原生子 agent）最多 2,000 条，全库最多 100,000 条，超出时删除最早的。各 harness 只记自己给出的数据。查询时附上所属 Run 的原生会话 ID 和项目目录，便于和 harness 自己的记录对应。
 
 | harness | 单次请求 | 模型 | 缓存读写 | 上下文占用 | 费用 | 缓存保留时长 |
 | --- | --- | --- | --- | --- | --- | --- |

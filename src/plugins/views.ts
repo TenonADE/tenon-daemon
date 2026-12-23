@@ -56,15 +56,15 @@ function unique(items: { id: string }[], label: string) {
 
 /** Schema 管不到的跨字段规则。 */
 export function checkManifest(manifest: PluginManifest) {
-  const { actions = [], panels = [], cards = [], pages = [], openers = [], ...others } = manifest.contributes;
+  const { actions = [], panels = [], cards = [], pages = [], openers = [], usageHistory: _, ...others } = manifest.contributes;
   unique(actions, "action");
   for (const action of actions) unique(action.fields, "field");
   unique([...panels, ...cards, ...pages], "view");
   for (const { panel } of openers) {
     if (!panels.some(({ id, kind }) => id === panel && kind === "web")) fail("InvalidPlugin", "Opener requires a web panel: " + panel);
   }
-  // 平时不启动的插件不能承担打开界面以外的职责。概览卡片一直显示，会让进程常驻。
+  // 平时不启动的插件不能承担打开界面以外的职责。概览卡片一直显示，会让进程常驻。查询用量只是权限，不要求运行。
   if (manifest.activation && (cards.length || Object.keys(others).length)) {
-    fail("InvalidPlugin", "On-demand plugins can only contribute panels, pages, openers and actions");
+    fail("InvalidPlugin", "On-demand plugins can only contribute panels, pages, openers, actions and usageHistory");
   }
 }

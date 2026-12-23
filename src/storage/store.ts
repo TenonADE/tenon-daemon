@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type ListChanged, type UpdateSession, type UsageUpdated,
+  type ListChanged, type ListUsageRequests, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -242,6 +242,18 @@ export class Store {
     const turn = this.db.prepare("SELECT id FROM turns WHERE run_id = ? AND status IS NULL").get(runId);
     this.requests.add({ sessionId: root.id, ...(child && { childSessionId: sessionId }), runtimeId: root.runtimeId, runId,
       ...(turn && { turnId: String(turn.id) }), request: child ? { ...request, subagent: true } : request });
+  }
+
+  /** 附上原生会话 ID 和项目目录，便于和 harness 自己的记录对应。paths 不含无项目会话的私有目录。 */
+  usageRequests(command: ListUsageRequests, paths: Map<string, string>): UsageRequestPage {
+    const page = this.requests.list(command);
+    const run = this.db.prepare(`SELECT json_extract(r.payload, '$.nativeSessionId') AS native, s.project_id AS project
+      FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`);
+    return { ...page, requests: page.requests.map(record => {
+      const { native, project } = run.get(record.runId)!;
+      const projectPath = paths.get(String(project));
+      return { ...record, nativeSessionId: String(native), ...(projectPath && { projectPath }) };
+    }) };
   }
 
   highWater(id: string): number {
