@@ -23,7 +23,10 @@ export class QuestionReplies {
       if (answers) fail("NotFound", "Unknown questions");
       return deliver(command);
     }
-    if (card.status !== "pending" || this.held.has(card.id)) fail("NotPending", "Questions already answered or skipped");
+    if (card.status !== "pending" || this.held.has(card.id)) {
+      if (!answers) return deliver(command);
+      fail("NotPending", "Questions already answered or skipped");
+    }
     this.held.add(card.id);
     try {
       if (!answers) return await deliver(command, { item: { ...card, status: "skipped" } });

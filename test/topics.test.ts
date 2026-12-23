@@ -811,6 +811,38 @@ it("插话确认前占住卡，拒收和送达不明不改卡。只选推荐也�
   expect(readFileSync(join(result!.recordPath, "quotes.md"), "utf8")).toContain(text);
 });
 
+it.each([true, false])("插话占住卡时后续普通消息照常送达，只有第一句决定是否跳过，确认 %s", async confirmed => {
+  const { client, driver, open, start, ask, idle, items } = await setup();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  const gate = Promise.withResolvers<void>();
+  const steer = vi.spyOn(driver.native, "steerTurn").mockReturnValueOnce(gate.promise);
+  const command = { type: "SteerTurn", sessionId, turnId } as const;
+  const first = client.request({ ...command, text: "第一句" });
+  onTestFinished(async () => {
+    gate.resolve();
+    await Promise.allSettled([first]);
+  });
+  await wait(() => expect(steer).toHaveBeenCalledOnce());
+  await expect(start(sessionId, "还在回复")).rejects.toMatchObject(error("TurnBusy"));
+  await client.request({ ...command, text: "第二句" });
+  await idle(sessionId);
+  // 原轮已结束，第一句的送达确认还没到。新一轮也不动这张卡。
+  await start(sessionId, "另开一轮");
+  await idle(sessionId);
+  expect((await items("userMessage", sessionId)).map(item => item.text)).toEqual(["wait", "第二句", "另开一轮"]);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  if (confirmed) {
+    gate.resolve();
+    await first;
+  } else {
+    gate.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: "busy" }));
+    await expect(first).rejects.toMatchObject(error("SessionBusy"));
+  }
+  expect(await items("questionBatch", sessionId)).toMatchObject([{ id: card.id, status: confirmed ? "skipped" : "pending" }]);
+});
+
 it("普通插话不跳过受理后才出现的卡，旧客户端直接发消息则跳过", async () => {
   const { client, driver, open, start, ask, items, files, idle } = await setup();
   const { id: sessionId } = await open();
