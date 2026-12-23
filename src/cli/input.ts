@@ -79,6 +79,12 @@ async function privateInput() {
   return text;
 }
 
+export async function tokenInput(): Promise<string> {
+  const token = (await privateInput()).trim();
+  if (!token) throw new Error("Provide the relay access token via stdin");
+  return token;
+}
+
 export async function pairingInput(): Promise<string> {
   const input = (await privateInput()).trim();
   if (input.startsWith("tenon://pair?")) return input;

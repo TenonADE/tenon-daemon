@@ -13,13 +13,13 @@ export function readPrivate(file: string) {
   return readFileSync(file);
 }
 
-export function loadKey(file: string) {
+export function loadKey(file: string, create = () => generateKeyPair().secretKey) {
   const saved = readPrivate(file);
   if (saved) {
     if (saved.length !== 32) throw new Error("Invalid private key");
     return saved;
   }
-  const { secretKey } = generateKeyPair();
-  writeFileSync(file, secretKey, { mode: 0o600, flag: "wx" });
-  return secretKey;
+  const key = create();
+  writeFileSync(file, key, { mode: 0o600, flag: "wx" });
+  return key;
 }

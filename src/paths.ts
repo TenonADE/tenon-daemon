@@ -8,10 +8,11 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
-  decodeCommand, decodeEntity, type SetAgentApproval, type AgentApproval, type AssistSettings,
+  decodeCommand, decodeEntity, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
   type ContextSettings, type Device, type ListDirectoryResult, type Project, type SetAssistSettings, type SetContextSettings,
   type UpdateDevice, type UpdateProject,
 } from "@tenonade/protocol";
+import { checkRelayUrl } from "@tenonade/protocol/connection";
 import { repository } from "./workspaces/metadata.js";
 
 export const defaultHome = () => process.env.TENON_HOME || join(homedir(), ".tenon");
@@ -29,6 +30,7 @@ export function paths(home = defaultHome()) {
   return {
     root, run, data, socket, pid: join(run, "daemon.pid"), assist: join(run, "assist"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
+    relayRoute: join(keys, "relay-route.key"), relayToken: join(keys, "relay-token"),
     peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),
     database: join(data, "tenon.db"), config: join(root, "config.json"),
   };
@@ -241,6 +243,50 @@ export function setLan(file: string, enabled: boolean, port?: number) {
   return config.lan;
 }
 
+export function readRelay(file: string): { enabled: boolean; url?: string } {
+  const value = readConfig(file).relay ?? {};
+  const { enabled = false, url } = value;
+  if (typeof value !== "object" || Array.isArray(value) || typeof enabled !== "boolean" || (enabled && url === undefined)) {
+    throw new Error("Invalid relay configuration");
+  }
+  if (url !== undefined) checkRelayUrl(url);
+  return { enabled, ...(url !== undefined && { url }) };
+}
+
+// 与 relay 对令牌的要求一致，也保证能原样放进请求头。
+const tokenFormat = /^[A-Za-z0-9._~+/=-]{32,}$/;
+
+export function readRelayToken({ relayToken: file }: ReturnType<typeof paths>) {
+  const token = readPrivate(file)?.toString("utf8").trim();
+  return token && tokenFormat.test(token) ? token : undefined;
+}
+
+export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input, accessToken }: Omit<SetRelay, "type">) {
+  const current = readRelay(files.config);
+  const url = input?.replace(/\/$/, "") ?? current.url;
+  if (url === undefined) {
+    if (!enabled) return current;
+    fail("RelayNotConfigured", "Set the relay first: tenon relay enable --url wss://relay.example.com --stdin");
+  }
+  try {
+    checkRelayUrl(url);
+  } catch {
+    fail("InvalidArguments", "Expected a relay address like wss://relay.example.com. ws:// is only allowed for this computer");
+  }
+  if (accessToken === undefined) {
+    // 不把原来的令牌发给新填的地址。
+    if (url !== current.url || (enabled && !readRelayToken(files))) fail("RelayTokenRequired", "Provide the relay access token with --stdin");
+  } else {
+    if (!tokenFormat.test(accessToken)) fail("InvalidArguments", "The relay access token must be at least 32 characters of A-Z a-z 0-9 . _ ~ + / = -");
+    privateDirectory(files.keys);
+    writePrivate(files.relayToken, accessToken + "\n");
+  }
+  const config = readConfig(files.config);
+  config.relay = { enabled, url };
+  writePrivateJson(files.config, config);
+  return readRelay(files.config);
+}
+
 function readableDirectory(directory: string) {
   const path = realpathSync.native(directory);
   if (!statSync(path).isDirectory()) throw new Error(`Not a directory: ${path}`);
@@ -299,9 +345,13 @@ export function removeProject(file: string, projectId: string, deviceId: string)
 }
 
 export function writePrivateJson(file: string, value: unknown) {
+  writePrivate(file, JSON.stringify(value, null, 2) + "\n");
+}
+
+function writePrivate(file: string, content: string) {
   // 同目录原子替换，避免运行中的 daemon 读到半份配置。
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  writeFileSync(temporary, content, { mode: 0o600, flag: "wx" });
   renameSync(temporary, file);
 }

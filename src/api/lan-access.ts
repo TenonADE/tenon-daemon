@@ -1,13 +1,16 @@
 import { logging } from "../logging/index.js";
+import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
   type CreatePairingOffer, type Device, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
-  type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type TrustedClient,
+  type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type SetRelay, type TrustedClient,
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
-import { type paths, privateDirectory, readLan, readProjects, setLan, updateDevice, writePrivateJson } from "../paths.js";
+import {
+  type paths, privateDirectory, readLan, readProjects, readRelay, readRelayToken, setLan, setRelay, updateDevice, writePrivateJson,
+} from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 
 type Binding = {
@@ -18,8 +21,17 @@ type Binding = {
 type ClientRecord = TrustedClient & { initialGrant?: true; binding?: Binding };
 export type LanCaller = { clientId: string } | { sourcePeerId: string; name: string };
 
+/** relay 按密钥的哈希确认路由归属，算法见 relay 仓库的 docs/protocol.md。 */
+export function routeIdOf(secret: Uint8Array) {
+  const digest = createHash("sha256").update("tenon-relay-route/1").update(secret).digest("hex");
+  // 256 位补 4 个 0 凑成 52 个 base32 字符。
+  const digits = (BigInt("0x" + digest) << 4n).toString(32).padStart(52, "0");
+  return "rt-" + digits.replace(/./g, digit => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(digit, 32)]!);
+}
+
 export class LanAccess {
   config;
+  relay;
   private key?: Uint8Array;
   private host?: PeerIdentity;
   private offer?: PairingOffer;
@@ -28,6 +40,7 @@ export class LanAccess {
 
   constructor(private readonly files: ReturnType<typeof paths>, public device: Device, private readonly changed: (peer: PeerTarget) => void) {
     this.config = readLan(files.config);
+    this.relay = readRelay(files.config);
     const saved = readPrivate(files.trustedClients);
     this.clients = saved ? JSON.parse(saved.toString("utf8")) : [];
     if (!Array.isArray(this.clients)) throw new Error("Invalid trusted clients");
@@ -57,17 +70,37 @@ export class LanAccess {
     this.offer = undefined;
   }
 
+  configureRelay(command: SetRelay) {
+    this.relay = setRelay(this.files, command);
+    this.offer = undefined;
+  }
+
+  get relayToken() {
+    return readRelayToken(this.files);
+  }
+
+  /** 只在开启 relay 时读取，第一次读取时生成密钥。 */
+  get route() {
+    privateDirectory(this.files.keys);
+    const secret = loadKey(this.files.relayRoute, () => randomBytes(32));
+    return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
+  }
+
   request(command: GetLanStatus | CreatePairingOffer | ListTrustedClients | RevokeTrustedClient): CommandResult {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config };
       case "CreatePairingOffer": {
-        if (!this.config.enabled) fail("LanDisabled", "Run tenon lan enable");
-        const addresses = Object.values(networkInterfaces()).flatMap(items => items ?? [])
+        const lan = this.config.enabled;
+        const relay = this.relay.enabled ? { url: this.relay.url!, routeId: this.route.id } : undefined;
+        if (!lan && !relay) {
+          fail("LanDisabled", "Run tenon lan enable to pair over the local network, or tenon relay enable to pair through a relay");
+        }
+        const addresses = !lan ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
           .filter(item => !item.internal && item.family === "IPv4")
           .map(item => `${item.address}:${this.config.port}`);
-        if (!addresses.length) fail("NoLanAddress", "No LAN IPv4 address available");
+        if (!addresses.length && !relay) fail("NoLanAddress", "No LAN IPv4 address available");
         this.offer = new PairingOffer({
-          deviceId: this.device.id, publicKey: publicKeyOf(this.secretKey), addresses,
+          deviceId: this.device.id, publicKey: publicKeyOf(this.secretKey), addresses, relay,
         });
         return { type: "PairingOfferResult", link: this.offer.link, expiresAt: this.offer.expiresAt };
       }

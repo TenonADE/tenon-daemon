@@ -9,7 +9,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
-  snapshotPaging: false, heartbeat: false,
+  snapshotPaging: false, heartbeat: false, relayControl: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照和心跳，所以不带 sessionActivity、snapshotPaging 和 heartbeat，由连接按来源开放。
@@ -17,7 +17,7 @@ export const clientFeatures = { ...peerFeatures, plugins: true, attachments: tru
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true };
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -45,6 +45,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to load sessions in pages");
   }
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
+  if ((command.type === "GetRelayStatus" || command.type === "SetRelay") && !features.relayControl) {
+    fail("PeerUnsupported", "Upgrade the daemon to use a relay");
+  }
   if (command.type === "ListDirectory" && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the daemon to browse directories");
   if ((command.type === "GetAssistSettings" || command.type === "SetAssistSettings") && !features.assistSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to configure automatic titles");

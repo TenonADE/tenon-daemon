@@ -74,6 +74,11 @@ export class PeerManager extends EventEmitter<{
 
   async pair(pairingLink: string, signal: AbortSignal) {
     const { addresses, publicKey } = parsePairingLink(pairingLink);
+    // 电脑之间只直连，不使用邀请里的 relay。
+    if (!addresses.length) {
+      fail("PeerAddressMissing", "This invitation has no direct address. Computers cannot connect through a relay: "
+        + "run tenon lan enable on the other computer, then create a new invitation");
+    }
     const peerId = Buffer.from(publicKey).toString("base64url");
     const { identity } = this.lan;
     if (peerId === identity.peerId) fail("PeerIdentityMismatch", "Cannot pair with self");

@@ -1,9 +1,9 @@
-import { EventEmitter, on, once } from "node:events";
+import { once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { basename, join } from "node:path";
-import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
+import { PROTOCOL_VERSIONS, type Command, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -14,6 +14,7 @@ import { addProject, paths, readLan, setLan, writePrivateJson } from "../src/pat
 import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, sessionProbe, tempHome } from "./helpers.js";
+import { secureClient } from "./secure-client.js";
 
 async function launchLan(builtins?: string, home = tempHome(), run = startDaemon) {
   const files = paths(home);
@@ -39,49 +40,8 @@ async function launchLan(builtins?: string, home = tempHome(), run = startDaemon
     const ws = new WebSocket(url);
     onTestFinished(() => ws.terminate());
     await once(ws, "open");
-    const closed = once(ws, "close");
-    const ready = Promise.withResolvers<void>();
-    const frames = new EventEmitter<{ frame: [Message]; end: [] }>();
-    const queue = on(frames, "frame", { close: ["end"] });
-    const channel = new SecureChannel({
-      send: bytes => ws.send(bytes),
-      onMessage(receive) {
-        ws.on("message", receive);
-        return () => ws.off("message", receive);
-      },
-    }, {
-      role: "client", clientId: "desktop", name: "Workstation", staticSecretKey: key,
-      ...(typeof target === "string"
-        ? { pairingLink: target }
-        : { trustedHost: { deviceId: device.id, publicKey: target } }),
-      onReady: () => ready.resolve(),
-      onError: error => { ready.reject(error); ws.close(); },
-      onFrame: bytes => frames.emit("frame", decodeFrame(bytes)!),
-    });
-    ws.once("close", () => {
-      channel.close();
-      ready.reject(new Error("Disconnected"));
-      frames.emit("end");
-    });
-    channel.start();
-    await ready.promise;
-    const send = (message: Message) => channel.sendFrame(Buffer.from(JSON.stringify(message)));
-    async function next(): Promise<Message> {
-      const item = await queue.next();
-      if (item.done) throw new Error("Unexpected disconnect");
-      return item.value[0];
-    }
-    async function hello(features?: PeerFeatures) {
-      send({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
-      const welcome = await next();
-      expect(welcome).toMatchObject({ type: "Welcome", device, version: 4 });
-      return welcome;
-    }
-    async function call(command: Command) {
-      send(request(command));
-      return next();
-    }
-    return { hello, call, next, send, closed, close: () => ws.close() };
+    return secureClient(ws, device, typeof target === "string"
+      ? { pairingLink: target } : { trustedHost: { deviceId: device.id, publicKey: target } }, key);
   }
   return { daemon, local, dial, pair, start, url, files, port, home };
 }

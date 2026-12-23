@@ -5,14 +5,14 @@ import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { Command, Option } from "commander";
-import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, StreamData, StreamEnd } from "@tenonade/protocol";
+import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, SetRelay, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject } from "../core/remote-projects.js";
-import { addProject, baseInstructions, paths, readLan, readProjects, setLan } from "../paths.js";
+import { addProject, baseInstructions, paths, readLan, readProjects, readRelay, setLan, setRelay } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { projectList, repository } from "../workspaces/metadata.js";
-import { answerInput, configurable, pairingInput, repeat, selection } from "./input.js";
+import { answerInput, configurable, pairingInput, repeat, selection, tokenInput } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
 
@@ -151,6 +151,25 @@ export function program() {
   lan.command("enable").option("--port <N>", "Listening port").action(({ port }) => configure(true, port));
   lan.command("disable").action(() => configure(false));
   lan.command("status").action(() => configure());
+
+  const relay = cli.command("relay").description("Let phones connect through your own relay");
+  const configureRelay = async (change?: Omit<SetRelay, "type">) => {
+    try {
+      return await withClient(async client => {
+        const { type: _type, ...status } = await client.request(change ? { type: "SetRelay", ...change } : { type: "GetRelayStatus" });
+        return status;
+      });
+    } catch (error) {
+      if (!offline(error)) throw error;
+      print(change ? setRelay(paths(), change) : readRelay(paths().config));
+    }
+  };
+  relay.command("enable").option("--url <url>", "Relay address, such as wss://relay.example.com")
+    .option("--stdin", "Read the relay access token from stdin")
+    .action(async ({ url, stdin }) => configureRelay({ enabled: true, url, accessToken: stdin ? await tokenInput() : undefined }));
+  relay.command("disable").action(() => configureRelay({ enabled: false }));
+  relay.command("status").action(() => configureRelay());
+
   cli.command("pair").action(() => withClient(async client => {
     const { link, expiresAt } = await client.request({ type: "CreatePairingOffer" });
     return { name: client.device?.name, link, expiresAt: new Date(expiresAt).toISOString() };

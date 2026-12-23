@@ -1,0 +1,143 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { DaemonInfo, RelayStatus, SetRelay } from "@tenonade/protocol";
+import { MAX_FRAME_BYTES, protectedRecordByteLength } from "@tenonade/protocol/connection";
+import WebSocket from "ws";
+import type { Core } from "../core/core.js";
+import type { Logs } from "../logging/index.js";
+import type { PeerManager } from "../peers/manager.js";
+import { accept } from "./lan-server.js";
+
+// 接入规则见 relay 仓库的 docs/protocol.md。
+const relayProtocol = "tenon-relay.v1";
+/** 收到这些关闭码后重连也不会成功，或者会和另一个进程互相挤掉。 */
+const stopReasons: Record<number, RelayStatus["reason"]> = {
+  4401: "unauthorized", 4403: "routeDenied", 4406: "unsupportedVersion", 4409: "replaced",
+};
+
+type Target = { url: string; token?: string; route: { id: string; secret: string } };
+
+function connectionIdOf(message: any): string | undefined {
+  const id = message?.type === "incoming" ? message.connectionId : undefined;
+  return typeof id === "string" && /^[A-Za-z0-9_-]{43}$/.test(id) ? id : undefined;
+}
+
+/** 保持一条控制连接，每个客户端再开一条数据连接。 */
+function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, { logger }: Logs) {
+  const sockets = new Set<WebSocket>();
+  const closing = new AbortController();
+  const status: Pick<RelayStatus, "state" | "reason"> = { state: "connecting" };
+
+  function open(path: string, id: string, headers?: Record<string, string>) {
+    const ws = new WebSocket(url + path, [relayProtocol, id], {
+      headers, handshakeTimeout: 10_000, perMessageDeflate: false, maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES),
+    });
+    sockets.add(ws);
+    ws.on("error", err => logger.warn({ err }, "Relay connection failed"));
+    ws.once("close", () => sockets.delete(ws));
+    return ws;
+  }
+
+  function answer(connectionId: string) {
+    if (closing.signal.aborted) return;
+    const ws = open("/data", connectionId);
+    // 首包可能紧跟着到达，必须在 open 回调里同步接上。
+    ws.once("open", () => {
+      logger.info("Relay client connected");
+      serve(ws);
+    });
+    ws.once("close", code => logger.info({ code }, "Relay client disconnected"));
+  }
+
+  /** 登记并等到断开，返回关闭码。 */
+  function register(online: () => void) {
+    const ws = open("/host", route.id, { Authorization: `Tenon-Relay token="${token}", secret="${route.secret}"` });
+    let limited = false;
+    let silence: NodeJS.Timeout | undefined;
+    ws.on("unexpected-response", (_, { statusCode }) => {
+      limited = statusCode === 429;
+      logger.warn({ httpStatus: statusCode }, "Relay refused the connection");
+      ws.terminate();
+    });
+    ws.once("open", () => {
+      silence = setTimeout(() => ws.terminate(), 75_000);
+    });
+    ws.on("ping", () => silence?.refresh());
+    ws.on("message", data => {
+      let message;
+      try {
+        message = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+      if (message?.type === "registered") online();
+      const connectionId = connectionIdOf(message);
+      if (connectionId) answer(connectionId);
+    });
+    return new Promise<{ code: number; limited: boolean }>(resolve => ws.once("close", code => {
+      clearTimeout(silence);
+      resolve({ code, limited });
+    }));
+  }
+
+  async function run() {
+    let backoff = 1000;
+    while (!closing.signal.aborted) {
+      const { code, limited } = await register(() => {
+        status.state = "online";
+        backoff = 1000;
+        logger.info("Relay connected");
+      });
+      if (closing.signal.aborted) return;
+      status.reason = stopReasons[code];
+      status.state = status.reason ? "stopped" : "connecting";
+      logger.warn({ code, state: status.state }, "Relay disconnected");
+      if (status.reason) return;
+      const wait = limited ? 60_000 : Math.round(backoff * (0.8 + Math.random() * 0.2));
+      backoff = Math.min(30_000, backoff * 2);
+      await delay(wait, undefined, { signal: closing.signal }).catch(() => {});
+    }
+  }
+
+  if (token) void run();
+  else {
+    Object.assign(status, { state: "stopped", reason: "unauthorized" });
+    logger.warn("Relay access token missing");
+  }
+
+  return {
+    status,
+    async close() {
+      closing.abort();
+      await Promise.all([...sockets].map(ws => new Promise(resolve => {
+        ws.once("close", resolve);
+        ws.terminate();
+      })));
+    },
+  };
+}
+
+export function startRelay(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
+  const access = peers.lan;
+  let link: ReturnType<typeof connect> | undefined;
+
+  function open() {
+    const { enabled, url } = access.relay;
+    link = enabled ? connect({ url: url!, token: access.relayToken, route: access.route }, ws => accept(ws, peers, core, logs, info), logs) : undefined;
+  }
+  const status = (): RelayStatus => ({ type: "RelayStatus", ...access.relay, ...link?.status });
+
+  open();
+  return {
+    status,
+    set(command: SetRelay) {
+      const { url } = access.relay;
+      access.configureRelay(command);
+      // 设置没变且仍在工作时保留现有连接，已经停下的重新尝试。
+      if (link && link.status.state !== "stopped" && command.enabled && access.relay.url === url && command.accessToken === undefined) return status();
+      void link?.close();
+      open();
+      return status();
+    },
+    close: () => link?.close(),
+  };
+}

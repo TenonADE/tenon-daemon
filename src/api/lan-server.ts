@@ -14,7 +14,8 @@ import { serveConnection } from "./connection.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
 
-function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
+/** 局域网监听和 relay 共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
+export function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -66,7 +67,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs, info:
       handler.receive(message);
     },
     onError(error) {
-      logs.logger.warn({ err: error }, "LAN connection failed");
+      logs.logger.warn({ err: error }, "Encrypted connection failed");
       // 拒绝原因已经加密入队，等它发完再关连接。
       if (error instanceof ConnectionRejected) output.end();
       else output.destroy();

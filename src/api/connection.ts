@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type DaemonInfo, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
+  type CommandResult, type DaemonInfo, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -17,7 +17,11 @@ import { authorizeMcp, bindMcp } from "./mcp-access.js";
 // 要比客户端的 45 秒长，daemon 卡顿或电脑休眠后，先到期的连接已被客户端放弃。
 const silenceLimit = 60_000;
 
-type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus>; stop(): void };
+type Caller = LanCaller | {
+  setLan(command: SetLanEnabled): Promise<LanStatus>;
+  relay: { status(): RelayStatus; set(command: SetRelay): RelayStatus };
+  stop(): void;
+};
 
 export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, daemon: DaemonInfo, caller: Caller) {
   const local = "setLan" in caller;
@@ -184,6 +188,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "StopDaemon":
       case "SetLanEnabled":
       case "GetLanStatus":
+      case "GetRelayStatus":
+      case "SetRelay":
       case "CreatePairingOffer":
       case "ListTrustedClients":
       case "RevokeTrustedClient":
@@ -197,6 +203,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           return { type: "Ok" };
         }
         if (command.type === "SetLanEnabled") return caller.setLan(command);
+        if (command.type === "GetRelayStatus") return caller.relay.status();
+        if (command.type === "SetRelay") return caller.relay.set(command);
         return lan.request(command);
       case "UpdateDevice": {
         const device = lan.updateDevice(command);
@@ -289,7 +297,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local,
+        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

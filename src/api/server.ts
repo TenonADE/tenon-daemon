@@ -19,6 +19,7 @@ import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
 import { startLan, type LanBind } from "./lan-server.js";
+import { startRelay } from "./relay.js";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
 const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
@@ -76,14 +77,15 @@ async function listen(options: Options, logs: Logs) {
   let core: Core;
   let peers: PeerManager;
   let lan: Awaited<ReturnType<typeof startLan>> | undefined;
+  let relay: ReturnType<typeof startRelay> | undefined;
   const server = createServer(socket => {
-    if (!ready || !lan) return socket.destroy();
+    if (!ready || !lan || !relay) return socket.destroy();
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logs, peers, info, { setLan: lan.setLan, stop });
+    }, core, logs, peers, info, { setLan: lan.setLan, relay, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -116,6 +118,8 @@ async function listen(options: Options, logs: Logs) {
     }
     logs.phase = "lan";
     lan = await startLan(peers, core, logs, info, options.lanBind);
+    logs.phase = "relay";
+    relay = startRelay(peers, core, logs, info);
     // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
     logs.phase = "pid";
     writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });
@@ -125,6 +129,7 @@ async function listen(options: Options, logs: Logs) {
     ready = true;
   } catch (err) {
     server.close();
+    await relay?.close();
     await lan?.close();
     store?.close();
     throw err;
@@ -137,6 +142,7 @@ async function listen(options: Options, logs: Logs) {
     peers.close();
     for (const socket of clients) socket.destroy();
     try {
+      await relay?.close();
       await lan?.close();
       await core.close();
       rmSync(files.assist, { recursive: true, force: true });
