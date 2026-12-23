@@ -4,9 +4,6 @@ import type { PluginHost } from "../plugins/host.js";
 import { checkCancelled, fail } from "../core/errors.js";
 import type { PeerManager } from "./manager.js";
 
-// agy 的镜像会话未经真机验收，暂不开放。目录和所有打开入口都经过本类。
-const unverified = "agy";
-
 export class PeerPlugins {
   private readonly pending = new Set<{ pluginId: string; peerId: string; inbound: boolean; controller: AbortController }>();
 
@@ -45,7 +42,7 @@ export class PeerPlugins {
       }
       const providers = this.providers();
       return runtimes.map(r => ({ ...r,
-        workspaceProviders: r.runtime.harness === unverified ? [] : r.workspaceProviders.filter(id => providers.includes(id)) }));
+        workspaceProviders: r.workspaceProviders.filter(id => providers.includes(id)) }));
     }));
     checkCancelled(signal);
     return { type: "RemoteRuntimes", runtimes: groups.flat() };
@@ -55,7 +52,6 @@ export class PeerPlugins {
     if (!this.peers.online(peerId).features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");
     const { runtimes } = await this.list(signal, peerId);
     const target = runtimes.find(r => r.runtime.id === runtimeId) ?? fail("RuntimeNotFound", "Unknown remote Runtime");
-    if (target.runtime.harness === unverified) fail("RuntimeUnsupported", "agy is not available for remote hand yet");
     if (target.access === "read-only") fail("PermissionDenied", "Read-only peer");
     if (!target.workspaceProviders.includes(workspaceProvider)) fail("WorkspaceUnavailable", "Workspace provider unavailable");
     return target;

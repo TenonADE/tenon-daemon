@@ -320,17 +320,17 @@ it("Super Agent 可为负责的其他本机项目派镜像，归属随目标项�
   expect((await client.request({ type: "GetDelegationTree", sessionId: lead.id })).delegations).toHaveLength(1);
 });
 
-it("agy 暂不开放镜像，目录不列提供者，创建和委派都明确拒绝", async () => {
-  const { client, create, remote, runtimeId, targetRuntimeId, start } =
+it("agy 镜像可从目录选择、新建、委派和交接", async () => {
+  const { client, create, remote, runtimeId, targetRuntimeId, snap } =
     await setup(Object.assign(new FakeRuntime(), { harness: "agy" as "fake" }));
-  expect((await client.request(list)).runtimes).toMatchObject([{ runtime: { harness: "agy" }, workspaceProviders: [] }]);
-  const error = { detail: { code: "RuntimeUnsupported", message: expect.stringContaining("agy") } };
-  await expect(create()).rejects.toMatchObject(error);
+  expect((await client.request(list)).runtimes).toMatchObject([{ runtime: { harness: "agy" }, workspaceProviders: [pluginId] }]);
+  expect(await create()).toMatchObject({ remote });
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId });
-  await expect(client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
-    workspaceProvider: pluginId, task: "x", canDelegate: false, delegationId: "d" })).rejects.toMatchObject(error);
-  await expect(client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote })).rejects.toMatchObject(error);
-  expect(start).not.toHaveBeenCalled();
+  const { childSessionId } = await client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
+    workspaceProvider: pluginId, task: "x", canDelegate: false, delegationId: "d" });
+  expect((await snap(childSessionId!)).entities[0]).toMatchObject({ remote });
+  await client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote });
+  expect((await snap(sessionId)).entities[0]).toMatchObject({ remote });
 });
 
 it("总管派出的镜像子会话在 B 上提交，结果写回 A 的回执", async () => {
