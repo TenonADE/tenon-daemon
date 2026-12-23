@@ -35,10 +35,10 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { readHistory, readReference, tenonEvent } from "./history.js";
-import { resultReminder } from "./instructions.js";
+import { resultReminder, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
 import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
-import { checkRequest, type Notification, type SessionMessage } from "../storage/collaboration.js";
+import { checkRequest, type Notification, type Replay, type SessionMessage } from "../storage/collaboration.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
@@ -277,6 +277,7 @@ export class Core {
       case "UpdateSession": {
         const result = this.store.updateSession(request, command);
         if (command.title !== undefined) this.titles.get(command.sessionId)?.cancel();
+        if (command.archived) await this.release([result.id, ...this.links.descendants(result.id).map(d => d.childSessionId)]);
         return result;
       }
       case "SetAssistSettings": {
@@ -531,15 +532,19 @@ export class Core {
       superAgentIds.push(session.id);
     }
     for (const list of ["projects", "sessions"] as const) this.store.lists.emit("changed", list);
-    // 空闲的原生进程不再需要，重新添加后按原记录续接。
-    await Promise.all(own.map(async ({ id }) => {
-      const live = this.runs.live.get(id);
-      if (!live) return;
+    await this.release(own.map(session => session.id));
+    return { type: "ProjectRemoved", superAgentIds };
+  }
+
+  // 归档或移除项目后不再需要空闲的原生进程，下一条消息按原生 ID 续接。
+  private async release(ids: (string | undefined)[]) {
+    await Promise.all(ids.map(async id => {
+      const live = id && this.runs.live.get(id);
+      if (!live || live.active || this.opening.has(id)) return;
       this.runs.live.delete(id);
       this.store.commit(id, [{ type: "RunEnded", runId: live.run.id, status: "completed" }]);
       await live.native.close().catch(() => this.logger.warn({ sessionId: id }, "Close old run failed"));
     }));
-    return { type: "ProjectRemoved", superAgentIds };
   }
 
   pendingDelegation(sessionId: string, delegationId: string) {
@@ -799,7 +804,8 @@ export class Core {
             ((saved?.runId === previous.id && !saved.sent) || current || session.remote ||
               this.registry.get(session.runtimeId).runtime.capabilities.resume);
           if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
-          const context = saved?.runId === previous.id && (current || !saved.sent) ? saved : undefined;
+          // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
+          const context = saved?.runId === previous.id ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
             previous: untouched ? undefined : previous, replay: context, references: !!references,
           });
@@ -829,9 +835,7 @@ export class Core {
           latest.titleSource = "prompt";
         }
         if (command.config || first) events.push({ type: "SessionUpdated", session: { ...latest, config } });
-        if (notice) {
-          events.push({ type: "TurnStarted", turn }, ...this.links.delivered(sessionId, notice, turn.id));
-        } else if (message && !pluginId) {
+        if (notice || message && !pluginId) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });
         } else events.push(...startTurn(turn, attachments));
@@ -847,8 +851,6 @@ export class Core {
         this.store.commitBatch(groups, request && { request, result: turn }, () => {
           if (link) this.links.treeChanged(link.delegation.parentSessionId, sessionId);
           if (session.delegatedFrom?.peerId) this.store.remote.change(sessionId, { state: "running", permissionMode: mode });
-          if (notice) this.store.work.acknowledge(sessionId, notice, turn.id);
-          if (message) this.store.work.finishMessage(message);
           if (starting) this.store.work.markUnsent(turn.id);
           if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
         });
@@ -857,7 +859,7 @@ export class Core {
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
         const prompt = references ? input + "\n\n" + tenonEvent("references", JSON.stringify(references)) : input;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
-          !!reply || (!!request && !byAgent));
+          !!reply || (!!request && !byAgent), notice ?? message);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -883,14 +885,14 @@ export class Core {
   }
 
   private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = [], titleText?: string,
-    skipReminder = false) {
+    skipReminder = false, delivery?: ActiveTurn["delivery"]) {
     const { sessionId } = live.run;
     this.suggestions.clear(sessionId);
     this.runs.live.set(sessionId, live);
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
-    const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder };
+    const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder, delivery };
     if (titleText !== undefined) {
       const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal, this.logger);
       this.titles.set(sessionId, title);
@@ -917,8 +919,16 @@ export class Core {
         this.store.work.markSent(turnId);
       }
     }
-    end ??= await this.drive(live, active);
-    if (live.active !== active) return;
+    let held = !!end && !!active.delivery;
+    if (!end) {
+      const known = [...live.instructions.known], replay = this.runs.replay(run.sessionId);
+      end = await this.drive(live, active);
+      if (live.active !== active) return;
+      if (end.status === "failed" && native.alive === false && !active.answered && !active.cancel && !active.mute) {
+        this.takeBack(live, active, known, replay);
+        held = !!active.delivery;
+      } else if (active.delivery && "messageId" in active.delivery) this.store.work.finishMessage(active.delivery);
+    }
     if (end.status !== "completed") active.title?.cancel();
     timeline.close(end.status);
     if (ending.length && !(run.peerId && native.alive === false)) {
@@ -947,17 +957,45 @@ export class Core {
       this.runs.live.delete(run.sessionId);
       await native.close();
     }
-    this.notify(run.sessionId);
+    // 没送到的内容等会话下次有动静再送。立刻重试多半再次失败，还会不停开新轮次。
+    if (!held) this.notify(run.sessionId);
+  }
+
+  // 输入即将交给原生端。轮前插件失败或重启时走不到这里，回执和提醒仍是待送状态。
+  private handOver({ run: { sessionId } }: LiveRun, { turn, delivery }: ActiveTurn) {
+    if (!delivery) return;
+    const { work } = this.store;
+    if ("messageId" in delivery) work.steeringMessage(delivery, true);
+    else this.store.commitBatch([{ sessionId, drafts: this.links.delivered(sessionId, delivery, turn.id) }], undefined,
+      () => work.acknowledge(sessionId, delivery, turn.id));
+  }
+
+  // 断开前助手没有任何回应，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
+  private takeBack(live: LiveRun, { turn, delivery }: ActiveTurn, known: Instruction[], replay?: Replay) {
+    const { run: { sessionId, nativeSessionId }, instructions } = live;
+    const { work } = this.store;
+    const notice = delivery && "receipt" in delivery ? delivery : undefined;
+    this.store.commitBatch([{ sessionId, drafts: notice ? this.links.delivered(sessionId, notice) : [] }], undefined, () => {
+      if (notice) work.reopen(sessionId, notice);
+      else if (delivery && "messageId" in delivery) work.steeringMessage(delivery, false);
+      if (delivery || replay && !replay.sent) work.markUnsent(turn.id);
+      if (replay) work.saveReplay(sessionId, replay);
+      instructions.known = known;
+      work.saveInstructions(sessionId, nativeSessionId, instructions);
+    });
   }
 
   private async drive(live: LiveRun, active: ActiveTurn): Promise<End> {
     const { native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     try {
+      if (native.alive === false) throw new Error("Runtime disconnected");
+      this.handOver(live, active);
       const input = { ...turn, text: this.runs.withContext(live, turn.text) };
       for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
         if (event.type === "TurnEnded") return event;
+        active.answered = true;
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
         // Pi 的扩展可能只安装在当前项目，临时目录探测不到。优先采用会话明确确认的子任务能力。
         if (event.type === "ChildStarted" && native.capabilities?.subagents !== true) {
@@ -1027,6 +1065,7 @@ export class Core {
     // 先登记任务。最后一次查空与释放占用之间不能有异步间隙。
     await Promise.resolve();
     let review: Review | undefined;
+    let last: number | string | undefined;
     try {
       while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
         const live = this.runs.live.get(id);
@@ -1057,6 +1096,9 @@ export class Core {
         }
         const text = "text" in delivery ? delivery.text : notificationText(delivery);
         if (!live || !active) {
+          const key = notice ? notice.id + ":" + notice.receipt.revision : message?.messageId;
+          if (key !== undefined && key === last) return;
+          last = key;
           await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, undefined, delivery);
         } else {
           requireCapability(live.runtime, "steer", live.native);

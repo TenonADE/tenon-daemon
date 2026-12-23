@@ -961,3 +961,22 @@ it("切换时新进程续接失败，会话仍可用，下一条消息自动重�
   await done("two");
   expect(store.lastRun(sessionId).nativeSessionId).toBe(nativeSessionId);
 });
+
+it("归档空闲会话时退出它的进程，再发消息按原生 ID 续接", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const send = async (text: string) => {
+    await call({ type: "SendTurn", sessionId, text });
+    await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ type: "Turn", text, status: "completed" }));
+  };
+  await send("one");
+  const { nativeSessionId } = store.lastRun(sessionId);
+  await call({ type: "UpdateSession", sessionId, archived: true });
+  expect(f.children.map(child => child.exitCode)).toEqual([0]);
+  expect(store.lastRun(sessionId).status).toBe("completed");
+  expect(store.session(sessionId).archived).toBe(true);
+  await send("two");
+  expect(f.requests("thread/resume")).toMatchObject([{ params: { threadId: nativeSessionId } }]);
+  expect(store.session(sessionId).archived).toBeUndefined();
+});

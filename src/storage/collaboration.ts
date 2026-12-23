@@ -123,7 +123,7 @@ export class CollaborationStore {
   }
 
   markUnsent(turnId: string) {
-    this.db.prepare("INSERT INTO unsent_turns VALUES (?)").run(turnId);
+    this.db.prepare("INSERT OR IGNORE INTO unsent_turns VALUES (?)").run(turnId);
   }
 
   markSent(turnId: string) {
@@ -243,6 +243,11 @@ export class CollaborationStore {
     if (!this.db.prepare(`UPDATE reports SET pending = NULL, delivered_to = ?
       WHERE session_id = ? AND id = ? AND revision = ? AND pending IS NOT NULL`)
       .run(turnId, sessionId, id, receipt.revision).changes) fail("Cancelled", "Notification is no longer pending");
+  }
+
+  reopen(sessionId: string, notice: Notification) {
+    this.db.prepare("UPDATE reports SET pending = ?, delivered_to = NULL WHERE session_id = ? AND id = ? AND revision = ?")
+      .run(JSON.stringify(notice), sessionId, notice.id, notice.receipt.revision);
   }
 
   mute(sessionId: string) {

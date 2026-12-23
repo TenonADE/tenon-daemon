@@ -277,7 +277,7 @@ tenon session cancel "$ROOT"
 - 本机、跨机和镜像委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - Super Agent 直接派出的子会话另有 `submit_result` 工具和一句说明，唤醒 Super Agent 的消息只带提交的摘要，全文留在回执和子会话。漏交时在子会话追加一次提醒轮，仍未提交就截取最后回复的 1200 个字符并注明。用户直接发起、取消、出错或还有后台任务的轮次不提醒。跨机与镜像委派相同，对端版本旧时由本机截取。
-- 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
+- 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。交给原生端时才算送出。轮前插件失败，或助手没有任何回应就断开时保留待送，等该会话下次有动静或重启后再送，不原地重试。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
 
 ## 跨机配对与委派
@@ -359,7 +359,7 @@ tenon mcp --session "$ROOT"
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
-| `read_history` | 仅交接或分叉且有省略历史时提供，独立于委派开关 |
+| `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
 有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
 
@@ -411,7 +411,7 @@ tenon instructions set --base off
 
 ## 会话分叉
 
-`tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档只把会话和它在本机的下级从列表收起，历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。
+`tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。
 
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
 
@@ -429,7 +429,7 @@ tenon send "$SESSION_ID" "继续检查"
 
 会话空闲时切到另一 Runtime，保留会话 ID、项目和委派关系。目标先检查现有配置。同 harness 同账号、有原生记录且支持续接时沿用原生 ID。否则新开原生会话，将最近的完整主线消息作为带角色标识的历史随下一次输入发送一次。`handoff` 条目记录来源、目标、方式和回放估算量。默认预算 16,000 token，不截断新输入。
 
-超预算时仅为本次交接或分叉提供 `read_history`，按原顺序回读省略的消息。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
+超预算时为本次交接或分叉提供 `read_history`，按原顺序回读省略的消息。同一原生会话续接后仍可回读，重启也不影响，直到再次交接或更换上下文。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
 
 ## 当前用户常驻服务
 

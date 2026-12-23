@@ -28,6 +28,8 @@ class Boss extends FakeRuntime {
   broken = false;
   gate?: PromiseWithResolvers<void>;
   opening = 0;
+  /** 收到匹配的输入后断开。answer 表示断开前已有回应。 */
+  drop?: { match: string; answer?: boolean };
 
   override async startSession(input: OpenSession) {
     this.opening++;
@@ -40,9 +42,18 @@ class Boss extends FakeRuntime {
   private wrap<T extends Awaited<ReturnType<FakeRuntime["startSession"]>>>(session: T) {
     const { inputs } = this;
     const usage = () => this.usage;
+    const drop = () => this.drop;
+    let alive = true;
+    Object.defineProperty(session, "alive", { get: () => alive });
     const send = session.sendTurn.bind(session);
     session.sendTurn = async function* (turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
       inputs.push({ native: session.nativeSessionId, text: turn.text });
+      const lost = drop();
+      if (lost && turn.text.includes(lost.match)) {
+        if (lost.answer) yield { type: "ItemAdded", item: { type: "agentMessage", id: "partial", status: "running", text: "par" } };
+        alive = false;
+        throw new Error("Disconnected");
+      }
       const text = turn.text.split("</tenon-event>\n").at(-1)!;
       if (text === "subagent") yield { type: "ChildStarted", id: "native", task: "look", watch };
       for await (const event of send({ ...turn, text: text.includes("<tenon-event") || text === "" ? "ok" : text }, callbacks)) {
@@ -54,19 +65,19 @@ class Boss extends FakeRuntime {
   }
 }
 
-async function setup(collect: object = {}, contributes = true, driver = new Boss()) {
+async function setup(collect: object = {}, contributes = true, driver = new Boss(), hooks = false) {
   const daemon = await launch(driver);
   const { client, runtime, home, files } = daemon;
   const path = bossPlugin();
   const file = join(path, "tenon-plugin.json");
   const manifest = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...manifest, contributes: { ...manifest.contributes, contextRefresh: contributes,
+  writeFileSync(file, JSON.stringify({ ...manifest, contributes: { ...manifest.contributes, contextRefresh: contributes, ...(hooks && { turnHooks: ["starting"] }),
     session: { instructions: "Boss rules." } } }));
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
   await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
   const data = join(home, "plugin-data", "boss");
-  const config = (value: object) => writePrivateJson(join(data, "config.json"), { "context.collect": value });
+  const config = (value: object, starting = {}) => writePrivateJson(join(data, "config.json"), { "context.collect": value, "turn.starting": starting });
   config(collect);
   const calls = () => readFileSync(join(data, "calls.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line))
     .filter(c => c.method === "context.collect");
@@ -353,4 +364,149 @@ it("原生子任务未结束时不换", async () => {
   await expect(s.refresh()).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   await s.send("two");
   expect(await s.native()).toBe(old);
+});
+
+// 派出一个在跑的子任务。refresh 时在更换期间收回执，否则在总管空闲时收。
+async function receipt(s: Awaited<ReturnType<typeof setup>>, refresh: boolean, before = () => {}) {
+  await s.send("先别发布");
+  const child = await s.delegate("wait");
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  before();
+  if (!refresh) return s.finish(child, "child result");
+  const gate = s.driver.gate = Promise.withResolvers<void>();
+  const opened = s.driver.opening;
+  const refreshing = s.refresh();
+  await wait(() => expect(s.driver.opening).toBe(opened + 1));
+  await s.finish(child, "child result");
+  await s.idle(child);
+  gate.resolve();
+  await refreshing;
+}
+const wakes = (s: { driver: Boss }) => s.driver.inputs.filter(i => i.text.includes('kind="receipt"'));
+const delivered = async (s: { snap: Awaited<ReturnType<typeof setup>>["snap"] }) =>
+  (await s.snap()).items.flatMap(i => i.type === "delegation" ? [i.receipt?.deliveredToTurnId] : [])[0];
+// 失败的唤醒轮结束后留一点时间，确认没有自己反复重试。
+const failedOnce = async (s: Awaited<ReturnType<typeof setup>>) => {
+  await wait(async () => expect((await s.turns()).at(-1)!).toMatchObject({ status: "failed" }));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect((await s.turns()).map(t => t.status)).toEqual(["completed", "failed"]);
+  expect(await delivered(s)).toBeUndefined();
+};
+
+it.each([["更换期间", true], ["平时", false]])("%s到达的回执，轮前插件失败时保留，下次有动静时只送一次", async (_, refresh) => {
+  const s = await setup({}, true, new Boss(), true);
+  await receipt(s, refresh, () => s.config({}, { fail: true }));
+  await failedOnce(s);
+  expect(wakes(s)).toEqual([]);
+
+  s.config({});
+  await s.send("next");
+  await wait(() => expect(wakes(s)).toHaveLength(1));
+  await s.idle();
+  await s.send("later");
+  expect(wakes(s)).toHaveLength(1);
+  expect(await delivered(s)).toBe((await s.turns()).at(-2)!.id);
+  if (refresh) expect(s.driver.inputs.find(i => i.text.endsWith("next"))!.text).toMatch(/kind="context"[^]*先别发布/);
+});
+
+it.each([["更换期间", true], ["平时", false]])("%s到达的回执，助手没回应就断开时保留，整理过的上下文也重新附上", async (_, refresh) => {
+  const s = await setup();
+  s.driver.drop = { match: 'kind="receipt"' };
+  await receipt(s, refresh);
+  await failedOnce(s);
+  s.driver.drop = undefined;
+  await s.send("next");
+  await wait(() => expect(wakes(s)).toHaveLength(2));
+  await s.idle();
+  expect(wakes(s)[1]!.text).toContain("child result");
+  expect(await delivered(s)).toBe((await s.turns()).at(-1)!.id);
+  if (refresh) expect(s.driver.inputs.find(i => i.text.endsWith("next"))!.text).toMatch(/kind="context"[^]*先别发布/);
+  await s.send("later");
+  expect(wakes(s)).toHaveLength(2);
+});
+
+it("助手已经开始回应才断开的，不再重送", async () => {
+  const s = await setup();
+  s.driver.drop = { match: 'kind="receipt"', answer: true };
+  await receipt(s, false);
+  await wait(async () => expect((await s.turns()).at(-1)!.status).toBe("failed"));
+  expect(await delivered(s)).toBe((await s.turns()).at(-1)!.id);
+  s.driver.drop = undefined;
+  await s.send("next");
+  await s.send("later");
+  expect(wakes(s)).toHaveLength(1);
+});
+
+it("插件提醒走同一条路：没送到就保留，下次只送一次", async () => {
+  const s = await setup();
+  await s.send("one");
+  s.driver.drop = { match: 'kind="plugin"' };
+  await s.client.request({ type: "InvokePluginAction", pluginId: "boss", actionId: "echo", values: { text: `send:${s.root}:check the ledger` } });
+  await wait(async () => expect((await s.turns()).at(-1)!.status).toBe("failed"));
+  s.driver.drop = undefined;
+  // 支持插话时直接并入正在进行的轮次。
+  const reminders = async () => {
+    const turns = await s.turns();
+    return (await s.snap()).items.flatMap(i => i.type === "userMessage" && i.text.includes("check the ledger")
+      ? [turns.find(t => t.id === i.turnId)!.text] : []);
+  };
+  await s.send("two");
+  await wait(async () => expect((await reminders()).at(-1)).toBe("two"));
+  const count = (await reminders()).length;
+  await s.send("three");
+  expect(await reminders()).toHaveLength(count);
+});
+
+it("轮前插件还没放行时重启，回执在重启后送达一次", async () => {
+  const s = await setup({}, true, new Boss(), true);
+  await s.send("one");
+  const child = await s.delegate("wait");
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  s.config({}, { delay: 60_000 });
+  await s.finish(child, "child result");
+  await wait(async () => expect(await s.turns()).toHaveLength(2));
+  await s.daemon.close();
+  expect(wakes(s)).toEqual([]);
+  s.config({});
+  const next = await s.restart(false);
+  await wait(() => expect(wakes(s)).toHaveLength(1));
+  await next.idle();
+  await next.send("two");
+  expect(wakes(s)).toHaveLength(1);
+});
+
+it("换过上下文并聊过之后重启，仍能回读更早的历史，整理过的内容不重发", async () => {
+  const s = await setup();
+  await s.send("the needle is here");
+  await s.refresh();
+  await s.send("two");
+  const next = await s.restart();
+  await next.send("three");
+  expect(s.driver.inputs.at(-1)!.text).toBe("three");
+  const page = await next.client.request({ type: "ReadHistory", sessionId: s.root });
+  expect(page.messages.map(m => m.text)).toEqual(["the needle is here", "the needle is here"]);
+  expect(JSON.stringify(await s.mcp("read_history"))).toContain("the needle is here");
+  // 再换一次工具，范围仍在。
+  await next.client.request({ type: "SetDelegationTools", sessionId: s.root, enabled: false });
+  expect((await next.client.request({ type: "ReadHistory", sessionId: s.root })).messages).toHaveLength(2);
+});
+
+it("归档时连同下级回收空闲的原生会话，忙碌时拒绝，恢复后沿用原生会话", async () => {
+  const s = await setup();
+  await s.send("one");
+  const child = await s.delegate("wait");
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  const run = async (id: string) => (await s.snap(id)).entities.findLast(e => e.type === "Run")!;
+  const archive = () => s.client.request({ type: "UpdateSession", sessionId: s.root, archived: true });
+  await expect(archive()).rejects.toThrow();
+  expect((await run(s.root)).status).toBe("running");
+  await s.finish(child, "child result");
+  await wait(() => expect(wakes(s)).toHaveLength(1));
+  await s.idle();
+  const old = await s.native();
+  await archive();
+  expect([(await run(s.root)).status, (await run(child)).status]).toEqual(["completed", "completed"]);
+  await s.send("two");
+  expect(await s.native()).toBe(old);
+  expect((await run(s.root)).status).toBe("running");
 });

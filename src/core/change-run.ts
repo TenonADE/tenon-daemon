@@ -71,7 +71,7 @@ export async function changeRun(
       }
     } else if (refresh) {
       const saved = store.work.replay(id);
-      if (saved?.runId === previous.id && (current || !saved.sent)) replay = saved;
+      if (saved?.runId === previous.id) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
       live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references });

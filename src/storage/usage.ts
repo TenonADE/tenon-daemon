@@ -21,10 +21,12 @@ export class UsageStore {
     const { sessionId, request } = record;
     const { lastInsertRowid } = this.db.prepare("INSERT INTO usage_requests(session_id, at, payload) VALUES (?, ?, ?)")
       .run(sessionId, request.at, JSON.stringify(record));
-    this.db.prepare("DELETE FROM usage_requests WHERE id <= ?").run(Number(lastInsertRowid) - this.limits.total);
     this.db.prepare(`DELETE FROM usage_requests WHERE session_id = ? AND id <= (
       SELECT id FROM usage_requests WHERE session_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`)
       .run(sessionId, sessionId, this.limits.session);
+    // 单会话清理会在 ID 中留下空洞，只能数现存的行。累计写入没到上限时不必数，十万行约半毫秒。
+    if (Number(lastInsertRowid) > this.limits.total) this.db.prepare(`DELETE FROM usage_requests WHERE id IN (
+      SELECT id FROM usage_requests ORDER BY id LIMIT max(0, (SELECT count(*) FROM usage_requests) - ?))`).run(this.limits.total);
   }
 
   list(command: ListUsageRequests): UsageRequestPage {

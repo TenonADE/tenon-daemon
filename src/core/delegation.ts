@@ -225,7 +225,8 @@ export class Delegations {
     return pending && parentSessionId;
   }
 
-  delivered(sessionId: string, notice: Notification, turnId: string): NewEvent[] {
+  // 省略 turnId 时撤销送达标记。
+  delivered(sessionId: string, notice: Notification, turnId?: string): NewEvent[] {
     const item = this.store.work.get(sessionId, notice.id);
     // 上一版仍须按序交付，但不能把旧回执写回最新的卡片。
     if (item.receipt?.revision !== notice.receipt.revision) return [];

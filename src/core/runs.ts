@@ -14,7 +14,7 @@ import type { PeerPlugins } from "../peers/plugins.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
-import type { Replay } from "../storage/collaboration.js";
+import type { Notification, Replay, SessionMessage } from "../storage/collaboration.js";
 import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
 import { workspace } from "../workspaces/metadata.js";
@@ -37,6 +37,10 @@ export interface ActiveTurn {
   replies?: Set<string>;
   // 由用户直接发起，或本身就是提醒轮，结束时不再提醒补交结果。
   skipReminder: boolean;
+  // 唤醒这一轮的回执或提醒，交给原生端时才算送出。
+  delivery?: Notification | SessionMessage;
+  // 原生端已对这一轮有过回应。
+  answered?: boolean;
 }
 
 export interface LiveRun {

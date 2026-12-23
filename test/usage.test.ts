@@ -83,6 +83,21 @@ it("单个会话和全库都有上限，超出时删最早的", () => {
   expect(times()).toEqual(["b6", "b5", "b4", "a3", "a2"]);
 });
 
+it("单会话清理留下的 ID 空洞不占全库名额", () => {
+  const db = new DatabaseSync(":memory:");
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE usage_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, at INTEGER, payload TEXT)");
+  const usage = new UsageStore(db, { session: 2, total: 4 });
+  const add = (sessionId: string, at: number) => usage.add({ sessionId, runtimeId: "r", runId: "x", request: { at, inputTokens: 1 } });
+  const times = () => usage.list({ type: "ListUsageRequests" }).requests.map(r => r.sessionId + r.request.at);
+  add("old", 0);
+  add("old", 1);
+  for (let i = 2; i < 20; i++) add("busy", i);
+  expect(times()).toEqual(["busy19", "busy18", "old1", "old0"]);
+  add("new", 20);
+  expect(times()).toEqual(["new20", "busy19", "busy18", "old1"]);
+});
+
 it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量，整段结果到达后以它为准", async () => {
   const usage = new ClaudeUsage();
   const observe = (frame: object) => [...usage.observe(frame as never)];
