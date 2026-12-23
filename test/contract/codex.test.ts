@@ -637,6 +637,20 @@ it("两个原生子线程独立消费同名事件，wait 不重复建卡，回�
   }
 });
 
+it.each([
+  ["auto", { type: "workspaceWrite", networkAccess: false, writableRoots: ["/repo"] }],
+  ["approval-required", { type: "readOnly" }],
+  ["full-access", { type: "dangerFullAccess" }],
+] as const)("Codex 首轮就把额外可写目录并入 %s 的沙盒，只影响可写工作区档", async (permissionMode, sandboxPolicy) => {
+  const f = fixture();
+  const session = await f.driver.startSession({ ...f.input, additionalDirectories: ["/repo"], session: { ...f.input.session, config: { permissionMode } } });
+  onTestFinished(() => session.close());
+  await run(session, "one").events;
+  await run(session, "two").events;
+  for (const { params } of f.requests("turn/start")) expect(params).toMatchObject({ sandboxPolicy });
+  if (permissionMode !== "auto") expect(JSON.stringify(f.requests("turn/start"))).not.toContain("/repo");
+});
+
 it("一次请求包含选项、自填与密文，原生端收到原文，回显不写入日志", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);

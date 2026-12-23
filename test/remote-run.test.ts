@@ -240,7 +240,7 @@ it("A 处理远端审批、密文问答和无人值守，协作档不允许中�
 });
 
 it("同档镜像委派在 A 计一层并走本机回执", async () => {
-  const { client, remote, runtimeId, targetRuntimeId, a, snap, done, send } = await setup();
+  const { client, driver, remote, runtimeId, targetRuntimeId, a, snap, done, send } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId,
     config: { permissionMode: "auto" } });
   const command = { type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
@@ -251,6 +251,7 @@ it("同档镜像委派在 A 计一层并走本机回执", async () => {
   expect(child.targetPeerId).toBeUndefined();
   const id = child.childSessionId!;
   await done(id);
+  expect(driver.turns[0]!.text).toContain(`Task from session ${sessionId}. Carry it out.`);
   expect((await snap(id)).entities[0]).toMatchObject({ remote, delegatedFrom: { sessionId } });
   await send(id, "second");
   await done(id, 2);
@@ -272,7 +273,7 @@ it("Super Agent 可为负责的其他本机项目派镜像，归属随目标项�
   const outside = await client.request({ type: "AddProject", path: tempHome() });
   const config = { permissionMode: "auto" as const };
   const open = async (plugins?: SessionPlugin[]) => {
-    const { id } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, config, plugins });
+    const { id } = await client.request({ type: "CreateSession", ...(!plugins && { projectId: "work" }), runtimeId, config, plugins });
     const mcp = await Client.connect(a.files.socket, { sessionId: id });
     onTestFinished(() => mcp.close());
     return { id, invoke: async (name: string, args: object) => await call(mcp, id, name, { ...args }) as any };
@@ -339,7 +340,7 @@ it("总管派出的镜像子会话在 B 上提交，结果写回 A 的回执", a
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
   await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
-  const { id: root } = await client.request({ type: "CreateSession", projectId: "work", runtimeId, plugins: [{ pluginId: "boss" }],
+  const { id: root } = await client.request({ type: "CreateSession", runtimeId, plugins: [{ pluginId: "boss", projectIds: ["work"] }],
     config: { permissionMode: "auto" } });
   const open = FakeRuntime.prototype.startSession.bind(driver);
   start.mockImplementation(async input => {

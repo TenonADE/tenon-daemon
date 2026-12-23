@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frames } from "./ndjson.mjs";
+import { taskText } from "./task.ts";
 
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const turns = new Map();
@@ -250,11 +251,11 @@ function receive(frame) {
     case "thread/unsubscribe":
       return reply({ status: "unsubscribed" });
     case "turn/start":
-      return turn(p.threadId, p.input[0].text, id);
+      return turn(p.threadId, taskText(p.input[0].text), id);
     case "turn/steer": {
       const active = turns.get(p.threadId);
       if (!active || p.expectedTurnId !== active.turnId || !p.clientUserMessageId) return fail("Wrong turn");
-      const text = p.input[0].text;
+      const text = taskText(p.input[0].text);
       if (text === "compact") return send({ id, error: { code: -32600, message: "cannot steer a compact turn" } });
       if (text === "late-steer") {
         active.end();

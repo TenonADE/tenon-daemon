@@ -20,6 +20,8 @@ export interface OpenSession {
   readonly session: Readonly<Session>;
   readonly reportQuota?: (windows: QuotaWindow[]) => void;
   readonly project: Readonly<Project>;
+  /** 工作目录之外可写的目录。只在原生端按目录限制写入时有用，不改变权限档位。 */
+  readonly additionalDirectories?: string[];
   /** 在计划期间重启时，原生默认值可能与进入计划前的选择不同。 */
   readonly permissionBeforePlan?: PermissionMode;
   /** Tenon 的说明，同一原生会话每次打开都相同。仅传给声明 systemInstructions 的驱动。 */
@@ -82,7 +84,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
 }
 
 type Payload<T> = T extends unknown ? Omit<T, "seq" | "sessionId" | "turnId" | "runId"> : never;
-export type RuntimeItem = Payload<Exclude<SessionItem, { type: "userMessage" | "approval" | "question" | "subagent" | "pluginActivity" | "contextRefresh" }>>;
+export type RuntimeItem = Payload<Exclude<SessionItem, { type: "userMessage" | "approval" | "question" | "subagent" | "pluginActivity" | "contextRefresh" | "topicProposal" | "topicResult" }>>;
 export type RuntimeTool = Payload<ToolItem>;
 type Route = { route?: string };
 export type RuntimeEvent =

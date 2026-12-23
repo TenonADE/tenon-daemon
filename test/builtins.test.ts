@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PluginToolArguments, SessionPlugin } from "@tenonade/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -35,7 +35,8 @@ async function setup() {
     const enable = (pluginId: string, enabled = true, autoBind?: boolean) =>
       client.request({ type: "SetPluginEnabled", pluginId, enabled, autoBind });
     const create = async (projectId = "a", plugins?: SessionPlugin[]) => {
-      const { id } = await client.request({ type: "CreateSession", runtimeId, projectId, plugins, delegationTools: !!plugins });
+      const { id } = await client.request({ type: "CreateSession", runtimeId,
+        ...(!plugins?.some(p => p.pluginId === "super-agent") && { projectId }), plugins, delegationTools: !!plugins });
       return { id, ...await agent(id) };
     };
     async function agent(id: string) {
@@ -60,30 +61,32 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     const { create, home, runtimeId } = await setup();
     const cli = useCli(home);
     await cli("plugin", "enable", "super-agent");
-    const session = await cli("session", "create", "--runtime", runtimeId, "--project", "a", "--title", "release",
-      "--plugin", "super-agent", "--managed-project", "b");
+    const session = await cli("session", "create", "--runtime", runtimeId, "--title", "release",
+      "--plugin", "super-agent", "--managed-project", "a", "--managed-project", "b");
     expect(session).toMatchObject({ title: "release", plugins: [...managed, memory] });
     const changed = await cli("session", "plugins", session.id, "--managed-project", "c");
-    expect(changed.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["a", "c"] }, memory]);
+    expect(changed.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c"] }, memory]);
     const a = await create(), b = await create();
     const turn = await cli("send", session.id, "Read both", "--reference", a.id, "--reference", b.id);
     expect(turn.references).toEqual([a.id, b.id]);
   });
 
-  it("移除项目时收缩其他 Super Agent 的范围，它的工作项目不能移除", async () => {
+  it("Super Agent 用自己的目录，移除项目时收缩范围，一个不剩时写自己的目录", async () => {
     const { client, projects, home, enable, create } = await setup();
     await enable("super-agent");
-    const owner = await create("a", [{ pluginId: "super-agent" }]);
-    const manager = await create("c", [{ pluginId: "super-agent", projectIds: ["c", "a", "b"] }]);
-    const remove = (projectId: string) => client.request({ type: "RemoveProject", projectId });
-    await expect(remove("a")).rejects.toMatchObject({ detail: { code: "SuperAgentProject", sessionId: owner.id } });
-    const session = async (id: string) => (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === id);
-    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "a", "b"] }, memory]);
-    await client.request({ type: "UpdateSession", sessionId: owner.id, archived: true });
-    expect(await useCli(home)("project", "remove", "a")).toEqual({ type: "ProjectRemoved", superAgentIds: [manager.id] });
-    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "b"] }, memory]);
+    const only = await create(undefined, [{ pluginId: "super-agent", projectIds: ["a"] }]);
+    const both = await create(undefined, managed);
+    const session = async (id: string) => (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === id)!;
+    const own = (await session(only.id)).projectId;
+    expect((await client.request({ type: "ListProjects" })).projects.find(p => p.id === own))
+      .toMatchObject({ kind: "scratch", path: resolve(home, "agents", only.id) });
+    expect(statSync(resolve(home, "agents", only.id)).mode & 0o777).toBe(0o700);
+    expect(await useCli(home)("project", "remove", "a")).toEqual({ type: "ProjectRemoved", superAgentIds: [both.id, only.id] });
+    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }, memory]);
+    expect((await session(only.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: [own] }, memory]);
+    expect(await only.invoke("list_projects")).toEqual([]);
     await client.request({ type: "AddProject", path: projects[0]!.path });
-    expect((await session(manager.id))?.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c", "b"] }, memory]);
+    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }, memory]);
   });
 
   it("默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
@@ -175,8 +178,11 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect((await two.data("task", { op: "list" })).tasks).toEqual([]);
     expect(await one.invoke("send_message", { ...child, text: "continue" })).toMatchObject({ type: "Turn" });
     await expect(client.request({ type: "SetSessionPlugins", ...child, plugins: managed }))
+      .rejects.toMatchObject({ detail: { code: "Forbidden" } });
+    await expect(create(undefined, [{ pluginId: "super-agent", projectIds: ["missing"] }]))
       .rejects.toMatchObject({ detail: { code: "InvalidPlugin" } });
-    await expect(create("c", managed)).rejects.toMatchObject({ detail: { code: "InvalidPlugin" } });
+    const { projectId: _project, ...unnamed } = { ...job, projectId: "b", delegationId: "unnamed" };
+    await expect(one.invoke("delegate", unnamed)).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
     const pi = (await client.request({ type: "ListRuntimes" })).runtimes[1]!;
     expect(await one.invoke("delegate", { ...job, targetRuntimeId: pi.id, delegationId: "pi", projectId: "b" }))
       .toMatchObject({ state: "queued", permissionRequest: { harness: "pi" } });
@@ -190,13 +196,23 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await expect(one.invoke("list_projects")).rejects.toMatchObject(denied);
   });
 
-  it("普通会话改为 Super Agent 时也打开记忆，之后按用户的选择保留或关闭", async () => {
-    const { create, client, enable } = await setup();
+  it("只有创建时绑定的会话是 Super Agent，解绑后可以重新绑定，负责的项目可以省略", async () => {
+    const { create, client, enable, runtimeId } = await setup();
     await enable("super-agent");
-    const { id: sessionId } = await create();
-    const bind = async (plugins: SessionPlugin[]) =>
+    const bind = async (sessionId: string, plugins: SessionPlugin[]) =>
       (await client.request({ type: "SetSessionPlugins", sessionId, plugins })).plugins;
-    expect(await bind(managed)).toEqual([...managed, memory]);
-    expect(await bind(managed)).toEqual(managed);
+    await expect(bind((await create()).id, managed)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
+    const scratch = await client.request({ type: "CreateSession", runtimeId });
+    await expect(bind(scratch.id, managed)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
+    await expect(client.request({ type: "CreateSession", runtimeId, projectId: "a", plugins: managed }))
+      .rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+    const root = await client.request({ type: "CreateSession", runtimeId, plugins: [{ pluginId: "super-agent" }] });
+    const empty = { pluginId: "super-agent", projectIds: [root.projectId] };
+    expect(root.plugins).toEqual([empty, memory]);
+    expect(await bind(root.id, managed)).toEqual(managed);
+    expect(await bind(root.id, [])).toEqual([]);
+    expect(await bind(root.id, [empty as SessionPlugin])).toEqual([empty, memory]);
+    expect(await bind(root.id, [{ pluginId: "super-agent", projectIds: [root.projectId, "b"] }]))
+      .toEqual([{ pluginId: "super-agent", projectIds: ["b"] }]);
   });
 });

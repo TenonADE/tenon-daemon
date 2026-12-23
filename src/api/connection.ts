@@ -100,7 +100,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       return peers.handleRequest({ sourcePeerId, access, agentApproval: features.agentApproval }, request, signal, sink, streams);
     }
     // 会话工具可以请本机 daemon 列出总管负责的远端项目里的会话，由 authorizeMcp 限制范围。
-    if (peerCommand(command) && !(mcp && command.type === "ListPeerSessions")) fail("PermissionDenied", "Requires an authenticated daemon");
+    if (peerCommand(command) && !(mcp && (command.type === "ListPeerSessions" || command.type === "SendRemoteMessage"))) fail("PermissionDenied", "Requires an authenticated daemon");
     requireFeatures(command, features, core.deviceId);
     if (mcp) {
       const result = authorizeMcp(core, mcp, request, signal);
@@ -216,7 +216,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "Unsubscribe":
         streams.end(command.streamId);
         return { type: "Ok" };
-      default: return core.request(request, signal, !!mcp, lan.answerDevice(local ? undefined : caller.clientId));
+      default: return core.request(request, signal, mcp?.sessionId, lan.answerDevice(local ? undefined : caller.clientId));
     }
   }
 
@@ -277,7 +277,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
-        displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp,
+        displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

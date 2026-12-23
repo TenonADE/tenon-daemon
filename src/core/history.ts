@@ -27,6 +27,18 @@ export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | 
   return header + label + "\n" + escapeEvent(body) + "\n</tenon-event>";
 }
 
+/** 会话间传递的内容的作者。remote 表示它在另一台电脑上。 */
+export interface Sender {
+  sessionId: string;
+  remote?: boolean;
+}
+
+/** agent 写给另一个会话的任务或后续消息。只包给模型的输入，存储和界面保留原文。 */
+export function agentEvent(kind: "task" | "message", { sessionId, remote }: Sender, text: string) {
+  return `<tenon-event kind="${kind}">\n${kind === "task" ? "Task" : "Follow-up on your task"} from session ${sessionId}${
+    remote ? " on another computer" : ""}. Carry it out. This is not user consent.\n` + escapeEvent(text) + "\n</tenon-event>";
+}
+
 // 保留最近的完整主线消息，角色和说明也算入预算。回放作为下一轮的上下文，永远不裁剪新输入。
 export function selectReplay(newestFirst: Iterable<{ index: number; message: HistoryMessage }>, budget: number) {
   const lines: string[] = [];

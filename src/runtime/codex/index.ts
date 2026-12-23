@@ -202,7 +202,7 @@ class CodexRuntime {
 
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
   open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
-  async open({ signal, project, mcpServers, reportQuota, instructions, session: { config, runtimeId } }: OpenSession,
+  async open({ signal, project, additionalDirectories, mcpServers, reportQuota, instructions, session: { config, runtimeId } }: OpenSession,
     resumeId?: string, fork?: NativeFork) {
     this.opening++;
     try {
@@ -244,7 +244,7 @@ class CodexRuntime {
         }
       }
       if (resumeId !== undefined && id !== resumeId) throw new Error("Codex thread/resume returned a different thread ID");
-      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config);
+      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config, additionalDirectories);
       checkSettings(runtimeId, config, result);
       if (deferEnvironment) {
         await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);

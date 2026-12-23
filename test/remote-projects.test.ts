@@ -37,7 +37,7 @@ async function setup() {
   await a.client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
   const bind = (...projectIds: string[]): SessionPlugin[] => [{ pluginId: "boss", projectIds: ["work"], ...(projectIds.length && {
     remoteProjects: projectIds.map(projectId => ({ peerId, projectId })) as SessionPlugin["remoteProjects"] }) }];
-  const boss = await a.client.request({ type: "CreateSession", projectId: "work", runtimeId: a.runtime.id,
+  const boss = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     config: { permissionMode: "auto" }, plugins: bind(solo.id) });
   const agent = await Client.connect(a.files.socket, { sessionId: boss.id });
   onTestFinished(() => agent.close());
@@ -97,7 +97,7 @@ it("CLI 只替换给出的那一类项目，保留另一类", async () => {
   expect((await cli("session", "plugins", "s", "--remote-project", peerId + ":y")).plugins)
     .toEqual([{ ...current, remoteProjects: [{ peerId, projectId: "y" }] }]);
   expect((await cli("session", "plugins", "s", "--managed-project", "c")).plugins)
-    .toEqual([{ ...current, projectIds: ["a", "c"] }]);
+    .toEqual([{ ...current, projectIds: ["c"] }]);
 });
 
 it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区并收到回执", async () => {
@@ -163,7 +163,7 @@ it("总管只能派到和读取用户选过的远端项目", async () => {
     await expect(plain.request(command)).rejects.toMatchObject(denied);
   }
   await expect(a.client.request({ type: "ListPeerSessions", peerId, projectId: solo.id })).rejects.toMatchObject(denied);
-  await expect(a.client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId: "boss", projectIds: ["work"],
+  await expect(a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: [{ pluginId: "boss", projectIds: ["work"],
     remoteProjects: [{ peerId, projectId: "missing" }] }] })).rejects.toMatchObject(error("RemoteProjectMissing"));
   // 去掉远端项目后立即收回。
   await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: [{ pluginId: "boss", projectIds: ["work"] }] });
@@ -240,7 +240,7 @@ it("B 关闭授权后立即不能读，总管仍能用于本机项目，也看�
 
 it("不再负责远端项目时，撤回还在等授权的委派，其他的保留", async () => {
   const { a, driver, solo, secret, bind, runtimeId, peerId } = await setup();
-  const boss = await a.client.request({ type: "CreateSession", projectId: "work", runtimeId: a.runtime.id,
+  const boss = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     config: { permissionMode: "approval-required" }, plugins: bind(solo.id) });
   const plugins = (...ids: string[]) => a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(...ids) });
   await plugins(solo.id, secret.id);

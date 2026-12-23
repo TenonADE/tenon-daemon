@@ -89,7 +89,7 @@ const builtins = new Set(["compact", "context", "usage", "init", "code-review", 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   const sdkFor = (signal: AbortSignal) => withSignal(signal, () => loadClaudeSdk(pathToClaudeCodeExecutable));
 
-  async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
+  async function open({ project, additionalDirectories, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -101,7 +101,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
       session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume),
-        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions);
+        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -293,7 +293,7 @@ class ClaudeSession implements RuntimeSession {
     private readonly binary: string, private hasHistory: boolean, private readonly promptSuggestions: boolean,
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
-    private readonly instructions?: string,
+    private readonly instructions?: string, private readonly additionalDirectories?: string[],
   ) {}
 
   get alive() {
@@ -350,7 +350,7 @@ class ClaudeSession implements RuntimeSession {
     const input = new PassThrough({ objectMode: true });
     let child: ChildProcess | undefined;
     const options: Options = {
-      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd,
+      pathToClaudeCodeExecutable: this.binary, cwd: this.cwd, additionalDirectories: this.additionalDirectories,
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
         const subprocess = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
         const logger = logging.getStore()?.logger;

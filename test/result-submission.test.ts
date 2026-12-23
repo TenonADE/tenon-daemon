@@ -1,4 +1,4 @@
-import type { Command, Delegate, DelegationItem, Snapshot, Turn } from "@tenonade/protocol";
+import type { Command, Delegate, DelegationItem, SessionPlugin, Snapshot, Turn } from "@tenonade/protocol";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -7,13 +7,14 @@ import { startDaemon } from "../src/api/server.js";
 import { resultPrompt, resultReminder } from "../src/core/instructions.js";
 import { call as callTool } from "../src/mcp/server.js";
 import type { OpenSession } from "../src/runtime/driver.js";
+import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin, tempHome, testCore, testProject } from "./helpers.js";
 import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
 
 const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10, timeout: 4000 });
-const plugins = [{ pluginId: "boss" }];
+const plugins: SessionPlugin[] = [{ pluginId: "boss", projectIds: ["work"] }];
 
 // 每轮都停住等测试放行，便于在轮次中途提交。
 class Paused extends FakeRuntime {
@@ -26,9 +27,10 @@ class Paused extends FakeRuntime {
   private pause<T extends Awaited<ReturnType<FakeRuntime["startSession"]>>>(session: T) {
     const send = session.sendTurn.bind(session);
     session.sendTurn = (turn: Turn, callbacks) => {
-      this.texts.push(turn.text);
-      const own = !turn.text.includes("<tenon-event") && /(?:^|\n)(huge|approve)$/.exec(turn.text)?.[1];
-      return send({ ...turn, text: own || (this.auto || turn.text.includes('kind="receipt"') || turn.text.includes('kind="plugin"') ? "ok" : "wait") }, callbacks);
+      const text = taskText(turn.text);
+      this.texts.push(text);
+      const own = !text.includes("<tenon-event") && /(?:^|\n)(huge|approve)$/.exec(text)?.[1];
+      return send({ ...turn, text: own || (this.auto || text.includes('kind="receipt"') || text.includes('kind="plugin"') ? "ok" : "wait") }, callbacks);
     };
     const steer = session.steerTurn.bind(session);
     // 模拟插件提醒插话失败，消息要留到重启后。
@@ -76,7 +78,7 @@ async function setup(boss = true) {
   const daemon = await launch(driver);
   const { client, runtime, files } = daemon;
   await install(client);
-  const { id: root } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, ...(boss && { plugins }) });
+  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, ...(boss ? { plugins } : { projectId: "work" }) });
   const command: Delegate = { type: "Delegate", sessionId: root, delegationId: "d", targetRuntimeId: runtime.id, canDelegate: true, task: "work" };
   const delegate = async (fields: Partial<Delegate> = {}) => (await client.request({ ...command, ...fields })).childSessionId!;
   const wakes = () => driver.texts.filter(text => text.includes('kind="receipt"'));
@@ -328,10 +330,10 @@ async function remote() {
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "full" });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await online();
-  const { id: root } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id, projectId: "work",
+  const { id: root } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     config: { permissionMode: "auto" }, plugins });
   const delegate = async (task: string) => (await a.client.request({ type: "Delegate", sessionId: root, delegationId: "d", targetPeerId: peerId,
-    projectId: "match", targetRuntimeId: runtimeId, canDelegate: false, task })).childSessionId!;
+    projectId: "match", sourceProjectId: "work", targetRuntimeId: runtimeId, canDelegate: false, task })).childSessionId!;
   const origin = a.driver.turns;
   const wakes = () => origin.filter(turn => turn.text.includes('kind="receipt"')).map(turn => turn.text);
   return { ...pair, ...tools(a.client, a.files.socket), root, delegate, wakes, far: tools(b, pair.targetHome + "/daemon.sock"), driver };
@@ -342,7 +344,7 @@ it("跨机子会话在对端提醒，提醒有结果后才交一份回执", asyn
   const start = vi.spyOn(driver, "startSession");
   const child = await delegate("work");
   await wait(() => expect(wakes()).toHaveLength(1));
-  expect(driver.turns.map(turn => turn.text)).toEqual(["work", expect.stringContaining(resultReminder)]);
+  expect(driver.turns.map(turn => taskText(turn.text))).toEqual(["work", expect.stringContaining(resultReminder)]);
   expect(start.mock.lastCall![0].instructions).toContain(resultPrompt);
   expect((await b.request({ type: "GetSnapshot", sessionId: child })).entities[0]).toMatchObject({ delegatedFrom: { submitResult: true } });
   expect((await card(root)).receipt).toMatchObject({ revision: 1, text: "work", summary: { submitted: false } });

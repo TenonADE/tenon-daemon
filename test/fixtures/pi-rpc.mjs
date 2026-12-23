@@ -1,4 +1,5 @@
 import { frames } from "./ndjson.mjs";
+import { taskText } from "./task.ts";
 
 const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
 const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
@@ -40,7 +41,8 @@ function mapping() {
 
 for await (const frame of frames(process.stdin)) {
   process.send?.(frame);
-  const { type, id, message } = frame;
+  const { type, id } = frame;
+  const message = frame.message && taskText(frame.message);
   const reply = data => send({ type: "response", id, success: true, command: type, data });
   if (type === "get_state") reply(state);
   else if (type === "get_commands") reply({ commands: process.argv[2] === "pi-children" ?

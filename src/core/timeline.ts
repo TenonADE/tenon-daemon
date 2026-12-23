@@ -15,9 +15,9 @@ interface Child extends Target {
   watch?: AbortController;
 }
 
-export function startTurn(turn: Turn, attachments?: UserMessageItem["attachments"]): NewEvent[] {
+export function startTurn(turn: Turn, attachments?: UserMessageItem["attachments"], itemId = randomUUID()): NewEvent[] {
   return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
-    type: "userMessage", id: randomUUID(), turnId: turn.id, status: "completed", text: turn.text,
+    type: "userMessage", id: itemId, turnId: turn.id, status: "completed", text: turn.text,
     ...(turn.references && { references: turn.references }),
     ...(turn.remoteReferences && { remoteReferences: turn.remoteReferences }), ...(turn.replyFrom && { replyFrom: turn.replyFrom }),
     ...(attachments && { attachments }),

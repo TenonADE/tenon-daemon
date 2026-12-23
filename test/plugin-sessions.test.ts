@@ -33,7 +33,8 @@ async function setup(driver = new FakeRuntime(), messages = true, ...others: Fak
   const config = (value: object) => writePrivateJson(join(data, "config.json"), value);
   const calls = (method?: string) => readFileSync(join(data, "calls.ndjson"), "utf8").trim().split("\n")
     .map(line => JSON.parse(line)).filter(c => !method || c.method === method);
-  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", plugins });
+  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id,
+    ...(messages ? { projectId: "work", plugins } : { plugins: [{ pluginId, projectIds: ["work"] }] }) });
   const bind = (plugins: SessionPlugin[], sessionId = root) => client.request({ type: "SetSessionPlugins", sessionId, plugins });
   const snap = (sessionId = root) => client.request({ type: "GetSnapshot", sessionId });
   const turns = async (id = root) => (await snap(id)).entities.filter(e => e.type === "Turn");
@@ -269,7 +270,7 @@ it("CLI 部分更新总管设置，有变化才通知，重启保留，逐项恢
   client.on("list", changed);
   await client.request({ type: "ListSessions", subscribe: true });
   const result = await settings("--agent-approval", "off", "--role", " 先问。 ");
-  expect(result).toMatchObject({ id: root, plugins, superAgentSettings: { agentApproval: false, roleInstructions: " 先问。 " } });
+  expect(result).toMatchObject({ id: root, plugins: [{ pluginId, projectIds: ["work"] }], superAgentSettings: { agentApproval: false, roleInstructions: " 先问。 " } });
   expect(await stream.event()).toEqual({ type: "SessionUpdated", sessionId: root, seq: cursor + 1, session: result });
   await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("sessions"));
   expect(await settings("--agent-approval", "off")).toEqual(result);

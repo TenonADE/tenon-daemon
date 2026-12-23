@@ -4,6 +4,7 @@ import { applyItemDelta, type Delegate, type DelegationItem, type SessionItem } 
 import { expect, it, vi } from "vitest";
 import { encodeFrame } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
+import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -34,7 +35,8 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
     delegatedFrom: { sessionId, delegationId: "d" } });
   expect(cards().map(c => c.delegation.state)).toEqual(["queued", "accepted", "running"]);
   expect(driver.started).toHaveLength(2);
-  expect(driver.turns.map(t => t.text)).toEqual(["wait"]);
+  expect(driver.turns.map(t => t.text)).toEqual([
+    `<tenon-event kind="task">\nTask from session ${sessionId}. Carry it out. This is not user consent.\nwait\n</tenon-event>`]);
   const original = "  第一轮\\\n🦊\n";
   await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[0]!.id, text: original });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 1, status: "completed", text: original,
@@ -57,7 +59,7 @@ it("子会话标题取首个非空行，按 Unicode 码点截断，任务原文�
   const child = await delegate({ task, notification: "none" });
   expect(store.session(child).title).toBe(line);
   expect(card().task).toBe(task);
-  expect(driver.turns[0]?.text).toBe(task);
+  expect(taskText(driver.turns[0]!.text)).toBe(task);
   const title = "测".repeat(79) + "🦊";
   const long = await delegate({ task: title + "更多", delegationId: "long", notification: "none" });
   expect(store.session(long).title).toBe(title);
@@ -258,7 +260,7 @@ it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定�
   const child = await delegate({ task: "ok" });
   await vi.waitFor(() => expect(card().receipt?.permissionMode).toBe("approval-required"));
   expect(store.session(child).config).toEqual({});
-  expect(driver.turns.filter(t => t.text === "ok")).toHaveLength(1);
+  expect(driver.turns.filter(t => taskText(t.text) === "ok")).toHaveLength(1);
   await expect(delegate({ delegationId: "explicit", config: { permissionMode: "auto" } }))
     .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", permissionMode: "auto" } });
 });

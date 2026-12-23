@@ -79,7 +79,7 @@ async function watch(client: Client, sessionId: string, cursor: number) {
 
 function bindingOptions(command: Command) {
   return command.option("--plugin <id>", "Bind a session plugin (repeatable)", repeat)
-    .option("--managed-project <id>", "Add a Super Agent project (repeatable, includes the session project)", repeat)
+    .option("--managed-project <id>", "Add a Super Agent project (repeatable)", repeat)
     .option("--remote-project <peerId:projectId>", "Add a Super Agent project on a connected computer (repeatable)", repeat);
 }
 
@@ -92,15 +92,13 @@ function remoteId(value: string) {
 
 type BindingArgs = { plugin?: string[]; managedProject?: string[]; remoteProject?: string[] };
 
-function bindings(args: BindingArgs, project?: string, current?: SessionPlugin): SessionPlugin[] {
+function bindings(args: BindingArgs, current?: SessionPlugin): SessionPlugin[] {
   const ids = new Set(args.plugin);
   if (!args.managedProject && !args.remoteProject) return [...ids].map(pluginId => ({ pluginId }));
-  if (!project) throw new Error("Super Agent projects require a session project");
   ids.delete("super-agent");
-  const extra = new Set(args.managedProject ?? current?.projectIds);
-  extra.delete(project);
+  const projectIds = args.managedProject ? [...new Set(args.managedProject)] : current?.projectIds;
   const remote = args.remoteProject?.map(remoteId).map(({ peerId, id }) => ({ peerId, projectId: id })) ?? current?.remoteProjects;
-  return [{ pluginId: "super-agent", projectIds: [project, ...extra],
+  return [{ pluginId: "super-agent", ...(projectIds && { projectIds: projectIds as SessionPlugin["projectIds"] }),
     ...(remote && { remoteProjects: remote as SessionPlugin["remoteProjects"] }) }, ...[...ids].map(pluginId => ({ pluginId }))];
 }
 
@@ -319,7 +317,7 @@ export function program() {
         : client.request({ type: "ListRuntimes" }));
     });
   }
-  const create = session.command("create").option("--project <id>", "Omit to create a private workspace").requiredOption("--runtime <id>")
+  const create = session.command("create").option("--project <id>", "Omit for a Super Agent or a private workspace").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
     .option("--no-delegation-tools", "Skip delegation tools");
@@ -327,7 +325,7 @@ export function program() {
     const remote = remoteTarget(args);
     return withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote, title: args.title,
-      ...((args.plugin || args.managedProject || args.remoteProject) && { plugins: bindings(args, args.project) }),
+      ...((args.plugin || args.managedProject || args.remoteProject) && { plugins: bindings(args) }),
       unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     }));
   });
@@ -338,7 +336,7 @@ export function program() {
       const session = sessions.find(s => s.id === sessionId);
       // 只改负责的项目时保留其他绑定，避免顺手关掉记忆。
       const plugin = args.plugin ?? ((args.managedProject || args.remoteProject) && session?.plugins?.map(p => p.pluginId));
-      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin }, session?.projectId,
+      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin },
         session?.plugins?.find(p => p.pluginId === "super-agent")) });
     }));
   configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)

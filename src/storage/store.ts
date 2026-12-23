@@ -447,7 +447,8 @@ export class Store {
     `).all(sessionId, turnId);
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
-      if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh") continue; // 生命周期独立于发起轮次。
+      if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh" ||
+          item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {

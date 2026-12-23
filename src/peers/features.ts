@@ -8,13 +8,14 @@ export const peerFeatures: Required<PeerFeatures> = {
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
+  topics: false, remoteMessages: true,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true };
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: false };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -26,7 +27,7 @@ export function peerCommand(command: Command) {
     case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
-    case "DecideRemoteApproval": case "GetRemoteDelegationTree":
+    case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
     case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return true;
     default: return false;
   }
@@ -90,6 +91,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
+  if (command.type === "SendRemoteMessage" && !features.remoteMessages) {
+    fail("PeerUnsupported", "Upgrade the daemon to message tasks on other computers");
+  }
   if (command.type === "SetSuperAgentSettings" && !features.superAgentSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to configure Super Agent sessions");
   }

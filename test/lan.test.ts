@@ -895,12 +895,12 @@ it("按需启动的内置插件默认启用，停用后重启仍停用；远程�
 });
 
 it("配对用户独立协商总管设置，旧连接只能读取", async () => {
-  const { local, dial, pair, home } = await launchLan();
+  const { local, dial, pair } = await launchLan();
   const path = sessionProbe(false);
   const { digest } = await local.request({ type: "InspectPlugin", path });
   await local.request({ type: "InstallPlugin", path, digest });
   const { runtimes } = await local.request({ type: "ListRuntimes" });
-  const { id: sessionId } = await local.request({ type: "CreateSession", projectId: home,
+  const { id: sessionId } = await local.request({ type: "CreateSession",
     runtimeId: runtimes[0]!.id, plugins: [{ pluginId: "probe" }] });
   const { link } = await pair();
   const old = await dial(link);

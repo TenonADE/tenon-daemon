@@ -101,7 +101,8 @@ function readCommands(frame: Fields) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers, instructions }: { instructions?: string; resume?: string; fork?: NativeFork; discover?: boolean; mcpServers?: OpenSession["mcpServers"] } = {}) {
+  { resume, fork, discover, mcpServers, instructions, additionalDirectories }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories">> &
+    { resume?: string; fork?: NativeFork; discover?: boolean } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
@@ -134,6 +135,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const access = grok && config.permissionMode && !config.planMode ? config.permissionMode : undefined;
     const params = catalog ? { cwd } : {
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
+      ...(sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
       // Grok 把 rules 随会话保存，续接时沿用。agent stdio 会忽略 --rules 参数。
       ...(access || instructions && !resume ? { _meta: {
         ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
@@ -157,7 +159,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, close: Boolean(sessions.close),
+    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, close: Boolean(sessions.close),
       capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
@@ -190,8 +192,8 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork) {
-    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork, instructions });
+  async function open({ project, session, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork, instructions, additionalDirectories });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
   return {
@@ -309,7 +311,7 @@ class AcpSession implements RuntimeSession {
     // agy 只在启动时读取完全访问标志。先核对续接结果，失败时保留原进程。
     const previous = this.connection;
     this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
-      resume: previous.id, mcpServers: previous.mcpServers,
+      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories,
     });
     this.listen();
     await disconnect(previous);

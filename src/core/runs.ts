@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentApprovalEnabled, delegationToolsEnabled } from "@tenonade/protocol";
 import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
@@ -118,6 +118,12 @@ export class Runs {
   projectRoot(session: Session) {
     return this.workspacePath(session) ?? this.projects().find(item => item.id === session.projectId)?.path ??
       fail("ProjectNotFound", "Missing plugin project");
+  }
+
+  /** 创建时就绑定协调插件的会话有自己的 agents 目录，解绑后仍可重新绑定。 */
+  superAgent(session: Session) {
+    return session.projectId === "scratch:" + session.id &&
+      dirname(this.projectRoot(session)) === resolve(dirname(this.config), "agents");
   }
 
   scope(session: Session) {
@@ -281,8 +287,9 @@ export class Runs {
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
     session.workspace = workspace(project.path, project.id);
+    const managed = this.scope(session);
     const pluginTools = this.pluginTools(session);
-    const { coordinator } = this.scope(session);
+    const { coordinator } = managed;
     const references = !!options.references;
     if (pluginTools.length) checkTools(pluginTools);
     const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || references;
@@ -306,7 +313,9 @@ export class Runs {
       ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, previous, fork);
-    const input: OpenSession = { session, project, signal, attachments: this.store.attachments.root,
+    const input: OpenSession = { session, project, signal,
+      ...(!remote && coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
+      attachments: this.store.attachments.root,
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
       instructions: join(instructions.system) || undefined,
       ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}),

@@ -92,6 +92,17 @@ function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => v
   return { id, finished, signal };
 }
 
+it.each([["directories", ["/repo"]], ["agy", undefined]])("ACP 仅在声明支持时传额外可写目录：%s", async (flavor, expected) => {
+  const f = fixture("agy", undefined, flavor);
+  const input = { ...f.input, additionalDirectories: ["/repo"] };
+  const first = await f.driver.startSession(input);
+  await first.close();
+  const second = await f.driver.resumeSession!(input, first.nativeSessionId);
+  onTestFinished(() => second.close());
+  expect((f.sent("session/new")[0]?.params as Fields)?.additionalDirectories).toEqual(expected);
+  expect((f.sent("session/resume")[0]?.params as Fields)?.additionalDirectories).toEqual(expected);
+});
+
 it.each(["agy", "grok", "pi"])("%s 读取当前会话实际返回的原生标题", async harness => {
   const f = fixture(harness);
   const native = await f.open();

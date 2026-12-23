@@ -134,7 +134,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return result;
   };
   const inside = (session: Session) => {
-    if (!allowed(session.projectId)) return false;
+    // 总管自己的目录不算负责的项目，但它可以读自己。
+    if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
     return core.links.path(session).includes(sessionId);
   };
@@ -215,6 +216,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         (d.parentSessionId === sessionId && live.remoteDelegations.has(d.id)));
       return core.remote ? core.remote.merge(tree) : tree;
     }
+    case "SendRemoteMessage":
+      if (command.key.parentSessionId !== sessionId) deny();
+      return;
     case "GetSnapshot":
     case "Subscribe":
       if (!inside(store.session(command.sessionId))) deny();

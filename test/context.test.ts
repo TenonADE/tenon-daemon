@@ -9,6 +9,7 @@ import { contextTokens } from "../src/core/context.js";
 import { call as callTool } from "../src/mcp/server.js";
 import { writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
+import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -54,7 +55,7 @@ class Boss extends FakeRuntime {
         alive = !!lost.refuse;
         throw new Error("Disconnected");
       }
-      const text = turn.text.split("</tenon-event>\n").at(-1)!;
+      const text = taskText(turn.text.split("</tenon-event>\n").at(-1)!);
       if (text === "subagent") yield { type: "ChildStarted", id: "native", task: "look", watch };
       for await (const event of send({ ...turn, text: text.includes("<tenon-event") || text === "" ? "ok" : text }, callbacks)) {
         if (event.type !== "UsageUpdated") yield event;
@@ -81,7 +82,7 @@ async function setup(collect: object = {}, contributes = true, driver = new Boss
   config(collect);
   const calls = () => readFileSync(join(data, "calls.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line))
     .filter(c => c.method === "context.collect");
-  const { id: root } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, plugins: [{ pluginId: "boss" }] });
+  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, plugins: [{ pluginId: "boss", projectIds: ["work"] }] });
   const api = (client: Client) => {
     const snap = (sessionId = root) => client.request({ type: "GetSnapshot", sessionId });
     const turns = async (id = root) => (await snap(id)).entities.filter(e => e.type === "Turn");
@@ -239,7 +240,7 @@ it("派出的任务在跑时可以换，更换期间到达的回执只送一次�
   const s = await setup();
   await s.send("先别发布");
   const child = await s.delegate("wait");
-  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toContain("wait"));
   const gate = s.driver.gate = Promise.withResolvers<void>();
   const opened = s.driver.opening;
   const refreshing = s.refresh();
@@ -370,7 +371,7 @@ it("原生子任务未结束时不换", async () => {
 async function receipt(s: Awaited<ReturnType<typeof setup>>, refresh: boolean, before = () => {}) {
   await s.send("先别发布");
   const child = await s.delegate("wait");
-  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toContain("wait"));
   before();
   if (!refresh) return s.finish(child, "child result");
   const gate = s.driver.gate = Promise.withResolvers<void>();
@@ -461,7 +462,7 @@ it("轮前插件还没放行时重启，回执在重启后送达一次", async (
   const s = await setup({}, true, new Boss(), true);
   await s.send("one");
   const child = await s.delegate("wait");
-  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toContain("wait"));
   s.config({}, { delay: 60_000 });
   await s.finish(child, "child result");
   await wait(async () => expect(await s.turns()).toHaveLength(2));
@@ -495,7 +496,7 @@ it("归档时连同下级回收空闲的原生会话，忙碌时拒绝，恢复�
   const s = await setup();
   await s.send("one");
   const child = await s.delegate("wait");
-  await wait(() => expect(s.driver.inputs.at(-1)!.text).toMatch(/wait$/));
+  await wait(() => expect(s.driver.inputs.at(-1)!.text).toContain("wait"));
   const run = async (id: string) => (await s.snap(id)).entities.findLast(e => e.type === "Run")!;
   const archive = () => s.client.request({ type: "UpdateSession", sessionId: s.root, archived: true });
   await expect(archive()).rejects.toThrow();

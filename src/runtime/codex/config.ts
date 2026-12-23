@@ -19,20 +19,24 @@ const modes = {
 
 export const permissionModes = Object.keys(modes) as PermissionMode[];
 
-function policy(mode: PermissionMode) {
+function policy(mode: PermissionMode, writableRoots: string[] = []) {
   const { approvalPolicy, approvalsReviewer, sandbox } = modes[mode];
   const sandboxPolicy = sandbox === "danger-full-access" ? { type: "dangerFullAccess" } :
     sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : {
-      type: "workspaceWrite", writableRoots: [], networkAccess: false,
+      type: "workspaceWrite", writableRoots, networkAccess: false,
       excludeTmpdirEnvVar: false, excludeSlashTmp: false,
     };
   return { approvalPolicy, approvalsReviewer, sandboxPolicy };
 }
 
-function nativePolicy(actual: Fields) {
+function nativePolicy(actual: Fields, writableRoots: string[] = []) {
   const { approvalPolicy, approvalsReviewer } = actual;
-  const sandboxPolicy = actual.sandbox ?? actual.sandboxPolicy;
+  let sandboxPolicy = actual.sandbox ?? actual.sandboxPolicy;
   if (!approvalPolicy || !approvalsReviewer || !sandboxPolicy) throw new Error("Missing Codex permission settings");
+  const { type, writableRoots: roots } = fields(sandboxPolicy);
+  if (type === "workspaceWrite" && writableRoots.length) {
+    sandboxPolicy = { ...fields(sandboxPolicy), writableRoots: [...Array.isArray(roots) ? roots : [], ...writableRoots] };
+  }
   return { approvalPolicy, approvalsReviewer, sandboxPolicy };
 }
 
@@ -147,7 +151,7 @@ export class ThreadConfig {
 
   constructor(
     private server: AppServer, private runtimeId: string, private threadId: string,
-    private cwd: string, private original: Fields, config: SessionConfig,
+    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[],
   ) {
     this.current = { modelId: config.modelId, permissionMode: config.permissionMode };
     if (!config.modelId && !config.permissionMode) this.defaults = original;
@@ -167,7 +171,7 @@ export class ThreadConfig {
 
   get turnOptions() {
     const mode = this.current.permissionMode;
-    const permissions = mode ? policy(mode) : nativePolicy(this.defaults ?? this.original);
+    const permissions = mode ? policy(mode, this.writableRoots) : nativePolicy(this.defaults ?? this.original, this.writableRoots);
     // 只覆盖本轮。省略速度时继续沿用本机配置，包括用户自己的付费档。
     const tier = this.current.options?.serviceTier;
     return { ...permissions, ...(tier ? { serviceTierForTurn: tier } : {}) };
@@ -189,7 +193,8 @@ export class ThreadConfig {
     const previous = this.current;
     const change: Fields = {};
     if (config.permissionMode !== previous.permissionMode) {
-      Object.assign(change, config.permissionMode ? policy(config.permissionMode) : nativePolicy(await this.readDefaults()));
+      Object.assign(change, config.permissionMode ? policy(config.permissionMode, this.writableRoots)
+        : nativePolicy(await this.readDefaults(), this.writableRoots));
     }
     if (config.modelId !== previous.modelId || config.planMode !== previous.planMode ||
         config.options?.effort !== previous.options?.effort) {

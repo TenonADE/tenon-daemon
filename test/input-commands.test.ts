@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import type { NativeCommand, RuntimeDriver } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
+import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { sessionProbe, tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -83,7 +84,7 @@ it("插件命令只展开给模型，原生命令始终在消息开头，说明�
   onTestFinished(() => agent.close());
   const { childSessionId } = await agent.request({ type: "Delegate", sessionId: agentId, delegationId: "d",
     targetRuntimeId: runtime.id, task: "/probe:review", canDelegate: false, notification: "none" });
-  await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toBe("/probe:review"));
+  await vi.waitFor(() => expect(taskText(driver.turns.at(-1)!.text)).toBe("/probe:review"));
   await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: childSessionId! })).entities)
     .toContainEqual(expect.objectContaining({ type: "Turn", status: "completed" })));
   await client.request({ type: "SendTurn", sessionId, text: "/compact", references: [referenced] });

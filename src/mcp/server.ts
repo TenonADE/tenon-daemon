@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { on } from "node:events";
 import { Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -84,6 +85,10 @@ export async function call(client: Client, sessionId: string, name: string, args
       return send({ type: "DecideAgentApproval", decision: name === "approve" ? "allowOnce" : "escalate", ...args });
     case "delegate": {
       const { baseRef, ...fields } = args;
+      // 省略时内核会用总管自己的目录，那里没有代码。
+      if (args.projectId === undefined && args.sourceProjectId === undefined && builtins.some(t => t.name === "list_projects")) {
+        fail("InvalidArguments", "Name the project: set projectId, or sourceProjectId for a match on another computer");
+      }
       const elsewhere = parseRemoteProject(args.projectId);
       if (elsewhere) {
         if (args.workspaceProvider !== undefined || args.targetPeerId !== undefined && args.targetPeerId !== elsewhere.peerId) {
@@ -176,7 +181,21 @@ export async function call(client: Client, sessionId: string, name: string, args
       if (!command) fail("InvalidArguments", "Limits: summary 1200 characters, openIssues 5 items of 200, decision 300. outcome: done, partial or blocked");
       return client.request(command);
     }
-    case "send_message": return send({ type: args.turnId === undefined ? "SendTurn" : "SteerTurn", ...args });
+    case "send_message": {
+      const { delegationId, messageId = randomUUID(), steer, ...message } = args;
+      if ((delegationId === undefined) === (args.sessionId === undefined) ||
+          (delegationId === undefined ? steer !== undefined || args.messageId !== undefined : args.turnId !== undefined)) {
+        fail("InvalidArguments", "Use sessionId with optional turnId, or delegationId with optional steer and messageId");
+      }
+      if (delegationId === undefined) return send({ type: args.turnId === undefined ? "SendTurn" : "SteerTurn", ...args });
+      try {
+        return await send({ type: "SendRemoteMessage", key: { parentSessionId: sessionId, delegationId }, messageId, steer, ...message });
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.detail.type !== "CommandError") throw error;
+        // 换新的 messageId 会变成另一条消息，重试要用原来的。
+        throw new RequestError({ ...error.detail, message: `${error.detail.message}. messageId: ${messageId}` });
+      }
+    }
     case "cancel":
       if ((args.delegationId === undefined) === (args.sessionId === undefined)) {
         fail("InvalidArguments", "Specify either delegationId or sessionId");

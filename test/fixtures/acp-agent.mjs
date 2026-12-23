@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { frames } from "./ndjson.mjs";
+import { taskText } from "./task.ts";
 
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const sessionId = "native";
@@ -71,7 +72,8 @@ for await (const frame of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
-      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined },
+      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined,
+        additionalDirectories: flavor === "directories" ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
   } else if (method === "session/new") {
     reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
@@ -96,7 +98,7 @@ for await (const frame of frames(process.stdin)) {
     if (flavor !== "hung") end("cancelled");
   }
   else if (method === "session/prompt") {
-    const input = params.prompt[0].text;
+    const input = taskText(params.prompt[0].text);
     if (input === "native-title" || input === "wait-native-title") update("session_info_update", { title: "ACP title" });
     if (input === "summary") send({ method: "_x.ai/session_notification", params: {
       sessionId, update: { sessionUpdate: "session_summary_generated", session_summary: "Long summary" },

@@ -65,6 +65,11 @@ const collaboration = `
     delegation_id TEXT, revision INTEGER, state TEXT NOT NULL DEFAULT 'pending',
     UNIQUE (session_id, plugin_id, delegation_id, revision)
   ) STRICT;
+  -- 会话里由其他会话的 agent 写入的 userMessage。正文存原文，回放和整理上下文时不算用户说的话。
+  CREATE TABLE IF NOT EXISTS agent_messages (
+    session_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (session_id, item_id),
+    FOREIGN KEY (session_id, item_id) REFERENCES items(session_id, id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS session_tools (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), enabled INTEGER NOT NULL
   ) STRICT;
@@ -130,6 +135,11 @@ const collaboration = `
     revision INTEGER, turn_id TEXT REFERENCES turns(id), acked INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (child_id, change_seq), UNIQUE (child_id, revision), UNIQUE (child_id, turn_id),
     CHECK ((revision IS NULL) = (turn_id IS NULL))
+  ) STRICT;
+  -- 上级发来的消息。delivered 为 0 表示插话已交给原生端但没有确认，不再投递。
+  CREATE TABLE IF NOT EXISTS remote_messages (
+    child_id TEXT NOT NULL REFERENCES remote_delegations(child_id), message_id TEXT NOT NULL,
+    request TEXT NOT NULL, delivered INTEGER NOT NULL, PRIMARY KEY (child_id, message_id)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS remote_cancels (
     child_id TEXT NOT NULL REFERENCES remote_delegations(child_id), cancel_id TEXT NOT NULL,

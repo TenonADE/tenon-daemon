@@ -5,7 +5,8 @@ import {
   remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
-  type CommandResult, type ListPeerProjects, type ListPeerSessions, type ReadPeerSession,
+  type CommandResult, type ListPeerProjects, type ListPeerSessions, type Ok, type ReadPeerSession, type SendRemoteMessage,
+  type SendTurn, type SteerTurn,
 } from "@tenonade/protocol";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import type { PeerHandler, PeerManager } from "../peers/manager.js";
@@ -15,7 +16,7 @@ import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } fro
 import { git, repositoryFormat } from "../workspaces/git.js";
 import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
-import { readForPeer } from "./history.js";
+import { readForPeer, type Sender } from "./history.js";
 import { requireComputer } from "./remote-projects.js";
 import type { Approvals } from "./approvals.js";
 import type { LiveRun, Runs } from "./runs.js";
@@ -58,6 +59,7 @@ function missingProject(): never {
 export class RemoteDelegations {
   readonly accepting = new Set<Promise<RemoteDelegationStatus>>();
 
+  private readonly messages = new Map<string, { request: string; result: Promise<Ok> }>();
   private readonly starting = new Map<string, AbortController>();
   private readonly watches = new Map<string, Watch>();
   private readonly connected = new Set<string>();
@@ -71,6 +73,8 @@ export class RemoteDelegations {
     private readonly links: Delegations,
     private readonly approvals: Approvals,
     private readonly stop: (id: string, newer: Set<string>) => Promise<unknown>,
+    private readonly deliver: (command: SendTurn | SteerTurn, signal: AbortSignal,
+      options: { sender: Sender; persist: () => void; handing: () => void; refused: () => void }) => Promise<unknown>,
   ) {
     peers.on("update", peer => {
       if (shutdown.aborted) return;
@@ -258,6 +262,51 @@ export class RemoteDelegations {
     if (!remote.requestCancel(command)) return;
     this.approvals.syncRemote(key);
     void this.forward(edge.targetPeerId!, command);
+  }
+
+  /** 发给自己派到其他电脑的任务。不排队也不重发，由调用方用同一 messageId 重试。 */
+  async sendMessage(command: SendRemoteMessage) {
+    const { delegation } = this.runs.store.work.get(command.key.parentSessionId, command.key.delegationId);
+    const { targetPeerId: peerId, childSessionId, cancelPending } = delegation;
+    if (!peerId) fail("InvalidArguments", "This task runs on this computer. Use its sessionId");
+    if (!childSessionId) fail("NotFound", "This task has no session yet");
+    if (cancelPending) fail("SessionBusy", "Cancellation is not confirmed yet");
+    if (!this.peers.online(peerId).features.remoteMessages) fail("PeerUnsupported", "Update Tenon on the other computer to message its tasks");
+    try {
+      return await this.peers.request(peerId, command);
+    } catch (error) {
+      // 请求已经发出，断线一律算未确认。
+      if (error instanceof RequestError && !(error.detail.type === "CommandError" && error.detail.code === "TargetOffline")) throw error;
+      fail("MessageUnconfirmed", "Connection lost before the other computer replied");
+    }
+  }
+
+  // 键与 TurnStarted 一起提交，插话在交给原生端之前先记下。发起方断线不影响已经开始的投递。
+  private async message({ delegation, sourcePeerId }: Inbound, { key, messageId, text, steer = false }: SendRemoteMessage): Promise<Ok> {
+    const { store, live } = this.runs;
+    const { remote } = store;
+    const sessionId = delegation.childSessionId;
+    if (!store.find(sessionId)) fail("NotFound", "This task has no session yet");
+    const id = JSON.stringify([sourcePeerId, key.parentSessionId, key.delegationId, messageId]);
+    const request = JSON.stringify({ text, steer });
+    const running = this.messages.get(id);
+    const saved = running ?? remote.message(sessionId, messageId);
+    if (saved && saved.request !== request) fail("RequestConflict", "Message ID already used");
+    if (running) return running.result;
+    const ok = { type: "Ok" } as const;
+    if (saved) return "delivered" in saved && saved.delivered ? ok : fail("SteerUnconfirmed", "Input delivery not confirmed");
+    const turnId = steer && (live.get(sessionId)?.active?.turn.id ?? fail("TurnNotActive", "No active turn"));
+    const save = (delivered: boolean) => remote.saveMessage(sessionId, messageId, request, delivered);
+    const result = this.deliver(turnId ? { type: "SteerTurn", sessionId, turnId, text } : { type: "SendTurn", sessionId, text }, this.shutdown, {
+      sender: { sessionId: key.parentSessionId, remote: true }, persist: () => save(true),
+      handing: () => save(false), refused: () => remote.forgetMessage(sessionId, messageId),
+    }).then(() => ok);
+    this.messages.set(id, { request, result });
+    try {
+      return await result;
+    } finally {
+      this.messages.delete(id);
+    }
   }
 
   private async forward(peerId: string, command: CancelRemoteDelegation, snapshot?: RemoteDelegationStatus) {
@@ -451,6 +500,7 @@ export class RemoteDelegations {
     switch (command.type) {
       case "DecideRemoteApproval":
         return this.checkApproval(record).decide(command.key.parentSessionId, command);
+      case "SendRemoteMessage": return this.message(record, command);
       case "GetRemoteDelegation": return status(record);
       case "GetRemoteDelegationTree": {
         const anchor = record.delegation;

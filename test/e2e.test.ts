@@ -7,6 +7,7 @@ import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import { useCli } from "./cli.js";
+import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { remotePair } from "./remote-pair.js";
@@ -409,7 +410,8 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   const result = await cli(...args, "--stdin");
   input.mockRestore();
   expect(result).toMatchObject({ type: "Delegation", id: "id", permissionMode: "approval-required" });
-  expect(driver.turns[0]).toMatchObject({ text: payload, config: { modelId: "demo", options: { effort: "high" } } });
+  expect(taskText(driver.turns[0]!.text)).toBe(payload);
+  expect(driver.turns[0]).toMatchObject({ config: { modelId: "demo", options: { effort: "high" } } });
   expect((await cli(...args, "--task", payload)).childSessionId).toBe(result.childSessionId);
   expect(driver.turns).toHaveLength(1);
   expect((await cli("delegation", "tree", id)).delegations).toMatchObject([{ id: "id", revision: 1 }]);

@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { RuntimeCapabilities, Turn, UsageRequest } from "@tenonade/protocol";
+import { taskText } from "./fixtures/task.js";
 import { Items, tool } from "../src/runtime/items.js";
 import type {
   OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks,
@@ -55,7 +56,7 @@ class FakeSession implements RuntimeSession {
     driver.turns.push(turn);
     const messageId = randomUUID();
     const items = new Items();
-    let text = turn.text.replace(/^<tenon-event kind="instructions">\n[\s\S]*?\n<\/tenon-event>\n/, "");
+    let text = taskText(turn.text.replace(/^<tenon-event kind="instructions">\n[\s\S]*?\n<\/tenon-event>\n/, ""));
     if (text === "large-tools") {
       for (let i = 0; i < 2501; i++) {
         const call = tool(String(i), "read", "read", null);
@@ -124,7 +125,7 @@ class FakeSession implements RuntimeSession {
   }
 
   async steerTurn(_turnId: string, text: string) {
-    this.waiting?.resolve(text);
+    this.waiting?.resolve(taskText(text));
   }
 
   async cancelTurn() {

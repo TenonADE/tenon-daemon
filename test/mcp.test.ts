@@ -371,11 +371,11 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
   expect(createHash("sha256").update(original).digest("hex")).toBe("35080c3652408005e18845b37f0465d157033f644755507e941a29398eb91f94");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(742);
+  await measure(799);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(742);
+  await measure(799);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
   expect(await measure(667)).toBe(original);
@@ -745,7 +745,7 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "collaborate" });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await online();
-  const { id } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id, projectId: "primary",
+  const { id } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     plugins: [{ pluginId: "probe", projectIds: ["primary", "work"] }], config: { permissionMode: "auto" } });
   const mcp = await stdio(a.files.socket, id);
   expect((await mcp.call("list_runtimes", { includeRemote: true })).targets).toEqual([]);
@@ -754,8 +754,18 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   expect(await mcp.call("list_runtimes", { ...match, sourceProjectId: "outside" }, true)).toMatchObject({ code: "PermissionDenied" });
   const job = { delegationId: "check", targetPeerId: peerId, targetRuntimeId: runtimeId, projectId: "match",
     canDelegate: false, notification: "none", task: "check" };
+  const { projectId: _, ...unnamed } = job;
+  expect(await mcp.call("delegate", unnamed, true)).toMatchObject({ code: "InvalidArguments" });
   expect(await mcp.call("delegate", { ...job, sourceProjectId: "outside" }, true)).toMatchObject({ code: "PermissionDenied" });
   expect(await mcp.call("delegate", { ...job, sourceProjectId: "work" })).toMatchObject({
     projectId: "match", base: { type: "Commit", value: head }, childSessionId: expect.any(String),
   });
+  for (const args of [{}, { sessionId: "s", delegationId: "check" }, { sessionId: "s", steer: true },
+    { sessionId: "s", messageId: "m" }, { delegationId: "check", turnId: "t" }]) {
+    expect(await mcp.call("send_message", { text: "x", ...args }, true)).toMatchObject({ code: "InvalidArguments" });
+  }
+  const late = await mcp.call("send_message", { delegationId: "check", messageId: "m1", steer: true, text: "x" }, true);
+  expect(late).toMatchObject({ code: "TurnNotActive", message: expect.stringContaining("messageId: m1") });
+  expect(await mcp.call("send_message", { delegationId: "check", messageId: "m1", text: "more" })).toEqual({ type: "Ok" });
+  expect((await mcp.call("send_message", { delegationId: "gone", text: "x" }, true)).message).toMatch(/messageId: [0-9a-f-]{36}$/);
 });

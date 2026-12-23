@@ -942,8 +942,9 @@ it("Claude 首条输入和引导附带图片，附件目录只放行读取", asy
   const input = opening();
   const path = join(input.project.path, "a.png");
   writeFileSync(path, "png");
-  const session = await sdk.driver.startSession({ ...input, attachments: "/data/attachments" });
+  const session = await sdk.driver.startSession({ ...input, attachments: "/data/attachments", additionalDirectories: ["/repo"] });
   onTestFinished(() => session.close());
+  expect(vi.mocked(query).mock.calls[0]![0].options!.additionalDirectories).toEqual(["/repo"]);
   expect(vi.mocked(query).mock.calls[0]![0].options!.allowedTools).toEqual(["Read(//data/attachments/**)"]);
   const images = [{ path, mimeType: "image/png" }];
   const { signal } = input;

@@ -115,6 +115,20 @@ export class RemoteStore {
       { state: "failed", reason: "Daemon interrupted before first turn" });
   }
 
+  message(childId: string, messageId: string) {
+    const row = this.db.prepare("SELECT request, delivered FROM remote_messages WHERE child_id = ? AND message_id = ?").get(childId, messageId);
+    return row && { request: String(row.request), delivered: !!row.delivered };
+  }
+
+  saveMessage(childId: string, messageId: string, request: string, delivered: boolean) {
+    this.db.prepare("INSERT OR REPLACE INTO remote_messages VALUES (?, ?, ?, ?)").run(childId, messageId, request, Number(delivered));
+  }
+
+  // 投递前或被原生端明确拒绝，同一个键可以再用。
+  forgetMessage(childId: string, messageId: string) {
+    this.db.prepare("DELETE FROM remote_messages WHERE child_id = ? AND message_id = ?").run(childId, messageId);
+  }
+
   unconfirmed(key: Key): AckRemoteReceipt[] {
     return this.db.prepare(`SELECT revision, turn_id FROM reports JOIN remote_received USING(session_id,id,revision)
       WHERE session_id = ? AND id = ? AND acked = 0`).all(key.parentSessionId, key.delegationId)

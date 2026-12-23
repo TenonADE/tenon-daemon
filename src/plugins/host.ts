@@ -108,18 +108,16 @@ export class PluginHost extends EventEmitter<{
     return Array.from(this.plugins.values(), plugin => plugin.info);
   }
 
-  validate(bindings: SessionPlugin[], projectId: string | undefined, root: boolean) {
+  /** home 是 Super Agent 自己的目录，没有负责的本机项目时用它占位。 */
+  validate(bindings: SessionPlugin[], home?: string) {
     let coordinator = false;
     const manifests = bindings.map(({ pluginId, projectIds, remoteProjects }) => {
       const { info } = this.get(pluginId);
       if (info.manifest.contributes.coordinator) {
-        if (!root || coordinator) fail("InvalidPlugin", "Choose one coordinator for an independent session");
+        if (coordinator) fail("InvalidPlugin", "Choose one coordinator");
         coordinator = true;
       } else if (projectIds || remoteProjects) fail("InvalidPlugin", "Only coordinators can manage projects");
-      if (projectIds && (!projectId || !projectIds.includes(projectId) ||
-          projectIds.some(id => !this.selectable("project", id)))) {
-        fail("InvalidPlugin", "Select registered projects including the session project");
-      }
+      if (projectIds?.some(id => id !== home && !this.selectable("project", id))) fail("InvalidPlugin", "Select registered projects");
       return info.manifest;
     });
     if (manifests.some(manifest => manifest.contributes.workspaceProvider)) {
@@ -131,6 +129,15 @@ export class PluginHost extends EventEmitter<{
 
   coordinates(bindings: SessionPlugin[] = []) {
     return bindings.some(({ pluginId }) => this.plugins.get(pluginId)?.info.manifest.contributes.coordinator);
+  }
+
+  /** 负责的本机项目不含自己的目录，一个都没有时才写它。 */
+  withProjects(bindings: SessionPlugin[], home: string) {
+    return bindings.map(binding => {
+      if (!this.coordinates([binding])) return binding;
+      const [first = home, ...rest] = binding.projectIds?.filter(id => id !== home) ?? [];
+      return { ...binding, projectIds: [first, ...rest] } satisfies SessionPlugin;
+    });
   }
 
   // 会话成为 Super Agent 时只为它打开内置记忆，不改变对所有会话生效的开关。

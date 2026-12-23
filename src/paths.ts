@@ -90,8 +90,9 @@ export function privateDirectory(path: string) {
   chmodSync(path, 0o700);
 }
 
-export function createScratch(file: string, sessionId: string, deviceId: string): Project {
-  const root = join(dirname(file), "scratch");
+/** Super Agent 的工作目录放在 agents 下，其余无项目会话放在 scratch 下。 */
+export function createScratch(file: string, sessionId: string, deviceId: string, kind: "scratch" | "agents" = "scratch"): Project {
+  const root = join(dirname(file), kind);
   const path = join(root, sessionId);
   try {
     privateDirectory(root);
@@ -104,9 +105,9 @@ export function createScratch(file: string, sessionId: string, deviceId: string)
 
 // 重开时拒绝目录被移走、替换为链接或放宽权限，不替用户重建空目录。
 export function checkScratch(file: string, project: Project) {
-  const root = join(dirname(file), "scratch");
+  const root = dirname(project.path);
   try {
-    if (dirname(project.path) !== root || project.id !== "scratch:" + basename(project.path)) throw new Error();
+    if (!["scratch", "agents"].some(kind => root === join(dirname(file), kind)) || project.id !== "scratch:" + basename(project.path)) throw new Error();
     for (const path of [root, project.path]) {
       const stat = lstatSync(path);
       if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error();

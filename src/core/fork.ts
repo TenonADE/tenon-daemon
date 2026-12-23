@@ -51,8 +51,8 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
   const prefix = Array.from(store.work.prefix(sessionId), row => row.message);
   for (const item of messages.values()) {
     if (item.type !== "userMessage" && item.type !== "agentMessage") continue;
-    const role: HistoryMessage["role"] = item.type === "userMessage" ? "user" : "assistant";
-    prefix.push({ itemId: item.id, role, 
+    const role: HistoryMessage["role"] = item.type === "userMessage" && !store.work.byAgent(sessionId, item) ? "user" : "assistant";
+    prefix.push({ itemId: item.id, role,
       text: item.type === "userMessage" ? store.attachments.describe(item.text, item.attachments) : item.text });
   }
   const turnId = at.kind === "turn" ? at.id : target?.turnId;

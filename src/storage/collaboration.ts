@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type ResultSummary, type Turn,
+  type HistoryMessage, type ResultSummary, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -293,19 +293,28 @@ export class CollaborationStore {
 
   private *localMessages(sessionId: string, reverse: boolean, after: number, through: number, count: number) {
     const rows = this.db.prepare(`SELECT rowid, id, json_extract(payload, '$.type') AS type,
-      json_extract(payload, '$.text') AS text, json_extract(payload, '$.replyFrom') AS reply_from,
+      json_extract(payload, '$.text') AS text, (json_extract(payload, '$.replyFrom') IS NOT NULL OR EXISTS
+        (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)) AS by_agent,
       json_extract(payload, '$.attachments') AS attachments FROM items
       WHERE session_id = ? AND rowid > ? AND rowid <= ? AND json_extract(payload, '$.parentItemId') IS NULL
       AND json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
       ORDER BY rowid ${reverse ? "DESC" : "ASC"}`).iterate(sessionId, after - count, through - count);
     for (const row of rows) {
       const message: HistoryMessage = {
-        // 把会话间的回复作为模型产生的内容回放，不能归到用户发言。
-        role: row.type === "userMessage" && !row.reply_from ? "user" : "assistant", itemId: String(row.id),
+        // 会话间的任务、消息和回复是模型产生的内容，不能归到用户发言。
+        role: row.type === "userMessage" && !row.by_agent ? "user" : "assistant", itemId: String(row.id),
         text: this.attachments.describe(String(row.text), row.attachments ? JSON.parse(String(row.attachments)) : undefined),
       };
       yield { index: count + Number(row.rowid), message };
     }
+  }
+
+  markAgent(sessionId: string, itemId: string) {
+    this.db.prepare("INSERT INTO agent_messages VALUES (?, ?)").run(sessionId, itemId);
+  }
+
+  byAgent(sessionId: string, { id, replyFrom }: UserMessageItem) {
+    return !!replyFrom || !!this.db.prepare("SELECT 1 FROM agent_messages WHERE session_id = ? AND item_id = ?").get(sessionId, id);
   }
 
   /** 省略 nativeId 时取最近一次 Run 的原生会话。 */
