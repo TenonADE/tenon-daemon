@@ -434,8 +434,11 @@ it("父轮结束后观察原生子 agent，明细和终稿只写到 A", async ()
   await done(id);
   const child = (await snap(id)).items.find(i => i.type === "subagent")!;
   expect(child.status).toBe("running");
+  // 父轮已结束，执行机仍要算忙碌。
+  expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: true });
   finish.resolve();
   await wait(async () => expect((await snap(id)).items.find(i => i.id === child.id)).toMatchObject({ result: "result" }));
+  expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false });
   const detail = await snap(child.childSessionId);
   expect(detail.entities[0]).toMatchObject({ kind: "subagent", readOnly: true });
   expect(detail.items.at(-1)).toMatchObject({ text: "detail" });

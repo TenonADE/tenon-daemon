@@ -33,6 +33,8 @@ interface Hosted {
   token: string;
   streamId?: string;
   active?: HostedTurn;
+  /** 仍在观察的原生子 agent，父轮结束后可能还在跑。 */
+  watching: Set<string>;
   configuring?: boolean;
 }
 
@@ -49,7 +51,7 @@ export class HostedRuns {
   constructor(private readonly runs: Runs, private readonly plugins: PeerPlugins) {}
 
   get busy() {
-    return !!this.opening.size || [...this.live.values()].some(run => run.active || run.configuring);
+    return !!this.opening.size || [...this.live.values()].some(run => run.active || run.configuring || run.watching.size);
   }
 
   private authorize(run: Hosted) {
@@ -178,7 +180,7 @@ export class HostedRuns {
       const nativeSessionId = native.nativeSessionId;
       const permissionMode = permission(runtime, config, native);
       const record = { sessionId, runtimeId, workspaceProvider, workspaceKey, cwd, config, unattended, nativeSessionId, permissionMode };
-      const run: Hosted = { command, source, record, runtime, native, token, streams, sink,
+      const run: Hosted = { command, source, record, runtime, native, token, streams, sink, watching: new Set(),
         lifetime: new AbortController(), disconnected: () => { void this.stop(run); } };
       this.authorize(run);
       store.saveHosted(source, runId, record);
@@ -281,7 +283,7 @@ export class HostedRuns {
         const push = (event: RemoteRunEvent) => {
           if (run.streamId && !run.lifetime.signal.aborted) streams.pushRun(run.streamId, event);
         };
-        const current = run.active = new HostedTurn(turn, push, run.lifetime.signal);
+        const current = run.active = new HostedTurn(turn, push, run.lifetime.signal, run.watching);
         void current.drive(native, mode => {
           if (run.active !== current || run.lifetime.signal.aborted) return;
           const { config, unattended } = run.record;

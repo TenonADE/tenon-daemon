@@ -14,7 +14,7 @@ export class HostedTurn {
   private readonly controller = new AbortController();
 
   constructor(readonly turn: Turn, private readonly push: (event: RemoteRunEvent) => void,
-    private readonly lifetime: AbortSignal) {}
+    private readonly lifetime: AbortSignal, private readonly watching: Set<string>) {}
 
   private emit(data: RemoteRunData, route?: string) {
     const event: RemoteRunEvent = { type: "RemoteRunEvent", runId: this.turn.runId, turnId: this.turn.id, route, data };
@@ -90,6 +90,7 @@ export class HostedTurn {
   }
 
   private async observe(id: string, watch: (signal: AbortSignal) => AsyncIterable<RuntimeEvent>) {
+    this.watching.add(id);
     try {
       for await (const event of watch(this.lifetime)) {
         if (this.lifetime.aborted) return;
@@ -97,7 +98,9 @@ export class HostedTurn {
         if (event.type === "TurnEnded" || event.type === "ChildStarted" || event.type === "ChildEnded" || event.route !== id) break;
         this.forward(event);
       }
-    } catch { /* 原生观察流中断 */ }
+    } catch { /* 原生观察流中断 */ } finally {
+      this.watching.delete(id);
+    }
     this.emit({ type: "ChildEnded", id, status: "failed", reason: "Native child stream ended" });
   }
 
