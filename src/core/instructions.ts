@@ -2,6 +2,8 @@ export interface Instruction {
   source: string;
   name: string;
   text: string;
+  /** 随消息送达时的事件水位，分叉时据此判断它是否在截点之前。系统提示里的没有。 */
+  seq?: number;
 }
 
 /** 按原生会话保存。system 每次打开都原样传入，known 是模型上下文里已有的各层。 */
@@ -31,7 +33,7 @@ export function topicPrompt(name = "", forked = false) {
 - Write down the agreed approach where the user or project keeps such documents, if they want one.
 - For background, read the main conversation, its task list or memory only when needed.
 - Once settled, call submit_topic with the conclusion, evidence, open issues and paths of files you wrote. Do not submit while questions remain.`
-    + (forked ? "\nEarlier history is from the main conversation. These instructions replace its Super Agent instructions, and its tasks are not yours." : "");
+    + (forked ? "\nEarlier history is from the main conversation. These instructions replace its Super Agent instructions, including any role the user wrote for it, and its tasks are not yours." : "");
 }
 
 export function same(a: Instruction, b: Instruction) {

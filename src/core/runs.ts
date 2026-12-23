@@ -213,21 +213,17 @@ export class Runs {
     if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools) });
     if (submits) items.push({ source: "tenon", name: "submitResult", text: resultPrompt });
     if (approval) items.push({ source: "tenon", name: "agentApproval", text: approvalPrompt });
-    const main = session.topicOf ? this.store.session(session.topicOf) : session;
-    if (session.topicOf) items.push({ source: "tenon", name: "topic", text: topicPrompt(main.title, !!session.forkedFrom) });
-    // 总管的角色说明也带给它的话题，插件的内置说明只给绑定它的会话。
-    const addRole = ({ manifest: { id, contributes } }: PluginInfo) => {
-      const text = main.superAgentSettings?.roleInstructions;
-      if (text && contributes.coordinator && main.plugins?.some(p => p.pluginId === id)) {
-        items.push({ source: "plugin:" + id, name: "roleInstructions", text });
-      }
-    };
-    for (const info of this.plugins.enabled(session)) {
-      const text = info.manifest.contributes.session?.instructions;
-      if (text) items.push({ source: "plugin:" + info.manifest.id, name: "instructions", text });
-      addRole(info);
+    if (session.topicOf) {
+      items.push({ source: "tenon", name: "topic", text: topicPrompt(this.store.session(session.topicOf).title, !!session.forkedFrom) });
     }
-    if (session.topicOf) this.plugins.enabled(main).forEach(addRole);
+    for (const { manifest: { id, contributes } } of this.plugins.enabled(session)) {
+      const text = contributes.session?.instructions;
+      if (text) items.push({ source: "plugin:" + id, name: "instructions", text });
+      const role = session.superAgentSettings?.roleInstructions;
+      if (role && contributes.coordinator && session.plugins?.some(p => p.pluginId === id)) {
+        items.push({ source: "plugin:" + id, name: "roleInstructions", text: role });
+      }
+    }
     return items;
   }
 
@@ -238,9 +234,14 @@ export class Runs {
     const current = this.currentInstructions(session, tools, approval, submits);
     const system = driver.systemInstructions ? current : [];
     // 原生分叉和未登记过的旧会话沿用原有历史，压缩前不会采用新传的系统提示。
-    // 分叉只认源会话系统提示里的内容，改过的层随下一条消息补上。
+    // 分叉带走源会话的系统提示和截点前随消息送达的层，改过的层随下一条消息补上。
     const source = fork && this.store.work.instructions(session.forkedFrom!.sessionId, fork.nativeSessionId);
-    if (source) return { system, known: source.system.filter(old => !current.some(item => same(old, item) && old.text !== item.text)) };
+    if (source) {
+      const { throughSeq } = session.forkedFrom!;
+      const inherited = source.known.filter(item => item.seq === undefined ? source.system.some(old => same(old, item)) : item.seq <= throughSeq);
+      return { system, known: inherited.filter(old => !current.some(item => same(old, item) && old.text !== item.text))
+        .map(item => ({ ...item, seq: 0 })) };
+    }
     return { system, known: previous || fork ? [] : [...system] };
   }
 
@@ -252,7 +253,8 @@ export class Runs {
       live.approval && this.approvalEnabled(session), live.submits), instructions.known);
     // 斜杠命令必须位于开头，有的不经过模型，附加内容留到下一条消息。
     const command = /^\/[\w:.-]+(?:\s|$)/.test(text);
-    if (!command) instructions.known.push(...pending);
+    const seq = this.store.highWater(sessionId);
+    if (!command) instructions.known.push(...pending.map(item => ({ ...item, seq })));
     this.store.work.saveInstructions(sessionId, nativeSessionId, instructions);
     if (command) return text;
     const replay = this.replay(sessionId);

@@ -133,7 +133,7 @@ async function setup(driver = new TopicRuntime()) {
 
 const draft = (title = "登录方案") => ({ title, message: "先比较两种方案", toDecide: "选哪种" });
 
-it("从零开话题：沿用主对话的助手和配置，共用目录和负责的项目，不能委派，说明里写明角色", async () => {
+it("从零开话题：沿用主对话的助手和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
   const { client, driver, main, open, home, piId, pi, runtime, turns, send, items, root } = await setup();
   await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });
   const id = randomUUID();
@@ -148,8 +148,7 @@ it("从零开话题：沿用主对话的助手和配置，共用目录和负责�
   expect(project.path).toBe(root);
   expect(additionalDirectories).toEqual([home]);
   expect(instructions).toMatch(/^You are in a topic: a side conversation of the user's Super Agent "发布"\. Your job/);
-  expect(instructions).toMatch(/Answer in haiku\.$/);
-  expect(instructions).not.toContain("Boss rules.");
+  for (const text of ["Boss rules.", "Answer in haiku."]) expect(instructions).not.toContain(text);
   expect(instructions).not.toContain("Earlier history");
 
   await send(topic.id, "聊聊登录");
@@ -236,7 +235,7 @@ it("从主对话的消息分出：原生分叉和回放都补上话题说明，�
   expect(fork).toHaveBeenCalledOnce();
   const { text } = driver.turns.at(-1)!;
   expect(text).toMatch(/^<tenon-event kind="instructions">\nYou are in a topic/);
-  expect(text).toContain("These instructions replace its Super Agent instructions, and its tasks are not yours.");
+  expect(text).toContain("These instructions replace its Super Agent instructions, including any role the user wrote for it, and its tasks are not yours.");
   expect(text).toMatch(/<\/tenon-event>\n只聊第一件$/);
 
   // 主对话正在回复时也可以开，只取已经落定的内容。
@@ -254,6 +253,39 @@ it("从主对话的消息分出：原生分叉和回放都补上话题说明，�
   const count = (await client.request({ type: "ListSessions", includeArchived: true })).sessions.length;
   await expect(open({ at })).rejects.toMatchObject(error("ForkFailed"));
   expect((await client.request({ type: "ListSessions", includeArchived: true })).sessions).toHaveLength(count);
+});
+
+it.each([true, false])("分出的话题不补发角色说明，注入明细只列截点前已在历史里的，压缩和接着开都不再带上，系统入口 %s", async systemInstructions => {
+  const driver = Object.assign(new TopicRuntime(), { systemInstructions });
+  driver.capabilities.fork = true;
+  const { client, main, open, send } = await setup(driver);
+  const role = (roleInstructions: string) => client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions });
+  const prompts = async (id: string) => (await client.request({ type: "GetSessionInjections", sessionId: id })).items
+    .filter(i => i.kind === "prompt").map(i => [i.name, i.estimatedTokens]);
+  const before = await send(main.id, "还没有角色说明");
+  await role("Answer in haiku.");
+  const after = await send(main.id, "已有角色说明");
+  expect(driver.turns.at(-1)!.text).toContain("Answer in haiku.");
+  // 之后再改，历史里留下的仍是旧的那份。
+  await role("Always delegate to Codex first.");
+  const count = driver.opened.length, sent = driver.turns.length;
+  const early = await open({ at: { kind: "turn", id: before.id } });
+  const late = await open({ at: { kind: "turn", id: after.id } });
+  const topic = ["topic", expect.any(Number)], rules = [["agentApproval", 30], ["instructions", 3]];
+  for (const _ of [1, 2]) {
+    expect(await prompts(early.id)).toEqual([...rules, topic]);
+    expect(await prompts(late.id)).toEqual([...rules, ["roleInstructions", 4], topic]);
+    for (const { id } of [early, late]) await send(id, "聊聊");
+  }
+  await send(late.id, "compact");
+  expect(await prompts(late.id)).toEqual([topic]);
+  await send(late.id, "继续");
+  const next = await open({ continueFrom: late.id });
+  await send(next.id, "接着聊");
+  expect(await prompts(next.id)).toEqual([["handoff", expect.any(Number)], topic]);
+  const texts = [...driver.opened.slice(count).map(o => o.instructions ?? ""), ...driver.turns.slice(sent).map(t => t.text)].join("\n");
+  expect(texts).toContain("including any role the user wrote for it");
+  expect(texts).not.toMatch(/haiku|Always delegate|Boss rules/);
 });
 
 it("接着旧话题开：第一条是整理记录，更早的能回读，可同时归档。旧话题忙或不属于它时拒绝，失败不留痕迹", async () => {
