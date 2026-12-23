@@ -16,6 +16,8 @@ import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
 // 要比客户端的 45 秒长，daemon 卡顿或电脑休眠后，先到期的连接已被客户端放弃。
 const silenceLimit = 60_000;
+// Node 没有网卡变化事件，只能定时检查。
+const routesInterval = 30_000;
 
 type Caller = LanCaller | {
   setLan(command: SetLanEnabled): Promise<LanStatus>;
@@ -81,12 +83,29 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pending.clear();
     if (enabled) peers.on("update", changed);
   }
+  let routesTimer: NodeJS.Timeout | undefined;
+  let sentRoutes: string | undefined;
+  function sendRoutes() {
+    if (!output.writable) return;
+    try {
+      const { routes } = lan;
+      const content = JSON.stringify([routes.addresses.toSorted(), routes.relay]);
+      if (content === sentRoutes) return;
+      sentRoutes = content;
+      send(routes);
+    } catch (err) {
+      logger.error({ err, connectionId }, "Could not send host routes");
+      output.destroy();
+    }
+  }
   output.on("drain", flushPeers);
   output.once("close", () => {
     logger.info({ connectionId, ready }, "Disconnected");
     clearTimeout(silence);
     watchPeers(false);
     peers.off("device", deviceChanged);
+    peers.off("routes", sendRoutes);
+    clearInterval(routesTimer);
     for (const controller of requests.values()) controller.abort();
   });
 
@@ -297,7 +316,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp,
+        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
@@ -318,6 +337,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           logger.info({ connectionId }, "Heartbeat timed out");
           output.destroy();
         }, silenceLimit);
+      }
+      if (features.hostRoutes) {
+        sendRoutes();
+        peers.on("routes", sendRoutes);
+        routesTimer = setInterval(sendRoutes, routesInterval);
       }
       logger.info({ connectionId, role: mcp ? "mcp" : local ? "local" : "sourcePeerId" in caller ? "peer" : "user" }, "Connected");
       return;

@@ -357,12 +357,17 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
     await expect(dial()).rejects.toMatchObject({ reason: "unknown_client" });
 
     const last = await dial({ pairingLink: await pair() });
-    await last.hello(features);
-    // 开关局域网不影响经 relay 的连接。
+    await last.hello({ ...features, hostRoutes: true });
+    const routes = { type: "HostRoutes", addresses: [], relay: route };
+    expect(await last.next()).toEqual(routes);
+    // 开关局域网不影响经 relay 的连接，只推送新地址。
     await local.request({ type: "SetLanEnabled", enabled: true });
+    expect(await last.next()).toEqual({ ...routes, addresses: parsePairingLink(await pair()).addresses });
     await local.request({ type: "SetLanEnabled", enabled: false });
+    expect(await last.next()).toEqual(routes);
     expect(await last.call({ type: "ListProjects" })).toMatchObject({ type: "Response" });
     await set({ enabled: false });
+    expect(await last.next()).toEqual({ type: "HostRoutes", addresses: [] });
     await last.closed;
     await set({ enabled: true });
     await state("online");

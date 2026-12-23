@@ -530,8 +530,8 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
   remote.send({ type: "Hello", versions: PROTOCOL_VERSIONS,
-    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, heartbeat: true } });
-  expect(await remote.next()).toMatchObject({ type: "Welcome", features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, heartbeat: false } });
+    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, heartbeat: true, hostRoutes: true } });
+  expect(await remote.next()).toMatchObject({ type: "Welcome", features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, heartbeat: false, hostRoutes: false } });
   expect(await remote.call({ type: "SetSuperAgentSettings", sessionId: "p", agentApproval: true }))
     .toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },

@@ -28,7 +28,7 @@ function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarge
 }
 
 export class PeerManager extends EventEmitter<{
-  device: [Device, FrameSink]; update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
+  device: [Device, FrameSink]; routes: []; update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
 }> {
   readonly lan: LanAccess;
   handleRequest?: PeerHandler;
@@ -38,7 +38,7 @@ export class PeerManager extends EventEmitter<{
 
   constructor(private readonly files: ReturnType<typeof paths>, device: Device) {
     super();
-    this.setMaxListeners(0); // 每个协商显示设置的用户连接各有一个监听器。
+    this.setMaxListeners(0); // 每个用户连接按协商的能力各有几个监听器。
     this.lan = new LanAccess(files, device, peer => this.emit("update", this.links.get(peer.peerId)?.status ?? peer));
     const saved = readPrivate(files.peerTargets);
     if (saved) {

@@ -132,6 +132,8 @@ export function startRelay(peers: PeerManager, core: Core, logs: Logs, info: Dae
     set(command: SetRelay) {
       const { url } = access.relay;
       access.configureRelay(command);
+      // 断开旧连接前先发出，经 relay 连接的手机才知道换到哪里。
+      peers.emit("routes");
       // 设置没变且仍在工作时保留现有连接，已经停下的重新尝试。
       if (link && link.status.state !== "stopped" && command.enabled && access.relay.url === url && command.accessToken === undefined) return status();
       void link?.close();

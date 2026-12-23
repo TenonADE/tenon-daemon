@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
-  type CreatePairingOffer, type Device, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
+  type CreatePairingOffer, type Device, type HostRoutes, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
   type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type SetRelay, type TrustedClient,
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
@@ -86,18 +86,23 @@ export class LanAccess {
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
+  /** 手机可以用来连接的途径，邀请和推送共用。 */
+  get routes(): HostRoutes {
+    const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
+      .filter(item => !item.internal && item.family === "IPv4")
+      .map(item => `${item.address}:${this.config.port}`);
+    const relay = this.relay.enabled ? { url: this.relay.url!, routeId: this.route.id } : undefined;
+    return { type: "HostRoutes", addresses, relay };
+  }
+
   request(command: GetLanStatus | CreatePairingOffer | ListTrustedClients | RevokeTrustedClient): CommandResult {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config };
       case "CreatePairingOffer": {
-        const lan = this.config.enabled;
-        const relay = this.relay.enabled ? { url: this.relay.url!, routeId: this.route.id } : undefined;
-        if (!lan && !relay) {
+        const { addresses, relay } = this.routes;
+        if (!this.config.enabled && !relay) {
           fail("LanDisabled", "Run tenon lan enable to pair over the local network, or tenon relay enable to pair through a relay");
         }
-        const addresses = !lan ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
-          .filter(item => !item.internal && item.family === "IPv4")
-          .map(item => `${item.address}:${this.config.port}`);
         if (!addresses.length && !relay) fail("NoLanAddress", "No LAN IPv4 address available");
         this.offer = new PairingOffer({
           deviceId: this.device.id, publicKey: publicKeyOf(this.secretKey), addresses, relay,

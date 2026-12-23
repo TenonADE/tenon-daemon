@@ -156,6 +156,8 @@ export async function startLan(peers: PeerManager, core: Core, logs: Logs, info:
       await next?.close();
       fail("LanConfigFailed", "Cannot save LAN configuration: " + (error as Error).message);
     }
+    // 旧监听关闭前先发出新地址，直连的手机才知道换到哪里。
+    peers.emit("routes");
     const old = listener;
     listener = next;
     initialPort = undefined;

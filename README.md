@@ -576,6 +576,7 @@ tenon clients revoke <clientId>
 - `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
+- 已配对的用户客户端协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay，局域网或 relay 的设置变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类客户端时不检查。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
 - 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 经 relay 连接手机
@@ -593,7 +594,7 @@ tenon relay disable
 - `status` 输出 `enabled`、`url`、`state` 和停下的原因 `reason`，含义见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成，随后用 `status` 查看。
 - 不带参数的 `enable` 沿用保存的地址和令牌，停下后用它重试。换地址时必须重新给令牌。daemon 未运行时修改保存的配置，下次启动生效。
 - 地址只接受 `wss://<host>[:port]`，本机回环地址可以用 `ws://`。
-- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥会换新路由，手机需要重新配对。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
+- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的手机直连一次就能更新，其他手机要重新配对。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
 - 断线后从约 1 秒开始逐次拉长重连间隔，最长 30 秒，被 relay 限流时等 1 分钟。75 秒没收到 relay 的 ping 视为断线。令牌错误、密钥不符、版本不支持或被取代时停下。控制连接断开不影响已接通的手机。
 - 关闭 relay 或 daemon 时断开所有经它的连接。配对、信任、撤销、心跳和权限与局域网直连相同，两个开关互不影响。
 - 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。电脑之间只直连，不走 relay。
