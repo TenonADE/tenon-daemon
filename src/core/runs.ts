@@ -41,6 +41,8 @@ export interface ActiveTurn {
   delivery?: Notification | SessionMessage;
   // 原生端已对这一轮有过回应。
   answered?: boolean;
+  // 原生端没有给出终态就报错，例如拒绝了这一轮。
+  broken?: boolean;
 }
 
 export interface LiveRun {

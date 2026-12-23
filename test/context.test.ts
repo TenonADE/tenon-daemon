@@ -28,8 +28,8 @@ class Boss extends FakeRuntime {
   broken = false;
   gate?: PromiseWithResolvers<void>;
   opening = 0;
-  /** 收到匹配的输入后断开。answer 表示断开前已有回应。 */
-  drop?: { match: string; answer?: boolean };
+  /** 收到匹配的输入后断开。answer 表示断开前已有回应，refuse 表示进程还在，只是拒绝这一轮。 */
+  drop?: { match: string; answer?: boolean; refuse?: boolean };
 
   override async startSession(input: OpenSession) {
     this.opening++;
@@ -51,7 +51,7 @@ class Boss extends FakeRuntime {
       const lost = drop();
       if (lost && turn.text.includes(lost.match)) {
         if (lost.answer) yield { type: "ItemAdded", item: { type: "agentMessage", id: "partial", status: "running", text: "par" } };
-        alive = false;
+        alive = !!lost.refuse;
         throw new Error("Disconnected");
       }
       const text = turn.text.split("</tenon-event>\n").at(-1)!;
@@ -409,9 +409,9 @@ it.each([["更换期间", true], ["平时", false]])("%s到达的回执，轮前
   if (refresh) expect(s.driver.inputs.find(i => i.text.endsWith("next"))!.text).toMatch(/kind="context"[^]*先别发布/);
 });
 
-it.each([["更换期间", true], ["平时", false]])("%s到达的回执，助手没回应就断开时保留，整理过的上下文也重新附上", async (_, refresh) => {
+it.each([["更换期间", "断开", true, false], ["平时", "断开", false, false], ["更换期间", "拒绝", true, true], ["平时", "拒绝", false, true]])("%s到达的回执，助手没回应就%s时保留，整理过的上下文也重新附上", async (_, _how, refresh, refuse) => {
   const s = await setup();
-  s.driver.drop = { match: 'kind="receipt"' };
+  s.driver.drop = { match: 'kind="receipt"', refuse };
   await receipt(s, refresh);
   await failedOnce(s);
   s.driver.drop = undefined;

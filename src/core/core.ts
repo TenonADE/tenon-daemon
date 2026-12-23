@@ -924,7 +924,7 @@ export class Core {
       const known = [...live.instructions.known], replay = this.runs.replay(run.sessionId);
       end = await this.drive(live, active);
       if (live.active !== active) return;
-      if (end.status === "failed" && native.alive === false && !active.answered && !active.cancel && !active.mute) {
+      if (end.status === "failed" && (active.broken || native.alive === false) && !active.answered && !active.cancel && !active.mute) {
         this.takeBack(live, active, known, replay);
         held = !!active.delivery;
       } else if (active.delivery && "messageId" in active.delivery) this.store.work.finishMessage(active.delivery);
@@ -970,7 +970,7 @@ export class Core {
       () => work.acknowledge(sessionId, delivery, turn.id));
   }
 
-  // 断开前助手没有任何回应，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
+  // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
   private takeBack(live: LiveRun, { turn, delivery }: ActiveTurn, known: Instruction[], replay?: Replay) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;
@@ -1009,6 +1009,7 @@ export class Core {
       return { type: "TurnEnded", status: "failed", reason: "Runtime stream ended without a terminal event", error: { kind: "transport" } };
     } catch {
       if (dialogs.callbacks.signal.aborted) return { type: "TurnEnded", status: "cancelled" };
+      active.broken = true;
       this.logger.warn({ turnId: turn.id }, "Runtime stream failed");
       return { type: "TurnEnded", status: "failed", reason: "Runtime stream failed", error: { kind: "transport" } };
     }
