@@ -1360,7 +1360,11 @@ export class Core {
       if (request) this.store.commit(sessionId, [], { request, result });
       return result;
     } finally {
-      for (const id of stopping) this.cancelling.delete(id);
+      for (const id of stopping) {
+        this.cancelling.delete(id);
+        // 轮次可能先于取消确认结束，轮末的唤醒已被挡下。话题的结论不随取消作废，在这里补发。
+        if (!this.runs.live.get(id)?.active && this.store.work.hasTopicMessage(id)) this.notify(id);
+      }
     }
   }
 

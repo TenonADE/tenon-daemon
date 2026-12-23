@@ -205,6 +205,11 @@ export class CollaborationStore {
     this.db.prepare("INSERT INTO topic_messages VALUES (?, ?, ?)").run(lastInsertRowid, topicId, itemId);
   }
 
+  hasTopicMessage(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM session_messages JOIN topic_messages ON message_id = id
+      WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId);
+  }
+
   /** 用户在这个会话里亲自输入的原文。 */
   quotes(sessionId: string) {
     return this.db.prepare(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.startedAt') AS time FROM items

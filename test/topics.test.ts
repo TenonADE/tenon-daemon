@@ -23,7 +23,10 @@ class TopicRuntime extends FakeRuntime {
   readonly steered: string[] = [];
   steerError?: Error;
   broken = false;
+  closed = 0;
   gate?: PromiseWithResolvers<void>;
+  /** 设置后，轮次先结束，取消确认等它放行。 */
+  cancelGate?: PromiseWithResolvers<void>;
 
   override async startSession(input: OpenSession) {
     this.opened.push(input);
@@ -37,6 +40,16 @@ class TopicRuntime extends FakeRuntime {
   private watch(session: Awaited<ReturnType<FakeRuntime["startSession"]>>) {
     const steer = session.steerTurn.bind(session);
     const send = session.sendTurn.bind(session);
+    const cancel = session.cancelTurn.bind(session);
+    const close = session.close.bind(session);
+    session.close = async () => {
+      this.closed++;
+      await close();
+    };
+    session.cancelTurn = async (...args) => {
+      await cancel(...args);
+      await this.cancelGate?.promise;
+    };
     session.steerTurn = async (id, text) => {
       if (this.steerError) throw this.steerError;
       this.steered.push(text);
@@ -335,6 +348,29 @@ it("重复或同时点击同一提议只建一个话题，重启后仍返回原�
   expect(await after.sessions(true)).toHaveLength(before + 2);
 });
 
+it("打开提议的话题期间主对话调低档位，不创建话题，提议仍可开始。用户自己开的不受限", async () => {
+  const { main, client, open, propose, items, driver, sessions, idle } = await setup();
+  const item = await propose(draft());
+  const proposal = { itemId: item.id, topicId: item.topics[0].id };
+  const before = await sessions(true);
+  const count = driver.opened.length;
+  driver.gate = Promise.withResolvers();
+  const proposed = open({ proposal });
+  const refused = expect(proposed).rejects.toMatchObject(error("PermissionDenied"));
+  const own = open();
+  await wait(() => expect(driver.opened).toHaveLength(count + 2));
+  await client.request({ type: "SendTurn", sessionId: main.id, text: "收紧", config: { ...main.config, permissionMode: "approval-required" } });
+  await idle();
+  driver.gate.resolve();
+  await refused;
+  expect(driver.closed).toBe(1);
+  expect(await own).toMatchObject({ config: { permissionMode: "auto" } });
+  expect(await sessions(true)).toHaveLength(before.length + 1);
+  expect(await items("topicProposal")).toEqual([item]);
+  expect(driver.turns.some(turn => turn.text.includes(draft().message))).toBe(false);
+  expect(await open({ proposal })).toMatchObject({ config: { permissionMode: "approval-required" } });
+});
+
 it("第一条消息发送失败时保留话题，原因写在日志里", async () => {
   const { open, items, turns } = await setup();
   const topic = await open({ message: { text: "看这个", references: ["gone"] } });
@@ -447,6 +483,32 @@ it("助手不支持插话时等本轮结束，期间再次交回只送最新一�
   await wait(async () => expect(delivered(await items("topicResult"))).toEqual([false, true]));
   expect(wakes(driver)).toEqual([expect.stringContaining("第二版")]);
   await wait(async () => expect(await turns()).toHaveLength(2));
+});
+
+it("取消主对话时轮次先结束、取消确认后到，排队的交回仍送达一次，子任务回执保持静默", async () => {
+  const driver = new TopicRuntime();
+  driver.capabilities.steer = false;
+  const { main, client, open, start, submit, items, turns, idle, runtime } = await setup(driver);
+  const topic = await open();
+  await start(main.id, "wait");
+  await client.request({ type: "Delegate", sessionId: main.id, delegationId: "d", projectId: "work", targetRuntimeId: runtime.id,
+    canDelegate: false, task: "wait", notification: "after_turn" });
+  await start(topic.id, "wait");
+  await submit(topic.id);
+  driver.cancelGate = Promise.withResolvers();
+  const cancelled = client.request({ type: "CancelSession", sessionId: main.id });
+  await wait(async () => {
+    expect((await turns())[0]!.status).toBe("cancelled");
+    expect((await items("delegation"))[0]!.status).toBe("cancelled");
+  });
+  expect(delivered(await items("topicResult"))).toEqual([false]);
+  driver.cancelGate.resolve();
+  await cancelled;
+  await wait(async () => expect(delivered(await items("topicResult"))).toEqual([true]));
+  await idle();
+  expect(await turns()).toHaveLength(2);
+  expect(wakes(driver)).toHaveLength(1);
+  expect(driver.turns.some(turn => turn.text.includes('kind="receipt"'))).toBe(false);
 });
 
 it("未送达的交回在重启后补发一次", async () => {

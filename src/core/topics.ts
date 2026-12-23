@@ -94,9 +94,11 @@ export class Topics {
     };
     const runtime = await runs.discover(session, signal);
     requireConfig(runtime, config);
-    const live = runs.live.get(main.id);
-    const mainMode = permission(live?.runtime ?? await runs.discover(main, signal), main.config, live?.native);
+    const mainRuntime = runs.live.get(main.id)?.runtime ?? await runs.discover(main, signal);
+    // 打开期间用户可能调整主对话的档位，每次都读当前的配置和实际档位。
     const check = (native?: RuntimeSession) => {
+      const live = runs.live.get(main.id);
+      const mainMode = permission(live?.runtime ?? mainRuntime, store.session(main.id).config, live?.native);
       if (proposal && higherPermission(mainMode, permission(runtime, config, native))) {
         fail("PermissionDenied", "A proposed topic cannot exceed the permission mode of its Super Agent");
       }
@@ -119,6 +121,7 @@ export class Topics {
     } else opened = { live: await runs.open(session, signal, { runtime }) };
     try {
       checkCancelled(signal);
+      // 从这里到写库保持同步，档位不会在检查之后再变。
       check(opened.live.native);
       const others: { sessionId: string; drafts: NewEvent[] }[] = [];
       if (previous && archivePrevious) {
