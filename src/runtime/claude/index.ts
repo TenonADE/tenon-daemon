@@ -7,9 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
-import {
-  forkSession, getSessionInfo, getSessionMessages, query, type EffortLevel, type ModelInfo, type Options, type Query, type SDKMessage, type SDKUserMessage, type SlashCommand,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { CancelDeadline, killTree } from "../cancel.js";
@@ -22,6 +20,7 @@ import { turnError } from "../failure.js";
 import { claudeQuota, unixMillis } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
+import { loadClaudeSdk, type ClaudeSdk } from "./sdk.js";
 
 export function localClaudeDrivers(path?: string): RuntimeDriver[] {
   return [localDriver("claude", createClaudeDriver, path)];
@@ -83,18 +82,20 @@ type ClaudeCommand = SlashCommand & { descriptionEnding?: string; menuDescriptio
 const builtins = new Set(["compact", "context", "usage", "init", "code-review", "security-review", "simplify"]);
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
+  const sdkFor = (signal: AbortSignal) => withSignal(signal, () => loadClaudeSdk(pathToClaudeCodeExecutable));
+
   async function open({ project, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
     let session: ClaudeSession | undefined;
     try {
-      deadline.throwIfAborted();
+      const api = await sdkFor(deadline);
       if (resume !== undefined) {
-        const info = await withSignal(deadline, () => getSessionInfo(resume, { dir: cwd }));
+        const info = await withSignal(deadline, () => api.getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume),
+      session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume),
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
@@ -112,6 +113,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
   return {
     harness: "claude", accountId: "default", systemInstructions: true,
     async generateAssist({ model, instructions, data, signal, cwd }) {
+      const { query } = await sdkFor(signal);
       const abortController = new AbortController();
       const abort = () => abortController.abort();
       signal.throwIfAborted();
@@ -145,6 +147,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       permissionModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
     },
     async discover(signal) {
+      const { query } = await sdkFor(signal);
       const prompt = new PassThrough({ objectMode: true });
       const sdk = query({ prompt, options: {
         pathToClaudeCodeExecutable, env: probeEnv("claude"), persistSession: false, settingSources: ["user"],
@@ -171,6 +174,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       }
     },
     async listCommands(cwd, signal) {
+      const { query } = await sdkFor(signal);
       const prompt = new PassThrough({ objectMode: true });
       const sdk = query({ prompt, options: {
         pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), persistSession: false,
@@ -192,6 +196,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     },
     async forkSession(input, { nativeSessionId, boundaryId }) {
       const { project: { path: dir }, signal } = input;
+      const { getSessionMessages, forkSession } = await sdkFor(signal);
       const messages = await withSignal(signal, () => getSessionMessages(nativeSessionId, { dir })).catch(() => []);
       signal.throwIfAborted();
       if (!messages.some(m => m.uuid === boundaryId && m.session_id === nativeSessionId)) return;
@@ -263,7 +268,7 @@ class ClaudeSession implements RuntimeSession {
   private retired = false;
 
   constructor(
-    readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
+    private readonly api: ClaudeSdk, readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
     private readonly binary: string, private hasHistory: boolean, private readonly promptSuggestions: boolean,
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
@@ -275,7 +280,7 @@ class ClaudeSession implements RuntimeSession {
   }
 
   async readTitle() {
-    const info = await getSessionInfo(this.nativeSessionId, { dir: this.cwd });
+    const info = await this.api.getSessionInfo(this.nativeSessionId, { dir: this.cwd });
     if (info?.sessionId !== this.nativeSessionId) return;
     // summary 会回退到首条输入，不能把这条回退当成生成的标题。
     return info.customTitle ?? (info.summary !== info.firstPrompt ? info.summary : undefined);
@@ -366,7 +371,7 @@ class ClaudeSession implements RuntimeSession {
         return result;
       },
     };
-    const sdk: ClaudeQuery = query({ prompt: input, options });
+    const sdk: ClaudeQuery = this.api.query({ prompt: input, options });
     try {
       const init = await withSignal(signal, () => sdk.initializationResult());
       if (this.servers && init.mcp_servers_applied !== true) {
@@ -474,7 +479,7 @@ class ClaudeSession implements RuntimeSession {
   async *sendTurn(turn: RuntimeTurn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive || this.active) throw new Error("Claude session unavailable");
     this.suggestion = undefined;
-    const output = new TurnOutput(this.nativeSessionId, this.cwd, callbacks.forkPoint);
+    const output = new TurnOutput(this.api, this.nativeSessionId, this.cwd, callbacks.forkPoint);
     const active: ActiveTurn = {
       id: turn.id, promptId: randomUUID(), callbacks, output, done: new AbortController(), steers: new Map(),
       deadline: new CancelDeadline(),

@@ -244,6 +244,8 @@ it("取消打开时终止尚未完成初始化的进程", async () => {
   init.mockReturnValue(new Promise(() => {}));
   const controller = new AbortController();
   const session = driver.startSession({ ...opening(), signal: controller.signal });
+  // 等 SDK 加载完且进程已开始初始化，再验证取消会关闭进程。
+  await vi.waitFor(() => expect(init).toHaveBeenCalledOnce());
   controller.abort();
   await expect(session).rejects.toThrow();
   expect(closed).toHaveBeenCalledTimes(1);

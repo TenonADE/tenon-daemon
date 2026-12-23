@@ -569,6 +569,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 
 - 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
 - 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
+- `@anthropic-ai/claude-agent-sdk` 仅作开发依赖，公开安装包不含 SDK 和它附带的 Claude Code 平台包。首次探测或使用 Claude 时优先从开发环境的 `node_modules` 加载，再读 `$TENON_HOME/claude-agent-sdk/<版本>/sdk.mjs`。没有缓存且检测到 `claude` 时才从 npm registry 下载固定版本。并发请求共用一次下载，按锁文件对应的 SHA-512 校验后用系统 `/usr/bin/tar` 提取独立的 `sdk.mjs`，同目录原子改名，新版加载成功后清理旧版。下载或校验失败的原因见 Claude 的 `discoveryError`，手动刷新 Runtime 可重试。升级时同步修改 `src/runtime/claude/sdk.ts` 的版本和校验值，并复核入口是否新增外部运行依赖。
 - 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。Write、Edit、MultiEdit 审批前读取会话工作目录里的现有文件算出 diff，只读不超过 1 MiB 的普通文本文件，符号链接按实际位置判断。目录外、读不到或内容对不上时不给 diff，题面照旧显示原始输入。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
 - 引导等待原生用户消息 UUID 确认。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。

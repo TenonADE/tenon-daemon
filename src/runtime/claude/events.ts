@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  getSessionMessages, getSubagentMessages, type Query, type SDKMessage, type SDKResultMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ClaudeSdk } from "./sdk.js";
 import type { EndStatus, UsageRequest, UsageUpdated } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
@@ -156,7 +155,7 @@ export class TurnOutput {
   private readonly seen = new Set<string>();
   private compacted = false;
 
-  constructor(private readonly sessionId: string, private readonly cwd: string,
+  constructor(private readonly api: ClaudeSdk, private readonly sessionId: string, private readonly cwd: string,
     private readonly forkPoint?: TurnCallbacks["forkPoint"]) {}
 
   routeFor(toolId: string, agentId?: string) {
@@ -317,7 +316,7 @@ export class TurnOutput {
   private async recover(id: string, child: Child) {
     const options = { dir: this.cwd };
     if (!child.task || !child.agentId && child.result === undefined) {
-      const history = await getSessionMessages(this.sessionId, options).catch(() => []);
+      const history = await this.api.getSessionMessages(this.sessionId, options).catch(() => []);
       for (const frame of history) {
         const blocks = object(frame.message).content;
         if (!Array.isArray(blocks)) continue;
@@ -333,7 +332,7 @@ export class TurnOutput {
       }
     }
     if (child.agentId && (!child.task || child.result === undefined)) {
-      const history = await getSubagentMessages(this.sessionId, child.agentId, options);
+      const history = await this.api.getSubagentMessages(this.sessionId, child.agentId, options);
       const first = history.find(message => message.type === "user");
       if (first) child.task ||= historyText(first.message);
       const last = history.findLast(message => message.type !== "system");
