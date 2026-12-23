@@ -331,6 +331,16 @@ it("多个很大的待处理条目都带上，截短后连同工具放进一帧�
   expect(reader.timeline).toEqual(store.snapshot(id).items);
 });
 
+it("工具的路径列表过大时省略，首屏仍能取出", () => {
+  const store = memory();
+  start(store, "a");
+  const locations = Array.from({ length: 6000 }, (_, i) => ({ path: "/work/" + "目录/".repeat(12) + i }));
+  add(store, ...["one", "two"].map(name => tool(name, "a", { status: "running", rawInput: { name }, locations })));
+  const first = page(store, 10);
+  expect(first.truncatedItems).toEqual(["one", "two"]);
+  expect(first.items).toMatchObject(["one", "two"].map(title => ({ title, status: "running", rawInput: null, locations: [] })));
+});
+
 it("父条目与子条目合计放不下时一起截短，翻到父条目时换成完整内容", () => {
   const store = memory();
   start(store, "a");
