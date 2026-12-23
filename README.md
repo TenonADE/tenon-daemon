@@ -279,6 +279,8 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 | agy 和其他 ACP | 声明了 `sessionCapabilities.additionalDirectories` 时随 `session/new`、`session/resume` 传入 |
 | Grok、Pi | 不传。Grok 未声明这项能力，Pi 不限制目录 |
 
+`auto` 档下，Codex 写这些目录以外的位置要经沙箱授权，由它的自动审查决定。agy 和 Grok 的 `auto` 档不限制写入位置，范围只靠说明约束。
+
 ## 无人值守
 
 默认关闭。创建时可加 `--unattended`，或运行 `tenon session unattended "$SESSION_ID" on`，关闭用 `off`。开启后本会话及原生子任务已在等待和新到的审批均自动选择本次允许，其次选择本会话允许，不区分风险。只有持久许可或拒绝选项时仍等人处理。问答、表单和 URL 也等用户回答。审批记录中的 `decidedBy` 标明 `unattended` 或 `user`。不会切换原生权限或计划模式。
