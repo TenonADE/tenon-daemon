@@ -41,6 +41,7 @@ pnpm test
 | `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
 | `src/core/change-run.ts`、`src/core/history.ts` | 切换运行、预算回放与历史分页 |
 | `src/mcp/`、`src/api/mcp-access.ts` | stdio 工具、注入量估算和按会话授权 |
+| `src/core/remote-projects.ts` | 其他电脑上的项目：汇总可选项、核对总管的绑定 |
 | `src/plugins/` | 本地目录预览和安装、插件进程、双向 JSON-RPC、动作与视图 |
 | `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
 | `src/cli.ts`、`src/cli/` | Commander 入口、进程管理和业务命令 |
@@ -140,14 +141,16 @@ tenon plugin enable remote-hand
 tenon session create --project "$APP" --runtime "$RUNTIME_ID" --title "发布检查" \
   --plugin super-agent --managed-project "$API"
 tenon session plugins "$SESSION_ID" --managed-project "$API" --managed-project "$DOCS"
+tenon project list --remote
+tenon session plugins "$SESSION_ID" --managed-project "$API" --remote-project "$B_PEER:$B_PROJECT"
 tenon session plugins "$SESSION_ID" --clear
 ```
 
-- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，只传 `--managed-project` 时保留会话原有的其他绑定，`--clear` 清除显式绑定。
+- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，只传 `--managed-project` 时保留会话原有的其他绑定，`--clear` 清除显式绑定。
 - 记忆按会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
 - 启用 remote hand 时自动打开跨机开关，无需再传 `--peer true`。两台电脑都要启用。用法见 [plugins/remote-hand](../plugins/remote-hand/README.md)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。远端 Run 暂不支持。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
-- 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。
+- 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。已连接电脑上的会话用 `--remote-reference "$B_PEER:$SESSION_ID"` 引用，只能读取，不能回复。
 
 ### Runtime 与会话
 
@@ -318,6 +321,17 @@ tenon delegation cancel "$ROOT" verify
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
 - A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
 
+### 其他电脑的项目和会话
+
+双方协商 `remoteProjects` 后，A 可以使用 B 上的项目和会话，B 不能反过来使用 A 的。旧版本返回 `PeerUnsupported` 并提示更新哪台电脑。
+
+- `tenon project list --remote` 列出已连接电脑的项目和连接状态。带 `sessionId` 查询时还包含该总管已选、现在不可用的项目，`unavailable` 为 `offline`、`removed`、`revoked` 或 `unsupported`。
+- 总管的绑定用 `remoteProjects` 记录电脑和项目。新选的项目需要 B 在线并核对存在，已选的在 B 离线后保留。工作目录仍是 A 的项目。两台电脑的项目 ID 可能相同，所以给模型和记忆用 `<peerId>:<projectId>`。
+- 派到这些项目时，A 不需要有对应项目或提交。省略基线就从 B 的当前 HEAD 开始，未提交的改动不带入，也可以指定分支或提交。独立工作树、授权、层数、审批和回执与普通跨机委派相同。没有选过的项目返回 `PermissionDenied`。
+- 移除已选项目时，尚未获准的委派一并取消，已经开始的不受影响。
+- 总管可以列出这些项目最近 50 个未归档的主会话并读取内容，不能发消息。普通会话只能读取本轮 `@` 过的远端会话。读取经 A 的 daemon 到 B，B 的三档授权都允许读取，关闭或撤销后立即拒绝。内容不在 A 保存副本。
+- 远端项目的项目记忆保存在 A 的 `$TENON_HOME/plugin-data/memory/`，不读写 B 的记忆。
+
 ## 远端 Run 和插件跨机通道
 
 `tenon session create` 和 `tenon handoff` 同时传 `--peer <peerId>` 和 `--workspace-provider <pluginId>` 时选择远端运行机，省略两项时选择本机。声明 `contributes.workspaceProvider` 的插件只通过 `Session.remote.workspaceProvider` 生效，使用 `CreateSession.plugins` 或 `SetSessionPlugins` 显式绑定会报 `InvalidPlugin`。
@@ -353,21 +367,21 @@ tenon mcp --session "$ROOT"
 | 工具 | 范围 |
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
-| `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
-| `session_reference` | 仅限用户在活跃轮引用的会话。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
-| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
+| `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
+| `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
-有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，读取会话、发消息和历史回读仍限本机。
+有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付，发消息和历史回读仍限本机。
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 742 tokens，启用了工作区提供者时 794 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 108 tokens，另计插件的 `task` 和说明共 447 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 180 tokens，另计插件的 `task` 和说明共 481 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 

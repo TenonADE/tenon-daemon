@@ -8,6 +8,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
+import { parseRemoteProject } from "../core/remote-projects.js";
 import { addProject, baseInstructions, paths, readLan, readProjects, setLan } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { projectList, repository } from "../workspaces/metadata.js";
@@ -78,17 +79,29 @@ async function watch(client: Client, sessionId: string, cursor: number) {
 
 function bindingOptions(command: Command) {
   return command.option("--plugin <id>", "Bind a session plugin (repeatable)", repeat)
-    .option("--managed-project <id>", "Add a Super Agent project (repeatable, includes the session project)", repeat);
+    .option("--managed-project <id>", "Add a Super Agent project (repeatable, includes the session project)", repeat)
+    .option("--remote-project <peerId:projectId>", "Add a Super Agent project on a connected computer (repeatable)", repeat);
 }
 
-function bindings(args: { plugin?: string[]; managedProject?: string[] }, project?: string): SessionPlugin[] {
+// 远端的项目和会话都写作 <peerId>:<id>。
+function remoteId(value: string) {
+  const { peerId, projectId: id } = parseRemoteProject(value) ?? {};
+  if (!peerId || !id) throw new Error("Expected <peerId>:<id>");
+  return { peerId, id };
+}
+
+type BindingArgs = { plugin?: string[]; managedProject?: string[]; remoteProject?: string[] };
+
+function bindings(args: BindingArgs, project?: string): SessionPlugin[] {
   const ids = new Set(args.plugin);
-  if (!args.managedProject?.length) return [...ids].map(pluginId => ({ pluginId }));
-  if (!project) throw new Error("--managed-project requires a session project");
+  if (!args.managedProject && !args.remoteProject) return [...ids].map(pluginId => ({ pluginId }));
+  if (!project) throw new Error("Super Agent projects require a session project");
   ids.delete("super-agent");
   const extra = new Set(args.managedProject);
   extra.delete(project);
-  return [{ pluginId: "super-agent", projectIds: [project, ...extra] }, ...[...ids].map(pluginId => ({ pluginId }))];
+  const remote = args.remoteProject?.map(remoteId).map(({ peerId, id }) => ({ peerId, projectId: id }));
+  return [{ pluginId: "super-agent", projectIds: [project, ...extra],
+    ...(remote && { remoteProjects: remote as SessionPlugin["remoteProjects"] }) }, ...[...ids].map(pluginId => ({ pluginId }))];
 }
 
 function remoteOptions(command: Command) {
@@ -237,7 +250,8 @@ export function program() {
   project.command("search <projectId> [query]").description("Find project files, skipping ignored ones")
     .option("--limit <count>", "Maximum number of files", "20").action((projectId, query = "", { limit }) =>
       withClient(client => client.request({ type: "SearchFiles", projectId, query, limit: Number(limit) })));
-  project.command("list").action(async () => {
+  project.command("list").option("--remote", "List projects on connected computers").action(async ({ remote }) => {
+    if (remote) return withClient(client => client.request({ type: "ListRemoteProjects" }));
     try {
       return await withClient(client => client.request({ type: "ListProjects" }));
     } catch (error) {
@@ -297,23 +311,25 @@ export function program() {
     const remote = remoteTarget(args);
     return withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote, title: args.title,
-      ...((args.plugin || args.managedProject) && { plugins: bindings(args, args.project) }),
+      ...((args.plugin || args.managedProject || args.remoteProject) && { plugins: bindings(args, args.project) }),
       unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     }));
   });
   bindingOptions(session.command("plugins <sessionId>")).option("--clear", "Unbind all session plugins")
     .action((sessionId, args) => withClient(async client => {
-      if (!!args.clear === !!(args.plugin || args.managedProject)) throw new Error("Specify bindings or --clear");
+      if (!!args.clear === !!(args.plugin || args.managedProject || args.remoteProject)) throw new Error("Specify bindings or --clear");
       const { sessions } = await client.request({ type: "ListSessions", includeArchived: true });
       const session = sessions.find(s => s.id === sessionId);
       // 只改负责的项目时保留其他绑定，避免顺手关掉记忆。
-      const plugin = args.plugin ?? (args.managedProject && session?.plugins?.map(p => p.pluginId));
+      const plugin = args.plugin ?? ((args.managedProject || args.remoteProject) && session?.plugins?.map(p => p.pluginId));
       return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin }, session?.projectId) });
     }));
   configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)
+    .option("--remote-reference <peerId:sessionId>", "Mention a session on a connected computer, read-only (repeatable)", repeat)
     .option("--attach <file>", "Attach a file or image (repeatable)", repeat)
     .action((sessionId, text, args) => withClient(async client => client.request({
       type: "SendTurn", sessionId, text, config: selection(args), references: args.reference,
+      remoteReferences: args.remoteReference?.map(remoteId).map(({ peerId, id }: ReturnType<typeof remoteId>) => ({ peerId, sessionId: id })),
       attachments: args.attach && await upload(client, args.attach),
     })));
   configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")

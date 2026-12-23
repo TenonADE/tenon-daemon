@@ -145,7 +145,7 @@ export class Store {
     return this.find(id) ?? fail("SessionNotFound", `Unknown session: ${id}`);
   }
 
-  private find(id: string) {
+  find(id: string) {
     const row = this.db.prepare("SELECT payload FROM sessions WHERE id = ?").get(id);
     const session = row && entity(row);
     return session?.type === "Session" ? session : undefined;

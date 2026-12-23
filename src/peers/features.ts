@@ -6,7 +6,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
-  daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false,
+  daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
@@ -24,7 +24,8 @@ export function peerCommand(command: Command) {
     case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
-    case "DecideRemoteApproval": case "GetRemoteDelegationTree": return true;
+    case "DecideRemoteApproval": case "GetRemoteDelegationTree":
+    case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return true;
     default: return false;
   }
 }
@@ -60,6 +61,12 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
+  if (!features.remoteProjects && (
+    ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions", "ReadPeerSession"].includes(command.type) ||
+    command.type === "SendTurn" && command.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
+    command.type === "ResolveDelegationTarget" && command.head ||
+    (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
+  )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
   if (!features.attachments && (command.type === "UploadAttachment" || command.type === "ReadAttachment" ||
       (command.type === "SendTurn" || command.type === "SteerTurn") && command.attachments)) {
     fail("PeerUnsupported", "Upgrade the daemon to support attachments");

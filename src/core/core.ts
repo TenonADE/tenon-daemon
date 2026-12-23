@@ -3,7 +3,7 @@ import { hash, randomUUID } from "node:crypto";
 import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
-  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
+  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
   SetDelegationTools, SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
@@ -18,6 +18,7 @@ import { PluginHost } from "../plugins/host.js";
 import { workspaceResolver } from "../workspaces/index.js";
 import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
+import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
@@ -173,6 +174,8 @@ export class Core {
     switch (command.type) {
       case "ListRemoteRuntimes": return this.runs.channels?.list(signal) ?? { type: "RemoteRuntimes", runtimes: [] };
       case "ListDelegationTargets": return remoteTargets(this, command, signal);
+      case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
+        command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
       case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
@@ -375,7 +378,8 @@ export class Core {
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
     const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
     if (command.plugins) this.plugins.validate(command.plugins, command.projectId, true);
-    const plugins = command.plugins && await this.plugins.withMemory(command.plugins);
+    const plugins = command.plugins &&
+      await this.plugins.withMemory(await resolveBindings(this.remote?.peers, command.plugins));
     const id = randomUUID();
     const scratch = command.projectId === undefined ? createScratch(this.runs.config, id, this.deviceId) : undefined;
     const projectId = command.projectId ?? scratch!.id;
@@ -461,6 +465,7 @@ export class Core {
     }
     if (command.type === "SetSessionPlugins") {
       this.plugins.validate(command.plugins, session.projectId, !session.delegatedFrom && !session.parentSessionId);
+      command = { ...command, plugins: await resolveBindings(this.remote?.peers, command.plugins, session) };
       if (!this.plugins.coordinates(session.plugins)) {
         command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
       }
@@ -469,7 +474,7 @@ export class Core {
     this.approvals.recheck();
     if (result.type === "Session") {
       this.sessionBound(result);
-      if (session.plugins?.some(p => p.projectIds)) this.cancelOutside(result);
+      if (session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
     }
     if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
@@ -477,11 +482,18 @@ export class Core {
   }
 
   // 负责范围缩小后，撤回发往范围外项目、还在等授权的委派。
-  private cancelOutside(session: Session) {
-    const { projectIds } = this.runs.scope(session);
+  private cancelOutside(session: Session, before: ManagedRemoteProject[] = []) {
+    const { projectIds, remoteProjects } = this.runs.scope(session);
+    const kept = new Set(remoteProjects.map(remoteProjectId));
+    const removed = new Set(before.map(remoteProjectId).filter(id => !kept.has(id)));
     for (const edge of this.store.work.children(session.id)) {
       if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
       const job = this.store.work.command(session.id, edge.id);
+      if (edge.targetPeerId && !job.sourceProjectId && job.projectId) {
+        const id = remoteProjectId({ peerId: edge.targetPeerId, projectId: job.projectId });
+        if (removed.has(id)) this.cancelPending(edge);
+        if (removed.has(id) || kept.has(id)) continue;
+      }
       const projectId = edge.targetPeerId ? job.sourceProjectId ?? session.projectId : edge.projectId;
       if (!projectIds.includes(projectId)) this.cancelPending(edge);
     }
@@ -727,6 +739,15 @@ export class Core {
   async reference(live: LiveRun, command: ReadReference | ReplyToReference, signal: AbortSignal) {
     const { sessionId } = command;
     const active = live.active!;
+    const remote = !active.turn.references?.includes(sessionId) &&
+      active.turn.remoteReferences?.find(ref => ref.sessionId === sessionId);
+    if (remote) {
+      if (command.type === "ReplyToReference") {
+        fail("ReadOnlySession", "This session is on another computer and is read-only. Ask the user to reply there.");
+      }
+      requireComputer(this.remote?.peers, remote.peerId);
+      return this.remote!.peers.request(remote.peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor });
+    }
     if (command.type === "ReadReference") {
       // 游标只属于这次引用，分页回读主线原文，不包含工具输入、审批或隐藏推理。
       return readReference(this.store.work, sessionId, active.turn.id, command.cursor);
@@ -769,6 +790,9 @@ export class Core {
         const { title } = this.store.session(id);
         return { id, title };
       });
+      const elsewhere = command.remoteReferences?.map(({ peerId, sessionId: id, title }) =>
+        ({ id, title, computer: requireComputer(this.remote?.peers, peerId).name, readOnly: true }));
+      const mentions = references || elsewhere ? [...references ?? [], ...elsewhere ?? []] : undefined;
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
@@ -779,9 +803,9 @@ export class Core {
       }
       const enabled = this.runs.enabled(session);
       let current = this.runs.live.get(sessionId);
-      if (current && ((references && !current.references) || this.runs.toolsChanged(session, current) ||
+      if (current && ((mentions && !current.references) || this.runs.toolsChanged(session, current) ||
           (current.tools !== "unavailable" && (current.tools === "on") !== enabled))) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!references);
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions);
         current = this.runs.live.get(sessionId);
       }
       let live = current;
@@ -807,7 +831,7 @@ export class Core {
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
           const context = saved?.runId === previous.id ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
-            previous: untouched ? undefined : previous, replay: context, references: !!references,
+            previous: untouched ? undefined : previous, replay: context, references: !!mentions,
           });
           if (context) replay = { ...context, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
@@ -816,6 +840,7 @@ export class Core {
         this.checkExecution({ ...session, config }, live);
         const turn = this.turn(live.run, text, config);
         if (command.references) turn.references = command.references;
+        if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
         if (reply) {
           if (reply.live.active !== reply.active || reply.active.cancel) fail("TurnNotActive", "Reference expired");
           turn.replyFrom = reply.live.run.sessionId;
@@ -857,7 +882,7 @@ export class Core {
         const input = turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
           : this.store.attachments.describe(request && !byAgent ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = references ? input + "\n\n" + tenonEvent("references", JSON.stringify(references)) : input;
+        const prompt = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions)) : input;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
           !!reply || (!!request && !byAgent), notice ?? message);
         if (current && live !== current) {

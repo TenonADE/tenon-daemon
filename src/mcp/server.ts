@@ -6,6 +6,7 @@ import {
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, replyEntries, sessionEntries, sessionPage } from "./read-session.js";
 import { definitions, mirrorSource, remoteSource } from "./tools.js";
 
@@ -83,7 +84,14 @@ export async function call(client: Client, sessionId: string, name: string, args
       return send({ type: "DecideAgentApproval", decision: name === "approve" ? "allowOnce" : "escalate", ...args });
     case "delegate": {
       const { baseRef, ...fields } = args;
-      const remote = args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
+      const elsewhere = parseRemoteProject(args.projectId);
+      if (elsewhere) {
+        if (args.workspaceProvider !== undefined || args.targetPeerId !== undefined && args.targetPeerId !== elsewhere.peerId) {
+          fail("InvalidArguments", "This project is on another computer. Omit workspaceProvider and targetPeerId");
+        }
+        Object.assign(fields, { targetPeerId: elsewhere.peerId, projectId: elsewhere.projectId });
+      }
+      const remote = !!elsewhere || args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
       if (args.workspaceProvider !== undefined && (args.targetPeerId === undefined || baseRef !== undefined || args.sourceProjectId !== undefined)) {
         fail("InvalidArguments", "Remote hand needs targetPeerId and a local projectId, without baseRef or sourceProjectId");
       }
@@ -98,9 +106,17 @@ export async function call(client: Client, sessionId: string, name: string, args
       return send({ type: args.text === undefined ? "ReadReference" : "ReplyToReference", ...args });
     case "list_projects": {
       const { projects } = await client.request({ type: "ListProjects" });
-      return projects.map(({ id, name }) => ({ id, name }));
+      const local = projects.map(({ id, name }) => ({ id, name }));
+      if (!client.features.remoteProjects) return local;
+      const { computers } = await client.request({ type: "ListRemoteProjects" });
+      return [...local, ...computers.flatMap(({ peerId, name: computer, projects }) => projects.map(({ id, ...project }) =>
+        ({ id: remoteProjectId({ peerId, projectId: id }), ...project, computer })))];
     }
     case "list_runtimes": {
+      if (args.projectId !== undefined) {
+        const project = parseRemoteProject(args.projectId) ?? fail("InvalidArguments", "Expected a project on another computer");
+        return send({ type: "ListDelegationTargets", sessionId, ...project });
+      }
       if (args.sourceProjectId !== undefined && (typeof args.sourceProjectId !== "string" || !args.includeRemote)) {
         fail("InvalidArguments", "Expected a remote source project");
       }
@@ -114,7 +130,13 @@ export async function call(client: Client, sessionId: string, name: string, args
       }
       return send(targets);
     }
-    case "list_sessions": return send({ type: "ListSessions", ...args });
+    case "list_sessions": {
+      const project = parseRemoteProject(args.projectId);
+      if (!project) return send({ type: "ListSessions", ...args });
+      const { sessions, truncated } = await client.request({ type: "ListPeerSessions", ...project });
+      return { readOnly: true, sessions: sessions.map(({ id, title, runtimeId, updatedAt }) => ({ id, title, runtimeId, updatedAt })),
+        ...(truncated && { note: "Only the most recent sessions are listed." }) };
+    }
     case "read_session": {
       const { revision, ...ids } = args;
       const { delegationId, cursor, query } = ids;
@@ -122,7 +144,18 @@ export async function call(client: Client, sessionId: string, name: string, args
           (revision !== undefined && (!Number.isSafeInteger(revision) || delegationId === undefined))) {
         fail("InvalidArguments", "Specify either sessionId or delegationId. revision is an integer and needs delegationId");
       }
-      const items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
+      let items: SessionItem[];
+      try {
+        items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
+      } catch (error) {
+        // 本机没有这个会话时，再到负责的远端项目里找。
+        if (!args.sessionId || !client.features.remoteProjects || !(error instanceof RequestError &&
+            error.detail.type === "CommandError" && ["SessionNotFound", "NotFound"].includes(error.detail.code)) ||
+            !builtins.some(tool => tool.name === "list_projects")) throw error;
+        const page = await client.request({ type: "ReadReference", sessionId: args.sessionId as string, cursor: cursor as string });
+        if (query !== undefined) fail("InvalidArguments", "This session is on another computer. Omit query and page with cursor");
+        return { readOnly: true, ...page };
+      }
       if (delegationId === undefined) return sessionPage(sessionEntries(items), cursor as string, query as string);
       let card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);
       if (card?.type !== "delegation") fail("NotFound", "Unknown delegation");

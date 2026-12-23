@@ -79,7 +79,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
       return peers.handleRequest({ sourcePeerId, access, agentApproval: features.agentApproval }, request, signal, sink, streams);
     }
-    if (peerCommand(command)) fail("PermissionDenied", "Requires an authenticated daemon");
+    // 会话工具可以请本机 daemon 列出总管负责的远端项目里的会话，由 authorizeMcp 限制范围。
+    if (peerCommand(command) && !(mcp && command.type === "ListPeerSessions")) fail("PermissionDenied", "Requires an authenticated daemon");
     requireFeatures(command, features, core.deviceId);
     if (mcp) {
       const result = authorizeMcp(core, mcp, request, signal);

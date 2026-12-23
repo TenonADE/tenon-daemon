@@ -1,6 +1,7 @@
-import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import type { Core } from "../core/core.js";
-import { fail } from "../core/errors.js";
+import { checkCancelled, fail, RequestError } from "../core/errors.js";
+import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { validateTool } from "../plugins/tools.js";
 import { remoteIntent } from "../peers/features.js";
@@ -39,6 +40,26 @@ async function callTool(core: Core, session: Session, tools: PluginManifest[], c
   return deny();
 }
 
+// 会话在哪台电脑由对方确认。只查负责的项目，已知离线或撤销的电脑也要说明，不能当成会话不存在。
+async function readManaged(core: Core, parent: Session, { sessionId, cursor }: ReadReference, signal: AbortSignal) {
+  const managed = Map.groupBy(core.runs.scope(parent).remoteProjects, p => p.peerId);
+  let missing: unknown;
+  for (const [peerId, projects] of managed) {
+    const [first, ...rest] = projects.map(p => p.projectId);
+    try {
+      requireComputer(core.remote?.peers, peerId);
+      return await core.remote!.peers.request(peerId, { type: "ReadPeerSession", sessionId, projectIds: [first!, ...rest], cursor });
+    } catch (error) {
+      checkCancelled(signal);
+      if (!(error instanceof RequestError && error.detail.type === "CommandError")) throw error;
+      if (error.detail.code === "InvalidHistoryCursor") throw error;
+      if (error.detail.code !== "NotFound") missing ??= error;
+    }
+  }
+  if (missing) throw missing;
+  return deny();
+}
+
 export function authorizeMcp(core: Core, caller: Required<McpContext>, request: Request, signal: AbortSignal):
   CommandResult | Promise<CommandResult> | undefined {
   const { command } = request;
@@ -73,8 +94,11 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return;
   }
   if (command.type === "ReadReference" || command.type === "ReplyToReference") {
-    if (!live.references || !live.active?.turn.references?.includes(command.sessionId)) deny();
-    return core.reference(live, command, signal);
+    const { references, remoteReferences } = live.active?.turn ?? {};
+    if (live.references && (references?.includes(command.sessionId) ||
+        remoteReferences?.some(ref => ref.sessionId === command.sessionId))) return core.reference(live, command, signal);
+    if (command.type === "ReplyToReference" || live.tools !== "on" || !runs.enabled(parent)) deny();
+    return readManaged(core, parent, command, signal);
   }
   if (command.type === "SubmitResult") {
     if (command.sessionId !== sessionId || !live.submits) deny();
@@ -85,6 +109,15 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   if (command.type === "ListProjects") {
     if (!live.coordinator || !scope.coordinator) deny();
     return { type: "ListProjectsResult", projects: runs.projects().filter(p => allowed(p.id)) };
+  }
+  const manages = (peerId?: string, projectId?: string) =>
+    scope.remoteProjects.some(p => p.peerId === peerId && p.projectId === projectId);
+  if (command.type === "ListRemoteProjects") {
+    if (!live.coordinator || !scope.coordinator) deny();
+    if (!scope.remoteProjects.length) return { type: "RemoteProjects", computers: [] };
+    return listRemoteProjects(core.remote?.peers, scope.remoteProjects).then(result => ({ ...result,
+      computers: result.computers.map(computer => ({ ...computer,
+        projects: computer.projects.filter(({ id }) => manages(computer.peerId, id)) })).filter(c => c.projects.length) }));
   }
   if (live.tools !== "on" || !runs.enabled(parent)) deny();
   if (command.type === "DecideAgentApproval") {
@@ -108,6 +141,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       return;
     case "ListDelegationTargets": {
       if (command.sessionId !== sessionId) deny();
+      if (command.projectId) {
+        if (!manages(command.peerId, command.projectId)) deny();
+        return remoteTargets(core, command, signal);
+      }
       const directory = async () => {
         const result = await matches(command.peerId, command.sourceProjectId);
         // 在线匹配看不出目标为何缺席。Super Agent 另需知道每台已登记电脑的连接状态。
@@ -119,6 +156,12 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "ListRuntimes":
     case "Unsubscribe": return;
+    case "ListPeerSessions": {
+      const { peerId, projectId } = command;
+      if (!peerId || !manages(peerId, projectId)) deny();
+      requireComputer(core.remote?.peers, peerId);
+      return core.remote!.peers.request(peerId, { type: "ListPeerSessions", projectId });
+    }
     case "ListSessions":
       if (command.projectId && !allowed(command.projectId)) deny();
       return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(inside) };
@@ -132,8 +175,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         if (live.remoteDelegations.has(delegationId)) return;
         const dispatch = async () => {
           // 省略项目时 launch 自行按来源仓库解析。显式项目须先验证匹配。
-          if (projectId) {
-            core.remote?.target(command);
+          const target = projectId && core.remote?.target(command);
+          if (target && !(manages(target.peerId, projectId) && !command.sourceProjectId)) {
             const { targets } = await matches(command.targetPeerId, command.sourceProjectId);
             if (!targets.some(t => (!targetDeviceId || t.deviceId === targetDeviceId) &&
               t.runtime.id === targetRuntimeId && t.projectId === projectId)) deny();
@@ -180,7 +223,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         if (command.type === "CancelSession") deny();
         fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
       }
-      if ((command.type === "SendTurn" && (command.config || command.references)) ||
+      if ((command.type === "SendTurn" && (command.config || command.references || command.remoteReferences)) ||
           (command.type !== "CancelSession" && command.attachments) || !inside(store.session(command.sessionId))) deny();
       return;
     default: deny();

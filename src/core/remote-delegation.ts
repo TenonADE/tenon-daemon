@@ -5,6 +5,7 @@ import {
   remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
+  type CommandResult, type ListPeerProjects, type ListPeerSessions, type ReadPeerSession,
 } from "@tenonade/protocol";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import type { PeerHandler, PeerManager } from "../peers/manager.js";
@@ -14,6 +15,8 @@ import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } fro
 import { git, repositoryFormat } from "../workspaces/git.js";
 import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
+import { readForPeer } from "./history.js";
+import { requireComputer } from "./remote-projects.js";
 import type { Approvals } from "./approvals.js";
 import type { LiveRun, Runs } from "./runs.js";
 
@@ -315,7 +318,11 @@ export class RemoteDelegations {
     const repositoryKey = !command.projectId && source ? await projectRepositoryKey(source) : undefined;
     if (!command.projectId && !repositoryKey) fail("RemoteProjectRequired", "Select a registered target project");
     let base = prior?.delegation.base ?? command.base;
-    if (!base) {
+    // 总管负责的远端项目不要求本机也有，基线由对方取该项目当前的 HEAD。
+    const head = !base && !command.sourceProjectId && command.projectId !== undefined && this.runs.scope(parent).remoteProjects
+      .some(p => p.peerId === peerId && p.projectId === command.projectId);
+    if (head) requireComputer(this.peers, peerId);
+    if (!base && !head) {
       const cwd = parent.workspaceId && sourceId === parent.projectId ?
         this.runs.resolveWorkspace!(parent.workspaceId, parent.projectId) : source?.path;
       const head = cwd && await repositoryFormat(cwd) && await git(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -325,13 +332,14 @@ export class RemoteDelegations {
     checkCancelled(signal);
     const resolved = await this.peers.request(peerId, {
       type: "ResolveDelegationTarget", targetRuntimeId, projectId: command.projectId, repositoryKey, base, fetch,
+      ...(head && { head }),
     });
     checkCancelled(signal);
     const target = resolved.targets[0];
     if (!target?.projectId || !resolved.base || target.peerId !== peerId || target.deviceId !== deviceId ||
         target.runtime.id !== targetRuntimeId || (command.projectId && command.projectId !== target.projectId) ||
-        resolved.base.type !== base.type || resolved.base.value !== base.value ||
-        (base.resolvedCommit && resolved.base.resolvedCommit !== base.resolvedCommit)) {
+        base && (resolved.base.type !== base.type || resolved.base.value !== base.value ||
+        (base.resolvedCommit && resolved.base.resolvedCommit !== base.resolvedCommit))) {
       fail("PeerIdentityMismatch", "Resolved target does not match request");
     }
     const { runtime, projectId, access } = target;
@@ -417,6 +425,7 @@ export class RemoteDelegations {
   readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command }, signal, _sink, streams) => {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command);
+      case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(sourcePeerId, command);
       case "AcceptRemoteDelegation": {
         const operation = this.accept(sourcePeerId, command, signal);
         this.accepting.add(operation);
@@ -478,9 +487,33 @@ export class RemoteDelegations {
     }
   };
 
+  // 只读。已移除的项目和其中的会话都不可见。
+  private browse(source: string, command: ListPeerProjects | ListPeerSessions | ReadPeerSession): CommandResult {
+    const { lan } = this.peers;
+    const { store } = this.runs;
+    const projects = this.runs.projects();
+    if (command.type === "ListPeerProjects") {
+      return { type: "ListProjectsResult", projects: projects.filter(p => p.kind !== "scratch") };
+    }
+    if (command.type === "ListPeerSessions") {
+      if (!projects.some(p => p.id === command.projectId && p.kind !== "scratch")) fail("NotFound", "Unknown project");
+      const sessions = store.listSessions(command.projectId).filter(session => session.kind === "main")
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const limit = 50;
+      return { type: "ListSessionsResult", sessions: sessions.slice(0, limit), ...(sessions.length > limit && { truncated: true }) };
+    }
+    const { sessionId, projectIds, cursor } = command;
+    const session = store.find(sessionId);
+    if (!session || projectIds && !projectIds.includes(session.projectId) ||
+        !projects.some(p => p.id === session.projectId)) fail("NotFound", "Unknown session");
+    lan.authorize(source, command, session.projectId);
+    return readForPeer(store.work, sessionId, cursor);
+  }
+
   private async resolve(source: string, command: ResolveDelegationTarget): Promise<ResolvedTarget> {
     const { lan } = this.peers;
-    const { targetRuntimeId, projectId, repositoryKey, base, fetch } = command;
+    const { targetRuntimeId, projectId, repositoryKey, head, fetch } = command;
+    let { base } = command;
     const { peerId, deviceId } = lan.identity;
     const projects = this.runs.projects().filter(project => {
       if (project.kind === "scratch" || (projectId && project.id !== projectId)) return false;
@@ -494,6 +527,12 @@ export class RemoteDelegations {
     });
     const matches = await matchProjects(projects, command);
     if (base && !projectId && !repositoryKey) fail("RemoteProjectRequired", "Select a registered target project");
+    if (head) {
+      const { path } = matches[0] ?? fail("RemoteProjectMissing", "This project is no longer registered on the target computer");
+      const value = await repositoryFormat(path) && await git(path, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      if (!value) fail("InvalidBaseRef", "This project has no Git commit to start from");
+      base = { type: "Commit", value };
+    }
     if (!matches.length && (base || projectId)) missingProject();
     if (base && matches.length !== 1) fail("AmbiguousProject", "Select one matching project");
     const runtimes = targetRuntimeId ? [await this.runs.registry.discover(targetRuntimeId)] : this.runs.registry.list();

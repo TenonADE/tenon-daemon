@@ -2,9 +2,10 @@ import type { DelegationTargets, ListDelegationTargets } from "@tenonade/protoco
 import { projectRepositoryKey } from "../workspaces/index.js";
 import type { Core } from "./core.js";
 import { checkCancelled, fail } from "./errors.js";
+import { requireComputer } from "./remote-projects.js";
 
 export async function remoteTargets(
-  core: Core, { sessionId, peerId, sourceProjectId }: ListDelegationTargets, signal: AbortSignal, scoped = false,
+  core: Core, { sessionId, peerId, sourceProjectId, projectId }: ListDelegationTargets, signal: AbortSignal, scoped = false,
 ): Promise<DelegationTargets> {
   const parent = core.store.session(sessionId);
   if (core.links.checkPath(parent, core.deviceId).inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
@@ -12,7 +13,14 @@ export async function remoteTargets(
   const online = peers?.list().filter(peer => peer.outboundEnabled && peer.state === "online" &&
     (!peerId || peer.peerId === peerId));
   const result: DelegationTargets = { type: "DelegationTargets", targets: [] };
+  if (projectId) requireComputer(peers, peerId!);
   if (!peers || !online?.length) return result;
+
+  if (projectId) {
+    const { targets } = await peers.request(peerId!, { type: "ResolveDelegationTarget", projectId });
+    checkCancelled(signal);
+    return { ...result, targets };
+  }
 
   // 用户可显式选择其他已授权项目。MCP 只向 B 请求当前仓库的匹配项，无法识别时不查全目录。
   const project = (scoped || sourceProjectId) && core.runs.projects().find(p => p.id === (sourceProjectId ?? parent.projectId));

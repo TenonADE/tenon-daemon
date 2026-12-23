@@ -50,6 +50,11 @@ export function readHistory(store: CollaborationStore, sessionId: string, replay
   return historyPage(store, sessionId, replay.runId, replay.omittedThrough, cursor, false);
 }
 
+/** 供已连接的电脑回读，游标只在同一个会话内有效。 */
+export function readForPeer(store: CollaborationStore, sessionId: string, cursor?: string) {
+  return historyPage(store, sessionId, "peer." + sessionId, Number.MAX_SAFE_INTEGER, cursor, true);
+}
+
 export function readReference(store: CollaborationStore, sessionId: string, turnId: string, cursor?: string) {
   return historyPage(store, sessionId, turnId + "." + sessionId, Number.MAX_SAFE_INTEGER, cursor, true);
 }

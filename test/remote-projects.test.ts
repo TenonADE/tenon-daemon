@@ -1,0 +1,208 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionPlugin } from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
+import { call } from "../src/mcp/server.js";
+import { peerFeatures } from "../src/peers/features.js";
+import { bossPlugin, tempHome } from "./helpers.js";
+import { remotePair } from "./remote-pair.js";
+
+const error = (code: string) => ({ detail: { code } });
+const wait = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 4000 });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+
+function repository() {
+  const path = tempHome();
+  git(path, "init", "-b", "main");
+  git(path, "-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
+    "commit", "--allow-empty", "-m", "only on B");
+  return path;
+}
+
+// B 有两个 A 没有的项目，总管只负责 solo。
+async function setup() {
+  const pair = await remotePair();
+  const { a, b, invitation, peerId, online, runtimeId } = pair;
+  const path = repository();
+  const solo = await b.request({ type: "AddProject", path });
+  const secret = await b.request({ type: "AddProject", path: repository() });
+  await a.client.request({ type: "PairPeer", link: invitation });
+  await online();
+  const plugin = bossPlugin();
+  const { digest } = await a.client.request({ type: "InspectPlugin", path: plugin });
+  await a.client.request({ type: "InstallPlugin", path: plugin, digest });
+  await a.client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  const bind = (...projectIds: string[]): SessionPlugin[] => [{ pluginId: "boss", projectIds: ["work"], ...(projectIds.length && {
+    remoteProjects: projectIds.map(projectId => ({ peerId, projectId })) as SessionPlugin["remoteProjects"] }) }];
+  const boss = await a.client.request({ type: "CreateSession", projectId: "work", runtimeId: a.runtime.id,
+    config: { permissionMode: "auto" }, plugins: bind(solo.id) });
+  const agent = await Client.connect(a.files.socket, { sessionId: boss.id });
+  onTestFinished(() => agent.close());
+  const tool = (name: string, args: Record<string, unknown> = {}): Promise<any> => call(agent, boss.id, name, args);
+  const talk = async (projectId: string, text: string) => {
+    const { id } = await b.request({ type: "CreateSession", projectId, runtimeId, title: text });
+    await b.request({ type: "SendTurn", sessionId: id, text });
+    await wait(async () => expect((await b.request({ type: "GetSnapshot", sessionId: id })).items).toHaveLength(2));
+    return id;
+  };
+  const revoke = async () => b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
+  const id = (projectId: string) => peerId + ":" + projectId;
+  return { ...pair, solo, secret, path, bind, boss, tool, talk, revoke, id };
+}
+
+it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区并收到回执", async () => {
+  const { a, b, tool, id, solo, boss, runtimeId, peerId, path, driver } = await setup();
+  expect(boss.plugins).toContainEqual({ pluginId: "boss", projectIds: ["work"],
+    remoteProjects: [{ peerId, projectId: solo.id, name: solo.name, computer: expect.any(String) }] });
+  expect(await tool("list_projects")).toEqual([{ id: "work", name: expect.any(String) },
+    { id: id(solo.id), name: solo.name, computer: boss.plugins![0]!.remoteProjects![0].computer }]);
+  const { targets } = await tool("list_runtimes", { projectId: id(solo.id) });
+  expect(targets).toMatchObject([{ peerId, projectId: solo.id, runtime: { id: runtimeId } }]);
+  writeFileSync(join(path, "draft.txt"), "uncommitted");
+  const edge = await tool("delegate", { delegationId: "d", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "check", canDelegate: false });
+  const value = git(path, "rev-parse", "HEAD");
+  expect(edge).toMatchObject({ targetPeerId: peerId, projectId: solo.id, state: "running", base: { type: "Commit", value } });
+  const child = (await b.request({ type: "GetSnapshot", sessionId: edge.childSessionId })).entities.find(e => e.type === "Session");
+  expect(child).toMatchObject({ projectId: solo.id, workspaceId: expect.any(String), delegatedFrom: { sessionId: boss.id, submitResult: true } });
+  expect(driver.turns[0]!.text).toContain("check");
+  await wait(async () => expect((await a.client.request({ type: "GetSnapshot", sessionId: boss.id })).items.find(i => i.type === "delegation"))
+    .toMatchObject({ delegation: { state: "completed" }, receipt: { revision: 1, summary: { text: expect.any(String) } } }));
+  await git(path, "branch", "topic");
+  await expect(tool("delegate", { delegationId: "b", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "branch", canDelegate: false,
+    baseRef: "branch:topic" })).resolves.toMatchObject({ base: { type: "Branch", value: "topic", resolvedCommit: value } });
+});
+
+it("总管只能派到和读取用户选过的远端项目", async () => {
+  const { a, tool, talk, id, solo, secret, runtimeId, peerId, sessionId, boss } = await setup();
+  const known = await talk(solo.id, "known"), hidden = await talk(secret.id, "hidden");
+  const listed = await tool("list_sessions", { projectId: id(solo.id) });
+  expect(listed).toMatchObject({ readOnly: true, sessions: [{ id: known, title: "known" }] });
+  expect(await tool("read_session", { sessionId: known })).toMatchObject({ readOnly: true,
+    messages: [{ role: "user", text: "known" }, { role: "assistant" }] });
+  await expect(tool("read_session", { sessionId: known, query: "x" })).rejects.toMatchObject(error("InvalidArguments"));
+  const denied = error("PermissionDenied");
+  await expect(tool("read_session", { sessionId: hidden })).rejects.toMatchObject(denied);
+  await expect(tool("list_sessions", { projectId: id(secret.id) })).rejects.toMatchObject(denied);
+  await expect(tool("list_runtimes", { projectId: id(secret.id) })).rejects.toMatchObject(denied);
+  await expect(tool("send_message", { sessionId: known, text: "go" })).rejects.toBeDefined();
+  await expect(tool("delegate", { delegationId: "s", projectId: id(secret.id), targetRuntimeId: runtimeId, task: "x", canDelegate: false }))
+    .rejects.toMatchObject(denied);
+
+  // 普通会话没有这些入口，直接发协议命令也一样。
+  const plain = await Client.connect(a.files.socket, { sessionId });
+  onTestFinished(() => plain.close());
+  for (const command of [{ type: "ListRemoteProjects" }, { type: "ListPeerSessions", peerId, projectId: solo.id },
+    { type: "ReadReference", sessionId: known }, { type: "ReadPeerSession", sessionId: known }] as const) {
+    await expect(plain.request(command)).rejects.toMatchObject(denied);
+  }
+  await expect(a.client.request({ type: "ListPeerSessions", peerId, projectId: solo.id })).rejects.toMatchObject(denied);
+  await expect(a.client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId: "boss", projectIds: ["work"],
+    remoteProjects: [{ peerId, projectId: "missing" }] }] })).rejects.toMatchObject(error("RemoteProjectMissing"));
+  // 去掉远端项目后立即收回。
+  await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: [{ pluginId: "boss", projectIds: ["work"] }] });
+  const after = await Client.connect(a.files.socket, { sessionId: boss.id });
+  onTestFinished(() => after.close());
+  await expect(call(after, boss.id, "read_session", { sessionId: known })).rejects.toMatchObject(denied);
+});
+
+it("@ 其他电脑的会话只授权当轮，只读且不预先带正文", async () => {
+  const { a, talk, solo, secret, peerId, sessionId } = await setup();
+  const known = await talk(solo.id, "blue whale"), other = await talk(secret.id, "other");
+  const remoteReferences = [{ peerId, sessionId: known, title: "Whales" }] as const;
+  const turn = await a.client.request({ type: "SendTurn", sessionId, text: "wait", remoteReferences: [...remoteReferences] });
+  expect(turn.remoteReferences).toEqual(remoteReferences);
+  const { text } = a.driver.turns.at(-1)!;
+  expect(text).toContain(known);
+  expect(text).toContain('"readOnly":true');
+  expect(text).not.toContain("blue whale");
+  expect((await a.client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({ type: "userMessage", remoteReferences });
+  const agent = await Client.connect(a.files.socket, { sessionId });
+  onTestFinished(() => agent.close());
+  const reference = (args: object) => call(agent, sessionId, "session_reference", { ...args });
+  expect(await reference({ sessionId: known })).toMatchObject({ messages: [{ text: "blue whale" }, { role: "assistant" }] });
+  await expect(reference({ sessionId: known, text: "reply" })).rejects.toMatchObject(error("ReadOnlySession"));
+  await expect(reference({ sessionId: other })).rejects.toMatchObject(error("PermissionDenied"));
+  await a.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "done" });
+  await wait(() => expect(reference({ sessionId: known })).rejects.toMatchObject(error("PermissionDenied")));
+});
+
+it("B 关闭授权后立即不能读，总管仍能用于本机项目，也看得出原因", async () => {
+  const { a, tool, talk, revoke, id, solo, bind, boss, peerId, runtimeId, sessionId } = await setup();
+  const known = await talk(solo.id, "known");
+  const active = await a.client.request({ type: "SendTurn", sessionId, text: "wait", remoteReferences: [{ peerId, sessionId: known }] });
+  const agent = await Client.connect(a.files.socket, { sessionId, runId: active.runId });
+  onTestFinished(() => agent.close());
+  const read = () => call(agent, sessionId, "session_reference", { sessionId: known });
+  await read();
+  await revoke();
+  await expect(read()).rejects.toBeDefined();
+  await wait(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"));
+  const disabled = error("RemoteDelegationDisabled");
+  await expect(read()).rejects.toMatchObject(disabled);
+  await expect(tool("read_session", { sessionId: known })).rejects.toMatchObject(disabled);
+  await expect(tool("delegate", { delegationId: "r", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "x", canDelegate: false }))
+    .rejects.toMatchObject(disabled);
+  expect((await tool("list_projects"))[1]).toMatchObject({ id: id(solo.id), unavailable: "revoked" });
+  await expect(tool("delegate", { delegationId: "l", projectId: "work", targetRuntimeId: a.runtime.id, task: "local", canDelegate: false }))
+    .resolves.toMatchObject({ state: "running" });
+  await wait(async () => expect((await a.client.request({ type: "GetSnapshot", sessionId: boss.id })).items
+    .find(i => i.type === "delegation")).toMatchObject({ receipt: { deliveredToTurnId: expect.any(String) } }));
+  await wait(async () => expect((await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(solo.id) })).plugins)
+    .toContainEqual(expect.objectContaining({ remoteProjects: [expect.objectContaining({ name: solo.name })] })));
+  await a.client.request({ type: "ForgetPeer", peerId });
+  const { computers } = await a.client.request({ type: "ListRemoteProjects", sessionId: boss.id });
+  expect(computers).toMatchObject([{ peerId, state: "disabled", projects: [{ id: solo.id, name: solo.name, unavailable: "revoked" }] }]);
+});
+
+it("不再负责远端项目时，撤回还在等授权的委派，其他的保留", async () => {
+  const { a, driver, solo, secret, bind, runtimeId, peerId } = await setup();
+  const boss = await a.client.request({ type: "CreateSession", projectId: "work", runtimeId: a.runtime.id,
+    config: { permissionMode: "approval-required" }, plugins: bind(solo.id) });
+  const plugins = (...ids: string[]) => a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(...ids) });
+  await plugins(solo.id, secret.id);
+  for (const { id } of [solo, secret]) {
+    expect(await a.client.request({ type: "Delegate", sessionId: boss.id, delegationId: id, targetPeerId: peerId, projectId: id,
+      targetRuntimeId: runtimeId, task: "x", canDelegate: false, config: { permissionMode: "auto" } }))
+      .toMatchObject({ state: "queued", permissionRequest: { requestedMode: "auto" } });
+  }
+  await plugins(secret.id);
+  const cards = (await a.client.request({ type: "GetSnapshot", sessionId: boss.id })).items.filter(i => i.type === "delegation");
+  expect(cards.map(card => [card.delegation.id, card.delegation.state])).toEqual([[solo.id, "cancelled"], [secret.id, "queued"]]);
+  expect(driver.turns).toHaveLength(0);
+});
+
+it("B 移除项目或离线时分别说明，不影响其他远端项目", async () => {
+  const { a, b, tool, talk, id, solo, secret, bind, boss, runtimeId, peerId, path } = await setup();
+  await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(solo.id, secret.id) });
+  const known = await talk(solo.id, "known");
+  await b.request({ type: "RemoveProject", projectId: solo.id });
+  const delegate = (delegationId: string, projectId: string) =>
+    tool("delegate", { delegationId, projectId: id(projectId), targetRuntimeId: runtimeId, task: "x", canDelegate: false, notification: "none" });
+  await expect(delegate("gone", solo.id)).rejects.toMatchObject(error("RemoteProjectMissing"));
+  await expect(tool("read_session", { sessionId: known })).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(tool("list_sessions", { projectId: id(solo.id) })).rejects.toMatchObject(error("NotFound"));
+  const states = async () => Object.fromEntries((await tool("list_projects")).slice(1).map((p: any) => [p.id, p.unavailable]));
+  expect(await states()).toEqual({ [id(solo.id)]: "removed", [id(secret.id)]: undefined });
+  await expect(delegate("ok", secret.id)).resolves.toMatchObject({ state: "running" });
+  await b.request({ type: "AddProject", path });
+  expect((await states())[id(solo.id)]).toBeUndefined();
+
+  await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  expect((await states())[id(solo.id)]).toBe("offline");
+  await expect(delegate("off", secret.id)).rejects.toMatchObject(error("RemoteDelegationDisabled"));
+});
+
+it("对方版本较旧时指明要升级的电脑", async () => {
+  const { a, tool, id, solo, peerId, runtimeId, sessionId } = await setup();
+  const { features } = a.daemon.peers.online(peerId);
+  expect(features.remoteProjects).toBe(peerFeatures.remoteProjects);
+  features.remoteProjects = false;
+  const old = { detail: { code: "PeerUnsupported", message: expect.stringMatching(/^Update Tenon on /) } };
+  await expect(tool("delegate", { delegationId: "o", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "x", canDelegate: false }))
+    .rejects.toMatchObject(old);
+  await expect(a.client.request({ type: "SendTurn", sessionId, text: "x", remoteReferences: [{ peerId, sessionId: "s" }] }))
+    .rejects.toMatchObject(old);
+  expect((await tool("list_projects"))[1]).toMatchObject({ unavailable: "unsupported" });
+});

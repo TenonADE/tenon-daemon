@@ -110,12 +110,12 @@ export class PluginHost extends EventEmitter<{
 
   validate(bindings: SessionPlugin[], projectId: string | undefined, root: boolean) {
     let coordinator = false;
-    const manifests = bindings.map(({ pluginId, projectIds }) => {
+    const manifests = bindings.map(({ pluginId, projectIds, remoteProjects }) => {
       const { info } = this.get(pluginId);
       if (info.manifest.contributes.coordinator) {
         if (!root || coordinator) fail("InvalidPlugin", "Choose one coordinator for an independent session");
         coordinator = true;
-      } else if (projectIds) fail("InvalidPlugin", "Only coordinators can manage projects");
+      } else if (projectIds || remoteProjects) fail("InvalidPlugin", "Only coordinators can manage projects");
       if (projectIds && (!projectId || !projectIds.includes(projectId) ||
           projectIds.some(id => !this.selectable("project", id)))) {
         fail("InvalidPlugin", "Select registered projects including the session project");

@@ -21,6 +21,7 @@ import { workspace } from "../workspaces/metadata.js";
 import type { Dialogs } from "./dialogs.js";
 import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
+import { remoteProjectId } from "./remote-projects.js";
 import { estimate, tenonEvent } from "./history.js";
 import { basePrompt, join, missing, resultPrompt, same, type Instruction, type Instructions } from "./instructions.js";
 import type { Timeline } from "./timeline.js";
@@ -121,16 +122,18 @@ export class Runs {
 
   scope(session: Session) {
     const coordinator = this.plugins.enabled(session).find(p => p.manifest.contributes.coordinator);
-    const projects = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id)?.projectIds;
+    const { projectIds: projects, remoteProjects = [] } = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id) ?? {};
     const projectIds = projects ? this.projects().filter(p => p.kind !== "scratch" && projects.includes(p.id)).map(p => p.id)
       : [session.projectId];
-    return { projectId: session.projectId, projectIds, coordinator: !!coordinator };
+    return { projectId: session.projectId, projectIds, remoteProjects, coordinator: !!coordinator };
   }
 
   memoryScope(session: Session) {
-    const scope = this.scope(session);
+    const { projectId, projectIds, remoteProjects } = this.scope(session);
+    // 其他电脑上项目的记忆也存在本机。不同电脑的项目 ID 可能相同，须带上电脑。
     // 停用协调插件只收回跨项目访问。不能把原本私有的默认写入悄悄转到项目共享区。
-    return { ...scope, coordinator: this.plugins.coordinates(session.plugins) };
+    return { projectId, projectIds: [...projectIds, ...remoteProjects.map(remoteProjectId)],
+      coordinator: this.plugins.coordinates(session.plugins) };
   }
 
   pluginTools(session: Session) {
