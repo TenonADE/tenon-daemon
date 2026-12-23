@@ -101,6 +101,11 @@ export class PluginRpc {
     }
   }
 
+  /** 收到插件的回复时立即变为 false，紧跟在回复后面的消息不会被误拒。 */
+  opening(streamId: string) {
+    return [...this.pending.values()].some(({ request }) => request.method === "panel.open" && request.params.streamId === streamId);
+  }
+
   private cancel(id: PluginRpcId) {
     const pending = this.pending.get(id);
     if (!pending) return;

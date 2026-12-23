@@ -243,8 +243,11 @@ export class PluginHost extends EventEmitter<{
         const { streamId } = call.params;
         const panel = plugin.panels.get(streamId);
         if (!panel) fail("StreamNotFound", "Panel closed");
-        if (call.method === "host.panelMessage") await panel.push(call.params.payload);
-        else {
+        if (call.method === "host.panelMessage") {
+          // 客户端要等 panel.open 返回才给额度，此时等待会互相卡住。
+          if (rpc.opening(streamId)) fail("PanelBusy", "Return from panel.open before sending panel messages");
+          await panel.push(call.params.payload);
+        } else {
           plugin.panels.delete(streamId);
           panel.end(call.params.reason);
         }

@@ -211,6 +211,14 @@ it("没有额度时插件的输出停在第一条，补多少发多少，不等�
   expect(JSON.parse(lines("burst")[0]!).filter((r: string) => r !== "ok")).toHaveLength(300 - 256);
 });
 
+it("打开完成前发消息立即报错，回复后紧跟着发的消息照常送达", async () => {
+  const { client, install } = await setup();
+  await install();
+  const panel = await openPanel(client, { state: { early: true } });
+  client.credit(panel.streamId, 5);
+  await vi.waitFor(() => expect(panel.messages.map(m => m.payload)).toEqual([{ error: "Return from panel.open before sending panel messages" }]));
+});
+
 it("用户关闭、断线、插件结束和拒绝打开各有明确结果", async () => {
   const { client, connect, install, calls } = await setup();
   await install();

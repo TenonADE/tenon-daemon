@@ -70,7 +70,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "panel.open":
       if (params.state?.refuse) send({ id, error: { code: -32000, message: "refused" } });
-      else if (!params.state?.hang) send({ id, result: null });
+      else if (params.state?.early) {
+        const push = payload => request("host.panelMessage", { streamId: params.streamId, payload });
+        push({ early: true }).catch(error => {
+          // 回复和消息一次写出，daemon 会在同一批数据里读到。
+          process.stdout.cork();
+          send({ id, result: null });
+          push({ error }).catch(() => {});
+          process.stdout.uncork();
+        });
+      } else if (!params.state?.hang) send({ id, result: null });
       break;
     case "panel.message": message(params).catch(() => {}); break;
   }
