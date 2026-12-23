@@ -14,6 +14,9 @@ import type { PeerManager } from "../peers/manager.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
+// 要比客户端的 45 秒长，daemon 卡顿或电脑休眠后，先到期的连接已被客户端放弃。
+const silenceLimit = 60_000;
+
 type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus>; stop(): void };
 
 export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, daemon: DaemonInfo, caller: Caller) {
@@ -31,6 +34,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const streams = new Subscriptions(sink, core.store);
   const requests = new Map<string, AbortController>();
   let ready = false;
+  let silence: NodeJS.Timeout | undefined;
   let mcp: ReturnType<typeof bindMcp> | undefined;
 
   const contextOf = (command: Parameters<typeof pluginContext>[1]): PluginContext =>
@@ -76,6 +80,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   output.on("drain", flushPeers);
   output.once("close", () => {
     logger.info({ connectionId, ready }, "Disconnected");
+    clearTimeout(silence);
     watchPeers(false);
     peers.off("device", deviceChanged);
     for (const controller of requests.values()) controller.abort();
@@ -263,8 +268,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   }
 
   function receive(message: Message | undefined) {
-    if (message) logs.protocol("receive", message, connectionId);
+    if (message && message.type !== "Ping") logs.protocol("receive", message, connectionId);
     if (!output.writable) return;
+    // 读不懂的消息也证明对方还在。
+    silence?.refresh();
     if (!ready) {
       if (message?.type !== "Hello") return reject("expected-hello");
       const version = negotiateVersion(PROTOCOL_VERSIONS, message.versions);
@@ -282,7 +289,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp,
+        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
@@ -298,6 +305,12 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (features.displaySettings) peers.on("device", deviceChanged);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon, features });
       ready = true;
+      if (features.heartbeat) {
+        silence = setTimeout(() => {
+          logger.info({ connectionId }, "Heartbeat timed out");
+          output.destroy();
+        }, silenceLimit);
+      }
       logger.info({ connectionId, role: mcp ? "mcp" : local ? "local" : "sourcePeerId" in caller ? "peer" : "user" }, "Connected");
       return;
     }
@@ -311,6 +324,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         break;
       case "Credit":
         streams.credit(message);
+        break;
+      case "Ping":
+        // 积压的内容到达后同样证明 daemon 还在，不再往后面排。心跳不写日志，所以不经过 send。
+        if (features.heartbeat && !output.writableNeedDrain) transport.send({ type: "Pong" });
         break;
       default: output.destroy();
     }

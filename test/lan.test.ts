@@ -482,6 +482,24 @@ it("加密订阅按 Credit 送达，断线后从 cursor 补推跨分片事件", 
   }
 });
 
+it("已配对用户协商心跳后得到回应，断网 60 秒后连接和推送一起释放", async () => {
+  const { daemon, dial, pair } = await launchLan();
+  const { link } = await pair();
+  const remote = await dial(link);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  await remote.hello({ heartbeat: true, displaySettings: true });
+  const pushes = daemon.peers.listenerCount("device");
+  vi.advanceTimersByTime(59_999);
+  remote.send({ type: "Ping" });
+  expect(await remote.next()).toEqual({ type: "Pong" });
+  vi.advanceTimersByTime(59_999);
+  expect(daemon.peers.listenerCount("device")).toBe(pushes);
+  vi.advanceTimersByTime(1);
+  await remote.closed;
+  expect(daemon.peers.listenerCount("device")).toBe(pushes - 1);
+});
+
 it("不接受明文 WebSocket 消息，未完成握手的连接 10 秒后关闭", async () => {
   const { url } = await launchLan();
   const text = new WebSocket(url);
@@ -552,8 +570,8 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
   remote.send({ type: "Hello", versions: PROTOCOL_VERSIONS,
-    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true } });
-  expect(await remote.next()).toMatchObject({ type: "Welcome", features: { remoteRun: true, sessionActivity: false, snapshotPaging: false } });
+    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, heartbeat: true } });
+  expect(await remote.next()).toMatchObject({ type: "Welcome", features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, heartbeat: false } });
   expect(await remote.call({ type: "SetSuperAgentSettings", sessionId: "p", agentApproval: true }))
     .toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },

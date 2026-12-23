@@ -9,10 +9,10 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
-  snapshotPaging: false,
+  snapshotPaging: false, heartbeat: false,
 };
 
-// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要和分页快照，所以不带 sessionActivity 和 snapshotPaging，由连接按来源开放。
+// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照和心跳，所以不带 sessionActivity、snapshotPaging 和 heartbeat，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
