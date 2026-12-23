@@ -492,7 +492,7 @@ export class Core {
           throw error;
         }
       }
-      if (request) this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(command)));
+      if (request) this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(request.command)));
       fail("SteerUnconfirmed", "Input delivery not confirmed");
     }
   }
@@ -1172,6 +1172,10 @@ export class Core {
       if (native.alive === false) throw new Error("Runtime disconnected");
       this.handOver(live, active);
       const input = { ...turn, text: this.runs.withContext(live, turn.text) };
+      dialogs.callbacks.inputAccepted = accepted => {
+        if (accepted) active.answered = true;
+        else active.broken = true;
+      };
       for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
         if (event.type === "TurnEnded") return event;

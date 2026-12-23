@@ -7,7 +7,8 @@ import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/in
 import { AppServer } from "../../src/runtime/codex/rpc.js";
 import * as discovery from "../../src/runtime/discovery.js";
 import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
-import { testCore, testProject } from "../helpers.js";
+import { inspect } from "../../src/plugins/install.js";
+import { bossPlugin, request, testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
 interface Frame {
@@ -234,6 +235,36 @@ it.each([["linux", "0.177.4"], ["macos", "0.177.5"]])("Codex %s %s 保留原生�
   expect(f.requests("thread/start").map(f => f.params)).toEqual([{ cwd: f.input.project.path }]);
   expect(f.requests("thread/settings/update")).toHaveLength(0);
   expect(f.requests("thread/read")).toHaveLength(0);
+});
+
+it("Codex 拒绝 turn/start 时恢复提问卡，已接收后失败即使没有输出也保留回答", async () => {
+  const f = fixture();
+  const { core, call, store, runtime } = testCore(f.driver, f.input.project);
+  const path = bossPlugin(), { signal } = f.input;
+  const { digest } = await inspect(path, signal);
+  await core.plugins.install({ type: "InstallPlugin", path, digest }, signal);
+  await core.plugins.setEnabled({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  const main = await call({ type: "CreateSession", runtimeId: runtime.id, plugins: [{ pluginId: "boss" }] });
+  if (main.type !== "Session") throw new Error();
+  const topic = await call({ type: "OpenTopic", sessionId: main.id, message: { text: "wait" } });
+  if (topic.type !== "Session") throw new Error();
+  const sessionId = topic.id;
+  await core.request(request({ type: "AskQuestions", sessionId, questions: [{ question: "格式？", title: "格式",
+    options: [{ label: "CSV", description: "简单" }, { label: "JSON", description: "灵活" }] }] }), signal, sessionId);
+  const card = () => store.snapshot(sessionId).items.find(i => i.type === "questionBatch")!;
+  const { id: itemId, turnId } = card();
+  await call({ type: "CancelTurn", sessionId, turnId });
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  for (const text of ["reject-start", "fail-after-start"]) {
+    const turn = await call({ type: "SendTurn", sessionId, text, answers: { itemId, results: [{ option: 1 }] } });
+    if (turn.type !== "Turn") throw new Error();
+    await vi.waitFor(() => expect(store.snapshot(sessionId).entities.find(e => e.type === "Turn" && e.id === turn.id))
+      .toMatchObject({ status: "failed", ...(text === "reject-start" && { reason: "Codex turn/start: turn refused" }) }));
+    if (text === "reject-start") {
+      expect(card().status).toBe("pending");
+      expect(card()).not.toHaveProperty("results");
+    } else expect(card()).toMatchObject({ status: "answered", results: [{ option: 1 }] });
+  }
 });
 
 it("Codex 收到输入后断线不自动重发，只有显式新输入才续接", async () => {
@@ -695,12 +726,16 @@ it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普�
   expect(f.requests("thread/start")[1]?.params).not.toHaveProperty("config");
   expect(f.requests("thread/resume")[0]?.params).toMatchObject(overrides);
   expect(f.requests("thread/start")[0]?.params?.config).toEqual(overrides.config);
-  const topic = { ...input, session: { ...input.session, topicOf: "main" } };
+  const main = await f.driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } });
+  await main.close();
+  expect(f.requests("thread/start").at(-1)?.params?.config).toEqual(overrides.config);
+  const topic = { ...input, mcpServers: { tenon, other: tenon }, session: { ...input.session, topicOf: "main" } };
   const native = await f.driver.startSession(topic);
   await native.close();
-  await (await f.driver.resumeSession!(topic, native.nativeSessionId)).close();
+  await (await f.driver.resumeSession!({ ...input, mcpServers: topic.mcpServers, hostedTopic: true }, native.nativeSessionId)).close();
+  const tools = { ask_questions: { approval_mode: "approve" }, submit_topic: { approval_mode: "approve" } };
   for (const method of ["thread/start", "thread/resume"]) {
-    expect(f.requests(method).at(-1)?.params?.config).toEqual({ ...overrides.config,
+    expect(f.requests(method).at(-1)?.params?.config).toEqual({ mcp_servers: { tenon: { ...tenon, tools }, other: tenon },
       "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false });
   }
   await three.close();

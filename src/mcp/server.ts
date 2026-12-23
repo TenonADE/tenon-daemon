@@ -248,7 +248,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       "Give 1 to 5 topics. Limits: title 80 characters, message 2000, toDecide 300. None may be blank");
     case "ask_questions":
       await limited({ type: "AskQuestions", sessionId, ...args }, questionLimits);
-      return { type: "Ok" as const, message: "Questions posted. End your turn immediately. The user can reply later." };
+      return { type: "Ok" as const, message: "The card is your entire reply. End your turn immediately with no further text, including acknowledgments or summaries." };
     case "submit_topic": return limited({ type: "SubmitTopic", sessionId, ...args },
       "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
     case "send_message": {

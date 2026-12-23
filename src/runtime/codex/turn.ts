@@ -67,8 +67,14 @@ export class CodexTurn {
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
     const result = await this.server.request("turn/start", {
       threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text, this.turn.images), ...options,
+    }).catch(error => {
+      // 只认 app-server 返回的 RPC 错误。超时或缺少回包不能证明拒收。
+      if (error.cause instanceof Error && typeof object(error.cause.cause).code === "number") this.callbacks.inputAccepted?.(false);
+      throw error;
     });
-    return idOf(fields(result.turn).id);
+    const turnId = idOf(fields(result.turn).id);
+    this.callbacks.inputAccepted?.(true);
+    return turnId;
   }
 
   receive(message: Incoming | Error) {

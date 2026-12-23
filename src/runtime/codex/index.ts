@@ -212,11 +212,16 @@ class CodexRuntime {
       const native = instructions && fields((await untilAbort(this.server.request("config/read",
         { cwd: project.path, includeLayers: false }), signal)).config);
       const topic = topicOf || hostedTopic;
+      const servers = topic && mcpServers?.tenon ? {
+        ...mcpServers, tenon: { ...mcpServers.tenon, tools: {
+          ask_questions: { approval_mode: "approve" }, submit_topic: { approval_mode: "approve" },
+        } },
+      } : mcpServers;
       const params = {
         cwd: project.path,
         ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
-        ...(mcpServers || topic ? { config: {
-          ...(mcpServers && { mcp_servers: mcpServers }),
+        ...(servers || topic ? { config: {
+          ...(servers && { mcp_servers: servers }),
           ...(topic && { "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false }),
         } } : {}),
         ...threadOptions(config),

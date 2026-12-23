@@ -251,6 +251,12 @@ function receive(frame) {
     case "thread/unsubscribe":
       return reply({ status: "unsubscribed" });
     case "turn/start":
+      if (p.input[0].text.endsWith("\n\nreject-start")) return fail("turn refused");
+      if (p.input[0].text.endsWith("\n\nfail-after-start")) {
+        const started = { id: randomUUID(), status: "inProgress" };
+        reply({ turn: started });
+        return send({ method: "turn/completed", params: { threadId: p.threadId, turn: { ...started, status: "failed" } } });
+      }
       return turn(p.threadId, taskText(p.input[0].text), id);
     case "turn/steer": {
       const active = turns.get(p.threadId);

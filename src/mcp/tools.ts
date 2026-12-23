@@ -76,7 +76,7 @@ export const questionLimits = "Pass only questions (1 to 4). Each needs question
   "and 2 or 3 options, recommended first. Each option needs a label (80, unique within the question after trimming) " +
   "and a trade-off description (200). Use nonblank strings and no extra fields.";
 const topicTools = [
-  tool("ask_questions", "Ask about independent decisions together. Recommend the first option and explain each trade-off. Free text is built in. End your turn immediately after asking.", {
+  tool("ask_questions", "Put your recommendation first. It is marked automatically. Never repeat that marker in label or description. Explain each trade-off. Free text is built in. End your turn immediately.", {
     questions: { type: "array", minItems: 1, maxItems: 4, items: { type: "object", additionalProperties: false,
       required: ["question", "title", "options"], properties: { question: limited(300), title: limited(30),
         options: { type: "array", minItems: 2, maxItems: 3, items: { type: "object", additionalProperties: false,

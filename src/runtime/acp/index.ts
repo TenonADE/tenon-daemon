@@ -106,7 +106,19 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
-  const argv = full ? [...args, "--dangerously-skip-permissions"] : args;
+  const argv = [...args];
+  if (full) argv.push("--dangerously-skip-permissions");
+  if (topic && mcpServers?.tenon) {
+    const tools = ["ask_questions", "submit_topic"];
+    if (harness === "grok") {
+      // --allow 必须放在 agent 前。共享进程不接受本次启动的权限规则。
+      argv.splice(1, 0, "--no-leader");
+      argv.unshift(...tools.flatMap(name => ["--allow", `MCPTool(tenon__${name})`]));
+    } else if (harness === "agy") {
+      const allow = tools.map(name => `mcp(tenon/${name})`);
+      argv.unshift("--settings", JSON.stringify({ permissions: { allow } }));
+    }
+  }
   const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
   let commands: NativeCommand[] | undefined;
@@ -160,7 +172,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, close: Boolean(sessions.close),
+    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, topic, close: Boolean(sessions.close),
       capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents: agyNative, subSessions: agyNative } };
   } catch (error) {
     await rpc.close();
@@ -314,7 +326,7 @@ class AcpSession implements RuntimeSession {
     // agy 只在启动时读取完全访问标志。先核对续接结果，失败时保留原进程。
     const previous = this.connection;
     this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
-      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories,
+      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories, topic: previous.topic,
     });
     this.listen();
     await disconnect(previous);

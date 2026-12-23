@@ -320,10 +320,11 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 
 - `--turn` 或 `--item` 从主对话的某条消息分出，`--continue` 接着旧话题开。两者都不用原生分叉，按[更换上下文](#更换上下文)的规则拼出带过去的内容，第一个条目列出明细。带来的消息仅供讨论，主对话的任务仍由主对话负责。从消息分出时只带截点之前的消息，更早的用 `read_history` 回读。
 - 总管默认在主对话里解决，只有要反复讨论、又会占用大量上下文的事才用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
-- 话题用 `ask_questions` 一次问 1 至 4 个互不依赖的决策问题，随后结束本轮。每题给 2 至 3 个选项，首项为推荐。没有未决问题就直接交回，无需再确认。
+- 话题用 `ask_questions` 一次问 1 至 4 个互不依赖的决策问题，随后结束本轮。如果前一题的答案可能让另一题失去意义，后一题留到下一批。每题给 2 至 3 个选项，界面自动标明首项为推荐，选项名称和说明里无需重复。没有未决问题就直接交回，无需再确认。
 - `questions` 列出待答卡。用卡片的 `id` 调用 `answer`，按题目顺序给出 JSON 数组。选项从 0 起算，自己输入用 `{"text":"…"}`，留空用 `{}`。至少答一题，最后可附一段话。只点选也算发言，问答全文会写入 `quotes.md`。直接用 `tenon send` 发消息会跳过卡片，总管回复、插件唤醒不影响它。
-- 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。新一轮没送到时恢复卡片。插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
+- 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。只有话题的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
+- 本机和镜像话题仅为 `tenon` 的 `ask_questions` 和 `submit_topic` 声明免审批。Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前传两条 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。Pi 的 MCP 注册接口没有逐工具审批设置。其他工具沿用原有权限，daemon 不代批，不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算，总管写的第一句和 Tenon 的自动消息不算。
 - 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。每项是名称和可直接使用的 ID：本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
@@ -460,9 +461,9 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 661 tokens，开启时 777 tokens，启用了工作区提供者时 829 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 513 tokens。话题没有委派工具，增加 `ask_questions` 215、`submit_topic` 171、`read_session` 79 和话题说明约 203 tokens（从消息分出时约 221，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 513 tokens。话题没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 218 tokens（从消息分出时约 237，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
-提问卡给每个话题增加约 260 tokens。工具定义 215，话题说明增加 45（不计总管名称，普通话题从 158 到 203，从消息分出时从 176 到 221）。普通会话和总管主对话均增加 0。实际问答按消息另计。
+提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通会话和总管主对话均增加 0。实际问答按消息另计。
 
 `SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
 
@@ -492,7 +493,7 @@ tenon instructions set --base off
 | 基础说明 | `tenon` / `base` | 默认开启，约 85 tokens，没有委派工具时约 56 tokens。开关存于 `config.json` 的 `instructions.base` |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
-| 话题说明 | `tenon` / `topic` | 话题，约 203 tokens，从消息分出时约 221 tokens |
+| 话题说明 | `tenon` / `topic` | 话题，约 218 tokens，从消息分出时约 237 tokens |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
 | Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 
@@ -649,7 +650,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 - `@anthropic-ai/claude-agent-sdk` 仅作开发依赖，公开安装包不含 SDK 和它附带的 Claude Code 平台包。首次探测或使用 Claude 时优先从开发环境的 `node_modules` 加载，再读 `$TENON_HOME/claude-agent-sdk/<版本>/sdk.mjs`。没有缓存且检测到 `claude` 时才从 npm registry 下载固定版本。并发请求共用一次下载，按锁文件对应的 SHA-512 校验后用系统 `/usr/bin/tar` 提取独立的 `sdk.mjs`，同目录原子改名，新版加载成功后清理旧版。下载或校验失败的原因见 Claude 的 `discoveryError`，手动刷新 Runtime 可重试。升级时同步修改 `src/runtime/claude/sdk.ts` 的版本和校验值，并复核入口是否新增外部运行依赖。
 - 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。Write、Edit、MultiEdit 审批前读取会话工作目录里的现有文件算出 diff，只读不超过 1 MiB 的普通文本文件，符号链接按实际位置判断。目录外、读不到或内容对不上时不给 diff，题面照旧显示原始输入。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
-- 引导等待原生用户消息 UUID 确认。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
+- 引导等待原生用户消息 UUID 确认。成功的 `result` 即使报 `queued_turn_count: 0`，仍可能紧接着发来插话的 `started`。还有未确认的插话时最多等 5 秒，确认后在同一轮收完后续回复。超时报 `SteerUnconfirmed`，不重发，不复用可能迟到的输出流。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
 
 ### Codex
 

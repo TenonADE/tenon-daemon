@@ -302,6 +302,80 @@ it("引导需按 UUID 确认，忽略无关消息和 completed，跨原生结果
   ]);
 });
 
+it("Claude 2.1.354 首个 result 队列为 0，紧接着才启动插话，等第二段回复再结束", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    let first: string | undefined;
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        first = prompt.uuid;
+        running.resolve();
+        continue;
+      }
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "queued" };
+      yield { ...result, result: "first", user_message_uuid: first, user_message_uuids: [first], queued_turn_count: 0 };
+      yield { type: "command_lifecycle", command_uuid: first, state: "completed" };
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" };
+      yield { ...prompt, isReplay: true };
+      yield { ...result, result: "second", user_message_uuid: prompt.uuid, user_message_uuids: [prompt.uuid], queued_turn_count: 0 };
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await session.steerTurn!("turn", "two", input.signal);
+  const events = await finished;
+  expect(events.flatMap(e => "item" in e && e.item.type === "agentMessage" ? [e.item.text] : [])).toEqual(["first", "second"]);
+  expect(events.filter(e => e.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed", finalText: "second" }]);
+});
+
+it("Claude 已回显插话，result 未列出 UUID 且队列为空时立即结束", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...prompt, isReplay: true };
+      yield { ...result, queued_turn_count: 0 };
+      throw new Error("Unexpected extra read");
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await session.steerTurn!("turn", "two", input.signal);
+  expect((await finished).at(-1)).toMatchObject({ status: "completed" });
+});
+
+it("Claude 成功结果后插话始终未确认，超时返回 SteerUnconfirmed 并隔离迟到的帧", async () => {
+  const running = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") running.resolve();
+      else {
+        yield result;
+        waiting.resolve();
+      }
+    }
+  });
+  const { call, core, create, store } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "one" });
+  if (turn.type !== "Turn") throw new Error();
+  await running.promise;
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  onTestFinished(() => timeout.mockRestore());
+  const steer = call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "two" });
+  const check = expect(steer).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  await waiting.promise;
+  deadline.abort();
+  await check;
+  await vi.waitFor(() => expect(core.runs.live.has(sessionId)).toBe(false));
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage")).toHaveLength(1);
+});
+
 it("Claude 收到插话后客户端断线，重试沿用原生回执，不再提交一次", async () => {
   const running = Promise.withResolvers<void>();
   const received = Promise.withResolvers<void>();
@@ -786,12 +860,22 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({
     mcpServersDelivery: "initialize", mcpServers: { tenon: { ...server, alwaysLoad: false } },
   });
-  expect(vi.mocked(query).mock.calls.at(-1)![0].options).not.toHaveProperty("disallowedTools");
+  const options = () => vi.mocked(query).mock.calls.at(-1)![0].options!;
+  expect(options()).not.toHaveProperty("disallowedTools");
+  expect(options().allowedTools).toEqual(["mcp__tenon__submit_result"]);
   await session.close();
+  for (const hostedTopic of [false, true]) {
+    init.mockResolvedValueOnce({ mcp_servers_applied: true });
+    const topic = await driver.startSession({ ...input, hostedTopic, mcpServers: { tenon: server, other: server },
+      session: { ...input.session, topicOf: hostedTopic ? undefined : "main" } });
+    expect(options().disallowedTools).toEqual(["AskUserQuestion"]);
+    expect(options().allowedTools).toEqual(["mcp__tenon__ask_questions", "mcp__tenon__submit_topic"]);
+    await topic.close();
+  }
   init.mockResolvedValueOnce({ mcp_servers_applied: true });
-  const topic = await driver.startSession({ ...input, session: { ...input.session, topicOf: "main" } });
-  expect(vi.mocked(query).mock.calls.at(-1)![0].options!.disallowedTools).toEqual(["AskUserQuestion"]);
-  await topic.close();
+  const main = await driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } });
+  expect(options().allowedTools).toEqual(["mcp__tenon__submit_result"]);
+  await main.close();
   init.mockResolvedValueOnce({ mcp_servers_applied: false });
   await expect(driver.startSession(input)).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
 });

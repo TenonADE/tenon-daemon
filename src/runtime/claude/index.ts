@@ -227,7 +227,8 @@ interface ActiveTurn {
   done: AbortController;
   deadline: CancelDeadline;
   output: TurnOutput;
-  steers: Map<string, PromiseWithResolvers<void>>;
+  steers: Map<string, PromiseWithResolvers<void> & { confirmed?: boolean }>;
+  steerWait?: AbortSignal;
   interrupt?: Promise<void>;
 }
 
@@ -236,7 +237,13 @@ type CommandLifecycle = { type: "command_lifecycle"; command_uuid: string; state
 
 function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
   const confirm = (id: string) => {
-    active.steers.get(id)?.resolve();
+    const steer = active.steers.get(id);
+    if (!steer) return;
+    if (!steer.confirmed) {
+      steer.confirmed = true;
+      active.steerWait = undefined;
+      steer.resolve();
+    }
     // 先收到用户回显也可能还在排队。等结果明确列出已消费的 UUID 再移除。
     if (frame.type === "result") active.steers.delete(id);
   };
@@ -373,8 +380,9 @@ class ClaudeSession implements RuntimeSession {
       // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。
       ...(this.attachments || this.servers ? { allowedTools: [
         ...(this.attachments ? [`Read(/${this.attachments}/**)`] : []),
-        // 提交结果只写回执摘要，不为它询问用户。
-        ...(this.servers ? ["mcp__tenon__submit_result"] : []),
+        ...(this.servers?.tenon ? this.topic
+          ? ["mcp__tenon__ask_questions", "mcp__tenon__submit_topic"]
+          : ["mcp__tenon__submit_result"] : []),
       ] } : {}),
       systemPrompt: { type: "preset", preset: "claude_code", append: this.instructions },
       ...(mode ? { permissionMode: mode } : {}),
@@ -532,7 +540,7 @@ class ClaudeSession implements RuntimeSession {
       callbacks.forkPoint?.(active.promptId, "input");
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
-        const { done, value: frame, frameId } = await withSignal(active.deadline.signal, () => this.peek());
+        const { done, value: frame, frameId } = await withSignal(active.steerWait ?? active.deadline.signal, () => this.peek());
         this.pendingFrame = undefined;
         if (done && end && output.waiting) break;
         if (done) throw new Error("Claude exited before returning a result");
@@ -560,6 +568,7 @@ class ClaudeSession implements RuntimeSession {
         }
         const dropped = acknowledge(active, frame);
         if (dropped) {
+          callbacks.inputAccepted?.(false);
           end = { type: "TurnEnded", status: "failed", reason: `Claude prompt ${dropped}` };
           break;
         }
@@ -572,18 +581,26 @@ class ClaudeSession implements RuntimeSession {
         }
         end = endOfTurn(frame, code, reset);
         if (frame.subtype === "success" && !frame.is_error) end.finalText = frame.result;
-        // 原生端可能把引导排在下一段回复，Tenon 仍将两段算作同一轮。
-        const queued = end.status === "completed" && (output.waiting || (active.steers.size && frame.queued_turn_count));
+        // Claude 2.1.354 可能先报队列为 0，再发插话的 started。只给未确认的插话限时等回显。
+        if (end.status === "completed" && [...active.steers.values()].some(steer => !steer.confirmed)) {
+          active.steerWait ??= AbortSignal.any([active.deadline.signal, AbortSignal.timeout(5000)]);
+        }
+        const queued = end.status === "completed" && (output.waiting || active.steerWait || (active.steers.size && frame.queued_turn_count));
         if (!queued) this.active = undefined;
         yield* converted(frameId, output.read(frame));
-        const usage = await withSignal(active.deadline.signal, () => this.usage.read(frame, this.sdk));
+        const usage = await withSignal(active.steerWait ?? active.deadline.signal, () => this.usage.read(frame, this.sdk));
         if (usage) yield usage;
         if (!queued) break;
       }
       if (active.interrupt) await active.interrupt;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      end = { type: "TurnEnded", status: "failed", reason: reason.slice(0, 65_536) || "Claude query failed" };
+      if (end && active.steerWait?.aborted && error === active.steerWait.reason) {
+        // 保留已完成的回复。迟到的插话可能还会产生输出，不能让下一轮复用这条流。
+        this.retired = true;
+      } else {
+        const reason = error instanceof Error ? error.message : String(error);
+        end = { type: "TurnEnded", status: "failed", reason: reason.slice(0, 65_536) || "Claude query failed" };
+      }
     } finally {
       active.deadline.stop();
       this.active = undefined;

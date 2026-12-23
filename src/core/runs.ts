@@ -40,9 +40,9 @@ export interface ActiveTurn {
   skipReminder: boolean;
   // 唤醒这一轮的回执或提醒，交给原生端时才算送出。
   delivery?: Notification | SessionMessage;
-  // 原生端已对这一轮有过回应。
+  // 原生端已确认接收本轮输入，或已有回应。
   answered?: boolean;
-  // 原生端没有给出终态就报错，例如拒绝了这一轮。
+  // 原生端明确拒收，或驱动没有给出终态就报错。
   broken?: boolean;
 }
 

@@ -113,6 +113,8 @@ export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multi
 
 export interface TurnCallbacks {
   readonly signal: AbortSignal;
+  /** 只在原生端明确接收或拒绝本轮首条输入时报告。 */
+  inputAccepted?(accepted: boolean): void;
   /** 未传 item 表示整轮，input 表示本轮的首条输入，其他条目使用驱动内的 ID。 */
   forkPoint?(nativeId: string, item?: "input" | { id: string }): void;
   requestPermission(input: Approval): Promise<ApprovalDecision>;

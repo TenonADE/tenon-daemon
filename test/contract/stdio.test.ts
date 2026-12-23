@@ -210,6 +210,23 @@ it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，
   }));
 });
 
+it.each(["agy", "grok"])("%s 只有本机与镜像话题给两个 tenon 工具声明免审批，重开时保留", async harness => {
+  const f = fixture(harness);
+  const input = { ...f.input, mcpServers: { ...mcpServers, other: mcpServers.tenon } };
+  const plain = harness === "agy" ? ["acp"] : ["agent", "stdio"];
+  const topic = harness === "agy"
+    ? ["--settings", JSON.stringify({ permissions: { allow: ["mcp(tenon/ask_questions)", "mcp(tenon/submit_topic)"] } }), "acp"]
+    : ["--allow", "MCPTool(tenon__ask_questions)", "--allow", "MCPTool(tenon__submit_topic)", "agent", "--no-leader", "stdio"];
+  await (await f.driver.startSession(input)).close();
+  await (await f.driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } })).close();
+  const local = await f.driver.startSession({ ...input, session: { ...input.session, topicOf: "main" } });
+  if (harness === "agy") await local.configure!({ permissionMode: "full-access" }, input.signal);
+  await local.close();
+  await (await f.driver.resumeSession!({ ...input, hostedTopic: true }, "native")).close();
+  expect(f.launches.map(l => l.args)).toEqual([plain, plain, topic,
+    ...(harness === "agy" ? [[...topic, "--dangerously-skip-permissions"]] : []), topic]);
+});
+
 it("Pi 只在指定的进程加载会话扩展，续接时注册本次服务并保留原始参数", async () => {
   const f = fixture("pi");
   expect(f.driver.capabilities).toMatchObject({ sessionMcp: true, defaultPermissionMode: "full-access" });
