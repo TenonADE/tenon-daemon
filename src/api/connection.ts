@@ -205,7 +205,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "ListProjects":
       case "ListSessions":
         if (command.subscribe !== undefined) {
-          streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe);
+          streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity);
         }
         return core.request(request, signal);
       case "ListRuntimes":
@@ -235,6 +235,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       let result = await route(request, controller.signal);
       if (!output.writable) return;
       if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
+      // 紧挨着发送计算，之后的变化都会再推一次。
+      if (result.type === "ListSessionsResult" && features.sessionActivity) {
+        result = { ...result, activities: core.store.activities(result.sessions.map(session => session.id)) };
+      }
       send({ type: "Response", requestId, result });
     } catch (err) {
       code = err instanceof RequestError ? (err.detail.type === "CommandError" ? err.detail.code : err.detail.type) : "InternalError";
@@ -278,6 +282,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
+        sessionActivity: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

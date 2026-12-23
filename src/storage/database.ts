@@ -43,6 +43,7 @@ const collaboration = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS dialogs_by_tool ON items(turn_id, CAST(json_extract(payload, '$.parentItemId') AS TEXT))
     WHERE json_extract(payload, '$.type') IN ('approval','question');
+  CREATE INDEX IF NOT EXISTS pending_items ON items(session_id) WHERE status = 'pending';
   CREATE TABLE IF NOT EXISTS delegation_keys (
     session_id TEXT NOT NULL, id TEXT NOT NULL, item_id TEXT NOT NULL, command TEXT NOT NULL,
     PRIMARY KEY (session_id, id), FOREIGN KEY (session_id, item_id) REFERENCES items(session_id, id)

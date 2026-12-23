@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type ListChanged, type ListUsageRequests, type UpdateSession, type UsageRequestPage, type UsageUpdated,
+  type ActivitySummary, type ListChanged, type ListUsageRequests, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -35,6 +35,19 @@ function storedEvent(row: { payload?: unknown }) {
   return decodeEvent(JSON.parse(String(row.payload))) ?? fail("InvalidEvent", "Invalid stored event");
 }
 
+/** 正在等用户处理：审批、提问、提问卡和派活授权。上级会话正在判断的审批不算。口径与桌面端的 needOf 一致。 */
+function awaitsUser(item?: SessionItem) {
+  switch (item?.type) {
+    case "approval": return item.status === "pending" && !item.reviewingSession;
+    case "question": case "questionBatch": return item.status === "pending";
+    case "delegation": {
+      const { state, permissionRequest } = item.delegation;
+      return state === "queued" && !!permissionRequest && !permissionRequest.decision;
+    }
+    default: return false;
+  }
+}
+
 export type HostedRecord = Pick<OpenRemoteRun,
   "sessionId" | "runtimeId" | "workspaceProvider" | "workspaceKey" | "config" | "unattended"> &
   Pick<RemoteRun, "nativeSessionId" | "permissionMode"> & { cwd: string };
@@ -53,8 +66,8 @@ export class Store {
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
   readonly requests: UsageStore;
-  /** 列表内容有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]] }>().setMaxListeners(0);
+  /** 列表内容或某个会话的活动摘要有变化，只作提示，由连接重新读取。 */
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -96,6 +109,37 @@ export class Store {
     const hidden = (session?: Session): boolean =>
       !!session && (!!session.archived || hidden(byId.get(localParent(session) ?? "")));
     return sessions.filter(session => (!projectId || session.projectId === projectId) && (includeArchived || !hidden(session)));
+  }
+
+  activities(sessionIds: string[]): ActivitySummary[] {
+    // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空。
+    const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated, t.id AS turn, t.status FROM sessions s
+      LEFT JOIN turns t ON t.rowid = (SELECT max(t.rowid) FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = s.id)
+      WHERE s.id = ?`);
+    const pending = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending'");
+    return sessionIds.map(sessionId => {
+      const { updated, turn, status } = latest.get(sessionId)!;
+      return {
+        sessionId,
+        ...(turn !== null && { status: (status ?? "running") as ActivitySummary["status"] }),
+        waitingCount: pending.all(sessionId).filter(item => awaitsUser(JSON.parse(String(item.payload)))).length,
+        ...(updated !== null && { updatedAt: Number(updated) }),
+      };
+    });
+  }
+
+  activity(sessionId: string) {
+    return this.activities([sessionId])[0]!;
+  }
+
+  private changesActivity(sessionId: string, event: SessionEvent) {
+    switch (event.type) {
+      case "TurnStarted": case "TurnEnded": return true;
+      case "ItemAdded": return awaitsUser(event.item);
+      case "ItemUpdated": return ["approval", "question", "questionBatch", "delegation"].includes(event.item.type) &&
+        awaitsUser(event.item) !== awaitsUser(this.item(sessionId, event.item.id));
+      default: return false;
+    }
   }
 
   /** 会话自身和本机上级里已归档的，不在本库的上级到此为止。 */
@@ -344,6 +388,7 @@ export class Store {
     const committed = new Map<string, number>();
     const logs = this.logs;
     const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
+    const active = new Set<string>();
     let listed = false;
     const result = transaction(this.db, () => {
       if (receipt) {
@@ -369,6 +414,7 @@ export class Store {
               const change = stateChange(event, previous);
               if (change) changes.push(change);
             }
+            if (this.changesActivity(sessionId, event)) active.add(sessionId);
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
@@ -404,6 +450,7 @@ export class Store {
       logs.detail("State transition", { ...context, before, after });
     }
     if (listed) this.lists.emit("changed", "sessions");
+    for (const id of active) this.lists.emit("activity", id);
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
   }

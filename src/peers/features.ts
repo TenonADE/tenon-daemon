@@ -8,9 +8,10 @@ export const peerFeatures: Required<PeerFeatures> = {
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
-  topics: false, questionBatches: false, remoteMessages: true,
+  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
 };
 
+// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要，所以不带 sessionActivity，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,

@@ -74,6 +74,7 @@ export class Subscriptions {
   private readonly stopViews = new Map<string, () => void>();
   private readonly stopLists = new Map<ListChanged["list"], () => void>();
   private readonly listUpdates = new Set<ListChanged["list"]>();
+  private readonly activityUpdates = new Set<string>();
   private stopPlugins?: () => void;
   private stopRuntimes?: () => void;
   private scheduled = false;
@@ -203,11 +204,12 @@ export class Subscriptions {
     return true;
   }
 
-  watchList(list: ListChanged["list"], enabled: boolean) {
+  watchList(list: ListChanged["list"], enabled: boolean, activities = false) {
     if (!enabled) {
       this.stopLists.get(list)?.();
       this.stopLists.delete(list);
       this.listUpdates.delete(list);
+      if (list === "sessions") this.activityUpdates.clear();
       return;
     }
     if (this.stopLists.has(list)) return;
@@ -216,8 +218,17 @@ export class Subscriptions {
       this.listUpdates.add(list);
       this.schedule();
     };
-    this.store.lists.on("changed", changed);
-    this.stopLists.set(list, () => this.store.lists.off("changed", changed));
+    const active = (sessionId: string) => {
+      this.activityUpdates.add(sessionId);
+      this.schedule();
+    };
+    const { lists } = this.store;
+    lists.on("changed", changed);
+    if (list === "sessions" && activities) lists.on("activity", active);
+    this.stopLists.set(list, () => {
+      lists.off("changed", changed);
+      lists.off("activity", active);
+    });
   }
 
   watchRuntimes(registry: RuntimeRegistry, enabled: boolean) {
@@ -389,6 +400,12 @@ export class Subscriptions {
       if (this.sink.output.writableNeedDrain) return;
       this.listUpdates.delete(list);
       if (!this.sink.send({ type: "ListChanged", list })) return;
+    }
+    // 只记会话 ID，发送时才取值，背压期间自然只留最新的。
+    for (const sessionId of this.activityUpdates) {
+      if (this.sink.output.writableNeedDrain) return;
+      this.activityUpdates.delete(sessionId);
+      if (!this.sink.send({ type: "ActivityUpdated", activity: this.store.activity(sessionId) })) return;
     }
     for (const [streamId, stream] of this.streams) {
       if (this.sink.output.writableNeedDrain) return;

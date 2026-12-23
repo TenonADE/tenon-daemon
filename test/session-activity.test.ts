@@ -1,0 +1,266 @@
+import { connect } from "node:net";
+import { PassThrough } from "node:stream";
+import {
+  PROTOCOL_VERSIONS, type ActivitySummary, type Command, type EndStatus, type McpContext, type Message, type PeerFeatures,
+  type Run, type Session, type SessionItem, type Turn,
+} from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { readFrames } from "../src/api/frames.js";
+import { Subscriptions } from "../src/api/subscriptions.js";
+import { clientFeatures } from "../src/peers/features.js";
+import { Store } from "../src/storage/store.js";
+import { encode } from "../src/wire.js";
+import { request } from "./helpers.js";
+import { launch } from "./socket.js";
+
+const config = {};
+const turnId = "turn";
+
+/** 只写库的会话，不经过 Runtime。 */
+function memory(...ids: string[]) {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  for (const id of ids) seed(store, id);
+  const changed: string[] = [];
+  store.lists.on("activity", id => changed.push(id));
+  const put = (id: string, item: SessionItem, type: "ItemAdded" | "ItemUpdated" = "ItemUpdated") => store.commit(id, [{ type, item }]);
+  return { store, changed, put };
+}
+
+function seed(store: Store, id: string, fields: Partial<Session> = {}) {
+  const session: Session = { type: "Session", id, projectId: "work", runtimeId: "r", kind: "main", readOnly: false, canDelegate: true, config, ...fields };
+  const run: Run = { type: "Run", id: id + ":run", sessionId: id, runtimeId: "r", nativeSessionId: "n", status: "running" };
+  store.commit(id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }]);
+}
+
+const start = (store: Store, id: string, turn = turnId, runId = id + ":run") => store.commit(id, [{ type: "TurnStarted",
+  turn: { type: "Turn", id: id + turn, runId, text: "x", config, status: "running" } satisfies Turn }]);
+const end = (store: Store, id: string, status: EndStatus, turn = turnId) =>
+  store.commit(id, [{ type: "TurnEnded", turnId: id + turn, status }]);
+
+/** 逐帧记录收到的消息，和手机端一样只用协议。 */
+async function phone(path: string, features: PeerFeatures = { ...clientFeatures, sessionActivity: true }, mcp?: McpContext) {
+  const socket = connect(path);
+  onTestFinished(() => { socket.destroy(); });
+  const frames: Message[] = [];
+  readFrames(socket, message => { if (message) frames.push(message); }, () => socket.destroy());
+  const send = (message: Message) => socket.write(encode(message));
+  send({ type: "Hello", versions: PROTOCOL_VERSIONS, features, mcp });
+  const welcome = await vi.waitFor(() => {
+    const [first] = frames;
+    if (first?.type !== "Welcome") throw new Error("Expected Welcome");
+    return first;
+  });
+  async function call(command: Command) {
+    const { requestId } = request(command);
+    send({ type: "Request", requestId, command });
+    return vi.waitFor(() => {
+      const reply = frames.find(frame => (frame.type === "Response" || frame.type === "Error") && frame.requestId === requestId);
+      if (reply?.type !== "Response") throw new Error("No response: " + JSON.stringify(reply));
+      return reply.result;
+    });
+  }
+  async function list(command: Partial<Command> = {}) {
+    const result = await call({ type: "ListSessions", ...command } as Command);
+    if (result.type !== "ListSessionsResult") throw new Error("Expected list");
+    return result;
+  }
+  const pushes = () => frames.flatMap(frame => frame.type === "ActivityUpdated" ? [frame.activity] : []);
+  return { frames, features: welcome.features!, call, list, pushes };
+}
+
+it("状态取最近一轮，换 Run 后仍按最新的算，时间与会话一致", () => {
+  const { store, changed } = memory("s");
+  const { createdAt } = store.session("s");
+  expect(store.activity("s")).toEqual({ sessionId: "s", waitingCount: 0, updatedAt: createdAt });
+  let now = createdAt!;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+  onTestFinished(() => { clock.mockRestore(); });
+  for (const status of ["completed", "failed", "cancelled"] as const) {
+    start(store, "s", status);
+    expect(store.activity("s")).toEqual({ sessionId: "s", status: "running", waitingCount: 0, updatedAt: store.session("s").updatedAt });
+    end(store, "s", status, status);
+    expect(store.activity("s")).toEqual({ sessionId: "s", status, waitingCount: 0, updatedAt: now });
+  }
+  store.commit("s", [{ type: "RunEnded", runId: "s:run", status: "completed" },
+    { type: "RunStarted", run: { type: "Run", id: "next", sessionId: "s", runtimeId: "r", nativeSessionId: "n2", status: "running" } }]);
+  expect(store.activity("s").status).toBe("cancelled");
+  start(store, "s", "again", "next");
+  expect(store.activity("s").status).toBe("running");
+  expect(changed).toHaveLength(7);
+});
+
+it("审批、提问、提问卡和派活授权增减等待数，代审中的审批、普通工具和增量不算", () => {
+  const { store, changed, put } = memory("s", "other");
+  start(store, "s");
+  const turn = "s" + turnId;
+  changed.length = 0;
+  const count = (expected: number, pushed: boolean) => {
+    expect(store.activity("s").waitingCount).toBe(expected);
+    expect(changed.splice(0)).toEqual(pushed ? ["s"] : []);
+  };
+  const tool: SessionItem = { type: "tool", id: "tool", turnId: turn, kind: "read", status: "pending", title: "Read", rawInput: null, content: [], locations: [] };
+  put("s", tool, "ItemAdded");
+  count(0, false);
+
+  const approval = { type: "approval", id: "a", turnId: turn, parentItemId: "tool", prompt: "Read?", status: "pending", options: ["allowOnce", "deny"] } satisfies SessionItem;
+  put("s", approval, "ItemAdded");
+  count(1, true);
+  put("s", { ...approval, reviewingSession: "other" });
+  count(0, true);
+  put("s", approval);
+  count(1, true);
+  const question: SessionItem = { type: "question", id: "q", turnId: turn, parentItemId: "tool", prompt: "Which?", status: "pending",
+    options: [{ id: "1", label: "a" }], multiSelect: false, allowFreeText: false, secret: false };
+  put("s", question, "ItemAdded");
+  count(2, true);
+  put("s", { ...approval, status: "answered", decision: "deny", decidedBy: "user" });
+  count(1, true);
+
+  const delegation = { type: "delegation", id: "d", turnId: turn, status: "pending", task: "x", notification: "none",
+    delegation: { type: "Delegation", id: "d", rootSessionId: "s", parentSessionId: "s", depth: 1, deviceId: "test", runtimeId: "r", projectId: "work",
+      state: "queued", revision: 0, permissionRequest: { harness: "pi", parentMode: "auto", requestedMode: "full-access" } } } satisfies SessionItem;
+  put("s", delegation, "ItemAdded");
+  count(2, true);
+  const allowed = { ...delegation.delegation, permissionRequest: { ...delegation.delegation.permissionRequest, decision: "allowOnce" as const } };
+  put("s", { ...delegation, delegation: allowed });
+  count(1, true);
+  put("s", { ...delegation, status: "running", delegation: { ...allowed, state: "running", childSessionId: "other" } });
+  count(1, false);
+
+  const batch = { type: "questionBatch", id: "b", turnId: turn, status: "pending", questions: [{ title: "库", question: "用哪个？",
+    options: [{ label: "A", description: "快" }, { label: "B", description: "稳" }] }] } satisfies SessionItem;
+  put("s", batch, "ItemAdded");
+  count(2, true);
+
+  const reply: SessionItem = { type: "agentMessage", id: "m", turnId: turn, status: "running", text: "" };
+  put("s", reply, "ItemAdded");
+  for (const delta of ["你", "好"]) store.commit("s", [{ type: "ItemDelta", itemId: "m", field: "text", delta }]);
+  store.commit("s", [{ type: "SessionUpdated", session: { ...store.session("s"), title: "改名" } }]);
+  count(2, false);
+  // 轮次结束让提问过期，提问卡继续等。
+  end(store, "s", "completed");
+  count(1, true);
+  expect(store.activity("s").status).toBe("completed");
+  put("s", { ...batch, status: "skipped" });
+  count(0, true);
+  expect(store.activity("other")).toMatchObject({ waitingCount: 0 });
+});
+
+it("列表带每个会话的摘要，之后只推变化的会话，流式输出不推", async () => {
+  const { files, client, create, driver } = await launch();
+  const { id } = await create();
+  const { id: idle } = await create();
+  const { list, call, pushes, features } = await phone(files.socket);
+  expect(features.sessionActivity).toBe(true);
+  const { sessions, activities } = await list({ subscribe: true });
+  expect(activities!.map(a => a.sessionId)).toEqual(sessions.map(s => s.id));
+  expect(activities).toContainEqual({ sessionId: id, waitingCount: 0, updatedAt: expect.any(Number) });
+
+  await call({ type: "SendTurn", sessionId: id, text: "approve" });
+  await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ sessionId: id, status: "running", waitingCount: 1 }));
+  const { items } = await client.request({ type: "GetSnapshot", sessionId: id });
+  await call({ type: "DecideApproval", sessionId: id, approvalId: items.find(item => item.type === "approval")!.id, decision: "allowOnce" });
+  await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ status: "completed", waitingCount: 0 }));
+  expect(driver.replies).toEqual(["allowOnce"]);
+  expect((await list()).activities).toContainEqual(pushes().at(-1));
+
+  const before = pushes().length;
+  await call({ type: "SendTurn", sessionId: id, text: "burst" });
+  await vi.waitFor(() => expect(pushes().length > before && pushes().at(-1)!.status).toBe("completed"), 20_000);
+  expect(pushes().length - before).toBeLessThanOrEqual(2);
+  expect(pushes().map(a => a.sessionId)).not.toContain(idle);
+
+  await list({ subscribe: false });
+  const stopped = pushes().length;
+  await call({ type: "SendTurn", sessionId: id, text: "hi" });
+  await vi.waitFor(async () => expect((await list()).activities!.find(a => a.sessionId === id)!.status).toBe("completed"));
+  expect(pushes()).toHaveLength(stopped);
+}, 30_000);
+
+it("取列表和发出响应之间的变化不漏，且排在响应之后", async () => {
+  const { files, create } = await launch();
+  const { id } = await create();
+  const { frames, list, pushes } = await phone(files.socket);
+  const { activities, listSessions } = Store.prototype;
+  // 读完列表后开始一轮，算完摘要后又结束。
+  vi.spyOn(Store.prototype, "listSessions").mockImplementationOnce(function (this: Store, ...args) {
+    const sessions = listSessions.apply(this, args);
+    start(this, id, turnId, this.lastRun(id).id);
+    return sessions;
+  });
+  vi.spyOn(Store.prototype, "activities").mockImplementationOnce(function (this: Store, ids) {
+    const summaries = activities.call(this, ids);
+    end(this, id, "completed");
+    return summaries;
+  });
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  expect((await list({ subscribe: true })).activities).toMatchObject([{ sessionId: id, status: "running" }]);
+  await vi.waitFor(() => expect(pushes()).toMatchObject([{ sessionId: id, status: "completed" }]));
+  expect(frames.findIndex(f => f.type === "Response")).toBeLessThan(frames.findIndex(f => f.type === "ActivityUpdated"));
+});
+
+it("背压期间每个会话只留最新值", async () => {
+  const { store } = memory("a", "b");
+  const output = new PassThrough({ highWaterMark: 1 });
+  const sent: ActivitySummary[] = [];
+  const streams = new Subscriptions({ output, send: message => {
+    if (message.type === "ActivityUpdated") sent.push(message.activity);
+    return output.write(JSON.stringify(message));
+  } }, store);
+  onTestFinished(() => { output.destroy(); });
+  streams.watchList("sessions", true, true);
+  output.write("full");
+  expect(output.writableNeedDrain).toBe(true);
+  for (const id of ["a", "b"]) start(store, id);
+  end(store, "a", "failed");
+  for (const turn of ["2", "3"]) {
+    start(store, "a", turn);
+    end(store, "a", "completed", turn);
+  }
+  await new Promise(setImmediate);
+  expect(sent).toEqual([]);
+  output.resume();
+  await vi.waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent).toEqual([store.activity("a"), store.activity("b")]);
+  expect(sent).toMatchObject([{ status: "completed" }, { status: "running" }]);
+  streams.watchList("sessions", false);
+  end(store, "b", "completed");
+  await new Promise(setImmediate);
+  expect(sent).toHaveLength(2);
+});
+
+it("未协商时列表和推送不变，MCP 连接协商不到", async () => {
+  const { files, client, create } = await launch();
+  const { id } = await create();
+  const old = await phone(files.socket, clientFeatures);
+  const agent = await phone(files.socket, undefined, { sessionId: id });
+  const current = await phone(files.socket);
+  expect([old, agent].map(c => c.features.sessionActivity)).toEqual([false, false]);
+  const { sessions } = await current.list({ subscribe: true });
+  expect(await old.list({ subscribe: true })).toEqual({ type: "ListSessionsResult", sessions });
+  expect(await agent.list()).not.toHaveProperty("activities");
+  expect(await client.request({ type: "ListSessions" })).not.toHaveProperty("activities");
+  await old.call({ type: "UpdateSession", sessionId: id, title: "固定标题" });
+  await vi.waitFor(() => expect(old.frames.at(-1)).toEqual({ type: "ListChanged", list: "sessions" }));
+  const before = old.frames.length;
+  await client.request({ type: "SendTurn", sessionId: id, text: "hi" });
+  await vi.waitFor(() => expect(current.pushes().at(-1)).toMatchObject({ status: "completed" }));
+  await old.list();
+  expect(old.frames.slice(before).map(frame => frame.type)).toEqual(["Response"]);
+});
+
+it("归档的会话不在默认列表的摘要里，恢复运行后重新给出", async () => {
+  const { files, create, driver } = await launch();
+  const { id } = await create();
+  const { id: other } = await create();
+  const { frames, call, list, pushes } = await phone(files.socket);
+  await call({ type: "UpdateSession", sessionId: id, archived: true });
+  expect((await list({ subscribe: true })).activities!.map(a => a.sessionId)).toEqual([other]);
+  expect((await list({ includeArchived: true })).activities!.map(a => a.sessionId)).toEqual([other, id]);
+  await call({ type: "SendTurn", sessionId: id, text: "wait" });
+  await driver.ready.promise;
+  await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ sessionId: id, status: "running" }));
+  expect(frames).toContainEqual({ type: "ListChanged", list: "sessions" });
+  expect((await list()).activities).toContainEqual(pushes().at(-1));
+});
