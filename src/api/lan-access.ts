@@ -1,6 +1,6 @@
 import { networkInterfaces } from "node:os";
 import {
-  canUsePeerCommand, effectivePeerAccess, type BindDelegationPeer, type Command, type CommandResult,
+  canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
   type CreatePairingOffer, type Device, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
   type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type TrustedClient,
 } from "@tenonade/protocol";
@@ -78,6 +78,13 @@ export class LanAccess {
         return { type: "Ok" };
       }
     }
+  }
+
+  /** 用户正在用的设备。省略 clientId 表示本机 socket。绑定了 daemon 的电脑才有设备 ID。 */
+  answerDevice(clientId?: string): AnswerDevice | undefined {
+    if (clientId === undefined) return { deviceId: this.device.id, name: this.device.name };
+    const client = this.clients.find(item => item.clientId === clientId);
+    return client && { name: client.name, deviceId: client.binding?.identity.deviceId };
   }
 
   private save(clients: ClientRecord[]) {

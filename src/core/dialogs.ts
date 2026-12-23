@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
-  canRespondToItem, unattendedDecision, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
+  canRespondToItem, unattendedDecision, type AnswerDevice, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
   type DecideAgentApproval, type DecideRemoteApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
 } from "@tenonade/protocol";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import { toolDiffs } from "../runtime/diff.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { approvalFields, type Approvals } from "./approvals.js";
@@ -77,7 +78,8 @@ export class Dialogs {
     const item: ApprovalItem | QuestionItem = "secret" in input
       ? { ...base, type: "question", options: input.options, secret, multiSelect: input.multiSelect,
           allowFreeText: input.allowFreeText, elicitation: input.elicitation }
-      : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName };
+      : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName, grant: input.grant,
+          diffs: input.diffs ?? toolDiffs(tool) };
     const drafts: NewEvent[] = [];
     const existing = this.store.item(sessionId, parentItemId);
     if (!existing) {
@@ -184,7 +186,8 @@ export class Dialogs {
       undefined, { sessionId, reason });
   }
 
-  answer(command: DecideApproval | AnswerQuestion, request?: Request, decidedByAgent?: ApprovalItem["decidedByAgent"]) {
+  answer(command: DecideApproval | AnswerQuestion, request?: Request, decidedByAgent?: ApprovalItem["decidedByAgent"],
+    answeredOn?: AnswerDevice) {
     const id = command.type === "DecideApproval" ? command.approvalId : command.questionId;
     const pending = this.pending.get(id);
     const { sessionId } = command;
@@ -197,9 +200,9 @@ export class Dialogs {
     const drafts: NewEvent[] = [];
     if (command.type === "DecideApproval" && item.type === "approval") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision,
-        decidedBy: decidedByAgent ? "agent" : request ? "user" : "unattended", decidedByAgent } });
+        decidedBy: decidedByAgent ? "agent" : request ? "user" : "unattended", decidedByAgent, answeredOn } });
     } else if (command.type === "AnswerQuestion" && item.type === "question") {
-      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered",
+      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", answeredOn,
         ...(item.secret ? {} : { answer: command.answer }) } });
     }
     const tool = this.store.item(sessionId, item.parentItemId);

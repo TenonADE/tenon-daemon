@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ItemDelta, SessionItem, ToolItem } from "@tenonade/protocol";
 import { maxEventBytes } from "../wire.js";
 import { fail } from "../core/errors.js";
+import { compactDiff } from "../runtime/diff.js";
 import type { NewEvent } from "./store.js";
 
 type Delta = Omit<ItemDelta, "sessionId" | "seq">;
@@ -33,9 +34,7 @@ function* split(sessionId: string, event: Delta): Generator<NewEvent> {
 // diff 只有展示截断标记，没有增量协议。尽可能保留路径、计数和原生输入。
 function compactTool(item: ToolItem, canFit: (tool: ToolItem) => boolean): ToolItem {
   if (canFit(item)) return item;
-  const content = item.content.map(block => block.type === "diff" ? {
-    ...block, oldText: undefined, newText: undefined, hunks: [], truncated: true,
-  } : block);
+  const content = item.content.map(block => block.type === "diff" ? compactDiff(block) : block);
   const compact = { ...item, content };
   if (canFit(compact)) return compact;
   compact.content = content.filter(block => block.type === "diff");
@@ -87,6 +86,9 @@ export function* segments(
       if (executable) append("output", item.output ?? "", true, item.exitCode);
       break;
     }
+    case "approval":
+      base = { ...item, diffs: item.diffs?.map(compactDiff) };
+      break;
     case "subagent": {
       const first = String.fromCodePoint(item.task.codePointAt(0)!);
       base = { ...item, status: "running", endedAt: undefined, task: first, result: undefined };

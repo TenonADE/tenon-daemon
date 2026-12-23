@@ -188,7 +188,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "Unsubscribe":
         streams.end(command.streamId);
         return { type: "Ok" };
-      default: return core.request(request, signal, !!mcp);
+      default: return core.request(request, signal, !!mcp, lan.answerDevice(local ? undefined : caller.clientId));
     }
   }
 

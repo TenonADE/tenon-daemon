@@ -170,7 +170,7 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 ```
 
 - 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
-- `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
+- `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - `daemon stop --if-idle` 经 socket 发 `StopDaemon`。其余情况下 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
@@ -560,7 +560,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 - 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
 - 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
 - 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
-- 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
+- 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。Write、Edit、MultiEdit 审批前读取会话工作目录里的现有文件算出 diff，只读不超过 1 MiB 的普通文本文件，符号链接按实际位置判断。目录外、读不到或内容对不上时不给 diff，题面照旧显示原始输入。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
 - 引导等待原生用户消息 UUID 确认。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
 
 ### Codex

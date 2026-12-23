@@ -3,7 +3,9 @@ import {
   canResolveRemoteCallback, type RemoteCallback, type RemoteRunEvent, type RemoteRunData, type ResolveRemoteCallback,
   type Turn, type RemoteToolCall,
 } from "@tenonade/protocol";
+import { compactDiff } from "../runtime/diff.js";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
 
 type Result = ResolveRemoteCallback["result"];
@@ -72,7 +74,12 @@ export class HostedTurn {
       request: "secret" in input
         ? { ...base, type: "question", secret: input.secret, options: input.options, allowFreeText: input.allowFreeText,
           multiSelect: input.multiSelect, elicitation: input.elicitation }
-        : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName } };
+        : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName,
+          diffs: input.diffs, grant: input.grant } };
+    // 回调不能分段。改动正文放不下时按条目的截断规则只留路径和计数，避免断开整个 Run。
+    if (data.request.type === "approval" && data.request.diffs && Buffer.byteLength(JSON.stringify(data)) > maxFrameBytes - 4096) {
+      data.request.diffs = data.request.diffs.map(compactDiff);
+    }
     return this.callback(data, signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal,
       route, "secret" in input ? input.validate : undefined);
   }

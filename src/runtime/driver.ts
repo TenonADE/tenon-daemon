@@ -96,7 +96,7 @@ export type RuntimeEvent =
 
 // 原生回调可以早于工具通知。随请求带上真实工具和子会话路由，内核统一分配 ID。
 type Dialog = Route & { tool: RuntimeTool; signal?: AbortSignal; synthetic?: boolean };
-export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options" | "mcpServerName"> & {
+export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options" | "mcpServerName" | "diffs" | "grant"> & {
   plan?: Extract<RuntimeItem, { type: "plan" }>;
 };
 export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret" | "elicitation"> & {

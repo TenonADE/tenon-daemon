@@ -1,7 +1,8 @@
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
-import type { ApprovalDecision } from "@tenonade/protocol";
+import type { ApprovalDecision, ApprovalGrant, ApprovalRule } from "@tenonade/protocol";
 import type { TurnCallbacks } from "../driver.js";
 import { choices, response } from "../items.js";
+import { pendingDiff } from "./pending-diff.js";
 import { claudeTool, exitPlan } from "./tools.js";
 
 export async function withSignal<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
@@ -16,7 +17,7 @@ export async function withSignal<T>(signal: AbortSignal, run: () => Promise<T>):
   }
 }
 
-function grant(options: Parameters<CanUseTool>[2]): PermissionUpdate[] | undefined {
+function suggested(options: Parameters<CanUseTool>[2]): PermissionUpdate[] | undefined {
   const updates = options.suggestions;
   if (!updates?.length || options.suppressAlwaysAllowRule || options.autoModeUnchecked) return;
   if (updates.every(update => update.destination === "session" && (
@@ -28,6 +29,31 @@ function grant(options: Parameters<CanUseTool>[2]): PermissionUpdate[] | undefin
   if (updates.length === 1 && update?.type === "addRules" && update.behavior === "allow" &&
       update.rules.length === 1 && update.rules[0]?.toolName &&
       ["localSettings", "projectSettings", "userSettings"].includes(update.destination)) return updates;
+}
+
+function approvalRule({ toolName, ruleContent }: { toolName: string; ruleContent?: string }): ApprovalRule {
+  if (!ruleContent) return { type: "tool", value: toolName };
+  if (toolName === "Bash") {
+    const prefix = /^([^*]*[^*:\s])(?::| )\*$/.exec(ruleContent)?.[1];
+    if (prefix) return { type: "commandPrefix", value: prefix };
+    if (!ruleContent.includes("*")) return { type: "command", value: ruleContent };
+  }
+  const host = toolName === "WebFetch" && /^domain:(.+)$/.exec(ruleContent)?.[1];
+  return host ? { type: "host", value: host } : { type: "tool", value: `${toolName}(${ruleContent})` };
+}
+
+const scopes: Partial<Record<PermissionUpdate["destination"], ApprovalGrant["scope"]>> = {
+  session: "session", localSettings: "project", projectSettings: "project", userSettings: "user",
+};
+
+function describeGrant(updates: PermissionUpdate[], decision: ApprovalGrant["decision"]): ApprovalGrant {
+  const directories = updates.flatMap(update => update.type === "addDirectories" ? update.directories : []);
+  return {
+    decision, scope: scopes[updates[0]!.destination],
+    rules: updates.flatMap(update => update.type === "addRules" ? update.rules.map(approvalRule) : []),
+    ...(directories.length && { directories }),
+    ...(updates.some(update => update.type === "setMode") && { acceptEdits: true }),
+  };
 }
 
 export async function requestTool(
@@ -56,16 +82,17 @@ export async function requestTool(
   }
 
   // 批准计划不表示接受 CLI 建议的编辑权限或其他持久授权。
-  const updates = name === "ExitPlanMode" ? undefined : grant(options);
-  const scope = updates?.[0]?.destination;
-  const extended = scope === "session" ? "allowSession" : "allowAlways";
+  const updates = name === "ExitPlanMode" ? undefined : suggested(options);
+  const extended = updates?.[0]?.destination === "session" ? "allowSession" : "allowAlways";
   const decisions: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
   if (updates) decisions.push(extended);
   decisions.push("deny", "cancel");
-  const prompt = [options.title, options.description, name, JSON.stringify(input),
-    updates && `${extended} (${scope}): ${JSON.stringify(updates)}`].filter(Boolean).join("\n");
+  const diff = await withSignal(signal, () => pendingDiff(name, input, cwd));
+  const prompt = [options.title, options.description, diff ? `${name} ${diff.path}` : name, !diff && JSON.stringify(input)]
+    .filter(Boolean).join("\n");
   const decision = await withSignal(signal, () => callbacks.requestPermission({
     tool, route, signal, prompt, mcpServerName: /^mcp__([^/]+?)__/.exec(name)?.[1], options: decisions, plan: exitPlan(tool),
+    diffs: diff && [diff], grant: updates && describeGrant(updates, extended),
   }));
   if (decision === "allowOnce") return { behavior: "allow", toolUseID, updatedInput: input };
   if (updates && decision === extended) {

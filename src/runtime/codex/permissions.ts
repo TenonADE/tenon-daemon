@@ -1,4 +1,5 @@
-import type { ApprovalDecision } from "@tenonade/protocol";
+import type { ApprovalDecision, ApprovalGrant } from "@tenonade/protocol";
+import { toolDiffs } from "../diff.js";
 import type { RuntimeTool, TurnCallbacks } from "../driver.js";
 import { choices, response } from "../items.js";
 import { fields, idOf, type Fields } from "./rpc.js";
@@ -49,6 +50,16 @@ export function offered(params: Fields, patch: boolean) {
   return decisions;
 }
 
+// Codex 只给出规则，没有说明保存位置，不填 scope。
+function grant(proposal: unknown): ApprovalGrant | undefined {
+  if (!proposal) return;
+  const { acceptWithExecpolicyAmendment: command, applyNetworkPolicyAmendment: network } = fields(proposal);
+  return { decision: "allowAlways", rules: [command
+    ? { type: "commandPrefix", value: (fields(command).execpolicy_amendment as string[])
+      .map(arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ") }
+    : { type: "host", value: String(fields(fields(network).network_policy_amendment).host) }] };
+}
+
 export async function approve(
   method: string, params: Fields, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string,
 ) {
@@ -56,16 +67,17 @@ export async function approve(
   const proposals = offered(params, patch);
   const [first, ...rest] = proposals.keys();
   if (!first) throw new Error("No supported approval decisions");
+  const diffs = patch ? toolDiffs(tool) : undefined;
   const prompt = [
-    patch ? "apply_patch" : params.kind ?? "command",
+    patch ? ["apply_patch", ...diffs?.map(diff => diff.path) ?? []].join(" ") : params.kind ?? "command",
     typeof params.command === "string" && params.command.replaceAll("\n", "\\n"),
-    params.cwd && `cwd: ${params.cwd}`, patch && JSON.stringify(tool.rawInput),
+    params.cwd && `cwd: ${params.cwd}`, patch && !diffs && JSON.stringify(tool.rawInput),
     params.grantRoot && `grantRoot: ${params.grantRoot}`, params.networkApprovalContext && JSON.stringify(params.networkApprovalContext),
     params.additionalPermissions && JSON.stringify(params.additionalPermissions), params.reason,
     proposals.has("allowSession") && "allowSession applies only to this native session",
-    proposals.has("allowAlways") && `allowAlways saves a Codex rule: ${JSON.stringify(proposals.get("allowAlways"))}`,
   ].filter(Boolean).join("\n");
-  const choice = await callbacks.requestPermission({ route, signal, tool, prompt, options: [first, ...rest] });
+  const choice = await callbacks.requestPermission({ route, signal, tool, prompt, options: [first, ...rest],
+    grant: grant(proposals.get("allowAlways")) });
   if (!proposals.has(choice)) throw new Error("Invalid Codex decision");
   return { decision: proposals.get(choice) };
 }

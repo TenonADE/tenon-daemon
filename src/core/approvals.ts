@@ -18,8 +18,8 @@ export function approvalFields(item: ApprovalItem, tool: ToolItem, secret: boole
     return [];
   });
   const inputSummary = tool.command || params.join(" ") || tool.locations.map(l => l.path).join(", ") || tool.title;
-  // Claude 的本地题面附带整行 JSON 输入和原生授权规则。
-  const prompt = item.prompt.split("\n").filter(line => !/^\s*(?:[[{]|allow(?:Always|Session) \()/.test(line)).join("\n") || tool.title;
+  // Claude 的本地题面可能附带整行 JSON 输入。
+  const prompt = item.prompt.split("\n").filter(line => !/^\s*[[{]/.test(line)).join("\n") || tool.title;
   if (/https?:\/\//i.test([prompt, inputSummary, tool.title].join("\n"))) return {};
   return remoteApprovalFields({ ...item, prompt }, { secret: false, tool, inputSummary });
 }

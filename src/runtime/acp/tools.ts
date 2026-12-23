@@ -1,6 +1,5 @@
-import { diffLines } from "diff";
-import type { DiffContent, ItemStatus, ToolKind } from "@tenonade/protocol";
-import { fileDiff } from "../diff.js";
+import type { ItemStatus, ToolKind } from "@tenonade/protocol";
+import { textDiff } from "../diff.js";
 import { blocks, tool } from "../items.js";
 import type { RuntimeTool } from "../driver.js";
 import { object, string, type Fields } from "../stdio.js";
@@ -13,38 +12,6 @@ export function status(value: unknown, fallback: ItemStatus): ItemStatus {
   if (value === "in_progress") return "running";
   if (value === "pending" || value === "completed" || value === "failed" || value === "cancelled") return value;
   return fallback;
-}
-
-// ACP diff 是整份文件，只有变更行参与计数。超大编辑限制比较量，避免占满 daemon 事件循环。
-function diff(path: string, oldText: string, newText: string): DiffContent {
-  if (!oldText || !newText) return fileDiff(path, oldText, newText);
-  const content: DiffContent = { type: "diff", path, oldText, newText, additions: 0, deletions: 0, hunks: [], truncated: false };
-  const changes = diffLines(oldText, newText, { maxEditLength: 4096, timeout: 100 });
-  if (!changes) return { ...content, truncated: true };
-  let oldStart = 1, newStart = 1;
-  let hunk: DiffContent["hunks"][number] | undefined;
-  for (const part of changes) {
-    if (!part.added && !part.removed) {
-      oldStart += part.count;
-      newStart += part.count;
-      hunk = undefined;
-      continue;
-    }
-    if (!hunk) {
-      hunk = { oldStart, newStart, oldText: "", newText: "" };
-      content.hunks.push(hunk);
-    }
-    if (part.added) {
-      hunk.newText += part.value;
-      content.additions += part.count;
-      newStart += part.count;
-    } else {
-      hunk.oldText += part.value;
-      content.deletions += part.count;
-      oldStart += part.count;
-    }
-  }
-  return content;
 }
 
 function text(value: unknown) {
@@ -77,7 +44,7 @@ export function acpTool(id: string, update: Fields, before?: RuntimeTool): Runti
   const output: string[] = [];
   for (const block of content ?? []) {
     if (block?.type === "diff" && string(block.path) && typeof block.newText === "string") {
-      item.content.push(diff(block.path, string(block.oldText) ?? "", block.newText));
+      item.content.push(textDiff(block.path, string(block.oldText) ?? "", block.newText));
     } else if (block?.type === "terminal") {
       const chunk = text(block.output ?? block.text);
       if (chunk !== undefined) output.push(chunk);

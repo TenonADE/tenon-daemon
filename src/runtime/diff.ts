@@ -1,4 +1,5 @@
-import type { DiffContent } from "@tenonade/protocol";
+import { diffLines } from "diff";
+import type { DiffContent, ToolItem } from "@tenonade/protocol";
 
 export interface Patch {
   oldStart: number;
@@ -14,6 +15,48 @@ export function fileDiff(path: string, oldText: string, newText: string): DiffCo
   const lines = (text: string) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
   return { ...diff(path), oldText, newText, additions: lines(newText), deletions: lines(oldText),
     hunks: [{ oldStart: 1, newStart: 1, oldText, newText }] };
+}
+
+// 前后都是整份文件，只有变更行参与计数。超大编辑限制比较量，避免占满 daemon 事件循环。
+export function textDiff(path: string, oldText: string, newText: string): DiffContent {
+  if (!oldText || !newText) return fileDiff(path, oldText, newText);
+  const content: DiffContent = { type: "diff", path, oldText, newText, additions: 0, deletions: 0, hunks: [], truncated: false };
+  const changes = diffLines(oldText, newText, { maxEditLength: 4096, timeout: 100 });
+  if (!changes) return { ...content, truncated: true };
+  let oldStart = 1, newStart = 1;
+  let hunk: DiffContent["hunks"][number] | undefined;
+  for (const part of changes) {
+    if (!part.added && !part.removed) {
+      oldStart += part.count;
+      newStart += part.count;
+      hunk = undefined;
+      continue;
+    }
+    if (!hunk) {
+      hunk = { oldStart, newStart, oldText: "", newText: "" };
+      content.hunks.push(hunk);
+    }
+    if (part.added) {
+      hunk.newText += part.value;
+      content.additions += part.count;
+      newStart += part.count;
+    } else {
+      hunk.oldText += part.value;
+      content.deletions += part.count;
+      oldStart += part.count;
+    }
+  }
+  return content;
+}
+
+export function toolDiffs({ content }: Pick<ToolItem, "content">) {
+  const diffs = content.filter(block => block.type === "diff");
+  return diffs.length ? diffs : undefined;
+}
+
+// 超过单帧上限时只留路径和计数。
+export function compactDiff(content: DiffContent): DiffContent {
+  return { ...content, oldText: undefined, newText: undefined, hunks: [], truncated: true };
 }
 
 // SDK 的 structuredPatch 与 unified diff 共用计数规则。上下文只推进行号，不算增删。

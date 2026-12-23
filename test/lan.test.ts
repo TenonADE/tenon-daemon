@@ -115,6 +115,38 @@ it("配对只用一次，信任与主机密钥重启保留，撤销断开所有�
   await expect(dial(publicKey)).rejects.toMatchObject({ reason: "unknown_client" });
 });
 
+it("审批和提问记下作答设备：本机、已配对客户端，绑定过的电脑带设备 ID", async () => {
+  const { local, pair, dial } = await launchLan();
+  const project = await local.request({ type: "AddProject", path: tempHome() });
+  const { runtimes } = await local.request({ type: "ListRuntimes" });
+  const session = await local.request({ type: "CreateSession", projectId: project.id, runtimeId: runtimes[0]!.id });
+  const { id: sessionId } = session;
+  const user = await dial((await pair()).link);
+  await user.hello(peerFeatures);
+  const items = async () => (await local.request({ type: "GetSnapshot", sessionId })).items;
+  async function answer(text: "approve" | "ask", send: (command: Command) => Promise<unknown>) {
+    await local.request({ type: "SendTurn", sessionId, text });
+    const pending = await vi.waitFor(async () => {
+      const item = (await items()).find(i => (i.type === "approval" || i.type === "question") && i.status === "pending");
+      if (!item) throw new Error("Not pending");
+      return item;
+    });
+    await send(pending.type === "approval" ? { type: "DecideApproval", sessionId, approvalId: pending.id, decision: "allowOnce" }
+      : { type: "AnswerQuestion", sessionId, questionId: pending.id, answer: { selected: ["1"], text: "" } });
+    // 上一轮结束后才能发下一条。
+    await vi.waitFor(async () => expect((await local.request({ type: "GetSnapshot", sessionId })).entities
+      .filter(e => e.type === "Turn" && e.status === "running")).toEqual([]));
+    return (await items()).find(i => i.id === pending.id);
+  }
+  const mine = await answer("approve", command => local.request(command));
+  expect(mine).toMatchObject({ decidedBy: "user", answeredOn: { deviceId: project.deviceId, name: hostname() } });
+  const remote = await answer("ask", command => user.call(command));
+  expect(remote).toMatchObject({ status: "answered", answeredOn: { name: "Workstation" } });
+  expect(remote).not.toHaveProperty("answeredOn.deviceId");
+  await user.call({ type: "BindDelegationPeer", daemonPublicKey: key().id, deviceId: "source", name: "Source" });
+  expect(await answer("approve", command => user.call(command))).toMatchObject({ answeredOn: { deviceId: "source", name: "Workstation" } });
+});
+
 it("新邀请替换旧邀请，过期时拒绝登记", async () => {
   const { pair, local, dial } = await launchLan();
   const old = await pair();

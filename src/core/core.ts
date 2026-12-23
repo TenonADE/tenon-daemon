@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { hash, randomUUID } from "node:crypto";
 import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
+  AnswerDevice, Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
   SetDelegationTools, SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
@@ -151,10 +151,10 @@ export class Core {
     }
   }
 
-  // byAgent 表示命令来自会话里的 MCP 工具，其余都是用户直接操作。
-  async request(request: Request, signal: AbortSignal, byAgent = false): Promise<CommandResult> {
+  // byAgent 表示命令来自会话里的 MCP 工具，其余都是用户在 device 上直接操作。
+  async request(request: Request, signal: AbortSignal, byAgent = false, device?: AnswerDevice): Promise<CommandResult> {
     try {
-      return await this.dispatch(request, signal, byAgent);
+      return await this.dispatch(request, signal, byAgent, device);
     } catch (error) {
       // 协作和 v4 新增命令统一返回 NotFound。
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
@@ -168,7 +168,7 @@ export class Core {
     }
   }
 
-  private async dispatch(request: Request, signal: AbortSignal, byAgent: boolean): Promise<CommandResult> {
+  private async dispatch(request: Request, signal: AbortSignal, byAgent: boolean, device?: AnswerDevice): Promise<CommandResult> {
     const { command, requestId } = request;
     checkCancelled(signal);
     switch (command.type) {
@@ -229,7 +229,7 @@ export class Core {
     }
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     const operation = command.type === "SteerTurn" ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
-    const result = this.execute(request, operation, byAgent).catch(error => {
+    const result = this.execute(request, operation, byAgent, device).catch(error => {
       checkCancelled(operation);
       throw error;
     });
@@ -241,7 +241,7 @@ export class Core {
     }
   }
 
-  private async execute(request: Request, signal: AbortSignal, byAgent: boolean): Promise<CommandResult> {
+  private async execute(request: Request, signal: AbortSignal, byAgent: boolean, device?: AnswerDevice): Promise<CommandResult> {
     const { command } = request;
     checkCancelled(signal);
     if ("sessionId" in command && command.sessionId && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
@@ -335,7 +335,7 @@ export class Core {
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
         this.checkExecution(session);
-        return live.active.dialogs.answer(command, request);
+        return live.active.dialogs.answer(command, request, undefined, device);
       }
       case "SteerTurn":
       case "CancelTurn": {

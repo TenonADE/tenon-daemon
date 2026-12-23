@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { requestTool } from "../../src/runtime/claude/permissions.js";
 import { claudeTool } from "../../src/runtime/claude/tools.js";
 import { CodexItems } from "../../src/runtime/codex/events.js";
-import { offered } from "../../src/runtime/codex/permissions.js";
+import { approve, offered } from "../../src/runtime/codex/permissions.js";
 import { checkSettings, threadOptions } from "../../src/runtime/codex/config.js";
 import { unifiedDiff } from "../../src/runtime/diff.js";
 import type { Approval, RuntimeEvent, TurnCallbacks } from "../../src/runtime/driver.js";
@@ -32,10 +32,24 @@ it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选
       ["Bash", { command: "pwd" }, { signal, requestId: "r", toolUseID: "t", suggestions, ...extra }], "/work");
   ask.mockResolvedValueOnce("allowAlways");
   expect(await callback([rule])).toMatchObject({ behavior: "allow", updatedPermissions: [rule] });
-  expect(ask.mock.calls[0]![0].prompt).toContain("localSettings");
+  expect(ask.mock.calls[0]![0]).toMatchObject({ prompt: 'Bash\n{"command":"pwd"}',
+    grant: { decision: "allowAlways", scope: "project", rules: [{ type: "command", value: "pwd" }] } });
   ask.mockResolvedValueOnce("allowSession");
   expect(await callback([session])).toMatchObject({ behavior: "allow", updatedPermissions: [session] });
+  expect(ask.mock.calls[1]![0].grant).toMatchObject({ decision: "allowSession", scope: "session" });
   ask.mockResolvedValue("allowOnce");
+  for (const [toolName, ruleContent, expected] of [
+    ["Bash", "npm test:*", { type: "commandPrefix", value: "npm test" }], ["Bash", "npm run *", { type: "commandPrefix", value: "npm run" }],
+    ["Bash", "git * main", { type: "tool", value: "Bash(git * main)" }], ["WebFetch", "domain:a.dev", { type: "host", value: "a.dev" }],
+    ["mcp__docs__get", undefined, { type: "tool", value: "mcp__docs__get" }],
+  ] as const) {
+    await callback([{ ...rule, destination: "userSettings", rules: [{ toolName, ruleContent }] }]);
+    expect(ask.mock.calls.at(-1)![0].grant).toEqual({ decision: "allowAlways", scope: "user", rules: [expected] });
+  }
+  await callback([{ type: "setMode", mode: "acceptEdits", destination: "session" },
+    { type: "addDirectories", directories: ["/fixture"], destination: "session" }]);
+  expect(ask.mock.calls.at(-1)![0].grant).toEqual({ decision: "allowSession", scope: "session", rules: [],
+    directories: ["/fixture"], acceptEdits: true });
   for (const run of [
     () => callback([session, rule]), () => callback([rule], { suppressAlwaysAllowRule: true }),
     () => callback([rule], { autoModeUnchecked: true }), () => callback([{ ...rule, rules: [...rule.rules, ...rule.rules] }]),
@@ -43,6 +57,7 @@ it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选
     expect(await run()).not.toHaveProperty("updatedPermissions");
     const request: Approval = ask.mock.calls.at(-1)![0];
     expect(request.options).toEqual(["allowOnce", "deny", "cancel"]);
+    expect(request.grant).toBeUndefined();
   }
 });
 
@@ -54,6 +69,26 @@ it("Codex 严格按 availableDecisions 回传，唯一持久规则才可选，�
   expect(offered({ ...p, proposedExecpolicyAmendment: ["git"] }, false).has("allowAlways")).toBe(false);
   expect([...offered({ kind: "humanCommand", ...p }, false).keys()]).toEqual(["allowOnce", "cancel"]);
   expect([...offered({}, true).keys()]).toEqual(["allowOnce", "allowSession", "deny", "cancel"]);
+});
+
+it("Codex 持久授权写明规则，没有给出的保存位置留空；补丁有 diff 时题面不重复原始输入", async () => {
+  const { signal } = new AbortController();
+  const ask = vi.fn<TurnCallbacks["requestPermission"]>().mockResolvedValue("allowOnce");
+  const callbacks = { signal, requestPermission: ask, askQuestion: vi.fn() };
+  const run = async (method: string, params: Fields) => {
+    await approve(method, params, new CodexItems().callbackTool(method, { itemId: "i", ...params }), callbacks, signal);
+    return ask.mock.calls.at(-1)![0];
+  };
+  const command = "item/commandExecution/requestApproval";
+  expect((await run(command, { command: "x", proposedExecpolicyAmendment: ["bash", "-lc", "ls -a"] })).grant)
+    .toEqual({ decision: "allowAlways", rules: [{ type: "commandPrefix", value: 'bash -lc "ls -a"' }] });
+  expect((await run(command, { command: "x", proposedNetworkPolicyAmendments: [{ action: "allow", host: "a.dev" }] })).grant)
+    .toEqual({ decision: "allowAlways", rules: [{ type: "host", value: "a.dev" }] });
+  expect((await run(command, { command: "x" })).grant).toBeUndefined();
+  const patch = await run("item/fileChange/requestApproval", { changes: [{ path: "a.txt", kind: { type: "add" }, diff: "secret-body" }] });
+  expect(patch.tool.content).toMatchObject([{ type: "diff", path: "a.txt", additions: 1 }]);
+  expect(patch.prompt).toMatch(/^apply_patch a\.txt/);
+  expect(patch.prompt).not.toContain("secret-body");
 });
 
 it("Codex 默认不覆盖设置，权限映射与审查人必须一致", () => {
