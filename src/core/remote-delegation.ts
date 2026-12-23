@@ -225,7 +225,10 @@ export class RemoteDelegations {
         edge.runtimeId = sub.anchor.runtimeId;
         checkDelegationTree(sub);
         return sub.delegations;
-      } catch {
+      } catch (error) {
+        // 电脑还连着，只是这个项目的授权已收回：略去它的下级，不影响同一台电脑上的其他任务。
+        if (edge.childSessionId && error instanceof RequestError && error.detail.type === "CommandError" &&
+            error.detail.code === "PermissionDenied") return [];
         return undefined;
       }
     }));
@@ -312,7 +315,7 @@ export class RemoteDelegations {
     if (problem) throw new RequestError(problem);
     if (deviceId === path[0]!.deviceId) fail("AmbiguousDevice", "Source and target device IDs coincide");
     const { store } = this.runs;
-    const { targetRuntimeId, task, canDelegate, fetch = false } = command;
+    const { targetRuntimeId, task, canDelegate } = command;
     const sourceId = command.sourceProjectId ?? parent.projectId;
     const source = this.runs.projects().find(project => project.id === sourceId && project.kind !== "scratch");
     const repositoryKey = !command.projectId && source ? await projectRepositoryKey(source) : undefined;
@@ -324,6 +327,8 @@ export class RemoteDelegations {
     const managed = !command.sourceProjectId && manages(parent);
     const head = !base && managed;
     if (head) requireComputer(this.peers, peerId);
+    // 对方用自己的 HEAD，没有要拉取的提交。
+    const fetch = !head && !!command.fetch;
     if (!base && !head) {
       const cwd = parent.workspaceId && sourceId === parent.projectId ?
         this.runs.resolveWorkspace!(parent.workspaceId, parent.projectId) : source?.path;

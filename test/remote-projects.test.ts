@@ -117,9 +117,26 @@ it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区�
   expect(driver.turns[0]!.text).toContain("check");
   await wait(async () => expect((await a.client.request({ type: "GetSnapshot", sessionId: boss.id })).items.find(i => i.type === "delegation"))
     .toMatchObject({ delegation: { state: "completed" }, receipt: { revision: 1, summary: { text: expect.any(String) } } }));
+  // 没指定基线时用 B 的 HEAD，要求拉取也不报错。
+  await expect(a.client.request({ type: "Delegate", sessionId: boss.id, delegationId: "f", targetPeerId: peerId, projectId: solo.id,
+    targetRuntimeId: runtimeId, task: "fetch", canDelegate: false, fetch: true })).resolves.toMatchObject({ base: { type: "Commit", value } });
   await git(path, "branch", "topic");
   await expect(tool("delegate", { delegationId: "b", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "branch", canDelegate: false,
     baseRef: "branch:topic" })).resolves.toMatchObject({ base: { type: "Branch", value: "topic", resolvedCommit: value } });
+});
+
+it("对方移除一个单独授权过的项目后，同一台电脑上的其他任务仍算连得上", async () => {
+  const { a, b, tool, id, solo, bind, boss, secret, runtimeId } = await setup();
+  await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(solo.id, secret.id) });
+  const run = (delegationId: string, projectId: string) =>
+    tool("delegate", { delegationId, projectId: id(projectId), targetRuntimeId: runtimeId, task: "x", canDelegate: false });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, projectOverrides: [{ projectId: secret.id, access: "full" }] });
+  await run("s", solo.id);
+  await run("x", secret.id);
+  const tree = () => a.client.request({ type: "GetDelegationTree", sessionId: boss.id });
+  await wait(async () => expect((await tree()).delegations.map(d => d.state)).toEqual(["completed", "completed"]));
+  await b.request({ type: "RemoveProject", projectId: secret.id });
+  expect(await tree()).not.toHaveProperty("incompleteDevices");
 });
 
 it("总管只能派到和读取用户选过的远端项目", async () => {
