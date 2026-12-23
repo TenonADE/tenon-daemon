@@ -155,7 +155,7 @@ export function program() {
   lan.command("status").action(() => configure());
   cli.command("pair").action(() => withClient(async client => {
     const { link, expiresAt } = await client.request({ type: "CreatePairingOffer" });
-    return { link, expiresAt: new Date(expiresAt).toISOString() };
+    return { name: client.device?.name, link, expiresAt: new Date(expiresAt).toISOString() };
   }));
   const clients = cli.command("clients");
   clients.command("list").action(() => withClient(client => client.request({ type: "ListTrustedClients" })));

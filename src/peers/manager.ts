@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -27,7 +28,7 @@ function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarge
 }
 
 export class PeerManager extends EventEmitter<{
-  update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
+  device: [Device, FrameSink]; update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
 }> {
   readonly lan: LanAccess;
   handleRequest?: PeerHandler;
@@ -37,6 +38,7 @@ export class PeerManager extends EventEmitter<{
 
   constructor(private readonly files: ReturnType<typeof paths>, device: Device) {
     super();
+    this.setMaxListeners(0); // 每个协商显示设置的用户连接各有一个监听器。
     this.lan = new LanAccess(files, device, peer => this.emit("update", this.links.get(peer.peerId)?.status ?? peer));
     const saved = readPrivate(files.peerTargets);
     if (saved) {
@@ -77,7 +79,7 @@ export class PeerManager extends EventEmitter<{
     if (peerId === identity.peerId) fail("PeerIdentityMismatch", "Cannot pair with self");
     const operation = AbortSignal.any([this.shutdown.signal, signal, AbortSignal.timeout(30_000)]);
     const key = loadKey(this.files.peerClientKey);
-    const { client, host } = await connectPeer(addresses, key, { pairingLink }, operation);
+    const { client, host } = await connectPeer(addresses, key, identity.name, { pairingLink }, operation);
     const close = () => client.close();
     operation.addEventListener("abort", close, { once: true });
     try {
@@ -97,7 +99,21 @@ export class PeerManager extends EventEmitter<{
   register(command: RegisterPeerTarget) {
     if (command.peerId === this.lan.identity.peerId) fail("PeerIdentityMismatch", "Cannot register self");
     const previous = this.targets.find(item => item.peerId === command.peerId);
+    // 桌面端刷新显示名时保留正在使用的委派通道。
+    if (previous && previous.name !== command.name && previous.deviceId === command.deviceId &&
+        previous.pairedClientId === command.pairedClientId && isDeepStrictEqual(previous.addresses, command.addresses)) {
+      this.rename(previous, command.name);
+      const link = this.links.get(command.peerId)!;
+      link.status = { ...link.status, name: command.name };
+      this.emit("update", link.status);
+      return link.status;
+    }
     return this.save({ ...command, outboundEnabled: previous?.outboundEnabled ?? true });
+  }
+
+  private rename(target: Target, name: string) {
+    writePrivateJson(this.files.peerTargets, this.targets.map(item => item === target ? { ...target, name } : item));
+    target.name = name;
   }
 
   enable(peerId: string, enabled: boolean) {
@@ -158,8 +174,17 @@ export class PeerManager extends EventEmitter<{
     let backoff = 1000;
     while (!signal.aborted) {
       try {
-        const { client } = await connectPeer(addresses, this.lan.secretKey, { trustedHost }, signal);
+        const { client } = await connectPeer(addresses, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal);
         if (signal.aborted) return client.close();
+        const device = client.device;
+        if (device && device.id === target.deviceId && device.name !== target.name) {
+          try {
+            this.rename(target, device.name);
+          } catch (error) {
+            client.close();
+            throw error;
+          }
+        }
         link.client = client;
         backoff = 1000;
         client.on("peerStream", frame => {

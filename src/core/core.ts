@@ -7,7 +7,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject } from "../paths.js";
+import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject, updateProject } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -177,6 +177,11 @@ export class Core {
       case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
         command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
+      case "UpdateProject": {
+        const project = updateProject(this.runs.config, this.deviceId, command);
+        this.store.lists.emit("changed", "projects");
+        return project;
+      }
       case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);

@@ -52,7 +52,9 @@ pnpm test
 
 `TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
 
-daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称和会话。项目里有任务在进行或等用户时报 `SessionBusy`，项目是未归档总管的主项目时报 `SuperAgentProject`，两者都带 `sessionId`。其他总管的负责范围会去掉这个项目，重新添加后不自动恢复。
+本机和已配对用户协商 `displaySettings` 后，用 `UpdateDevice` 和 `UpdateProject` 修改名称和图标。委派连接与 MCP 不开放。设置写入所属电脑的 `config.json`，电脑用 `device`，项目用对应的 `projects` 条目。省略字段保留原值，`null` 恢复主机名、目录名或默认图标，同一字段后保存的生效。路径和 ID 保持不变。重连从 `Welcome.device` 取得最新电脑信息，在线时其他已协商的用户收到 `DeviceUpdated`。项目订阅者收到 `ListChanged` 后重读项目列表。委派目录在登记或连接时同步名称，经 `PeerUpdated` 通知订阅者。mDNS 的名称最多广播 250 个 UTF-8 字节，配对握手提供全名。
+
+daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称、图标和会话。项目里有任务在进行或等用户时报 `SessionBusy`，项目是未归档总管的主项目时报 `SuperAgentProject`，两者都带 `sessionId`。其他总管的负责范围会去掉这个项目，重新添加后不自动恢复。
 
 首次启动 daemon 或首次离线读取、登记项目时，在 `$TENON_HOME/device-id` 保存随机设备 ID。不同数据目录独立生成，主机名只作显示。换网络或重启后，Runtime、会话和项目仍使用同一设备 ID。跨机授权校验固定公钥，设备 ID 不授予权限。
 
@@ -489,7 +491,7 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
 - daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。
-- `tenon pair` 输出含 `link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
+- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`。协议内的到期和配对时间为 Unix 毫秒数。
 

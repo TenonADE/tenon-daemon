@@ -1,12 +1,12 @@
 import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
-  type CreatePairingOffer, type Device, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
+  type CreatePairingOffer, type Device, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
   type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type TrustedClient,
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
-import { type paths, privateDirectory, readLan, readProjects, setLan, writePrivateJson } from "../paths.js";
+import { type paths, privateDirectory, readLan, readProjects, setLan, updateDevice, writePrivateJson } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 
 type Binding = {
@@ -15,7 +15,7 @@ type Binding = {
   projects: { id: string; path: string }[];
 };
 type ClientRecord = TrustedClient & { initialGrant?: true; binding?: Binding };
-export type LanCaller = { clientId: string } | { sourcePeerId: string };
+export type LanCaller = { clientId: string } | { sourcePeerId: string; name: string };
 
 export class LanAccess {
   config;
@@ -25,7 +25,7 @@ export class LanAccess {
   private clients: ClientRecord[];
   private readonly connections = new Map<() => void, LanCaller>();
 
-  constructor(private readonly files: ReturnType<typeof paths>, readonly device: Device, private readonly changed: (peer: PeerTarget) => void) {
+  constructor(private readonly files: ReturnType<typeof paths>, public device: Device, private readonly changed: (peer: PeerTarget) => void) {
     this.config = readLan(files.config);
     const saved = readPrivate(files.trustedClients);
     this.clients = saved ? JSON.parse(saved.toString("utf8")) : [];
@@ -43,6 +43,12 @@ export class LanAccess {
 
   get identity(): PeerIdentity {
     return this.host ??= { type: "PeerIdentity", peerId: keyId(this.secretKey), deviceId: this.device.id, name: this.device.name };
+  }
+
+  updateDevice(change: UpdateDevice) {
+    this.device = updateDevice(this.files.config, this.device.id, change);
+    this.host = undefined;
+    return this.device;
   }
 
   configure(enabled: boolean, port: number) {
@@ -65,8 +71,8 @@ export class LanAccess {
         return { type: "PairingOfferResult", link: this.offer.link, expiresAt: this.offer.expiresAt };
       }
       case "ListTrustedClients":
-        return { type: "ListTrustedClientsResult", clients: this.clients.map(({ clientId, name, publicKey, pairedAt }) =>
-          ({ clientId, name, publicKey, pairedAt })) };
+        return { type: "ListTrustedClientsResult", clients: this.clients.map(({ clientId, name, publicKey, pairedAt, binding }) =>
+          ({ clientId, name: binding?.identity.name ?? name, publicKey, pairedAt })) };
       case "RevokeTrustedClient": {
         const client = this.clients.find(item => item.clientId === command.clientId);
         if (!client) fail("UnknownClient", "Unknown trusted client");
@@ -84,7 +90,7 @@ export class LanAccess {
   answerDevice(clientId?: string): AnswerDevice | undefined {
     if (clientId === undefined) return { deviceId: this.device.id, name: this.device.name };
     const client = this.clients.find(item => item.clientId === clientId);
-    return client && { name: client.name, deviceId: client.binding?.identity.deviceId };
+    return client && { name: client.binding?.identity.name ?? client.name, deviceId: client.binding?.identity.deviceId };
   }
 
   private save(clients: ClientRecord[]) {
@@ -97,9 +103,9 @@ export class LanAccess {
   }
 
   // ClientHello.clientId 不能决定角色。绑定只认 IK 已验证的静态公钥。
-  authenticate({ clientId, publicKey }: ClientPeer): LanCaller | undefined {
+  authenticate({ clientId, publicKey, name }: ClientPeer): LanCaller | undefined {
     const key = Buffer.from(publicKey).toString("base64url");
-    if (this.bound(key)) return { sourcePeerId: key };
+    if (this.bound(key)) return { sourcePeerId: key, name };
     if (this.clients.some(item => item.clientId === clientId && item.publicKey === key)) return { clientId };
   }
 
@@ -132,6 +138,14 @@ export class LanAccess {
     this.replace(client, binding);
     if (previous && !owner) this.removeBinding(previous);
     return { type: "PeerBinding", peerId, pairedClientId: clientId };
+  }
+
+  renameSource(peerId: string, name: string) {
+    const client = this.bound(peerId);
+    const binding = client?.binding;
+    if (client && binding && binding.identity.name !== name) {
+      this.replace(client, { ...binding, identity: { ...binding.identity, name } });
+    }
   }
 
   private summary({ identity, grant }: Binding): PeerTarget {

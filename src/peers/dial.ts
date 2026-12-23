@@ -1,4 +1,3 @@
-import { hostname } from "node:os";
 import { supportsRemoteDelegation } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel, type HostPeer,
@@ -16,7 +15,7 @@ function failure(code: string) {
   return new RequestError({ type: "CommandError", code, message: code });
 }
 
-async function dial(address: string, secretKey: Uint8Array, target: Target, signal: AbortSignal) {
+async function dial(address: string, secretKey: Uint8Array, name: string, target: Target, signal: AbortSignal) {
   const ws = new WebSocket("ws://" + address, {
     perMessageDeflate: false, maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), handshakeTimeout: 3000,
   });
@@ -38,7 +37,7 @@ async function dial(address: string, secretKey: Uint8Array, target: Target, sign
       return () => ws.off("message", message);
     },
   }, {
-    role: "client", staticSecretKey: secretKey, name: hostname(), clientId: keyId(secretKey), ...target,
+    role: "client", staticSecretKey: secretKey, name, clientId: keyId(secretKey), ...target,
     onReady(host) {
       error = failure("TargetOffline");
       const link = new Client(message => channel.sendFrame(Buffer.from(encodeFrame(message))), terminate);
@@ -94,12 +93,12 @@ async function dial(address: string, secretKey: Uint8Array, target: Target, sign
   }
 }
 
-export async function connectPeer(addresses: string[], secretKey: Uint8Array, target: Target, signal: AbortSignal) {
+export async function connectPeer(addresses: string[], secretKey: Uint8Array, name: string, target: Target, signal: AbortSignal) {
   let last: unknown;
   for (const address of addresses) {
     checkCancelled(signal);
     try {
-      return await dial(address, secretKey, target, signal);
+      return await dial(address, secretKey, name, target, signal);
     } catch (cause) {
       checkCancelled(signal);
       if (!(cause instanceof RequestError && cause.detail.type === "CommandError" &&

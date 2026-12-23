@@ -7,13 +7,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
-  instructionSettings: false, steerReferences: false,
+  instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
-  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true };
+  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true, displaySettings: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -57,6 +57,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (command.type === "SubmitResult" && !features.resultSubmission) fail("PeerUnsupported", "Upgrade the daemon to submit results");
   if (command.type === "ListCommands" && !features.inputCommands || command.type === "SearchFiles" && !features.fileSearch ||
+      (command.type === "UpdateDevice" || command.type === "UpdateProject") && !features.displaySettings ||
       command.type === "RemoveProject" && !features.projectRemoval ||
       (command.type === "GetDaemonStatus" || command.type === "StopDaemon") && !features.daemonControl) {
     fail("PeerUnsupported", "Upgrade the daemon to support " + command.type);

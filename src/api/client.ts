@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
+  type Command, type Device, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
   type ListChanged, type PluginPanelData, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { checkCancelled, RequestError } from "../core/errors.js";
@@ -15,12 +15,12 @@ export type Result<C extends Command> = Extract<CommandResult, { type: (typeof c
 
 export class Client extends EventEmitter<{
   plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]];
-  runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
+  device: [Device]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; close: [];
 }> {
   private readonly pending = new Map<string, PromiseWithResolvers<CommandResult>>();
   private readonly welcome = Promise.withResolvers<void>();
-  private deviceId?: string;
+  device?: Device;
   private ready = false;
   private error?: Error;
   features = negotiatePeerFeatures();
@@ -68,7 +68,7 @@ export class Client extends EventEmitter<{
         return;
       }
       this.features = negotiatePeerFeatures(this.offered, message.features);
-      this.deviceId = message.device?.id;
+      this.device = message.device;
       this.ready = true;
       this.welcome.resolve();
       return;
@@ -77,7 +77,10 @@ export class Client extends EventEmitter<{
     if (message.type === "Response" || message.type === "Error") {
       const pending = this.pending.get(message.requestId);
       if (message.type === "Error") pending?.reject(new RequestError(message.error));
-      else pending?.resolve(message.result);
+      else if (pending) {
+        if (message.result.type === "Device") this.device = message.result;
+        pending.resolve(message.result);
+      }
     } else if (message.type === "PluginUpdated" && this.features.plugins) {
       this.emit("plugin", message);
     } else if (message.type === "PluginViewChanged" && this.features.plugins) {
@@ -88,6 +91,9 @@ export class Client extends EventEmitter<{
       this.emit("list", message.list);
     } else if (message.type === "RuntimeUpdated") {
       this.emit("runtime", message.runtime);
+    } else if (message.type === "DeviceUpdated" && this.features.displaySettings) {
+      this.device = message.device;
+      this.emit("device", this.device);
     } else if (message.type === "PeerUpdated") {
       this.emit("peer", message.peer);
     } else if (message.type === "PeerStreamData") {
@@ -107,7 +113,7 @@ export class Client extends EventEmitter<{
     if (signal) checkCancelled(signal);
     if (this.error) throw this.error;
     if (!this.ready) throw new Error("Handshake incomplete");
-    requireFeatures(command, this.features, this.deviceId);
+    requireFeatures(command, this.features, this.device?.id);
     if (this.pending.has(requestId)) throw new Error("Duplicate request ID");
     const message = decodeMessage({ type: "Request", command, requestId });
     if (!message) throw new Error("Invalid command");

@@ -1,7 +1,7 @@
 import { EventEmitter, on, once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -115,6 +115,43 @@ it("配对只用一次，信任与主机密钥重启保留，撤销断开所有�
   await expect(dial(publicKey)).rejects.toMatchObject({ reason: "unknown_client" });
 });
 
+it("本机和配对用户修改显示设置，分别通知电脑和项目，重启保留并可逐项恢复", async () => {
+  const { daemon, home, files, local, pair, dial, start } = await launchLan();
+  const { link } = await pair();
+  const user = await dial(link);
+  await user.hello(clientFeatures);
+  const old = await dial(parsePairingLink(link).publicKey);
+  await old.hello();
+  const deviceId = local.device!.id;
+  const icon = { type: "emoji", emoji: "👩🏽‍💻" } as const;
+  const name = "电脑".repeat(100);
+  const changed = once(local, "device");
+  const update = { type: "UpdateDevice", name, icon } as const;
+  expect(await user.call(update)).toMatchObject({ result: { type: "Device", id: deviceId, name, icon } });
+  expect(await changed).toEqual([{ type: "Device", id: deviceId, name, icon }]);
+  expect(await old.call(update)).toMatchObject({ error: { code: "PeerUnsupported" } });
+  expect(await local.request({ type: "GetPeerIdentity" })).toMatchObject({ deviceId, name });
+  await local.request({ type: "UpdateDevice", name: "主机" });
+  expect(await user.next()).toMatchObject({ type: "DeviceUpdated", device: { name: "主机", icon } });
+
+  await local.request({ type: "ListProjects", subscribe: true });
+  const list = once(local, "list");
+  const project = { type: "UpdateProject", projectId: home, name: "工作", icon } as const;
+  expect(await user.call(project)).toMatchObject({ result: { type: "Project", id: home, path: home, name: "工作", icon } });
+  expect(await list).toEqual(["projects"]);
+  await expect(local.request({ ...project, projectId: "missing" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  expect(await local.request({ type: "UpdateProject", projectId: home, icon: null })).not.toHaveProperty("icon");
+  expect(statSync(files.config).mode & 0o777).toBe(0o600);
+  await daemon.close();
+  const { local: again } = await start();
+  expect(again.device).toEqual({ type: "Device", id: deviceId, name: "主机", icon });
+  expect((await again.request({ type: "ListProjects" })).projects).toMatchObject([{ id: home, path: home, name: "工作" }]);
+  expect(await again.request({ type: "UpdateDevice", name: null, icon: null }))
+    .toEqual({ type: "Device", id: deviceId, name: hostname() });
+  expect(await again.request({ type: "UpdateProject", projectId: home, name: null }))
+    .toMatchObject({ id: home, name: basename(home), path: home });
+});
+
 it("审批和提问记下作答设备：本机、已配对客户端，绑定过的电脑带设备 ID", async () => {
   const { local, pair, dial } = await launchLan();
   const project = await local.request({ type: "AddProject", path: tempHome() });
@@ -138,13 +175,14 @@ it("审批和提问记下作答设备：本机、已配对客户端，绑定过�
       .filter(e => e.type === "Turn" && e.status === "running")).toEqual([]));
     return (await items()).find(i => i.id === pending.id);
   }
+  await local.request({ type: "UpdateDevice", name: "本机" });
   const mine = await answer("approve", command => local.request(command));
-  expect(mine).toMatchObject({ decidedBy: "user", answeredOn: { deviceId: project.deviceId, name: hostname() } });
+  expect(mine).toMatchObject({ decidedBy: "user", answeredOn: { deviceId: project.deviceId, name: "本机" } });
   const remote = await answer("ask", command => user.call(command));
   expect(remote).toMatchObject({ status: "answered", answeredOn: { name: "Workstation" } });
   expect(remote).not.toHaveProperty("answeredOn.deviceId");
   await user.call({ type: "BindDelegationPeer", daemonPublicKey: key().id, deviceId: "source", name: "Source" });
-  expect(await answer("approve", command => user.call(command))).toMatchObject({ answeredOn: { deviceId: "source", name: "Workstation" } });
+  expect(await answer("approve", command => user.call(command))).toMatchObject({ answeredOn: { deviceId: "source", name: "Source" } });
 });
 
 it("新邀请替换旧邀请，过期时拒绝登记", async () => {
@@ -323,6 +361,8 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
   const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id, projectId: project!.id });
   const mcp = await Client.connect(files.socket, { sessionId });
   onTestFinished(() => mcp.close());
+  expect(mcp.features.displaySettings).toBe(false);
+  await expect(mcp.request({ type: "UpdateDevice", name: "禁止" })).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   await expect(mcp.request({ type: "SetPluginEnabled", pluginId: hand, enabled: false }))
     .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === hand)?.enabled).toBe(true);
@@ -519,6 +559,25 @@ async function paired() {
     vi.waitFor(() => expect(daemon.peers.status(peerId)).toMatchObject(expected), { timeout: 4000 });
   return { b, client, daemon, files, source, target, peerId, localLink, start, enable, grant, wait };
 }
+
+it("重新连接后委派目录用双方的新名称，委派通道无权修改显示设置", async () => {
+  const { b, client, daemon, source, peerId, enable, wait } = await paired();
+  await wait({ state: "online" });
+  await expect(daemon.peers.request(peerId, { type: "UpdateProject", projectId: b.home, name: "禁止" }))
+    .rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
+  await client.request({ type: "UpdateDevice", name: "来源" });
+  await b.local.request({ type: "UpdateDevice", name: "目标" });
+  await client.request({ type: "SetPeerEnabled", peerId, enabled: false });
+  await client.request({ type: "ListPeers", subscribe: true });
+  await b.local.request({ type: "ListPeers", subscribe: true });
+  const incoming = once(b.local, "peer");
+  const updates: PeerTarget[] = [];
+  client.on("peer", item => updates.push(item));
+  await enable();
+  await wait({ state: "online", name: "目标" });
+  expect(await incoming).toMatchObject([{ peerId: source, name: "来源" }]);
+  await vi.waitFor(() => expect(updates.at(-1)).toMatchObject({ peerId, name: "目标", state: "online" }));
+});
 
 it("一份邀请关联两把密钥，默认单向完全档，关闭授权后退避重连", async () => {
   const { b, client, daemon, files, source, target, peerId, localLink, grant, wait } = await paired();

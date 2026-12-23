@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
+  type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
@@ -30,11 +30,22 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
     ({ ...pluginContext(core, command), computer: { name: lan.device.name, local } });
 
   const pending = new Map<string, PeerTarget>();
+  let pendingDevice: Device | undefined;
+  function deviceChanged(device: Device, sender: FrameSink) {
+    pendingDevice = sender === sink ? undefined : device;
+    if (pendingDevice) flushPeers();
+  }
   let scheduled = false;
   function flushPeers() {
     scheduled = false;
     if (!output.writable) return;
     try {
+      if (output.writableNeedDrain) return;
+      if (pendingDevice) {
+        const device = pendingDevice;
+        pendingDevice = undefined;
+        if (!send({ type: "DeviceUpdated", device })) return;
+      }
       for (const [id, peer] of pending) {
         if (output.writableNeedDrain) return;
         pending.delete(id);
@@ -58,6 +69,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
   output.on("drain", flushPeers);
   output.once("close", () => {
     watchPeers(false);
+    peers.off("device", deviceChanged);
     for (const controller of requests.values()) controller.abort();
   });
 
@@ -170,6 +182,11 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
         }
         if (command.type === "SetLanEnabled") return caller.setLan(command);
         return lan.request(command);
+      case "UpdateDevice": {
+        const device = lan.updateDevice(command);
+        peers.emit("device", device, sink);
+        return device;
+      }
       case "AddProject":
         if (!local && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the client to add remote projects");
         return core.addProject(command.path);
@@ -240,13 +257,20 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
-        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
+        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp, displaySettings: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
+        // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
+        try {
+          lan.renameSource(caller.sourcePeerId, caller.name);
+        } catch (err) {
+          logger.warn({ err }, "Could not save peer name");
+        }
       }
+      if (features.displaySettings) peers.on("device", deviceChanged);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, features });
       ready = true;
       return;

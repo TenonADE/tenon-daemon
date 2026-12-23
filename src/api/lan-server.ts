@@ -89,7 +89,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logger: Logger) {
 export type LanBind = { host: string; port: number };
 
 async function listen(peers: PeerManager, core: Core, logger: Logger, port: number, host?: string) {
-  const { peerId: pk, deviceId, name } = peers.lan.identity;
+  const { peerId: pk, deviceId } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
@@ -102,12 +102,28 @@ async function listen(peers: PeerManager, core: Core, logger: Logger, port: numb
   if (!address || typeof address === "string") throw new Error("Missing LAN address");
   port = address.port;
   const bonjour = new Bonjour({}, () => logger.warn("mDNS unavailable"));
-  bonjour.publish({
-    name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true,
-    txt: { v: "1", id: deviceId, name, pk },
-  });
+  function publish() {
+    // TXT 单项限 255 字节，扣除 name=，只截取完整的 UTF-8 字符。
+    const bytes = Buffer.alloc(250);
+    const { written } = new TextEncoder().encodeInto(peers.lan.device.name, bytes);
+    return bonjour.publish({
+      name: `Tenon-${pk.slice(0, 12)}`, type: "tenon", protocol: "tcp", port, disableIPv6: true, probe: false,
+      txt: { v: "1", id: deviceId, name: bytes.toString("utf8", 0, written), pk },
+    });
+  }
+  let name = peers.lan.device.name;
+  let service = publish();
+  function refresh() {
+    if (name === peers.lan.device.name) return;
+    name = peers.lan.device.name;
+    service.destroyed = true;
+    service.stop();
+    service = publish();
+  }
+  peers.on("device", refresh);
   logger.info({ port }, "Encrypted LAN listener ready");
   async function close() {
+    peers.off("device", refresh);
     const closed = once(server, "close");
     server.close();
     for (const ws of server.clients) ws.terminate();

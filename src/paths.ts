@@ -10,6 +10,7 @@ import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type AgentApproval, type AssistSettings,
   type ContextSettings, type Device, type ListDirectoryResult, type Project, type SetAssistSettings, type SetContextSettings,
+  type UpdateDevice, type UpdateProject,
 } from "@tenonade/protocol";
 import { repository } from "./workspaces/metadata.js";
 
@@ -42,7 +43,42 @@ export function loadDevice(home: string): Device {
   } else if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
     throw new Error("Invalid device ID");
   }
-  return { type: "Device", id, name: hostname() };
+  return deviceFrom(id, readConfig(join(home, "config.json")).device);
+}
+
+type Display = Partial<Pick<Device, "name" | "icon">>;
+
+function deviceFrom(id: string, display?: Display): Device {
+  const device = decodeEntity({ type: "Device", id, name: display?.name ?? hostname(), ...(display?.icon !== undefined && { icon: display.icon }) });
+  if (device?.type !== "Device") throw new Error("Invalid device configuration");
+  return device;
+}
+
+function applyDisplay(item: Display, change: UpdateDevice | UpdateProject) {
+  if (change.name === null) delete item.name;
+  else if (change.name !== undefined) item.name = change.name;
+  if (change.icon === null) delete item.icon;
+  else if (change.icon !== undefined) item.icon = change.icon;
+}
+
+export function updateDevice(file: string, id: string, change: UpdateDevice) {
+  const config = readConfig(file);
+  applyDisplay(config.device ??= {}, change);
+  const device = deviceFrom(id, config.device);
+  writePrivateJson(file, config);
+  return device;
+}
+
+export function updateProject(file: string, deviceId: string, change: UpdateProject) {
+  const config = readConfig(file);
+  const index = projectsFrom(config.projects, deviceId).findIndex(item => item.id === change.projectId);
+  if (index < 0) fail("NotFound", "Unknown project");
+  const entry = config.projects[index];
+  if (typeof entry === "string") config.projects[index] = { path: entry };
+  applyDisplay(config.projects[index], change);
+  const project = projectsFrom(config.projects, deviceId)[index]!;
+  writePrivateJson(file, config);
+  return { ...project, repository: repository(project.path) };
 }
 
 export function privateDirectory(path: string) {
@@ -92,7 +128,7 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | { id?: string; name?: string; path: string })[], deviceId: string): Project[] {
+function projectsFrom(entries: (string | Display & { id?: string; path: string })[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
@@ -100,7 +136,7 @@ function projectsFrom(entries: (string | { id?: string; name?: string; path: str
     if (!isAbsolute(path)) throw new Error("Project path must be absolute");
     const project = decodeEntity({
       type: "Project", id: item.id ?? path, deviceId, path,
-      name: item.name ?? (basename(path) || path),
+      name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
     });
     if (project?.type !== "Project" || ids.has(project.id)) throw new Error("Invalid or duplicate project");
     ids.add(project.id);
