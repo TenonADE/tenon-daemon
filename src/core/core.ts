@@ -1256,7 +1256,8 @@ export class Core {
           }
           this.checkExecution(session);
         }
-        const text = "text" in delivery ? delivery.text : notificationText(delivery);
+        const text = message?.topicItem ? this.topics.resultMessage(id, message.text)
+          : "text" in delivery ? delivery.text : notificationText(delivery);
         if (!live || !active) {
           const key = notice ? notice.id + ":" + notice.receipt.revision : message?.messageId;
           if (key !== undefined && key === last) return;

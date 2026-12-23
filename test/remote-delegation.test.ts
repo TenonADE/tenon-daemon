@@ -13,6 +13,7 @@ import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
+import { call } from "../src/mcp/server.js";
 import { Store } from "../src/storage/store.js";
 import { taskText } from "./fixtures/task.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -1090,6 +1091,61 @@ it("续发消息在等待答复时断线报 MessageUnconfirmed，重连后同键
   const peer = daemon.peers.online.bind(daemon.peers);
   vi.spyOn(daemon.peers, "online").mockImplementation(id => Object.create(peer(id), { features: { value: {} } }));
   await expect(message()).rejects.toMatchObject(error("PeerUnsupported"));
+});
+
+it("send_message 给其他电脑的任务先插话再新开一轮，回复丢失后用同一 messageId 重试不重复投递", async () => {
+  const { connect, send, a, driver, open, sessionId, card, offline, enable, online } = await setup();
+  await connect();
+  await send({ task: "first", notification: "after_turn" });
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  const message = (messageId: string, text: string) =>
+    call(mcp, sessionId, "send_message", { delegationId: "d", messageId, text });
+  const request = mcp.request.bind(mcp);
+  const spy = vi.spyOn(mcp, "request").mockImplementation(async (command: any) => {
+    const result = await request(command);
+    // 新开的一轮已经送达，只丢掉这次回复。
+    if (command.steer === false) throw new RequestError({ type: "CommandError", code: "MessageUnconfirmed", message: "Lost" });
+    return result;
+  });
+  await expect(message("m1", "wait")).rejects.toMatchObject({ detail: { code: "MessageUnconfirmed", message: "Lost. messageId: m1" } });
+  spy.mockRestore();
+  await driver.ready.promise;
+  expect(await message("m1", "wait")).toEqual({ type: "Ok" });
+  await expect(message("m1", "other")).rejects.toMatchObject(error("RequestConflict"));
+  expect(driver.turns.map(turn => taskText(turn.text))).toEqual(["first", "wait"]);
+
+  const native = await open.mock.results.at(-1)!.value;
+  native.capabilities = { steer: false };
+  await expect(message("m2", "no")).rejects.toMatchObject({ detail: { type: "UnsupportedCapability", message: expect.stringMatching(/^Not delivered: /) } });
+  delete native.capabilities;
+  const steer = vi.spyOn(native, "steerTurn");
+  expect(await message("m2", "joined")).toEqual({ type: "Ok" });
+  await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, text: "joined" }));
+  // 插话送达后那一轮已经结束，重试也返回原结果。
+  await offline();
+  await enable();
+  await online();
+  expect(await message("m2", "joined")).toEqual({ type: "Ok" });
+  await expect(message("m2", "other")).rejects.toMatchObject(error("RequestConflict"));
+  expect(steer).toHaveBeenCalledOnce();
+  expect(driver.turns).toHaveLength(2);
+});
+
+it("话题交回时，派到其他电脑的任务给出 delegationId，可直接用来发消息", async () => {
+  const { a, client, sessionId, connect, send, origin, driver } = await setup("full-access", true);
+  await connect();
+  await send({ task: "wait", sourceProjectId: "a" });
+  await driver.ready.promise;
+  const topic = await client.request({ type: "OpenTopic", sessionId, message: { text: "wait" } });
+  const topicMcp = await Client.connect(paths(a).socket, { sessionId: topic.id });
+  onTestFinished(() => topicMcp.close());
+  await call(topicMcp, topic.id, "submit_topic", { conclusion: "x", noEvidenceReason: "y" });
+  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('"unfinishedTasks":[{"title":"wait","delegationId":"d"}]'));
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  expect(await call(mcp, sessionId, "send_message", { delegationId: "d", text: "changed" })).toEqual({ type: "Ok" });
 });
 
 it("远端插话未获确认后，同键一直报 SteerUnconfirmed；原生端明确拒绝不占用键", async () => {

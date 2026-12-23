@@ -3,7 +3,7 @@ import { on } from "node:events";
 import { Server } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
-  applyItemDelta, decodeCommand, type Command, type PluginTool, type PluginToolArguments, type RemoteToolResult, type SessionItem, type StreamData, type StreamEnd,
+  applyItemDelta, decodeCommand, type Command, type PluginTool, type PluginToolArguments, type RemoteToolResult, type SessionEvent, type SessionItem, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
@@ -20,32 +20,81 @@ async function sessionItems(client: Client, sessionId: string): Promise<SessionI
   return replay(client, sessionId);
 }
 
-// 从头回放到订阅时的水位，遇到 found 命中的条目提前结束。
-async function replay(client: Client, sessionId: string, found?: (item: SessionItem) => boolean): Promise<SessionItem[]> {
+// 从头回放到订阅时的水位。
+async function* events(client: Client, sessionId: string): AsyncGenerator<SessionEvent> {
   const { streamId, highWater } = await client.request({ type: "Subscribe", sessionId, cursor: 0 });
   let ended = false;
   try {
     if (!highWater) throw new Error("Missing replay high water");
-    const items = new Map<string, SessionItem>();
     const messages = on(client, "stream", { close: ["close"] });
     client.credit(streamId, Math.min(highWater, 32));
     for await (const [frame] of messages as AsyncIterable<[StreamData | StreamEnd]>) {
       if (frame.streamId !== streamId) continue;
       if (frame.type === "StreamEnd") { ended = true; break; }
       const { event } = frame;
-      let item = "item" in event && mainline(event.item) ? event.item : undefined;
-      if (event.type === "ItemDelta") {
-        const before = items.get(event.itemId);
-        if (before) item = applyItemDelta(before, event);
-      }
-      if (item) items.set(item.id, item);
-      if (item && found?.(item)) return [item];
-      if (event.seq === highWater) return [...items.values()];
+      yield event;
+      if (event.seq === highWater) return;
       if (event.seq + 32 <= highWater) client.credit(streamId, 1);
     }
     throw new Error("Incomplete session replay");
   } finally {
     if (!ended) await client.request({ type: "Unsubscribe", streamId });
+  }
+}
+
+// 遇到 found 命中的条目提前结束。
+async function replay(client: Client, sessionId: string, found?: (item: SessionItem) => boolean): Promise<SessionItem[]> {
+  const items = new Map<string, SessionItem>();
+  for await (const event of events(client, sessionId)) {
+    let item = "item" in event && mainline(event.item) ? event.item : undefined;
+    if (event.type === "ItemDelta") {
+      const before = items.get(event.itemId);
+      if (before) item = applyItemDelta(before, event);
+    }
+    if (item) items.set(item.id, item);
+    if (item && found?.(item)) return [item];
+  }
+  return [...items.values()];
+}
+
+async function activeTurn(client: Client, sessionId: string) {
+  try {
+    const { entities } = await client.request({ type: "GetSnapshot", sessionId });
+    return entities.find(entity => entity.type === "Turn" && entity.status === "running")?.id;
+  } catch (error) {
+    if (!isFrameTooLarge(error)) throw error;
+  }
+  let active: string | undefined;
+  for await (const event of events(client, sessionId)) {
+    if (event.type === "TurnStarted") active = event.turn.id;
+    else if (event.type === "TurnEnded") active = undefined;
+  }
+  return active;
+}
+
+const refused = (error: unknown, code: string) => error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === code;
+
+// 空闲时新开一轮，正在执行就插话。只在明确没送达时换另一种方式，送达不明的不重发。
+async function sendMessage(client: Client, sessionId: string, text: string) {
+  const start = () => client.request({ type: "SendTurn", sessionId, text });
+  try {
+    return await start();
+  } catch (error) {
+    if (!refused(error, "TurnBusy")) throw error;
+    let turnId: string | undefined;
+    try {
+      turnId = await activeTurn(client, sessionId);
+    } catch {
+      // 本轮引用的会话只能回复一次，不能插话。
+      throw error;
+    }
+    if (!turnId) return start();
+    try {
+      return await client.request({ type: "SteerTurn", sessionId, turnId, text });
+    } catch (error) {
+      if (!refused(error, "TurnNotActive")) throw error;
+      return start();
+    }
   }
 }
 
@@ -199,18 +248,29 @@ export async function call(client: Client, sessionId: string, name: string, args
     case "submit_topic": return limited({ type: "SubmitTopic", sessionId, ...args },
       "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
     case "send_message": {
-      const { delegationId, messageId = randomUUID(), steer, ...message } = args;
-      if ((delegationId === undefined) === (args.sessionId === undefined) ||
-          (delegationId === undefined ? steer !== undefined || args.messageId !== undefined : args.turnId !== undefined)) {
-        fail("InvalidArguments", "Use sessionId with optional turnId, or delegationId with optional steer and messageId");
+      const { delegationId, messageId = randomUUID(), text } = args;
+      if ((delegationId === undefined) === (args.sessionId === undefined) || delegationId === undefined && args.messageId !== undefined ||
+          Object.values(args).some(value => typeof value !== "string" || !value)) {
+        fail("InvalidArguments", "Use text with sessionId, or with delegationId and optional messageId");
       }
-      if (delegationId === undefined) return send({ type: args.turnId === undefined ? "SendTurn" : "SteerTurn", ...args });
+      const remote = (steer: boolean) =>
+        send({ type: "SendRemoteMessage", key: { parentSessionId: sessionId, delegationId }, messageId, steer, text });
       try {
-        return await send({ type: "SendRemoteMessage", key: { parentSessionId: sessionId, delegationId }, messageId, steer, ...message });
+        if (delegationId === undefined) return await sendMessage(client, args.sessionId as string, text as string);
+        return await remote(true).catch(error => {
+          // 同一 messageId 上次可能已改为新开一轮送达，再核对一次。内容真的不同时仍会报 RequestConflict。
+          if (refused(error, "TurnNotActive") || refused(error, "RequestConflict")) return remote(false);
+          throw error;
+        });
       } catch (error) {
-        if (!(error instanceof RequestError) || error.detail.type !== "CommandError") throw error;
+        if (!(error instanceof RequestError)) throw error;
+        const { detail } = error;
+        if (detail.type === "UnsupportedCapability" && detail.capability === "steer") {
+          throw new RequestError({ ...detail, message: "Not delivered: this agent cannot take messages while working. Wait for its result, or cancel and delegate again." });
+        }
+        if (delegationId === undefined || detail.type !== "CommandError") throw error;
         // 换新的 messageId 会变成另一条消息，重试要用原来的。
-        throw new RequestError({ ...error.detail, message: `${error.detail.message}. messageId: ${messageId}` });
+        throw new RequestError({ ...detail, message: `${detail.message}. messageId: ${messageId}` });
       }
     }
     case "cancel":

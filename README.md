@@ -318,7 +318,9 @@ tenon topic list "$ROOT"
 - `--turn` 或 `--item` 从主对话的某条消息分出，`--continue` 接着旧话题开。两者都不用原生分叉，按[更换上下文](#更换上下文)的规则拼出带过去的内容，第一个条目列出明细。从消息分出时只带截点之前的消息，更早的用 `read_history` 回读。
 - 总管默认在主对话里解决，只有要反复讨论、又会占用大量上下文的事才用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
-- 交回只把结论、遗留问题和目录位置送给主对话：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
+- 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算，总管写的第一句和 Tenon 的自动消息不算。
+- 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。每项是名称和可直接使用的 ID：本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
+- 送达时机：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
 - 话题里可以读主对话、它的私有记忆、负责项目的记忆和任务清单，不能写。
 - Runtime 须支持会话级 MCP，否则不能开话题。
 
@@ -440,7 +442,7 @@ tenon mcp --session "$ROOT"
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
-| `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。派到其他电脑的任务用 `delegationId` 指定，`steer: true` 插入正在进行的一轮，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
+| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
@@ -448,9 +450,9 @@ tenon mcp --session "$ROOT"
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 799 tokens，启用了工作区提供者时 851 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 661 tokens，开启时 777 tokens，启用了工作区提供者时 829 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 489 tokens。话题没有委派工具，增加 `submit_topic` 171、`read_session` 79 和话题说明约 160 tokens（从消息分出时约 179，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 513 tokens。话题没有委派工具，增加 `submit_topic` 171、`read_session` 79 和话题说明约 160 tokens（从消息分出时约 179，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 `SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
 

@@ -9,11 +9,13 @@ import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
 import type { NewEvent } from "../storage/store.js";
 import { collectContext, contextBudget } from "./context.js";
-import { permission } from "./delegation.js";
+import { delegatedTitle, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { capture, saveOpened, type Opened } from "./fork.js";
 import { tenonEvent } from "./history.js";
 import { redacted, type Runs } from "./runs.js";
+
+const maxTasks = 10;
 
 interface Host {
   exclusive: <T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>, code: string) => Promise<T>;
@@ -164,6 +166,9 @@ export class Topics {
   submit(request: Request, { sessionId, ...submission }: SubmitTopic) {
     const { store } = this.runs;
     const active = this.active(sessionId);
+    if (!store.work.userSpoke(sessionId)) {
+      fail("InvalidArguments", "The user has not sent a message in this topic yet. Discuss it with them before handing back");
+    }
     const topic = store.session(sessionId);
     const mainSessionId = topic.topicOf!;
     const root = this.runs.projectRoot(topic);
@@ -185,9 +190,18 @@ export class Topics {
       { sessionId, drafts: [{ type: "ItemAdded", item: { ...item, turnId: active.turn.id } }] },
       { sessionId: mainSessionId, drafts: [{ type: "ItemAdded", item }] },
     ], { request, result }, () => store.work.addTopicMessage(mainSessionId, sessionId, item.id,
-      tenonEvent("topic_result", JSON.stringify({ conclusion: item.conclusion, openIssues: item.openIssues, recordPath }))));
+      JSON.stringify({ conclusion: item.conclusion, openIssues: item.openIssues, recordPath })));
     this.host.notify(mainSessionId);
     return result;
+  }
+
+  /** 送给主对话的交回消息。送出时才附上未结束的委派，排队期间的变化也算在内。 */
+  resultMessage(mainSessionId: string, body: string) {
+    const tasks = this.runs.store.work.unfinishedIn(mainSessionId);
+    const unfinishedTasks = tasks.slice(-maxTasks).map(({ task, delegation: { id, childSessionId, targetPeerId } }) =>
+      ({ title: delegatedTitle(task), ...(childSessionId && !targetPeerId ? { sessionId: childSessionId } : { delegationId: id }) }));
+    return tenonEvent("topic_result", JSON.stringify({ ...JSON.parse(body), ...(tasks.length && { unfinishedTasks }),
+      ...(tasks.length > maxTasks && { moreUnfinishedTasks: tasks.length - maxTasks }) }));
   }
 }
 

@@ -463,6 +463,25 @@ it("交回核对内容和文件，记录写进总管目录，再次交回更新�
   for (const copy of copies) expect(copy).not.toHaveProperty("turnId");
 });
 
+it("用户还没在话题里发过消息时不能交回，总管写的第一句不算，只发附件算", async () => {
+  const { client, driver, open, propose, submit, items, main } = await setup();
+  const native = vi.spyOn(driver, "startSession");
+  const item = await propose({ ...draft(), message: "wait" });
+  const topic = await open({ proposal: { itemId: item.id, topicId: item.topics[0].id } });
+  const early = error("InvalidArguments", "The user has not sent a message in this topic yet. Discuss it with them before handing back");
+  await expect(submit(topic.id)).rejects.toMatchObject(early);
+  expect(await items("topicResult", main.id)).toEqual([]);
+  const attachmentId = randomUUID();
+  await client.request({ type: "UploadAttachment", attachmentId, name: "a.txt", size: 1, offset: 0, data: "YQ==" });
+  // 让这一轮收到插话后继续执行。
+  vi.spyOn(await native.mock.results.at(-1)!.value, "steerTurn").mockResolvedValueOnce(undefined);
+  const [first] = await items("userMessage", topic.id);
+  expect(first).toMatchObject({ text: "wait", replyFrom: main.id });
+  await client.request({ type: "SteerTurn", sessionId: topic.id, turnId: first!.turnId, text: "", attachments: [attachmentId] });
+  await submit(topic.id);
+  expect(await items("topicResult", topic.id)).toHaveLength(1);
+});
+
 it("记录目录名去掉路径字符并限长，重名另取，目录被换成链接时不写过去", async () => {
   const date = new Date(2026, 11, 3);
   expect(recordName("../../etc/passwd", date)).toBe("2026-12-03-etc-passwd");
@@ -500,6 +519,39 @@ it("主对话空闲时交回开新一轮，只带结论、遗留问题和位置�
   expect(wakes(driver)).toHaveLength(1);
 });
 
+const tasksIn = (text: string) => {
+  const { unfinishedTasks, moreUnfinishedTasks } = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  return { unfinishedTasks, moreUnfinishedTasks };
+};
+
+it("交回时带上主对话未结束的委派，ID 能直接用，超过上限只注明还有几项", async () => {
+  const { client, main, open, start, tool, handBack, items, driver, idle, runtime } = await setup();
+  const topic = await open();
+  const delegate = (delegationId: string, task: string, fields = {}) => client.request({ type: "Delegate", sessionId: main.id, delegationId,
+    projectId: "work", targetRuntimeId: runtime.id, canDelegate: false, task, notification: "none", ...fields });
+  await delegate("done", "finish now");
+  await wait(async () => expect((await items("delegation"))[0]!.delegation.state).toBe("completed"));
+  const running = await delegate("d", "wait");
+  await delegate("ask", "Needs approval\nmore", { config: { permissionMode: "full-access" } });
+  await handBack(topic.id);
+  await wait(() => expect(wakes(driver)).toHaveLength(1));
+  expect(tasksIn(wakes(driver)[0]!)).toEqual({ unfinishedTasks: [
+    { title: "wait", sessionId: running.childSessionId }, { title: "Needs approval", delegationId: "ask" }] });
+  await idle();
+  for (let n = 0; n < 9; n++) await delegate("more" + n, "wait");
+  await handBack(topic.id);
+  await wait(() => expect(wakes(driver)).toHaveLength(2));
+  const { unfinishedTasks, moreUnfinishedTasks } = tasksIn(wakes(driver)[1]!);
+  expect(unfinishedTasks).toHaveLength(10);
+  expect(unfinishedTasks[0]).toEqual({ title: "Needs approval", delegationId: "ask" });
+  expect(moreUnfinishedTasks).toBe(1);
+  await idle();
+  await start(main.id, "wait");
+  expect(await tool(main.id, "send_message", { sessionId: running.childSessionId, text: "changed" })).toEqual({ type: "Ok" });
+  expect(await tool(main.id, "cancel", { delegationId: "ask" })).toEqual({ type: "Ok" });
+  expect(await tool(main.id, "cancel", { sessionId: unfinishedTasks[1].sessionId })).toEqual({ type: "Ok" });
+});
+
 it("主对话正在回复时插入当前轮，只送一次", async () => {
   const { main, open, start, handBack, items, turns, driver, idle } = await setup();
   const topic = await open();
@@ -516,16 +568,21 @@ it("主对话正在回复时插入当前轮，只送一次", async () => {
 it("助手不支持插话时等本轮结束，期间再次交回只送最新一版", async () => {
   const driver = new TopicRuntime();
   driver.capabilities.steer = false;
-  const { main, open, start, items, client, submit, turns } = await setup(driver);
+  const { main, open, start, items, client, submit, turns, runtime } = await setup(driver);
   const topic = await open();
   const turn = await start(main.id, "wait");
+  await client.request({ type: "Delegate", sessionId: main.id, delegationId: "d", projectId: "work", targetRuntimeId: runtime.id,
+    canDelegate: false, task: "wait", notification: "none" });
   await start(topic.id, "wait");
   await submit(topic.id, { conclusion: "第一版" });
   await submit(topic.id, { conclusion: "第二版" });
   expect(wakes(driver)).toEqual([]);
+  // 排队期间已结束的委派不再列出。
+  await client.request({ type: "CancelDelegation", sessionId: main.id, delegationId: "d" });
   await client.request({ type: "CancelTurn", sessionId: main.id, turnId: turn.id });
   await wait(async () => expect(delivered(await items("topicResult"))).toEqual([false, true]));
   expect(wakes(driver)).toEqual([expect.stringContaining("第二版")]);
+  expect(wakes(driver)[0]).not.toContain("unfinishedTasks");
   await wait(async () => expect(await turns()).toHaveLength(2));
 });
 

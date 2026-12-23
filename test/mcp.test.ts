@@ -140,15 +140,57 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   expect((await mcp.call("get_delegation_tree")).delegations).toMatchObject([{ id: "d", childSessionId: child }]);
   const read = await mcp.call("read_session", { sessionId: child });
   expect(read.items.map((item: { type: string }) => item.type)).toEqual(["userMessage"]);
-  await mcp.call("send_message", { sessionId: child, text: "more", turnId: read.items[0].turnId });
+  expect(await mcp.call("send_message", { sessionId: child, text: "more" })).toEqual({ type: "Ok" });
   await vi.waitFor(async () => expect((await mcp.call("get_delegation_tree")).delegations[0].revision).toBe(1));
-  await mcp.call("send_message", { sessionId: child, text: "wait" });
+  expect(await mcp.call("send_message", { sessionId: child, text: "wait" })).toMatchObject({ type: "Turn" });
   await mcp.call("cancel", { delegationId: "d" });
   await vi.waitFor(async () => expect((await mcp.call("get_delegation_tree")).delegations[0].state).toBe("cancelled"));
   await mcp.call("send_message", { sessionId: child, text: "wait" });
   await mcp.call("cancel", { sessionId: child });
   expect(await mcp.call("cancel", {}, true)).toMatchObject({ code: "InvalidArguments" });
 });
+
+it("给执行中的子会话发消息插进当前轮，刚好结束就新开一轮，送达不明不重发，不支持插话时说明没送达", async () => {
+  const { client, driver, runtime, files, sessionId, start } = await fixture();
+  const mcp = await stdio(files.socket, sessionId);
+  const { childSessionId: child } = await mcp.call("delegate", { targetRuntimeId: runtime.id, delegationId: "d",
+    canDelegate: false, task: "wait", notification: "none" });
+  await driver.ready.promise;
+  const native = await start.mock.results.at(-1)!.value;
+  const message = (text: string, failed = false) => mcp.call("send_message", { sessionId: child, text }, failed);
+  const texts = async () => (await client.request({ type: "GetSnapshot", sessionId: child })).items
+    .filter(item => item.type === "userMessage").map(item => item.text);
+  const steer = vi.spyOn(native, "steerTurn").mockResolvedValueOnce(undefined);
+  expect(await message("joined")).toEqual({ type: "Ok" });
+  expect(steer.mock.lastCall![1]).toContain("joined");
+  steer.mockRejectedValueOnce(new Error("lost"));
+  expect(await message("unknown", true)).toMatchObject({ code: "SteerUnconfirmed" });
+  expect(steer).toHaveBeenCalledTimes(2);
+  steer.mockImplementationOnce(async () => {
+    await native.cancelTurn();
+    await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: child })).entities)
+      .not.toContainEqual(expect.objectContaining({ type: "Turn", status: "running" })));
+    throw new RequestError({ type: "CommandError", code: "TurnNotActive", message: "Ended" });
+  });
+  expect(await message("wait")).toMatchObject({ type: "Turn" });
+  expect(steer).toHaveBeenCalledTimes(3);
+  expect(await texts()).toEqual(["wait", "joined", "wait"]);
+  native.capabilities = { steer: false };
+  expect(await message("no", true)).toMatchObject({ type: "UnsupportedCapability", capability: "steer",
+    message: "Not delivered: this agent cannot take messages while working. Wait for its result, or cancel and delegate again." });
+  expect(await texts()).toHaveLength(3);
+});
+
+it("子会话快照过大时也能插进当前轮", async () => {
+  const { client, driver, runtime, files, sessionId } = await fixture();
+  const mcp = await stdio(files.socket, sessionId);
+  const { childSessionId: child } = await mcp.call("delegate", { targetRuntimeId: runtime.id, delegationId: "d",
+    canDelegate: false, task: "huge", notification: "none" });
+  await vi.waitFor(async () => expect((await mcp.call("get_delegation_tree")).delegations[0].state).toBe("completed"));
+  await client.request({ type: "SendTurn", sessionId: child, text: "wait" });
+  await driver.ready.promise;
+  expect(await mcp.call("send_message", { sessionId: child, text: "joined" })).toEqual({ type: "Ok" });
+}, 10_000);
 
 it("超大快照走有界订阅，读到当前水位后释放流，分页拼回主线全文", async () => {
   const { client, files, sessionId } = await fixture();
@@ -366,19 +408,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(667);
+  const original = await measure(661);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("35080c3652408005e18845b37f0465d157033f644755507e941a29398eb91f94");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("230c6ee47618f54748671e5496847d2e5694a3f5ed0e5fcf17144a30cf9aa044");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(799);
+  await measure(777);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(799);
+  await measure(777);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(667)).toBe(original);
+  expect(await measure(661)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
@@ -760,12 +802,10 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   expect(await mcp.call("delegate", { ...job, sourceProjectId: "work" })).toMatchObject({
     projectId: "match", base: { type: "Commit", value: head }, childSessionId: expect.any(String),
   });
-  for (const args of [{}, { sessionId: "s", delegationId: "check" }, { sessionId: "s", steer: true },
-    { sessionId: "s", messageId: "m" }, { delegationId: "check", turnId: "t" }]) {
+  for (const args of [{}, { sessionId: "s", delegationId: "check" }, { sessionId: "s", messageId: "m" },
+    { delegationId: "check", text: "" }]) {
     expect(await mcp.call("send_message", { text: "x", ...args }, true)).toMatchObject({ code: "InvalidArguments" });
   }
-  const late = await mcp.call("send_message", { delegationId: "check", messageId: "m1", steer: true, text: "x" }, true);
-  expect(late).toMatchObject({ code: "TurnNotActive", message: expect.stringContaining("messageId: m1") });
   expect(await mcp.call("send_message", { delegationId: "check", messageId: "m1", text: "more" })).toEqual({ type: "Ok" });
   expect((await mcp.call("send_message", { delegationId: "gone", text: "x" }, true)).message).toMatch(/messageId: [0-9a-f-]{36}$/);
 });

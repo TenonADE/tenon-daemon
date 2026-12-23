@@ -32,6 +32,13 @@ export interface Replay {
 const cards = `SELECT i.payload, k.command FROM delegation_keys k
   JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id`;
 
+const unfinished = "json_extract(i.payload, '$.delegation.state') NOT IN ('completed', 'failed', 'cancelled')";
+
+// 用户亲自发的消息，不含总管写的第一句、其他会话的消息和 Tenon 的自动消息。
+const byUser = `session_id = ? AND json_extract(payload, '$.type') = 'userMessage' AND json_extract(payload, '$.replyFrom') IS NULL
+  AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %'
+  AND NOT EXISTS (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)`;
+
 function card(row: { payload?: unknown }) {
   const item = decodeItem(JSON.parse(String(row.payload)));
   if (item?.type !== "delegation") fail("InvalidItem", "Missing delegation card");
@@ -85,9 +92,13 @@ export class CollaborationStore {
   }
 
   unfinished() {
-    return this.db.prepare(cards + ` WHERE json_extract(i.payload, '$.delegation.state')
-      NOT IN ('completed', 'failed', 'cancelled')
+    return this.db.prepare(cards + ` WHERE ${unfinished}
       AND NOT EXISTS (SELECT 1 FROM remote_links l WHERE l.session_id = k.session_id AND l.id = k.id)`).all().map(card);
+  }
+
+  /** 这个会话派出、尚未结束的委派，含其他电脑上的。 */
+  unfinishedIn(sessionId: string) {
+    return this.db.prepare(`${cards} WHERE k.session_id = ? AND ${unfinished} ORDER BY k.rowid`).all(sessionId).map(card);
   }
 
   hasActiveSteer(sessionId: string) {
@@ -210,13 +221,14 @@ export class CollaborationStore {
       WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId);
   }
 
+  userSpoke(sessionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM items WHERE ${byUser} LIMIT 1`).get(sessionId);
+  }
+
   /** 用户在这个会话里亲自输入的原文。 */
   quotes(sessionId: string) {
     return this.db.prepare(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.startedAt') AS time FROM items
-      WHERE session_id = ? AND json_extract(payload, '$.type') = 'userMessage' AND json_extract(payload, '$.replyFrom') IS NULL
-        AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %' AND trim(json_extract(payload, '$.text')) != ''
-        AND NOT EXISTS (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)
-      ORDER BY rowid`).all(sessionId).map(row => ({ text: String(row.text), time: row.time === null ? undefined : Number(row.time) }));
+      WHERE ${byUser} AND trim(json_extract(payload, '$.text')) != '' ORDER BY rowid`).all(sessionId).map(row => ({ text: String(row.text), time: row.time === null ? undefined : Number(row.time) }));
   }
 
   nextMessage(sessionId: string): SessionMessage | undefined {
