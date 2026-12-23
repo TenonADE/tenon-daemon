@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
+import { RequestError } from "../core/errors.js";
 import { nodeEnv } from "../node.js";
 import { paths } from "../paths.js";
 import { serviceInstalled } from "./service.js";
@@ -75,24 +75,19 @@ function readPid(path: string) {
   }
 }
 
-/** 直接读数据库，旧版 daemon 也能判断有没有进行中的轮次。 */
-function busy(file: string) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    return db.prepare("SELECT 1 FROM turns WHERE status IS NULL LIMIT 1").get() !== undefined;
-  } finally {
-    db.close();
-  }
-}
-
 export async function status() {
   const files = paths();
   try {
     const client = await Client.connect(files.socket);
-    client.close();
-    const daemon = readPid(files.pid);
-    if (!daemon) return { running: false } as const;
-    return { running: true, ...daemon, busy: existsSync(files.hosted) || busy(files.database) } as const;
+    try {
+      // 旧版 daemon 答不上来，按忙处理，由用户决定。
+      const busy = !client.features.daemonControl || (await client.request({ type: "GetDaemonStatus" })).busy;
+      const daemon = readPid(files.pid);
+      if (!daemon) return { running: false } as const;
+      return { running: true, ...daemon, busy } as const;
+    } finally {
+      client.close();
+    }
   } catch (err) {
     if (["ENOENT", "ECONNREFUSED"].includes((err as NodeJS.ErrnoException).code ?? "")) {
       return { running: false } as const;
@@ -101,11 +96,26 @@ export async function status() {
   }
 }
 
-export async function stop(force = false) {
-  if (!force && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
+/** idle：由 daemon 判断并停止，有工作在进行时不停，返回当前状态。 */
+export async function stop({ force = false, idle = false } = {}) {
+  if (!force && !idle && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
-  process.kill(current.pid, "SIGTERM");
+  if (idle) {
+    if (current.busy) return current;
+    const client = await Client.connect(paths().socket);
+    try {
+      await client.request({ type: "StopDaemon" });
+    } catch (error) {
+      if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "DaemonBusy") {
+        return { ...current, busy: true };
+      }
+      // 停止时连接会断开，下面以 pid 文件为准。
+      if (error instanceof RequestError) throw error;
+    } finally {
+      client.close();
+    }
+  } else process.kill(current.pid, "SIGTERM");
   // 关闭期间监听路径仍被占用，但服务端已停止握手。
   const file = paths().pid;
   const deadline = Date.now() + 10_000;

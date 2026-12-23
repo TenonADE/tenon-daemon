@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { OpenRemoteRun, PeerAccess, RemoteRunEvent, SessionPlugin, Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
@@ -399,8 +399,8 @@ it("B 的门面只列 A 给的工具，A 对伪造回调、错误参数和取消
   expect(calls("tool.call")).toHaveLength(1);
 });
 
-it("B 托管的轮次进行时报告忙碌，结束或断线后恢复，启动时清掉残留标记", async () => {
-  const { create, send, done, driver, connect, home, files } = await setup();
+it("B 托管的轮次进行时报告忙碌，结束或断线后恢复", async () => {
+  const { create, send, done, driver, connect, home } = await setup();
   vi.stubEnv("TENON_HOME", home);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const { id } = await create();
@@ -413,14 +413,6 @@ it("B 托管的轮次进行时报告忙碌，结束或断线后恢复，启动�
   expect(await status()).toMatchObject({ busy: true });
   await connect(false);
   await wait(async () => expect(await status()).toMatchObject({ busy: false }));
-
-  const other = paths(tempHome());
-  mkdirSync(other.run, { recursive: true });
-  writeFileSync(other.hosted, "");
-  const daemon = await startDaemon({ home: other.root });
-  onTestFinished(() => daemon.close());
-  expect(existsSync(other.hosted)).toBe(false);
-  expect(existsSync(files.hosted)).toBe(false);
 });
 
 it("父轮结束后观察原生子 agent，明细和终稿只写到 A", async () => {

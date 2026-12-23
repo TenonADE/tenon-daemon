@@ -89,6 +89,38 @@ it("拒绝第二个实例且不对原进程执行异常恢复", async () => {
   expect(snapshot.entities.at(-1)).toMatchObject({ type: "Turn", status: "running" });
 });
 
+it("空闲停止由 daemon 判断，正在打开助手或有轮次在进行时不停", async () => {
+  const driver = new FakeRuntime();
+  const opening = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const open = driver.startSession.bind(driver);
+  vi.spyOn(driver, "startSession").mockImplementationOnce(async input => {
+    opening.resolve();
+    await proceed.promise;
+    return open(input);
+  });
+  const { home, client, create } = await launch(driver);
+  vi.stubEnv("TENON_HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const busy = { running: true, pid: process.pid, version: "0.1.0", busy: true };
+  const refused = async () => {
+    expect(await stop({ idle: true })).toEqual(busy);
+    await expect(client.request({ type: "StopDaemon" })).rejects.toMatchObject({ detail: { code: "DaemonBusy" } });
+  };
+  const created = create();
+  await opening.promise;
+  await refused();
+  proceed.resolve();
+  const { id: sessionId } = await created;
+  expect(await status()).toEqual({ ...busy, busy: false });
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await refused();
+  await client.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(async () => expect(await status()).toMatchObject({ busy: false }));
+  expect(await stop({ idle: true })).toEqual({ running: false });
+  await expect(client.request({ type: "ListSessions" })).rejects.toThrow("disconnected");
+});
+
 it("stop 等待慢速驱动关闭，不在关闭期间重新握手", async () => {
   const driver = new FakeRuntime();
   const open = driver.startSession.bind(driver);

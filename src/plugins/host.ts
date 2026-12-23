@@ -90,6 +90,11 @@ export class PluginHost extends EventEmitter<{
     }
   }
 
+  /** 插件用 keepAlive 报告还有后台工作。 */
+  get busy() {
+    return [...this.plugins.values()].some(plugin => plugin.keepAlive);
+  }
+
   start() {
     for (const plugin of this.plugins.values()) {
       const { enabled, status, manifest } = plugin.info;

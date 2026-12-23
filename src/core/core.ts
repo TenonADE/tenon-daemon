@@ -1103,6 +1103,12 @@ export class Core {
     }
   }
 
+  /** 现在停止会打断工作。正在启动的轮次还没写入数据库，要看在途的操作。 */
+  get busy() {
+    return this.store.running || !!this.opening.size || !!this.launching.size || !!this.notifying.size || !!this.pending.size ||
+      !!this.remote?.accepting.size || !!this.hosted?.busy || this.plugins.busy;
+  }
+
   async close() {
     this.shutdown.abort();
     await Promise.allSettled([this.suggestions.close(), this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),

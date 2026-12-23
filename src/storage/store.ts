@@ -121,6 +121,11 @@ export class Store {
     return session;
   }
 
+  /** 任意会话有未结束的轮次，包括父轮结束后仍在跑的原生子会话。 */
+  get running() {
+    return !!this.db.prepare("SELECT 1 FROM turns WHERE status IS NULL LIMIT 1").get();
+  }
+
   // 包含全部本机下级。对方离线时委派停在 unknown，不能因此永远无法归档。
   busy(sessionId: string) {
     return !!this.db.prepare(`WITH RECURSIVE tree(id) AS (

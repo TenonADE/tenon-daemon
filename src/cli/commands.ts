@@ -112,7 +112,8 @@ export function program() {
   });
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").option("--force", "Stop even when installed as a service, until the next login")
-    .action(async ({ force }) => print(await stop(force)));
+    .option("--if-idle", "Stop only when no work is running, otherwise leave it running and print its status")
+    .action(async ({ force, ifIdle }) => print(await stop({ force, idle: ifIdle })));
 
   const services = cli.command("service");
   services.command("status").action(async () => print(await service("status")));

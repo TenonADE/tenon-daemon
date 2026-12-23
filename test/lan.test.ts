@@ -440,6 +440,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
     { type: "SuggestInput", sessionId: "s", turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
+    { type: "GetDaemonStatus" }, { type: "StopDaemon" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();

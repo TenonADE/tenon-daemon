@@ -129,8 +129,10 @@ it("平时不占进程，打开才启动，用完停下，仍在工作时保留"
   await panel.close();
   await new Promise(done => setTimeout(done, 200));
   expect((await info()).status).toBe("running");
+  expect(await client.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: true });
   const again = await openPanel(client);
   await again.send({ text: "keep:off" });
+  await vi.waitFor(async () => expect(await client.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false }));
   await again.close();
   await vi.waitFor(async () => expect((await info()).status).toBe("idle"));
   expect(lines("starts")).toHaveLength(2);

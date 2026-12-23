@@ -14,7 +14,7 @@ import type { PeerManager } from "../peers/manager.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
-type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus> };
+type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus>; stop(): void };
 
 export function serveConnection(sink: FrameSink, core: Core, logger: Logger, peers: PeerManager, caller: Caller) {
   const local = "setLan" in caller;
@@ -148,6 +148,8 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             peers.forget(command.peerId);
             return { type: "Ok" };
         }
+      case "GetDaemonStatus":
+      case "StopDaemon":
       case "SetLanEnabled":
       case "GetLanStatus":
       case "CreatePairingOffer":
@@ -155,6 +157,13 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       case "RevokeTrustedClient":
         // 只有 Unix socket 入口持有管理权限。邀请不进入业务回执或事件日志。
         if (!local || mcp) fail("Forbidden", "Requires the local Unix socket");
+        if (command.type === "GetDaemonStatus") return { type: "DaemonStatus", busy: core.busy };
+        if (command.type === "StopDaemon") {
+          // 判断和停止之间不能有异步间隙，否则会打断刚进来的任务。
+          if (core.busy) fail("DaemonBusy", "Tasks are still running");
+          caller.stop();
+          return { type: "Ok" };
+        }
         if (command.type === "SetLanEnabled") return caller.setLan(command);
         return lan.request(command);
       case "AddProject":
@@ -227,7 +236,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp,
-        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp,
+        inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

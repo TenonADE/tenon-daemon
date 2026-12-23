@@ -167,7 +167,7 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowAlways` 前核对提示中的原生授权规则。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
-- 非服务模式下，`daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
+- `daemon stop --if-idle` 经 socket 发 `StopDaemon`。其余情况下 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。业务协议 v4 要求 `user_version = 4`。旧库无法推断委派授权，启动时明确拒绝，保留文件原状。开发期验证请使用新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。会话、轮次和条目的起止时间统一在这里写入，规则见 [protocol 会话事件](../protocol/docs/events.md#时间)。
@@ -444,7 +444,8 @@ tenon service uninstall
 - 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志路径或 journalctl 命令）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
 - 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
 - macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
-- `tenon daemon status` 返回 running、pid、version 和 busy（有没有进行中的轮次，含其他电脑借这台运行的）。桌面端据此决定是否更换 daemon。
+- `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，以及插件用 `keepAlive` 报告的后台工作，例如 remote hand 还在跑的命令。旧版 daemon 答不上来时按忙处理。
+- `tenon daemon stop --if-idle` 由 daemon 在同一步里判断并停止。忙时不停，输出当前状态，装成服务时也能用。桌面端更换或退出时先用它，用户确认后才用 `--force`。
 
 daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`），桌面端安装包就是这样做的。daemon 启动后从自己的环境里去掉这个变量，只在再次启动自己和插件时带上，助手和用户命令看不到它。
 

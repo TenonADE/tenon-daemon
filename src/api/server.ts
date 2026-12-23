@@ -54,7 +54,7 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logger, peers, lan);
+    }, core, logger, peers, { setLan: lan.setLan, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -65,7 +65,6 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     chmodSync(files.socket, 0o600);
     // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
     rmSync(files.assist, { recursive: true, force: true });
-    rmSync(files.hosted, { force: true });
     const device = loadDevice(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
@@ -109,5 +108,12 @@ export async function startDaemon(options: { home?: string; drivers?: RuntimeDri
     }
   }
   let closed: Promise<void> | undefined;
-  return { peers, close: () => closed ??= close() };
+  const shutdown = () => closed ??= close();
+  function stop() {
+    void shutdown().catch(err => {
+      logger.error({ err }, "Shutdown failed");
+      process.exitCode = 1;
+    });
+  }
+  return { peers, close: shutdown };
 }

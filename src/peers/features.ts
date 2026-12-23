@@ -6,12 +6,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
-  pluginPanels: false,
+  daemonControl: false, pluginPanels: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
-  resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, pluginPanels: true };
+  resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
+  pluginPanels: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -42,7 +43,8 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (command.type === "SubmitResult" && !features.resultSubmission) fail("PeerUnsupported", "Upgrade the daemon to submit results");
   if (command.type === "ListCommands" && !features.inputCommands || command.type === "SearchFiles" && !features.fileSearch ||
-      command.type === "RemoveProject" && !features.projectRemoval) {
+      command.type === "RemoveProject" && !features.projectRemoval ||
+      (command.type === "GetDaemonStatus" || command.type === "StopDaemon") && !features.daemonControl) {
     fail("PeerUnsupported", "Upgrade the daemon to support " + command.type);
   }
   if (!features.sessionCollaboration && (
