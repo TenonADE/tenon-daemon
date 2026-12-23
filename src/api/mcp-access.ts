@@ -93,10 +93,13 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;
   }
+  const { references, remoteReferences } = live.active?.turn ?? {};
+  const elsewhere = (id: string) => remoteReferences?.some(ref => ref.sessionId === id);
+  const mentioned = (id: string) => references?.includes(id) || elsewhere(id);
   if (command.type === "ReadReference" || command.type === "ReplyToReference") {
-    const { references, remoteReferences } = live.active?.turn ?? {};
-    if (live.references && (references?.includes(command.sessionId) ||
-        remoteReferences?.some(ref => ref.sessionId === command.sessionId))) return core.reference(live, command, signal);
+    if ((live.references || live.tools === "on" && runs.enabled(parent)) && mentioned(command.sessionId)) {
+      return core.reference(live, command, signal);
+    }
     if (command.type === "ReplyToReference" || live.tools !== "on" || !runs.enabled(parent)) deny();
     return readManaged(core, parent, command, signal);
   }
@@ -223,8 +226,14 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
         if (command.type === "CancelSession") deny();
         fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
       }
-      if ((command.type === "SendTurn" && (command.config || command.references || command.remoteReferences)) ||
-          (command.type !== "CancelSession" && command.attachments) || !inside(store.session(command.sessionId))) deny();
+      if (command.type === "SendTurn" && command.config || command.type !== "CancelSession" &&
+          (command.references || command.remoteReferences || command.attachments)) deny();
+      // 引导时加入的引用没有 session_reference 可用，回复改由 send_message 送出。
+      if (command.type === "SendTurn" && !live.references && mentioned(command.sessionId) &&
+          (elsewhere(command.sessionId) || !inside(store.session(command.sessionId)))) {
+        return core.reference(live, { type: "ReplyToReference", sessionId: command.sessionId, text: command.text }, signal);
+      }
+      if (!inside(store.session(command.sessionId))) deny();
       return;
     default: deny();
   }

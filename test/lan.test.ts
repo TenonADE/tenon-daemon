@@ -247,6 +247,9 @@ it("已配对用户协商目录能力后能浏览和登记项目，管理操作�
   expect((await local.request({ type: "ListProjects" })).projects.map(p => p.path)).toEqual([home]);
   expect(await remote.call({ type: "GetPeerIdentity" })).toMatchObject({ error: { code: "Forbidden" } });
   expect(await remote.call({ type: "GetAssistSettings" })).toMatchObject({ result: { title: { mode: "auto" } } });
+  expect(await remote.call({ type: "GetInstructionSettings" })).toMatchObject({ result: { type: "InstructionSettings" } });
+  expect(await remote.call({ type: "SetInstructionSettings", base: false })).toMatchObject({ result: { base: false } });
+  expect(await local.request({ type: "GetInstructionSettings" })).toMatchObject({ base: false });
   expect(await remote.call({ type: "SetAssistSettings", title: { mode: "off" } })).toMatchObject({ result: { title: { mode: "off" } } });
   expect(await remote.call({ type: "SetAssistSettings", suggestion: { mode: "off" } })).toMatchObject({
     result: { title: { mode: "off" }, suggestion: { mode: "off" } },
@@ -471,6 +474,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "AddProject", path: "/" }, { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: false },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
     { type: "SuggestInput", sessionId: "s", turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
+    { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });

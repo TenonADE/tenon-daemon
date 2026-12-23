@@ -166,6 +166,23 @@ it.each([true, false])("总管派出的子会话多一层提交说明，系统�
   expect((await c.prompts(child)).map(i => i[1])).toEqual(["base", "submitResult"]);
 });
 
+it.each([true, false])("改开关只影响新的原生会话，重新打开后已有会话随下一条消息补上，systemInstructions=%s", async system => {
+  const c = setup(system);
+  const set = (value: boolean) => c.call({ type: "SetInstructionSettings", base: value });
+  expect(await c.call({ type: "GetInstructionSettings" })).toEqual({ type: "InstructionSettings", base: true });
+  const before = await c.create();
+  await c.send(before, "one");
+  expect(await set(false)).toEqual({ type: "InstructionSettings", base: false });
+  await c.send(before, "two");
+  expect(await c.prompts(before)).toHaveLength(1);
+  const after = await c.create();
+  await c.send(after, "three");
+  expect(await c.prompts(after)).toEqual([]);
+  await set(true);
+  await c.send(after, "four", "five");
+  expect(c.texts()).toEqual([system ? "one" : note(base) + "one", "two", "three", note(base) + "four", "five"]);
+});
+
 it("CLI 查询和修改基础说明开关，默认开启，保留其他配置", async () => {
   const home = tempHome();
   const cli = useCli(home);

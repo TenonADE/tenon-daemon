@@ -211,7 +211,7 @@ function receive(frame) {
       return reply({ requirements: null });
     case "model/list":
       return reply(p.cursor ? { data: [{ id: "m2", model: "second", displayName: "Two" }] } : {
-        data: [{ model: "first", displayName: "One", defaultReasoningEffort: "high",
+        data: [{ model: "first", displayName: "One", isDefault: true, defaultReasoningEffort: "high",
           serviceTiers: [{ id: "priority", name: "Fast" }, { id: "flex", name: "Flex" }], defaultServiceTier: "priority",
           supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: "more",
       });

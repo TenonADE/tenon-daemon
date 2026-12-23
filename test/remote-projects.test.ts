@@ -128,6 +128,23 @@ it("@ 其他电脑的会话只授权当轮，只读且不预先带正文", async
   await wait(() => expect(reference({ sessionId: known })).rejects.toMatchObject(error("PermissionDenied")));
 });
 
+it("引导时 @ 其他电脑的会话，用委派工具只读，不能回复", async () => {
+  const { a, talk, solo, peerId } = await setup();
+  const known = await talk(solo.id, "blue whale");
+  const start = vi.spyOn(a.driver, "startSession");
+  const { id: sessionId } = await a.client.request({ type: "CreateSession", projectId: "work", runtimeId: a.runtime.id });
+  const turn = await a.client.request({ type: "SendTurn", sessionId, text: "wait" });
+  const agent = await Client.connect(a.files.socket, { sessionId, runId: turn.runId });
+  onTestFinished(() => agent.close());
+  const tool = (name: string, args: object) => call(agent, sessionId, name, { sessionId: known, ...args });
+  await expect(tool("read_session", {})).rejects.toBeDefined();
+  const steer = vi.spyOn(await start.mock.results[0]!.value, "steerTurn").mockResolvedValue(undefined);
+  await a.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "look", remoteReferences: [{ peerId, sessionId: known }] });
+  expect(steer.mock.lastCall![1]).toContain('"readOnly":true');
+  expect(await tool("read_session", {})).toMatchObject({ readOnly: true, messages: [{ text: "blue whale" }, { role: "assistant" }] });
+  await expect(tool("send_message", { text: "reply" })).rejects.toMatchObject(error("ReadOnlySession"));
+});
+
 it("B 关闭授权后立即不能读，总管仍能用于本机项目，也看得出原因", async () => {
   const { a, tool, talk, revoke, id, solo, bind, boss, peerId, runtimeId, sessionId } = await setup();
   const known = await talk(solo.id, "known");

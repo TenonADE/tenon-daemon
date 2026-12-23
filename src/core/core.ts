@@ -4,10 +4,10 @@ import { clipText, higherPermission, resolveDelegate } from "@tenonade/protocol"
 import type {
   AnswerDevice, Attachment, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
-  SetDelegationTools, SetSessionPlugins, SubmitResult, Turn, UserMessageItem,
+  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, contextSettings, createScratch, listDirectory, removeProject } from "../paths.js";
+import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -36,7 +36,7 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { readHistory, readReference, tenonEvent } from "./history.js";
-import { resultReminder, type Instruction } from "./instructions.js";
+import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
 import { Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { checkRequest, type Notification, type Replay, type SessionMessage } from "../storage/collaboration.js";
@@ -191,6 +191,7 @@ export class Core {
       case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
+      case "GetInstructionSettings": return { type: "InstructionSettings", base: baseInstructions(this.runs.config) };
       case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
       case "ListUsageRequests": return this.usageRequests(command);
       case "SummarizeUsage": return this.store.requests.summary(command);
@@ -300,6 +301,11 @@ export class Core {
         this.store.commitBatch([], { request, result });
         return result;
       }
+      case "SetInstructionSettings": {
+        const result = { type: "InstructionSettings" as const, base: baseInstructions(this.runs.config, command.base) };
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
       case "RefreshContext":
         return this.exclusive(command.sessionId, signal, operation =>
           this.refresh(command, "manual", operation, request), "SessionBusy");
@@ -348,17 +354,32 @@ export class Core {
           this.checkExecution(this.store.session(sessionId));
           if (active.hook) fail("TurnBusy", "Waiting for a plugin");
           requireCapability(runtime, "steer", native);
+          const { references, remoteReferences } = command;
+          const mentions = this.mentions(command);
+          // 运行中不能更换工具清单。两类工具都没有时在送达前拒绝，客户端会排到下一轮。
+          const byTools = live.tools === "on" && this.runs.enabled(this.store.session(sessionId));
+          if (mentions && !live.references && !byTools) fail("TurnBusy", "This turn cannot read mentioned sessions. Send it as the next turn");
           const attachments = this.attached(sessionId, command.attachments);
-          const text = this.store.attachments.describe(byAgent ? command.text : this.commands.expand(command.text), attachments);
+          const input = this.store.attachments.describe(byAgent ? command.text : this.commands.expand(command.text), attachments);
+          const text = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions) +
+            (live.references ? "" : "\n" + steerReferences)) : input;
           const images = this.images(live, attachments);
+          // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
+          const before = { references: active.turn.references, remoteReferences: active.turn.remoteReferences };
+          if (references) active.turn.references = [...before.references ?? [], ...references] as typeof references;
+          if (remoteReferences) active.turn.remoteReferences = [...before.remoteReferences ?? [], ...remoteReferences] as typeof remoteReferences;
           try {
             await native.steerTurn!(turnId, text, signal, images);
             // 原轮可能已经结束，迟到的确认仍属于提交时的那一轮。
             this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(), turnId,
-              status: "completed", text: command.text, ...(attachments && { attachments }) } }], receipt);
+              status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
+              ...(attachments && { attachments }) } }], receipt);
           } catch (error) {
             if (error instanceof RequestError && (error.detail.type === "UnsupportedCapability" ||
-                error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code))) throw error;
+                error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code))) {
+              if (mentions) Object.assign(active.turn, before);
+              throw error;
+            }
             this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(command)));
             fail("SteerUnconfirmed", "Input delivery not confirmed");
           }
@@ -765,6 +786,18 @@ export class Core {
     }
   }
 
+  private mentions({ sessionId, references, remoteReferences }: SendTurn | SteerTurn) {
+    if (!references && !remoteReferences) return;
+    return [
+      ...references?.map(id => {
+        if (id === sessionId) fail("InvalidArguments", "Cannot reference this session");
+        return { id, title: this.store.session(id).title };
+      }) ?? [],
+      ...remoteReferences?.map(({ peerId, sessionId: id, title }) =>
+        ({ id, title, computer: requireComputer(this.remote?.peers, peerId).name, readOnly: true })) ?? [],
+    ];
+  }
+
   // 同一轮可以多次提交，后一次整体覆盖前一次。
   submitResult({ active }: LiveRun, { outcome, summary, openIssues, decision }: SubmitResult) {
     if (!active) fail("TurnNotActive", "No active turn");
@@ -785,14 +818,7 @@ export class Core {
     const { sessionId, text } = command;
     return this.exclusive(sessionId, signal, async operation => {
       const session = this.store.session(sessionId);
-      const references = command.references?.map(id => {
-        if (id === sessionId) fail("InvalidArguments", "Cannot reference this session");
-        const { title } = this.store.session(id);
-        return { id, title };
-      });
-      const elsewhere = command.remoteReferences?.map(({ peerId, sessionId: id, title }) =>
-        ({ id, title, computer: requireComputer(this.remote?.peers, peerId).name, readOnly: true }));
-      const mentions = references || elsewhere ? [...references ?? [], ...elsewhere ?? []] : undefined;
+      const mentions = this.mentions(command);
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);

@@ -154,7 +154,11 @@ tenon session plugins "$SESSION_ID" --clear
 
 ### Runtime 与会话
 
-`runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
+`runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。
+
+`defaultModelId` 是不选模型时会用的模型，总是 `models` 中某项的 ID，只在探测时读取，不另起进程或请求：Claude 取 `ANTHROPIC_MODEL` 或用户 `settings.json`，都没有时用清单的默认项；Codex 取用户 `config.toml` 顶层的 `model`，没有时用目录默认项，设了 `profile` 时不给；Pi 取用户 `settings.json` 的 `defaultProvider` 与 `defaultModel`；agy 和 Grok 取 ACP 会话的当前模型。读不到或不在清单中就不给。项目级配置不计入。
+
+目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
 
 认证探测不调用模型。Claude 检查初始化账号，Codex 用 `account/read` 且不请求刷新令牌，ACP 以原生明确拒绝认证为准。Pi 返回空目录时用 `auth check --no-refresh` 核对当前提供方，不请求凭据。空目录本身不能证明未登录。
 
@@ -368,7 +372,7 @@ tenon mcp --session "$ROOT"
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
-| `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次 |
+| `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
 | `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。取消指定的下级会话或本人委派 |
@@ -382,6 +386,8 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 742 tokens，启用了工作区提供者时 794 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 59 tokens，开启跨机后增加 180 tokens，另计插件的 `task` 和说明共 514 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+
+`SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -399,6 +405,8 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 tenon instructions status
 tenon instructions set --base off
 ```
+
+用户客户端协商 `instructionSettings` 后，也可用 `GetInstructionSettings`、`SetInstructionSettings { base }` 读写同一个开关，本机和已配对的客户端均可用，MCP 和 peer 不可用。关闭后新的原生会话不带基础说明，已有的原生会话保留。重新打开后，缺少它的会话随下一条消息补上。
 
 每个 Tenon 会话按固定顺序取以下各层，`injections` 逐层列出：
 

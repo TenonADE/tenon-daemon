@@ -508,6 +508,19 @@ it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可�
   expect(count).toBe(4);
 });
 
+it.each([
+  ["", "first"], ['# model = "x"\nmodel = "second" # mine\n[profiles.x]\nmodel = "first"', "second"],
+  ['[tools]\nmodel = "second"', "first"], ['model = "custom"', undefined], ['profile = "x"', undefined],
+])("Codex 默认模型先看用户配置 %j，认不出时不给", async (config, expected) => {
+  const home = testProject().path;
+  writeFileSync(join(home, "config.toml"), config);
+  vi.stubEnv("CODEX_HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const f = fixture();
+  const { registry, runtime } = testCore(f.driver, f.input.project);
+  expect((await registry.discover(runtime.id)).defaultModelId).toBe(expected);
+});
+
 it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", async () => {
   const f = fixture();
   const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);

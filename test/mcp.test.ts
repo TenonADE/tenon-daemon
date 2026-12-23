@@ -635,6 +635,58 @@ it("@ 只授权当轮所选会话，委派和记忆关闭时可读原文和回�
   expect((await client.request({ type: "GetDelegationTree", sessionId })).delegations).toEqual([]);
 });
 
+it("引导时 @ 的会话计入当轮，用委派工具读取和回复一次，明确没送达时撤回授权", async () => {
+  const { client, files, sessionId, start, create } = await fixture();
+  const old = await create(), refused = await create(), other = await create();
+  await client.request({ type: "SendTurn", sessionId: old.id, text: "选择哪一项？" });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: old.id })).items).toHaveLength(2));
+  await client.request({ type: "UpdateSession", sessionId: old.id, title: "配置确认" });
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  const mcp = await stdio(files.socket, sessionId, turn.runId);
+  const denied = { code: "PermissionDenied" };
+  expect(await mcp.call("read_session", { sessionId: old.id }, true)).toMatchObject(denied);
+  const steer = vi.spyOn(await start.mock.results[0]!.value, "steerTurn").mockResolvedValue(undefined);
+  const mention = (id: string) => client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "参考", references: [id] });
+  await mention(old.id);
+  const text = steer.mock.lastCall![1] as string;
+  expect(text).toMatch(/^参考\n\n<tenon-event kind="references">/);
+  expect(text).toContain(old.id);
+  expect(text).toContain("read_session");
+  expect(text).not.toContain("选择哪一项");
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)).toMatchObject({ type: "userMessage", text: "参考", references: [old.id] });
+  const page = await mcp.call("read_session", { sessionId: old.id });
+  expect(page).toMatchObject({ messages: [{ role: "user", text: "选择哪一项？" }, { role: "assistant" }] });
+  expect(page).not.toHaveProperty("readOnly");
+  expect(await mcp.call("read_session", { sessionId: other.id }, true)).toMatchObject(denied);
+  expect(await mcp.call("send_message", { sessionId: other.id, text: "no" }, true)).toMatchObject(denied);
+  expect(await mcp.call("send_message", { sessionId: old.id, text: "第二项" })).toMatchObject({ replyFrom: sessionId });
+  expect(await mcp.call("send_message", { sessionId: old.id, text: "again" }, true)).toMatchObject({ code: "AlreadyReplied" });
+  steer.mockRejectedValueOnce(new RequestError({ type: "CommandError", code: "SessionBusy", message: "Busy" }));
+  await expect(mention(refused.id)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect(await mcp.call("read_session", { sessionId: refused.id }, true)).toMatchObject(denied);
+  steer.mockRestore();
+  await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "done" });
+  await vi.waitFor(async () => expect(await mcp.call("read_session", { sessionId: old.id }, true)).toMatchObject(denied));
+});
+
+it("引导时 @ 会话沿用已有的引用工具，两类工具都没有时不送达", async () => {
+  const { client, files, sessionId, driver, create } = await fixture(false);
+  const resume = vi.spyOn(driver, "resumeSession");
+  const first = await create(), second = await create();
+  const mention = (turnId: string) => client.request({ type: "SteerTurn", sessionId, turnId, text: "more", references: [second.id] });
+  const plain = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await expect(mention(plain.id)).rejects.toMatchObject({ detail: { code: "TurnBusy" } });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items).toHaveLength(1);
+  await client.request({ type: "SteerTurn", sessionId, turnId: plain.id, text: "done" });
+  await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId })).items).toHaveLength(3));
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait", references: [first.id] });
+  const steer = vi.spyOn(await resume.mock.results.at(-1)!.value, "steerTurn").mockResolvedValue(undefined);
+  await mention(turn.id);
+  expect(steer.mock.lastCall![1]).not.toContain("read_session");
+  const mcp = await stdio(files.socket, sessionId, turn.runId);
+  for (const { id } of [first, second]) expect(await mcp.call("session_reference", { sessionId: id })).toHaveProperty("messages");
+});
+
 it("模型不能在给下级发消息时自行附加 @ 授权，也不能通过正文伪造", async () => {
   const { client, files, sessionId, runtime, create } = await fixture();
   const old = await create();

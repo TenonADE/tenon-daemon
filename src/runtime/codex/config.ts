@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   ModelOptionChoice, PermissionMode, RuntimeCapabilities, RuntimeModel, SessionConfig,
 } from "@tenonade/protocol";
@@ -55,8 +58,23 @@ export function checkSettings(runtimeId: string, config: SessionConfig, result: 
   if (config.modelId && result.model !== config.modelId) fail("InvalidSessionConfig", "Codex did not select the requested model");
 }
 
+/** 用户 config.toml 顶层指定的模型。用了 profile 时模型可能在别处，返回空串表示不确定。 */
+function configuredModel() {
+  let text: string;
+  try {
+    text = readFileSync(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml"), "utf8");
+  } catch {
+    return;
+  }
+  const [top = ""] = text.split(/^\s*\[/m, 1);
+  if (/^\s*profile\s*=/m.test(top)) return "";
+  const line = /^\s*model\s*=\s*(.*)$/m.exec(top);
+  return line ? /^(["'])(.+?)\1/.exec(line[1]!)?.[2] ?? "" : undefined;
+}
+
 async function listModels(server: AppServer) {
   const models = new Map<string, RuntimeModel>();
+  let defaultModelId = configuredModel();
   let cursor: string | undefined;
   do {
     const result = await server.request("model/list", { cursor, includeHidden: false }, 8000);
@@ -65,6 +83,8 @@ async function listModels(server: AppServer) {
       const model = fields(entry);
       if (model.hidden) continue;
       const id = idOf(model.model ?? model.id);
+      // 目录里的默认标记不看用户配置。
+      if (model.isDefault && defaultModelId === undefined) defaultModelId = id;
       const descriptors: RuntimeModel["optionDescriptors"] = [];
       const options: ModelOptionChoice[] = [];
       for (const row of Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []) {
@@ -88,7 +108,7 @@ async function listModels(server: AppServer) {
     }
     cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
   } while (cursor);
-  return [...models.values()];
+  return { models: [...models.values()], defaultModelId };
 }
 
 export async function discover(server: AppServer): Promise<Discovery> {
@@ -104,7 +124,7 @@ export async function discover(server: AppServer): Promise<Discovery> {
   if (!auth.account && auth.requiresOpenaiAuth) return { status: "not-logged-in", models: [], cliVersion };
   const account = auth.account ? fields(auth.account) : undefined;
   const accountKey = JSON.stringify([auth.userId, account?.type, account?.email, account?.workspaceName]);
-  const models = await listModels(server);
+  const catalog = await listModels(server);
   const requirements = limits.requirements ? fields(limits.requirements) : {};
   if (!Array.isArray(plans.data)) throw new Error("Invalid Codex collaborationMode/list data");
   const allowed = (list: unknown, value: string) => !Array.isArray(list) || list.includes(value);
@@ -117,7 +137,7 @@ export async function discover(server: AppServer): Promise<Discovery> {
     }),
     planMode: plans.data.some(entry => entry.mode === "plan"),
   };
-  return { models, capabilities, cliVersion, accountKey };
+  return { ...catalog, capabilities, cliVersion, accountKey };
 }
 
 export class ThreadConfig {

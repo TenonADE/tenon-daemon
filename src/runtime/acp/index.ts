@@ -202,7 +202,8 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
         const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
-          return { cliVersion: connection.version, models: connection.settings.models, capabilities: {
+          return { cliVersion: connection.version, models: connection.settings.models,
+            defaultModelId: connection.settings.modelId, capabilities: {
             ...connection.capabilities, ...connection.settings.capabilities,
           } };
         } finally {

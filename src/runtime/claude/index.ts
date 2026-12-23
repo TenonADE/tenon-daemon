@@ -2,6 +2,9 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import {
@@ -43,6 +46,19 @@ function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
     if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "Fast mode" });
     return { id: model.value, label: model.displayName || model.value, optionDescriptors };
   });
+}
+
+/** 清单里的 default 行不看用户设置，设了模型时以设置为准。别名和完整 ID 都换成清单里的那一项。 */
+function defaultModel(models: ModelInfo[]) {
+  let model = process.env.ANTHROPIC_MODEL;
+  try {
+    const file = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json");
+    const settings = JSON.parse(readFileSync(file, "utf8"));
+    model = settings.env?.ANTHROPIC_MODEL ?? model ?? settings.model;
+  } catch { /* 没有设置文件时用清单的默认值。 */ }
+  const id = model && model !== "default" ? model : models.find(row => row.value === "default")?.resolvedModel;
+  const rows = models.filter(row => row.value !== "default");
+  return id && (rows.find(row => row.value === id) ?? rows.find(row => row.resolvedModel === id))?.value;
 }
 
 function rejectMode(runtimeId: string, config: SessionConfig): never {
@@ -146,6 +162,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const auto = models.some(model => model.supportsAutoMode);
         return { cliVersion, accountKey: account && JSON.stringify([account.email, account.organization, account.apiProvider,
           account.tokenSource, account.apiKeySource]), models: catalog(models, !result.fast_mode_disabled_reason),
+          defaultModelId: defaultModel(models),
           capabilities: { permissionModes: this.capabilities.permissionModes.filter(mode => mode !== "auto" || auto) } };
       } finally {
         prompt.end();

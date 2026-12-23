@@ -148,13 +148,13 @@ export async function call(client: Client, sessionId: string, name: string, args
       try {
         items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
       } catch (error) {
-        // 本机没有这个会话时，再到负责的远端项目里找。
-        if (!args.sessionId || !client.features.remoteProjects || !(error instanceof RequestError &&
-            error.detail.type === "CommandError" && ["SessionNotFound", "NotFound"].includes(error.detail.code)) ||
-            !builtins.some(tool => tool.name === "list_projects")) throw error;
+        // 下级之外的会话，再按本轮的引用和负责的远端项目找。
+        if (!args.sessionId || !(error instanceof RequestError && error.detail.type === "CommandError" &&
+            ["SessionNotFound", "NotFound", "PermissionDenied"].includes(error.detail.code))) throw error;
         const page = await client.request({ type: "ReadReference", sessionId: args.sessionId as string, cursor: cursor as string });
-        if (query !== undefined) fail("InvalidArguments", "This session is on another computer. Omit query and page with cursor");
-        return { readOnly: true, ...page };
+        if (query !== undefined) fail("InvalidArguments", "Search is unavailable for this session. Omit query and page with cursor");
+        // 本机有却不在授权范围内的才是本机引用，其余都在别的电脑上，只能读。
+        return error.detail.code === "PermissionDenied" ? page : { readOnly: true, ...page };
       }
       if (delegationId === undefined) return sessionPage(sessionEntries(items), cursor as string, query as string);
       let card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);

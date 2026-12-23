@@ -255,6 +255,18 @@ it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async
   }));
 });
 
+it.each([
+  ["grok", {}, "basic"], ["pi", {}, undefined], ["pi", { defaultProvider: "two", defaultModel: "b" }, "two/b"], ["pi", { defaultProvider: "two", defaultModel: "x" }, undefined],
+])("%s 设置为 %o 时默认模型是 %s", async (harness, settings, expected) => {
+  const home = testProject().path;
+  writeFileSync(join(home, "settings.json"), JSON.stringify(settings));
+  vi.stubEnv("PI_CODING_AGENT_DIR", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const f = fixture(harness);
+  const { registry, runtime } = testCore(f.driver, f.input.project);
+  expect((await registry.discover(runtime.id)).defaultModelId).toBe(expected);
+});
+
 it.each(["agy", "grok", "pi"])("%s 探测不能把损坏的模型目录缓存成空目录", async harness => {
   const f = fixture(harness, testProject(), "malformed");
   const { registry, runtime } = testCore(f.driver, f.input.project);

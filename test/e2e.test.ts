@@ -48,6 +48,9 @@ it("跨越回放水位与断线窗口，按 cursor 重连后不丢不重", async
   expect(events.every(event => event.sessionId === sessionId)).toBe(true);
   await next.request({ type: "Unsubscribe", streamId: stream.streamId });
   expect(await stream.next()).toEqual({ type: "StreamEnd", streamId: stream.streamId });
+  for (const cursor of [0, 5, 10]) {
+    expect(await next.request({ type: "Subscribe", sessionId, cursor })).toMatchObject({ type: "Subscribed", highWater: 10 });
+  }
   await expect(next.request({ type: "Subscribe", sessionId, cursor: 11 })).rejects.toMatchObject({
     detail: { code: "InvalidCursor" },
   });

@@ -588,6 +588,25 @@ it("Claude 开场即计划时还原本机原权限，tool_use 带计划时也生
   expect(native.permissionMode).toBe("auto");
 });
 
+it.each([
+  [{}, undefined, "opus"], [{ model: "haiku" }, undefined, "haiku"], [{ model: "claude-haiku" }, undefined, "haiku"],
+  [{ model: "haiku" }, "opus", "opus"], [{ model: "haiku", env: { ANTHROPIC_MODEL: "opus" } }, undefined, "opus"],
+  [{ model: "custom" }, undefined, undefined],
+])("默认模型先看用户设置 %o 和环境变量 %s，认不出时不给", async (settings, env, expected) => {
+  const home = testProject().path;
+  writeFileSync(join(home, "settings.json"), JSON.stringify(settings));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+  vi.stubEnv("ANTHROPIC_MODEL", env);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const sdk = mockSdk(async function* () { yield result; });
+  sdk.init.mockResolvedValue({ models: [
+    { value: "default", resolvedModel: "claude-opus", displayName: "Default" },
+    { value: "opus", resolvedModel: "claude-opus", displayName: "Opus" }, { value: "haiku", resolvedModel: "claude-haiku", displayName: "Haiku" },
+  ] });
+  const { registry, runtime } = testCore(sdk.driver);
+  expect((await registry.discover(runtime.id)).defaultModelId).toBe(expected);
+});
+
 it("读取模型的真实选项并使用原生控制请求调整权限和计划模式", async () => {
   const sdk = mockSdk(async function* () { yield result; });
   sdk.init.mockResolvedValue({ models: [

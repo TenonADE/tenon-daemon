@@ -32,6 +32,8 @@ export interface OpenSession {
 
 export interface Discovery {
   models: RuntimeModel[];
+  /** 用户不选模型时使用的模型。只用探测时已有的内容和用户配置得出，拿不准就不给。 */
+  defaultModelId?: string;
   capabilities?: Partial<RuntimeCapabilities>;
   status?: "not-installed" | "not-logged-in";
   cliVersion?: string;

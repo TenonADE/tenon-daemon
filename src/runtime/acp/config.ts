@@ -74,7 +74,7 @@ export class AcpConfig {
     return [...this.options.values()].find(o => o.category === category);
   }
 
-  private get modelId() {
+  get modelId() {
     return string(this.category("model")?.value ?? this.legacyModels.currentModelId);
   }
 

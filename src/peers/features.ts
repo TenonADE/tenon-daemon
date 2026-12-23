@@ -7,12 +7,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
+  instructionSettings: false, steerReferences: false,
 };
 
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
-  pluginPanels: true, usageHistory: true, contextRefresh: true };
+  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -39,6 +40,12 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (!features.inputSuggestions && (command.type === "SuggestInput" || command.type === "SetAssistSettings" && command.suggestion)) {
     fail("PeerUnsupported", "Upgrade the daemon to support input suggestions");
   }
+  if ((command.type === "GetInstructionSettings" || command.type === "SetInstructionSettings") && !features.instructionSettings) {
+    fail("PeerUnsupported", "Upgrade the daemon to change its instructions");
+  }
+  if (command.type === "SteerTurn" && (command.references || command.remoteReferences) && !features.steerReferences) {
+    fail("PeerUnsupported", "Upgrade the daemon to mention sessions while a turn is running");
+  }
   if (command.type === "SetPluginEnabled" && command.autoBind !== undefined && !features.builtinPlugins) {
     fail("PeerUnsupported", "Upgrade the daemon to choose which sessions use a plugin");
   }
@@ -56,14 +63,14 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (!features.sessionCollaboration && (
     ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||
-    command.type === "SendTurn" && command.references ||
+    (command.type === "SendTurn" || command.type === "SteerTurn") && command.references ||
     (command.type === "Delegate" || command.type === "ListDelegationTargets") && command.sourceProjectId ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
   if (!features.remoteProjects && (
     ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions", "ReadPeerSession"].includes(command.type) ||
-    command.type === "SendTurn" && command.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
+    (command.type === "SendTurn" || command.type === "SteerTurn") && command.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
     command.type === "ResolveDelegationTarget" && command.head ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");

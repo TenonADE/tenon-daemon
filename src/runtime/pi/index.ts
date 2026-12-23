@@ -12,7 +12,7 @@ import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
 import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
-import { catalog, PiConfig } from "./config.js";
+import { catalog, defaultModel, PiConfig } from "./config.js";
 import { PiItems, PiUsage } from "./events.js";
 import { forkPi } from "./fork.js";
 import { hasSubagents, PiChildren } from "./children.js";
@@ -118,7 +118,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
         const version = launch ? undefined : await cliVersion(command, "pi", signal);
         const [major, minor = 0] = (version ?? "").split(".").map(Number);
         const subagents = await hasSubagents(rpc, signal);
-        return { models, cliVersion: version, capabilities: { fork: major === 1 && minor >= 10, subagents, subSessions: subagents } };
+        return { models, defaultModelId: defaultModel(), cliVersion: version, capabilities: { fork: major === 1 && minor >= 10, subagents, subSessions: subagents } };
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });

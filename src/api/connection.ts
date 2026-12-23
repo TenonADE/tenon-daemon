@@ -239,7 +239,7 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
-        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp,
+        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);

@@ -83,13 +83,14 @@ export class RuntimeRegistry {
     if (signal.aborted) return runtime;
     try {
       const result = await driver.discover!(signal);
-      const { status, models, capabilities, accountKey } = result;
+      const { status, models, defaultModelId, capabilities, accountKey } = result;
       const binary = driver.cli?.();
       const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, runtime.harness, signal) : undefined);
       const changed = entry.accountKey !== accountKey;
       const quota = status || changed ? undefined : runtime.quota;
       const installed = installation(binary);
       const next = decodeEntity({ ...runtime, discoveryStatus: status ?? "ready", models: status ? [] : models,
+        defaultModelId: !status && models.some(model => model.id === defaultModelId) ? defaultModelId : undefined,
         cliVersion: status === "not-installed" ? undefined : version,
         quota,
         capabilities: { ...driver.capabilities, ...capabilities,
@@ -99,6 +100,7 @@ export class RuntimeRegistry {
       entry.accountKey = accountKey;
       Object.assign(runtime, next, { quota });
       if (next.cliVersion === undefined) delete runtime.cliVersion;
+      if (next.defaultModelId === undefined) delete runtime.defaultModelId;
       if (quota === undefined) delete runtime.quota;
     } catch (error) {
       const binary = driver.cli?.();

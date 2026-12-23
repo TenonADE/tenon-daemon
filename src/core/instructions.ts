@@ -17,6 +17,8 @@ const delegation = "- Use Tenon delegation only when the user asks for another a
 export const resultPrompt = "This task was delegated by a Super Agent. Before finishing, call submit_result once with the outcome, a short summary, open issues, and any decision needed.";
 export const resultReminder = "The last turn ended without a result. Call submit_result now with the outcome, a short summary, open issues, and any decision needed. Do not start new work.";
 
+export const steerReferences = "Read these sessions with read_session. Only if the user asks, reply once with send_message.";
+
 export function basePrompt(tools: boolean) {
   return tools ? base + "\n" + delegation : base;
 }
