@@ -346,7 +346,7 @@ tenon delegation cancel "$ROOT" verify
 - B 用本机账号和 `tenon mcp --remote-run <句柄>`，只展示 A 为该 Run 声明的工具。调用经原连接回到 A，按打开时的清单与当前 Run 权限校验。A 在发送前调用 `turn.starting`，在原生轮次结束后、记入终态和回执前调用 `turn.ending`。断线后 B 取消在途轮次，A 记失败，下次发送用 `resume: true` 复核工作区并续接原生记录。
 - 启用了工作区提供者并登记过出站电脑时，MCP `list_runtimes` 的 `includeRemote` 查询附带 `mirrors`，`delegate` 提供 `workspaceProvider`。派镜像时填写 `targetPeerId`、`targetRuntimeId`、`workspaceProvider` 和通常的委派参数，不传 `baseRef` 或 `sourceProjectId`。`projectId` 是 A 的本机项目，Super Agent 可选负责的任一项目，其他会话只能用自己的项目。子会话、工作区、对账和回执都归该项目，计一层，继承无人值守，受发起权限、B 机器档和 Runtime 实际权限限制。
 - 文件同步由插件实现。需要插件通道时，B 对 A 授予完全档，双方插件均声明 `peer` 并打开跨机开关。内置插件启用时自动打开，其他插件用 `tenon plugin enable <id> --peer true`。A 调 `host.peerRequest({ peerId, payload })`，B 收到 `peer.request({ sourcePeerId, payload })` 并回复 `{ payload }`。单帧含信封最多 1 MiB，每插件每 peer 至多 8 个在途请求。用 `--peer false` 关闭通道。
-- agy 的远端 Run 未经真机验收，暂不开放。目录中它的 `workspaceProviders` 为空，新建、续聊、交接和委派都返回 `RuntimeUnsupported`。
+- agy 支持新建、续聊、交接和委派镜像会话。镜像说明随首条消息发送。agy 的内置终端仍可在 B 上操作镜像文件，Git、构建和测试应通过 `hand_exec` 在 A 上运行。可在会话的工具记录中核对实际调用。
 - 测试插件 `probe` 为各来源和工作区键创建独立空目录，回显 `peer.request`，不复制项目。验证通道可在 A 执行 `tenon plugin run probe echo --values '{"text":"peer:<B 的公钥>:ping"}'`。
 
 ## MCP 与注入量
