@@ -41,6 +41,7 @@ function compactTool(item: ToolItem, canFit: (tool: ToolItem) => boolean): ToolI
   compact.content.push({ type: "markdown", text: "Tool details exceeded the frame limit. Oversized content omitted." });
   if (!canFit(compact)) compact.rawInput = null;
   if (!canFit(compact)) compact.locations = [];
+  if (!canFit(compact)) compact.content = compact.content.slice(-1);
   return compact;
 }
 

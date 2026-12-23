@@ -341,6 +341,17 @@ it("工具的路径列表过大时省略，首屏仍能取出", () => {
   expect(first.items).toMatchObject(["one", "two"].map(title => ({ title, status: "running", rawInput: null, locations: [] })));
 });
 
+it("工具改动的文件过多时省略 diff，首屏仍能取出", () => {
+  const store = memory();
+  start(store, "a");
+  const content = Array.from({ length: 6000 }, (_, i) => ({ type: "diff" as const, path: "/work/" + "目录/".repeat(6) + i,
+    hunks: [], additions: 1, deletions: 1, truncated: false }));
+  add(store, ...["one", "two"].map(name => tool(name, "a", { kind: "edit", status: "running", content })));
+  const first = page(store, 10);
+  expect(first.truncatedItems).toEqual(["one", "two"]);
+  expect(first.items).toMatchObject(["one", "two"].map(title => ({ title, status: "running", content: [{ type: "markdown" }] })));
+});
+
 it("父条目与子条目合计放不下时一起截短，翻到父条目时换成完整内容", () => {
   const store = memory();
   start(store, "a");
