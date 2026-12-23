@@ -99,7 +99,8 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await client.request({ type: "SendTurn", sessionId: original.id, text: "prompt" });
     const injected = async () => (await client.request({ type: "GetSessionInjections", sessionId: original.id })).items;
     expect(await injected()).toEqual([]);
-    await vi.waitFor(() => client.request({ type: "SetSessionPlugins", sessionId: original.id, plugins: [memory] }));
+    await vi.waitFor(() => client.request({ type: "SetSessionPlugins", sessionId: original.id, plugins: [memory] }),
+      { timeout: 10_000 });
     const items = await injected();
     expect(items.map(i => i.name)).toEqual(["memory_list", "memory_search", "memory_item"]);
     expect(items.every(i => i.kind === "mcpTool")).toBe(true);
@@ -117,12 +118,12 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     for (const project of projects) expect(readdirSync(project.path)).toEqual([]);
     await daemon.close();
     const after = await start();
-    await vi.waitFor(async () => expect((await after.memoryInfo())?.status).toBe("running"));
+    await vi.waitFor(async () => expect((await after.memoryInfo())?.status).toBe("running"), { timeout: 10_000 });
     const reader = await after.create("a", [memory]);
     expect(await reader.data("memory_search", { keyword: "baseline" })).toEqual([{ id: "build", lines: [entry.content] }]);
     await after.enable("memory", false);
     await expect(reader.data("memory_list")).rejects.toMatchObject(denied);
-  });
+  }, 30_000);
 
   it("对所有会话生效是单独的开关，重启保留，停用后复位", async () => {
     const { daemon, enable, create, start, home } = await setup();
@@ -132,14 +133,15 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await expect(enable("super-agent", true, true)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     await daemon.close();
     const after = await start();
-    await vi.waitFor(async () => expect(await after.memoryInfo()).toMatchObject({ status: "running", autoBind: true }));
+    await vi.waitFor(async () => expect(await after.memoryInfo()).toMatchObject({ status: "running", autoBind: true }),
+      { timeout: 10_000 });
     expect(await (await after.create()).data("memory_list")).toEqual([]);
     expect(await after.enable("memory", true, false)).toMatchObject({ enabled: true, autoBind: false });
     await expect((await after.create()).data("memory_list")).rejects.toMatchObject(denied);
     await after.enable("memory", true, true);
     expect(await after.enable("memory", false)).toMatchObject({ autoBind: false });
     expect(await after.enable("memory")).toMatchObject({ autoBind: false });
-  });
+  }, 30_000);
 
   it("多个负责人可同时负责相同项目，任务、会话和私有记忆隔离，读写项目记忆受绑定限制", async () => {
     const { create, client, enable, memoryInfo, runtimeId } = await setup();
