@@ -661,9 +661,15 @@ it("引导时 @ 的会话计入当轮，用委派工具读取和回复一次，�
   expect(await mcp.call("send_message", { sessionId: other.id, text: "no" }, true)).toMatchObject(denied);
   expect(await mcp.call("send_message", { sessionId: old.id, text: "第二项" })).toMatchObject({ replyFrom: sessionId });
   expect(await mcp.call("send_message", { sessionId: old.id, text: "again" }, true)).toMatchObject({ code: "AlreadyReplied" });
-  steer.mockRejectedValueOnce(new RequestError({ type: "CommandError", code: "SessionBusy", message: "Busy" }));
-  await expect(mention(refused.id)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  const delayed = Promise.withResolvers<void>();
+  steer.mockReturnValueOnce(delayed.promise);
+  const pending = mention(refused.id);
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+  await mention(other.id);
+  delayed.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: "Busy" }));
+  await expect(pending).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   expect(await mcp.call("read_session", { sessionId: refused.id }, true)).toMatchObject(denied);
+  expect(await mcp.call("read_session", { sessionId: other.id })).toHaveProperty("messages");
   steer.mockRestore();
   await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "done" });
   await vi.waitFor(async () => expect(await mcp.call("read_session", { sessionId: old.id }, true)).toMatchObject(denied));

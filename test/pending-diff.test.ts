@@ -36,7 +36,9 @@ it("写新文件标空的 oldText，覆盖旧文件只列变化的行", async ()
 it("Edit 和 MultiEdit 按现有文件定位行号，替换文本中的 $ 原样保留", async () => {
   const { cwd, file } = workspace();
   const edit = { file_path: file, old_string: "two", new_string: "$&" };
-  expect((await pendingDiff("Edit", edit, cwd))?.hunks).toEqual([{ oldStart: 2, newStart: 2, oldText: "two\n", newText: "$&\n" }]);
+  expect(await pendingDiff("Edit", edit, cwd)).toBeUndefined();
+  expect(await pendingDiff("MultiEdit", { file_path: file, edits: [edit] }, cwd)).toBeUndefined();
+  expect((await pendingDiff("Edit", { ...edit, old_string: "three" }, cwd))?.hunks).toEqual([{ oldStart: 3, newStart: 3, oldText: "three\n", newText: "$&\n" }]);
   expect((await pendingDiff("Edit", { ...edit, replace_all: true }, cwd))?.hunks.map(h => h.oldStart)).toEqual([2, 4]);
   const edits = [{ old_string: "one", new_string: "1" }, { old_string: "1\ntwo", new_string: "1\n2" }];
   expect(await pendingDiff("MultiEdit", { file_path: file, edits }, cwd)).toMatchObject({ additions: 2, deletions: 2 });
@@ -45,6 +47,11 @@ it("Edit 和 MultiEdit 按现有文件定位行号，替换文本中的 $ 原样
 it("目录外、符号链接指向目录外、管道、二进制和对不上的内容都不给 diff", async () => {
   const { root, cwd, file } = workspace();
   symlinkSync(join(root, "outside.txt"), join(cwd, "link.txt"));
+  symlinkSync(root, join(cwd, "out"));
+  symlinkSync(join(root, "missing"), join(cwd, "dangling"));
+  for (const file_path of ["out/new.txt", "out/sub/new.txt", "dangling/new.txt"]) {
+    expect(await pendingDiff("Write", { file_path, content: "x" }, cwd)).toBeUndefined();
+  }
   execFileSync("mkfifo", [join(cwd, "pipe")]);
   writeFileSync(join(cwd, "bin"), "a\0b");
   for (const path of [join(root, "outside.txt"), join(root, "missing.txt"), "../outside.txt", join(cwd, "link.txt"), join(cwd, "pipe"), join(cwd, "bin"), cwd]) {

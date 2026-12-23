@@ -126,7 +126,7 @@ for await (const frame of frames(process.stdin)) {
         error: 'Extension command "/demo" cannot be queued. Use prompt() or execute the command when not streaming.' }));
       continue;
     }
-    if (message === "handled") {
+    if (message.startsWith("handled")) {
       reply({ disposition: "handled" });
       continue;
     }

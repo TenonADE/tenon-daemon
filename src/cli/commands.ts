@@ -92,14 +92,14 @@ function remoteId(value: string) {
 
 type BindingArgs = { plugin?: string[]; managedProject?: string[]; remoteProject?: string[] };
 
-function bindings(args: BindingArgs, project?: string): SessionPlugin[] {
+function bindings(args: BindingArgs, project?: string, current?: SessionPlugin): SessionPlugin[] {
   const ids = new Set(args.plugin);
   if (!args.managedProject && !args.remoteProject) return [...ids].map(pluginId => ({ pluginId }));
   if (!project) throw new Error("Super Agent projects require a session project");
   ids.delete("super-agent");
-  const extra = new Set(args.managedProject);
+  const extra = new Set(args.managedProject ?? current?.projectIds);
   extra.delete(project);
-  const remote = args.remoteProject?.map(remoteId).map(({ peerId, id }) => ({ peerId, projectId: id }));
+  const remote = args.remoteProject?.map(remoteId).map(({ peerId, id }) => ({ peerId, projectId: id })) ?? current?.remoteProjects;
   return [{ pluginId: "super-agent", projectIds: [project, ...extra],
     ...(remote && { remoteProjects: remote as SessionPlugin["remoteProjects"] }) }, ...[...ids].map(pluginId => ({ pluginId }))];
 }
@@ -322,7 +322,8 @@ export function program() {
       const session = sessions.find(s => s.id === sessionId);
       // 只改负责的项目时保留其他绑定，避免顺手关掉记忆。
       const plugin = args.plugin ?? ((args.managedProject || args.remoteProject) && session?.plugins?.map(p => p.pluginId));
-      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin }, session?.projectId) });
+      return client.request({ type: "SetSessionPlugins", sessionId, plugins: bindings({ ...args, plugin }, session?.projectId,
+        session?.plugins?.find(p => p.pluginId === "super-agent")) });
     }));
   configurable(cli.command("send <sessionId> <text>")).option("--reference <sessionId>", "Mention a session (repeatable)", repeat)
     .option("--remote-reference <peerId:sessionId>", "Mention a session on a connected computer, read-only (repeatable)", repeat)

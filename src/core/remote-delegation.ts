@@ -319,8 +319,10 @@ export class RemoteDelegations {
     if (!command.projectId && !repositoryKey) fail("RemoteProjectRequired", "Select a registered target project");
     let base = prior?.delegation.base ?? command.base;
     // 总管负责的远端项目不要求本机也有，基线由对方取该项目当前的 HEAD。
-    const head = !base && !command.sourceProjectId && command.projectId !== undefined && this.runs.scope(parent).remoteProjects
+    const manages = (session: Session) => this.runs.scope(session).remoteProjects
       .some(p => p.peerId === peerId && p.projectId === command.projectId);
+    const managed = !command.sourceProjectId && manages(parent);
+    const head = !base && managed;
     if (head) requireComputer(this.peers, peerId);
     if (!base && !head) {
       const cwd = parent.workspaceId && sourceId === parent.projectId ?
@@ -343,8 +345,10 @@ export class RemoteDelegations {
       fail("PeerIdentityMismatch", "Resolved target does not match request");
     }
     const { runtime, projectId, access } = target;
+    const parentContext = await this.context(store.session(parent.id), path, signal);
+    // 预检期间用户可能收回了项目，登记授权或发往对端前再核对。
     const current = store.session(parent.id);
-    const parentContext = await this.context(current, path, signal);
+    if (managed && !manages(current)) fail("PermissionDenied", "Remote project outside coordinator scope");
     const { config, notification } = resolveDelegate({ ...command, projectId }, current, runtime);
     if (notification === "steer" && !parentContext.canSteer) fail("PermissionDenied", "Parent cannot steer");
     const permissionMode = permission(runtime, config);
@@ -491,12 +495,12 @@ export class RemoteDelegations {
   private browse(source: string, command: ListPeerProjects | ListPeerSessions | ReadPeerSession): CommandResult {
     const { lan } = this.peers;
     const { store } = this.runs;
-    const projects = this.runs.projects();
+    const projects = this.runs.projects().filter(p => p.kind !== "scratch");
     if (command.type === "ListPeerProjects") {
-      return { type: "ListProjectsResult", projects: projects.filter(p => p.kind !== "scratch") };
+      return { type: "ListProjectsResult", projects };
     }
     if (command.type === "ListPeerSessions") {
-      if (!projects.some(p => p.id === command.projectId && p.kind !== "scratch")) fail("NotFound", "Unknown project");
+      if (!projects.some(p => p.id === command.projectId)) fail("NotFound", "Unknown project");
       const sessions = store.listSessions(command.projectId).filter(session => session.kind === "main")
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       const limit = 50;

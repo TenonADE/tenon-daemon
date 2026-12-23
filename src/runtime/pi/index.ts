@@ -301,7 +301,7 @@ class PiSession implements RuntimeSession {
     this.pending.add(message);
     try {
       const result = await untilAbort(this.rpc.request("steer", { message: text, images: piImages(images) }), signal);
-      if (result.disposition === "handled") throw new Error("Pi steer consumed by input handler");
+      if (result.disposition === "handled") fail("SteerHandled", "Pi steer consumed by input handler");
       if (!await untilAbort(message.receipt.promise, signal)) throw new Error("Pi steer was not delivered");
     } catch (error) {
       // Pi 在调用输入处理器和入队之前拒绝扩展命令。其他扩展错误不能证明输入未被消费。

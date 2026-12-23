@@ -365,9 +365,9 @@ export class Core {
             (live.references ? "" : "\n" + steerReferences)) : input;
           const images = this.images(live, attachments);
           // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
-          const before = { references: active.turn.references, remoteReferences: active.turn.remoteReferences };
-          if (references) active.turn.references = [...before.references ?? [], ...references] as typeof references;
-          if (remoteReferences) active.turn.remoteReferences = [...before.remoteReferences ?? [], ...remoteReferences] as typeof remoteReferences;
+          const { turn } = active;
+          if (references) turn.references = [...turn.references ?? [], ...references] as typeof references;
+          if (remoteReferences) turn.remoteReferences = [...turn.remoteReferences ?? [], ...remoteReferences] as typeof remoteReferences;
           try {
             await native.steerTurn!(turnId, text, signal, images);
             // 原轮可能已经结束，迟到的确认仍属于提交时的那一轮。
@@ -376,9 +376,14 @@ export class Core {
               ...(attachments && { attachments }) } }], receipt);
           } catch (error) {
             if (error instanceof RequestError && (error.detail.type === "UnsupportedCapability" ||
-                error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code))) {
-              if (mentions) Object.assign(active.turn, before);
-              throw error;
+                error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy", "SteerHandled"].includes(error.detail.code))) {
+              // 其他插话可能已经送达，每个引用只撤掉本次增加的一份。
+              for (const id of references ?? []) turn.references!.splice(turn.references!.lastIndexOf(id), 1);
+              for (const ref of remoteReferences ?? []) turn.remoteReferences!.splice(turn.remoteReferences!.indexOf(ref), 1);
+              if (!turn.references?.length) delete turn.references;
+              if (!turn.remoteReferences?.length) delete turn.remoteReferences;
+              // 扩展已消费输入，仍需阻止客户端自动重发。
+              if (error.detail.type !== "CommandError" || error.detail.code !== "SteerHandled") throw error;
             }
             this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(command)));
             fail("SteerUnconfirmed", "Input delivery not confirmed");

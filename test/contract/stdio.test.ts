@@ -544,12 +544,18 @@ it("ACP 单独撤回 RPC 请求，原审批失效且轮次继续", async () => {
 it("Pi 入队前拒绝的扩展命令可以排队，输入处理器已消费的不能自动重发", async () => {
   const f = fixture("pi");
   const { core, create, call } = testCore(f.driver, f.input.project);
+  const first = await create(), second = await create();
   const { id: sessionId } = await create();
   const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
   if (turn.type !== "Turn") throw new Error("Expected turn");
   await f.whenRunning();
   const steer = (text: string) => call({ type: "SteerTurn", sessionId, turnId: turn.id, text });
-  await expect(steer("handled")).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  const live = core.runs.live.get(sessionId)!;
+  live.references = true;
+  live.active!.turn.references = [first.id];
+  await expect(call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "handled", references: [second.id] }))
+    .rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  expect(live.active!.turn.references).toEqual([first.id]);
   const result = steer("/demo").catch(e => e);
   await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
   f.children.at(-1)!.send("release");

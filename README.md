@@ -146,7 +146,7 @@ tenon session plugins "$SESSION_ID" --managed-project "$API" --remote-project "$
 tenon session plugins "$SESSION_ID" --clear
 ```
 
-- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，只传 `--managed-project` 时保留会话原有的其他绑定，`--clear` 清除显式绑定。
+- 每次创建都得到独立的 Super Agent。工作目录取 `--project`，负责范围自动包含该项目。可重复传 `--managed-project` 添加其他已登记项目，传入此选项会绑定 Super Agent。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 记忆按会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
 - 启用 remote hand 时自动打开跨机开关，无需再传 `--peer true`。两台电脑都要启用。用法见 [plugins/remote-hand](../plugins/remote-hand/README.md)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。远端 Run 暂不支持。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
@@ -614,7 +614,7 @@ Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` �
 
 Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束本轮，避免重试时提前收尾。
 
-Pi 1.11.0 在入队前明确拒绝扩展斜杠命令时，Tenon 返回 `SessionBusy`，桌面端可转为排队。输入处理器已消费的 `handled` 不自动重发。
+Pi 1.11.0 在入队前明确拒绝扩展斜杠命令时，Tenon 返回 `SessionBusy`，桌面端可转为排队。输入处理器已消费的 `handled` 不自动重发，模型没收到这次插话，随附的引用也从当轮撤回。
 
 ### 只读子会话
 

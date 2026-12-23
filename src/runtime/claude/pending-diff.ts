@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstat, open, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { DiffContent } from "@tenonade/protocol";
 import { maxFrameBytes } from "../../wire.js";
 import { fileDiff, textDiff } from "../diff.js";
@@ -25,7 +25,20 @@ async function current(cwd: string, path: string): Promise<string | null | undef
     const text = await handle.readFile("utf8");
     return text.includes("\0") ? undefined : text;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && (inside(root, path) || inside(cwd, path))) return null;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    // 从最近存在的父目录判断。悬空链接也存在，无法解析时不猜目标位置。
+    for (let dir = path; ; dir = dirname(dir)) {
+      try {
+        await lstat(dir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT" && dir !== dirname(dir)) continue;
+        return;
+      }
+      if (dir === path) return;
+      const parent = await realpath(dir).catch(() => undefined);
+      if (parent && (parent === root || inside(root, parent))) return null;
+      return;
+    }
   }
 }
 
@@ -36,7 +49,7 @@ function apply(text: string, edits: unknown[]): string | undefined {
     if (!before) {
       if (text) return;
       text = after;
-    } else if (!text.includes(before)) return;
+    } else if (!text.includes(before) || (!all && text.indexOf(before) !== text.lastIndexOf(before))) return;
     else text = all ? text.replaceAll(before, () => after) : text.replace(before, () => after);
   }
   return text;

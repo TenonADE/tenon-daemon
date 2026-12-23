@@ -7,6 +7,7 @@ import { Client } from "../src/api/client.js";
 import { call } from "../src/mcp/server.js";
 import { peerFeatures } from "../src/peers/features.js";
 import { bossPlugin, tempHome } from "./helpers.js";
+import { useCli } from "./cli.js";
 import { remotePair } from "./remote-pair.js";
 
 const error = (code: string) => ({ detail: { code } });
@@ -51,6 +52,53 @@ async function setup() {
   const id = (projectId: string) => peerId + ":" + projectId;
   return { ...pair, solo, secret, path, bind, boss, tool, talk, revoke, id };
 }
+
+it("已知无项目会话的 ID 也不能跨机列出或读取", async () => {
+  const { a, b, runtimeId, peerId } = await setup();
+  const { id: sessionId, projectId } = await b.request({ type: "CreateSession", runtimeId });
+  await b.request({ type: "SendTurn", sessionId, text: "private" });
+  const { peers } = a.daemon;
+  const { projects } = await peers.request(peerId, { type: "ListPeerProjects" });
+  expect(projects.some(p => p.id === projectId)).toBe(false);
+  await expect(peers.request(peerId, { type: "ListPeerSessions", projectId })).rejects.toMatchObject(error("NotFound"));
+  await expect(peers.request(peerId, { type: "ReadPeerSession", sessionId })).rejects.toMatchObject(error("NotFound"));
+  await expect(peers.request(peerId, { type: "ReadPeerSession", sessionId, projectIds: [projectId] })).rejects.toMatchObject(error("NotFound"));
+});
+
+it.each(["full-access", "approval-required"] as const)("预检期间收回负责项目，不登记授权也不发出委派 %s", async permissionMode => {
+  const { a, bind, solo, boss, peerId, runtimeId, driver } = await setup();
+  const { peers } = a.daemon;
+  const request = peers.request.bind(peers);
+  const gate = Promise.withResolvers<void>();
+  const resolve = vi.spyOn(peers, "request").mockImplementationOnce(async (id, command) => {
+    const result = await request(id, command);
+    await gate.promise;
+    return result;
+  });
+  const pending = a.client.request({ type: "Delegate", sessionId: boss.id, delegationId: "d", targetPeerId: peerId,
+    projectId: solo.id, targetRuntimeId: runtimeId, task: "x", canDelegate: false,
+    config: { permissionMode } });
+  await wait(() => expect(resolve).toHaveBeenCalledWith(peerId, expect.objectContaining({ type: "ResolveDelegationTarget" })));
+  await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind() });
+  gate.resolve();
+  await expect(pending).rejects.toMatchObject(error("PermissionDenied"));
+  expect((await a.client.request({ type: "GetSnapshot", sessionId: boss.id })).items).toEqual([]);
+  expect(driver.turns).toHaveLength(0);
+});
+
+it("CLI 只替换给出的那一类项目，保留另一类", async () => {
+  const cli = useCli(tempHome());
+  const peerId = "A".repeat(43);
+  const current = { pluginId: "super-agent", projectIds: ["a", "b"], remoteProjects: [{ peerId, projectId: "x" }] };
+  const request = vi.fn(async command => command.type === "ListSessions"
+    ? { sessions: [{ id: "s", projectId: "a", plugins: [current] }] } : command);
+  const connect = vi.spyOn(Client, "connect").mockResolvedValue({ request, close() {} } as unknown as Client);
+  onTestFinished(() => connect.mockRestore());
+  expect((await cli("session", "plugins", "s", "--remote-project", peerId + ":y")).plugins)
+    .toEqual([{ ...current, remoteProjects: [{ peerId, projectId: "y" }] }]);
+  expect((await cli("session", "plugins", "s", "--managed-project", "c")).plugins)
+    .toEqual([{ ...current, projectIds: ["a", "c"] }]);
+});
 
 it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区并收到回执", async () => {
   const { a, b, tool, id, solo, boss, runtimeId, peerId, path, driver } = await setup();
