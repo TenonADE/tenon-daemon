@@ -157,7 +157,7 @@ export class HostedRuns {
       const session: Session = { type: "Session", kind: "main", id: sessionId, projectId: token, runtimeId,
         config, unattended, readOnly: false, canDelegate: false };
       const beforePlan = previous?.permissionMode;
-      const input: OpenSession = { session, signal, project,
+      const input: OpenSession = { session, signal, project, hostedTopic: tools.some(tool => tool.name === "ask_questions"),
         permissionBeforePlan: config.planMode && !config.permissionMode && beforePlan !== "runtime-default" ? beforePlan : undefined,
         mcpServers: this.runs.servers(["--remote-run", token]),
         reportQuota: registry.quotaReporter(runtimeId) };

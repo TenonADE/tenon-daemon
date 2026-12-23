@@ -141,7 +141,7 @@ export class Store {
       ) SELECT 1 FROM tree WHERE EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
           WHERE r.session_id = tree.id AND t.status IS NULL)
         OR EXISTS (SELECT 1 FROM items WHERE session_id = tree.id AND status IN ('pending', 'running')
-          AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') LIMIT 1`).get(sessionId);
+          AND json_extract(payload, '$.type') != 'questionBatch' AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') LIMIT 1`).get(sessionId);
   }
 
   session(id: string): Session {
@@ -218,7 +218,7 @@ export class Store {
     const row = this.db.prepare(`SELECT id, status, json_extract(payload, '$.origin.kind') AS origin FROM turns
       WHERE run_id = (SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1)
       ORDER BY rowid DESC LIMIT 1`).get(sessionId);
-    return row?.id === turnId && row.status === "completed" && row.origin !== "plugin";
+    return row?.id === turnId && row.status === "completed" && row.origin !== "plugin" && !this.work.pendingQuestions(sessionId);
   }
 
   /** 直接取用户条目的原文，避免带入回放、插件指令、引用详情或附件路径。 */
@@ -441,6 +441,11 @@ export class Store {
 
   private finishItems(sessionId: string, end: Extract<NewEvent, { type: "TurnEnded" }>, append: (event: NewEvent) => void) {
     const { turnId, status, reason } = end;
+    const batch = this.db.prepare("DELETE FROM turn_questions WHERE turn_id = ? RETURNING item_id").get(turnId);
+    if (batch && this.db.prepare("SELECT 1 FROM unsent_turns WHERE turn_id = ?").get(turnId)) {
+      const item = this.item(sessionId, String(batch.item_id));
+      if (item?.type === "questionBatch") append({ type: "ItemUpdated", item: { ...item, status: "pending", results: undefined } });
+    }
     const open = this.db.prepare(`
       SELECT payload FROM items WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running')
       ORDER BY rowid DESC
@@ -448,7 +453,7 @@ export class Store {
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh" ||
-          item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
+          item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {

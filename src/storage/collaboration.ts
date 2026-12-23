@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
+  type HistoryMessage, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -202,6 +202,20 @@ export class CollaborationStore {
   addMessage(sessionId: string, text: string, pluginId?: string, unknown?: Delegation) {
     this.db.prepare(`INSERT OR IGNORE INTO session_messages(session_id, plugin_id, text, delegation_id, revision) VALUES (?, ?, ?, ?, ?)`)
       .run(sessionId, pluginId ?? null, text, unknown?.id ?? null, unknown?.revision ?? null);
+  }
+
+  trackQuestions(turnId: string, itemId: string) {
+    this.db.prepare("INSERT INTO turn_questions VALUES (?, ?)").run(turnId, itemId);
+  }
+
+  hasTurnQuestions(turnId: string) {
+    return !!this.db.prepare("SELECT 1 FROM turn_questions WHERE turn_id = ?").get(turnId);
+  }
+
+  pendingQuestions(sessionId: string) {
+    const row = this.db.prepare(`SELECT payload FROM items WHERE session_id = ? AND status = 'pending'
+      AND json_extract(payload, '$.type') = 'questionBatch' LIMIT 1`).get(sessionId);
+    return row && JSON.parse(String(row.payload)) as QuestionBatchItem;
   }
 
   /** 话题最近一次交回。 */

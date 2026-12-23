@@ -101,8 +101,8 @@ function readCommands(frame: Fields) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers, instructions, additionalDirectories }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories">> &
-    { resume?: string; fork?: NativeFork; discover?: boolean } = {}) {
+  { resume, fork, discover, mcpServers, instructions, additionalDirectories, topic }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories">> &
+    { resume?: string; fork?: NativeFork; discover?: boolean; topic?: boolean } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
@@ -137,7 +137,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
       ...(sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
       // Grok 把 rules 随会话保存，续接时沿用。agent stdio 会忽略 --rules 参数。
-      ...(access || instructions && !resume ? { _meta: {
+      ...(access || instructions && !resume || grok && topic ? { _meta: {
+        ...(grok && topic ? { askUserQuestion: false } : {}),
         ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
         ...(instructions && !resume ? { rules: instructions } : {}),
       } } : {}),
@@ -192,8 +193,10 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
-    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, { resume, mcpServers, fork, instructions, additionalDirectories });
+  async function open({ project, session, hostedTopic, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
+    const connection = await connect(options, project.path, session.runtimeId, session.config, signal, {
+      resume, mcpServers, fork, instructions, additionalDirectories, topic: !!session.topicOf || hostedTopic,
+    });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
   return {

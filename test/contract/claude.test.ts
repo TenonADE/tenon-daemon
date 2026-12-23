@@ -786,7 +786,12 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   expect(vi.mocked(query).mock.calls.at(-1)![0].options).toMatchObject({
     mcpServersDelivery: "initialize", mcpServers: { tenon: { ...server, alwaysLoad: false } },
   });
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options).not.toHaveProperty("disallowedTools");
   await session.close();
+  init.mockResolvedValueOnce({ mcp_servers_applied: true });
+  const topic = await driver.startSession({ ...input, session: { ...input.session, topicOf: "main" } });
+  expect(vi.mocked(query).mock.calls.at(-1)![0].options!.disallowedTools).toEqual(["AskUserQuestion"]);
+  await topic.close();
   init.mockResolvedValueOnce({ mcp_servers_applied: false });
   await expect(driver.startSession(input)).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });
 });

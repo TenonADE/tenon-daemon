@@ -931,6 +931,12 @@ it("Grok 新建时用 _meta.rules 送说明，与权限同传，续接沿用原�
   const access = { autoMode: false, yoloMode: true };
   expect(f.sent("session/new")[0]!.params).toMatchObject({ _meta: { ...access, rules: "Tenon rules" } });
   expect((f.sent("session/resume")[0]!.params as Fields)._meta).toEqual(access);
+  const topic = { ...input, session: { ...input.session, topicOf: "main" } };
+  await (await f.driver.startSession(topic)).close();
+  await (await f.driver.resumeSession!(topic, "native")).close();
+  for (const method of ["session/new", "session/resume"]) {
+    expect(f.sent(method)[1]!.params).toMatchObject({ _meta: { ...access, askUserQuestion: false } });
+  }
 });
 
 it("agy 首条消息带说明，原生记录出现 CHECKPOINT 后下一条补发一次", async () => {

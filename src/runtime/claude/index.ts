@@ -89,7 +89,7 @@ const builtins = new Set(["compact", "context", "usage", "init", "code-review", 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   const sdkFor = (signal: AbortSignal) => withSignal(signal, () => loadClaudeSdk(pathToClaudeCodeExecutable));
 
-  async function open({ project, additionalDirectories, signal, session: requested, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
+  async function open({ project, additionalDirectories, signal, session: requested, hostedTopic, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -100,7 +100,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => api.getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
-      session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume),
+      session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), !!requested.topicOf || !!hostedTopic,
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
@@ -290,7 +290,7 @@ class ClaudeSession implements RuntimeSession {
 
   constructor(
     private readonly api: ClaudeSdk, readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
-    private readonly binary: string, private hasHistory: boolean, private readonly promptSuggestions: boolean,
+    private readonly binary: string, private hasHistory: boolean, private readonly topic: boolean, private readonly promptSuggestions: boolean,
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
     private readonly instructions?: string, private readonly additionalDirectories?: string[],
@@ -367,6 +367,7 @@ class ClaudeSession implements RuntimeSession {
       } : {}),
       ...(this.hasHistory ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       settingSources: ["user", "project", "local"],
+      ...(this.topic && { disallowedTools: ["AskUserQuestion"] }),
       // 是否实际给建议由 Claude 的用户设置、环境变量及额度决定。
       promptSuggestions: this.promptSuggestions,
       // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。

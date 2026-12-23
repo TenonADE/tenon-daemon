@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { higherPermission } from "@tenonade/protocol";
 import type {
-  OpenTopic, ProposeTopics, Request, SendTurn, Session, SubmitTopic, TopicProposalItem, TopicProposalRef, TopicResultItem,
+  AskQuestions, OpenTopic, ProposeTopics, Request, SendTurn, Session, SubmitTopic, TopicProposalItem, TopicProposalRef, TopicResultItem,
 } from "@tenonade/protocol";
 import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
@@ -163,9 +163,41 @@ export class Topics {
     return result;
   }
 
+  private requireNoQuestions(sessionId: string) {
+    if (this.runs.store.work.pendingQuestions(sessionId)) fail("SessionBusy", "Questions are waiting for the user. End your turn");
+  }
+
+  ask(request: Request, { sessionId, questions: input }: AskQuestions) {
+    const { store } = this.runs;
+    if (!store.session(sessionId).topicOf) fail("PermissionDenied", "Only a topic can ask questions");
+    const active = this.active(sessionId);
+    this.requireNoQuestions(sessionId);
+    const safe = redacted(store, active);
+    const questions = structuredClone(input);
+    for (const entry of questions) {
+      entry.question = safe(entry.question, 300);
+      entry.title = safe(entry.title, 30);
+      for (const option of entry.options) {
+        option.label = safe(option.label, 80);
+        option.description = safe(option.description, 200);
+      }
+      if (new Set(entry.options.map(o => o.label.trim())).size !== entry.options.length) {
+        fail("InvalidArguments", "Use distinct option labels without sensitive data");
+      }
+    }
+    const result = { type: "Ok" } as const;
+    store.commit(sessionId, [{ type: "ItemAdded", item: {
+      type: "questionBatch", id: randomUUID(), turnId: active.turn.id, status: "pending", questions,
+    } }], { request, result });
+    // 工具调用也能证明原生端已收到本轮输入，即使还没有输出消息。
+    active.answered = true;
+    return result;
+  }
+
   submit(request: Request, { sessionId, ...submission }: SubmitTopic) {
     const { store } = this.runs;
     const active = this.active(sessionId);
+    this.requireNoQuestions(sessionId);
     if (!store.work.userSpoke(sessionId)) {
       fail("InvalidArguments", "The user has not sent a message in this topic yet. Discuss it with them before handing back");
     }

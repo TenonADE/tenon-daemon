@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Command, OpenTopic, Session, SessionItem, TopicProposalItem, TopicResultItem } from "@tenonade/protocol";
+import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, Session, SessionItem, TopicProposalItem, TopicResultItem } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
@@ -12,9 +12,9 @@ import { call as callTool } from "../src/mcp/server.js";
 import type { NativeFork, OpenSession } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { bossPlugin, tempHome } from "./helpers.js";
+import { bossPlugin, sessionProbe, tempHome } from "./helpers.js";
 import { clientFeatures, requireFeatures } from "../src/peers/features.js";
-import { launch } from "./socket.js";
+import { launch, subscribe } from "./socket.js";
 
 const error = (code: string, message?: string) => ({ detail: { type: "CommandError", code, ...(message && { message }) } });
 const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10, timeout: 4000 });
@@ -22,6 +22,7 @@ const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10,
 class TopicRuntime extends FakeRuntime {
   readonly opened: OpenSession[] = [];
   readonly steered: string[] = [];
+  native!: Awaited<ReturnType<FakeRuntime["startSession"]>>;
   steerError?: Error;
   broken = false;
   closed = 0;
@@ -60,6 +61,7 @@ class TopicRuntime extends FakeRuntime {
       if (callbacks.forkPoint) callbacks.forkPoint("point:" + turn.id);
       yield* send(turn, callbacks);
     };
+    this.native = session;
     return session;
   }
 }
@@ -118,8 +120,12 @@ async function setup(driver = new TopicRuntime()) {
       await finish(id);
       return (await items("topicResult", id)).at(-1)!;
     };
+    const ask = async (id: string) => {
+      expect(await tool(id, "ask_questions", { questions })).toMatchObject({ message: expect.stringContaining("End your turn immediately") });
+      return (await items("questionBatch", id)).at(-1)!;
+    };
     const sessions = async (includeArchived = false) => (await client.request({ type: "ListSessions", includeArchived })).sessions.map(s => s.id);
-    return { client, open, snap, turns, idle, start, send, items, tool, finish, propose, submit, handBack, sessions };
+    return { client, open, ask, snap, turns, idle, start, send, items, tool, finish, propose, submit, handBack, sessions };
   };
   const restart = async () => {
     await daemon.daemon.close();
@@ -191,7 +197,7 @@ it("没有协商 topics 的客户端不能使用三条命令", () => {
   expect(() => requireFeatures(command, { ...clientFeatures, attachments: false })).toThrow("support attachments");
 });
 
-it("话题无法用任何入口委派，工具清单只有交回和只读主对话", async () => {
+it("话题不能委派，可提问、交回和只读主对话", async () => {
   const { client, main, open, tool, start, finish, send, runtime, home, files } = await setup();
   await send(main.id, "主对话说过的话");
   const topic = await open();
@@ -215,7 +221,7 @@ it("话题无法用任何入口委派，工具清单只有交回和只读主对�
   await expect(tool(topic.id, "read_session", { sessionId: main.id })).rejects.toMatchObject(error("InvalidArguments"));
   await finish(topic.id);
   const { items } = await client.request({ type: "GetSessionInjections", sessionId: topic.id });
-  expect(items.map(i => i.name)).toEqual(["submit_topic", "read_session", "topic"]);
+  expect(items.map(i => i.name)).toEqual(["ask_questions", "submit_topic", "read_session", "topic"]);
   expect((await client.request({ type: "GetSessionInjections", sessionId: main.id })).items.map(i => i.name)).toContain("propose_topics");
   // 取消主对话不影响话题。
   await start(topic.id, "wait");
@@ -297,7 +303,8 @@ it.each([true, false])("分出和接着开的话题都不带总管的内置说�
   const texts = [...driver.opened.slice(opened).map(o => o.instructions ?? ""), ...driver.turns.slice(sent).map(t => t.text)].join("\n");
   expect(texts).toContain("You are in a topic");
   expect(texts).toContain("User: 已有角色说明");
-  expect(texts).not.toMatch(/haiku|Boss rules/);
+  expect(texts).not.toMatch(/haiku|Boss rules|Quoted user messages still apply/);
+  expect(texts.match(/discussion background/g)).toHaveLength(2);
 });
 
 it("接着旧话题开：第一条是整理记录，更早的能回读，可同时归档。旧话题忙或不属于它时拒绝，失败不留痕迹", async () => {
@@ -676,4 +683,226 @@ it("命令行可以开话题、开始提议和列出话题", async () => {
   expect((await cli("topic", "list", main.id)).map((s: Session) => s.id)).toEqual([started.id]);
   expect(await cli("topic", "list", main.id, "--archived")).toHaveLength(2);
   await expect(cli("topic", "open", main.id, "--continue", started.id, "--turn", "t")).rejects.toThrow();
+});
+
+const questions: BatchQuestions = [
+  { title: "格式", question: "导出什么格式？", options: [{ label: "CSV", description: "简单" }, { label: "JSON", description: "灵活" }] },
+  { title: "期限", question: "保留多久？", options: [{ label: "一周", description: "省空间" }, { label: "一个月", description: "方便" }] },
+];
+
+it("只给话题提问，参数错误说明全部限制，未处理时不能再问或交回，取消不撤卡", async () => {
+  const { client, tool, main, create, open, start, submit, items, files } = await setup();
+  const { id: sessionId } = await open();
+  for (const session of [main, await create()]) {
+    await expect(tool(session.id, "ask_questions", { questions })).rejects.toMatchObject(error("PermissionDenied"));
+  }
+  await expect(tool(sessionId, "ask_questions", { questions })).rejects.toMatchObject(error("TurnNotActive"));
+  await client.request({ type: "SetUnattended", sessionId, enabled: true });
+  const command = { type: "AskQuestions", sessionId, questions } as const;
+  const turn = await start(sessionId, "wait");
+  await expect(client.request(command)).rejects.toMatchObject(error("PermissionDenied"));
+  const option = questions[0].options[0];
+  for (const args of [{}, { questions: [] }, { questions: [{ ...questions[0], options: [option, { ...option, label: " CSV " }] }] }]) {
+    await expect(tool(sessionId, "ask_questions", args)).rejects.toThrow(/1 to 4.*300.*30.*2 or 3.*80.*unique.*200/);
+  }
+  const mcp = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  const key = randomUUID();
+  for (let i = 0; i < 2; i++) expect(await mcp.request(command, key)).toEqual({ type: "Ok" });
+  await expect(mcp.request({ ...command, questions: [questions[0]] }, key)).rejects.toMatchObject(error("RequestConflict"));
+  await expect(client.request(command, key)).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(mcp.request(command)).rejects.toMatchObject(error("SessionBusy"));
+  await expect(submit(sessionId)).rejects.toMatchObject(error("SessionBusy"));
+  const [card] = await items("questionBatch", sessionId);
+  const answers: QuestionBatchAnswers = { itemId: card!.id, results: [{ option: 0 }, {}] };
+  await expect(mcp.request({ type: "SendTurn", sessionId, answers, text: "" }))
+    .rejects.toMatchObject(error("PermissionDenied"));
+  await client.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  expect(card).toMatchObject({ turnId: turn.id, questions, status: "pending" });
+});
+
+it("待答卡跨轮次、归档和重启保留，接着开的新话题不带卡，CLI 可部分回答并附言", async () => {
+  const { open, driver, start, ask, sessions, client, idle, restart, home, main } = await setup();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  await driver.native.steerTurn(turnId, "done");
+  await idle(sessionId);
+  const suggestion = vi.fn(async () => "should not be offered");
+  Object.assign(driver.native, { readSuggestion: suggestion });
+  expect(await client.request({ type: "SuggestInput", sessionId, turnId })).toEqual({ type: "InputSuggestion" });
+  expect(suggestion).not.toHaveBeenCalled();
+  await client.request({ type: "UpdateSession", sessionId: main.id, archived: true });
+  expect(await sessions()).not.toContain(sessionId);
+  await client.request({ type: "UpdateSession", sessionId: main.id, archived: false });
+  const next = await open({ continueFrom: sessionId, archivePrevious: true });
+  expect(await sessions()).not.toContain(sessionId);
+  const after = await restart();
+  const cli = useCli(home);
+  expect(await cli("topic", "questions", next.id)).toEqual([]);
+  await after.client.request({ type: "UpdateSession", sessionId, archived: false });
+  expect(await cli("topic", "questions", sessionId)).toEqual([card]);
+  const results = [{}, { text: "两天" }];
+  const text = "Q: 导出什么格式？\nA: (no answer)\nQ: 保留多久？\nA: 两天\n\n先试用";
+  expect(await cli("topic", "answer", sessionId, card.id, JSON.stringify(results), "先试用")).toMatchObject({ text });
+  await after.idle(sessionId);
+  expect(driver.turns.at(-1)?.text).toBe(text);
+  expect((await after.items("userMessage", sessionId)).at(-1)).toMatchObject({ text, answersTo: { itemId: card.id, text: "先试用" } });
+  expect(await after.items("questionBatch", sessionId)).toMatchObject([{ status: "answered", results }]);
+  expect(await cli("topic", "questions", sessionId)).toEqual([]);
+});
+
+it("两端同时回答只发一次，同请求重发返回原结果，卡片更新先于 TurnStarted 和用户消息", async () => {
+  const { client, connect, driver, open, ask, snap, start, idle, items } = await setup();
+  const other = await connect();
+  const { id: sessionId } = await open();
+  const turn = await start(sessionId, "wait");
+  const { id: itemId } = await ask(sessionId);
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(sessionId);
+  const input = { type: "SendTurn", sessionId, text: "补充" } as const;
+  await expect(client.request({ ...input, answers: { itemId: (await items("userMessage", sessionId))[0]!.id, results: [{ option: 0 }] } }))
+    .rejects.toMatchObject(error("NotFound"));
+  await expect(client.request({ ...input, answers: { itemId, results: [{ option: 0 }] } })).rejects.toMatchObject(error("InvalidArguments"));
+  await expect(client.request({ ...input, answers: { itemId, results: [{ option: 2 }, {}] } })).rejects.toMatchObject(error("InvalidArguments"));
+  const stream = await subscribe(other, sessionId, (await snap(sessionId)).cursor);
+  stream.credit(3);
+  const command = { ...input, answers: { itemId, results: [{ option: 1 }, { text: "永久" }] } } satisfies Command;
+  const keys = [randomUUID(), randomUUID()];
+  const results = await Promise.allSettled([client.request(command, keys[0]), other.request(command, keys[1])]);
+  const winner = results.findIndex(r => r.status === "fulfilled");
+  expect(results[1 - winner]).toMatchObject({ status: "rejected", reason: error("NotPending") });
+  expect(results[winner]).toEqual({ status: "fulfilled", value: await client.request(command, keys[winner]) });
+  expect(await stream.event()).toMatchObject({ type: "ItemUpdated", item: { id: itemId, status: "answered" } });
+  expect(await stream.event()).toMatchObject({ type: "TurnStarted" });
+  expect(await stream.event()).toMatchObject({ type: "ItemAdded", item: { type: "userMessage", answersTo: { itemId, text: "补充" } } });
+  await idle(sessionId);
+  expect(driver.turns.map(t => t.text)).toEqual(["wait", "Q: 导出什么格式？\nA: JSON\nQ: 保留多久？\nA: 永久\n\n补充"]);
+});
+
+it("插话确认前占住卡，拒收和送达不明不改卡。只选推荐也算用户发言并写进原话", async () => {
+  const { client, connect, driver, propose, open, ask, items, submit } = await setup();
+  const proposal = await propose({ ...draft(), message: "wait" });
+  const { id: sessionId } = await open({ proposal: { itemId: proposal.id, topicId: proposal.topics[0].id } });
+  const card = await ask(sessionId);
+  const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, { option: 0 }] };
+  const command = { type: "SteerTurn", sessionId, turnId: card.turnId, answers, text: "" } as const;
+  driver.steerError = new RequestError({ type: "CommandError", code: "SessionBusy", message: "busy" });
+  await expect(client.request(command)).rejects.toMatchObject(error("SessionBusy"));
+  driver.steerError = new Error("lost");
+  await expect(client.request(command)).rejects.toMatchObject(error("SteerUnconfirmed"));
+  const gate = Promise.withResolvers<void>();
+  const steer = vi.spyOn(driver.native, "steerTurn").mockReturnValueOnce(gate.promise);
+  const pending = client.request(command);
+  await wait(() => expect(steer).toHaveBeenCalled());
+  const other = await connect();
+  await expect(other.request(command)).rejects.toMatchObject(error("NotPending"));
+  await expect(other.request({ type: "SendTurn", sessionId, answers, text: "保留" })).rejects.toMatchObject(error("NotPending"));
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  expect(await items("userMessage", sessionId)).toHaveLength(1);
+  gate.resolve();
+  await pending;
+  const text = "Q: 导出什么格式？\nA: CSV\nQ: 保留多久？\nA: 一周";
+  expect(steer.mock.calls[0]![1]).toBe(text);
+  expect((await items("userMessage", sessionId)).at(-1)?.answersTo).toEqual({ itemId: card.id });
+  await submit(sessionId);
+  const [result] = await items("topicResult", sessionId);
+  expect(readFileSync(join(result!.recordPath, "quotes.md"), "utf8")).toContain(text);
+});
+
+it("普通插话不跳过受理后才出现的卡，旧客户端直接发消息则跳过", async () => {
+  const { client, driver, open, start, ask, items, files, idle } = await setup();
+  const { id: sessionId } = await open();
+  const turn = await start(sessionId, "wait");
+  const gate = Promise.withResolvers<void>();
+  const steer = vi.spyOn(driver.native, "steerTurn").mockReturnValueOnce(gate.promise);
+  const pending = client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "先说一句" });
+  await wait(() => expect(steer).toHaveBeenCalled());
+  const card = await ask(sessionId);
+  gate.resolve();
+  await pending;
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(sessionId);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  const mcp = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  mcp.features.questionBatches = client.features.questionBatches = false;
+  await expect(callTool(mcp, sessionId, "ask_questions", { questions })).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(client.request({ type: "SendTurn", sessionId, text: "", answers: { itemId: card.id, results: [{ option: 1 }, {}] } }))
+    .rejects.toMatchObject(error("PeerUnsupported"));
+  await start(sessionId, "另有想法");
+  await idle(sessionId);
+  expect(await items("questionBatch", sessionId)).toMatchObject([{ status: "skipped" }]);
+  expect(driver.turns.at(-1)?.text).toBe("另有想法");
+});
+
+it.each([true, false])("收到输入前断线，恢复本轮处理的卡，保留用户消息，带回答 %s", async answered => {
+  const { client, driver, open, start, ask, items, idle, turns } = await setup();
+  const { id: sessionId } = await open();
+  const turn = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(sessionId);
+  vi.spyOn(driver.native, "sendTurn").mockImplementationOnce(() => { throw new Error("closed"); });
+  const command = { type: "SendTurn", sessionId, text: "继续", answers: answered ? { itemId: card.id, results: [{ option: 1 }, {}] } : undefined } satisfies Command;
+  const failed = await client.request(command);
+  await wait(async () => expect((await turns(sessionId)).at(-1)?.status).toBe("failed"));
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  expect((await items("userMessage", sessionId)).at(-1)).toMatchObject({ turnId: failed.id, text: failed.text });
+  await client.request(command);
+  await idle(sessionId);
+  expect((await items("questionBatch", sessionId))[0]?.status).toBe(answered ? "answered" : "skipped");
+});
+
+it("主对话回复和插件唤醒不跳过卡，轮前钩子拒绝时恢复，收到后才失败则保留答案", async () => {
+  const { main, client, open, start, ask, items, turns, home, driver, idle, finish, files } = await setup();
+  const { id: sessionId } = await open();
+  const turn = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(sessionId);
+  await client.request({ type: "SendTurn", sessionId: main.id, references: [sessionId], text: "wait" });
+  const mcp = await Client.connect(files.socket, { sessionId: main.id });
+  onTestFinished(() => mcp.close());
+  await mcp.request({ type: "ReplyToReference", sessionId, text: "参考主对话" });
+  await idle(sessionId);
+  await finish(main.id);
+  expect((await items("userMessage", sessionId)).at(-1)?.replyFrom).toBe(main.id);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+
+  const path = sessionProbe();
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  const pluginId = "probe";
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  await client.request({ type: "SetSessionPlugins", sessionId, plugins: [{ pluginId }] });
+  await client.request({ type: "InvokePluginAction", pluginId, actionId: "echo", values: { text: "send:" + sessionId + ":hello" } });
+  await wait(async () => expect((await turns(sessionId)).at(-1)).toMatchObject({ origin: { pluginId }, status: "completed" }));
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  for (const phase of ["starting", "ending"]) {
+    writeFileSync(join(home, "plugin-data", pluginId, "config.json"), JSON.stringify({ ["turn." + phase]: { fail: true } }));
+    const reply = await client.request({ type: "SendTurn", sessionId, answers: { itemId: card.id, results: [{ option: 1 }, {}] }, text: "" });
+    await wait(async () => expect((await turns(sessionId)).at(-1)).toMatchObject({ id: reply.id, status: "failed" }));
+    expect((await items("questionBatch", sessionId))[0]?.status).toBe(phase === "starting" ? "pending" : "answered");
+  }
+});
+
+it("回答已送到，带着下一张待答卡重启，只能答新卡", async () => {
+  const { client, open, driver, start, ask, idle, restart } = await setup();
+  const { id: sessionId } = await open();
+  const turn = await start(sessionId, "wait");
+  const first = await ask(sessionId);
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(sessionId);
+  const send = driver.native.sendTurn.bind(driver.native);
+  vi.spyOn(driver.native, "sendTurn").mockImplementationOnce((turn, callbacks) => send({ ...turn, text: "wait" }, callbacks));
+  const command = { type: "SendTurn", sessionId, text: "", answers: { itemId: first.id, results: [{ option: 1 }, {}] } } satisfies Command;
+  await client.request(command);
+  const next = await ask(sessionId);
+  const after = await restart();
+  expect(await after.items("questionBatch", sessionId)).toMatchObject([{ id: first.id, status: "answered" }, next]);
+  await expect(after.client.request(command)).rejects.toMatchObject(error("NotPending"));
+  await after.client.request({ ...command, answers: { ...command.answers, itemId: next.id } });
+  await after.idle(sessionId);
 });

@@ -202,7 +202,7 @@ class CodexRuntime {
 
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
   open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
-  async open({ signal, project, additionalDirectories, mcpServers, reportQuota, instructions, session: { config, runtimeId } }: OpenSession,
+  async open({ signal, project, additionalDirectories, mcpServers, reportQuota, instructions, hostedTopic, session: { config, runtimeId, topicOf } }: OpenSession,
     resumeId?: string, fork?: NativeFork) {
     this.opening++;
     try {
@@ -211,10 +211,14 @@ class CodexRuntime {
       // 请求参数会整个替换用户配置里的 developer_instructions，合并后再传。
       const native = instructions && fields((await untilAbort(this.server.request("config/read",
         { cwd: project.path, includeLayers: false }), signal)).config);
+      const topic = topicOf || hostedTopic;
       const params = {
         cwd: project.path,
         ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
-        ...(mcpServers ? { config: { mcp_servers: mcpServers } } : {}),
+        ...(mcpServers || topic ? { config: {
+          ...(mcpServers && { mcp_servers: mcpServers }),
+          ...(topic && { "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false }),
+        } } : {}),
         ...threadOptions(config),
       };
       if (fork) {

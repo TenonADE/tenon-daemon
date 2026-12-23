@@ -114,8 +114,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.sessionId !== sessionId || !live.coordinator || !scope.coordinator) deny();
     return;
   }
+  if ((command.type === "SendTurn" || command.type === "SteerTurn") && command.answers) deny();
   if (parent.topicOf) {
-    if (command.type === "SubmitTopic" ? command.sessionId === sessionId
+    if (command.type === "SubmitTopic" || command.type === "AskQuestions" ? command.sessionId === sessionId
       : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf) return;
     deny();
   }

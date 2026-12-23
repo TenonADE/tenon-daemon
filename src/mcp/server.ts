@@ -9,9 +9,9 @@ import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, replyEntries, sessionEntries, sessionPage } from "./read-session.js";
-import { definitions, mainSource, mirrorSource, remoteSource } from "./tools.js";
+import { definitions, mainSource, mirrorSource, questionLimits, remoteSource } from "./tools.js";
 
-async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
+export async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
     return (await client.request({ type: "GetSnapshot", sessionId })).items;
   } catch (error) {
@@ -108,7 +108,8 @@ async function catalog(client: Client, sessionId: string) {
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
     items.some(item => item.source === "tenon" && item.name === "session_reference"),
     client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"),
-    topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main);
+    topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main)
+    .filter(tool => tool.name !== "ask_questions" || client.features.questionBatches);
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools, main };
 }
@@ -120,7 +121,7 @@ export async function call(client: Client, sessionId: string, name: string, args
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
   const { properties, required } = definition.inputSchema;
   if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
-    fail("InvalidArguments", "Unexpected or missing tool parameter");
+    fail("InvalidArguments", name === "ask_questions" ? questionLimits : "Unexpected or missing tool parameter");
   }
   function send(value: unknown) {
     const command = decodeCommand(value);
@@ -245,6 +246,9 @@ export async function call(client: Client, sessionId: string, name: string, args
     }
     case "propose_topics": return limited({ type: "ProposeTopics", sessionId, ...args },
       "Give 1 to 5 topics. Limits: title 80 characters, message 2000, toDecide 300. None may be blank");
+    case "ask_questions":
+      await limited({ type: "AskQuestions", sessionId, ...args }, questionLimits);
+      return { type: "Ok" as const, message: "Questions posted. End your turn immediately. The user can reply later." };
     case "submit_topic": return limited({ type: "SubmitTopic", sessionId, ...args },
       "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
     case "send_message": {

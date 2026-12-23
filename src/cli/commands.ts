@@ -279,6 +279,15 @@ export function program() {
       const { sessions } = await client.request({ type: "ListSessions", includeArchived: archived });
       return sessions.filter(s => s.topicOf === superAgentId);
     }));
+  topic.command("questions <sessionId>").description("List pending questions").action(sessionId =>
+    withClient(async client => {
+      const { sessionItems } = await import("../mcp/server.js");
+      return (await sessionItems(client, sessionId)).filter(item => item.type === "questionBatch" && item.status === "pending");
+    }));
+  topic.command("answer <sessionId> <itemId> <results> [text]")
+    .description('Send a JSON array in question order, e.g. [{"option":0},{},{"text":"Other"}], with an optional message')
+    .action((sessionId, itemId, results, text = "") => withClient(client =>
+      client.request({ type: "SendTurn", sessionId, answers: { itemId, results: JSON.parse(results) }, text })));
   configurable(topic.command("open <superAgentId>").option("--runtime <id>", "Defaults to the Super Agent's runtime")
     .addOption(new Option("--turn <id>", "Start from this point of the main conversation").conflicts(["item", "continue", "proposal"]))
     .addOption(new Option("--item <id>", "Start from this message of the main conversation").conflicts(["continue", "proposal"]))

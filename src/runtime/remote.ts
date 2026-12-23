@@ -11,6 +11,7 @@ import { Client } from "../api/client.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { requireMode } from "../peers/authorization.js";
 import type { PeerManager } from "../peers/manager.js";
+import { questionLimits } from "../mcp/tools.js";
 import { validateTool } from "../plugins/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "./driver.js";
@@ -170,7 +171,7 @@ class RemoteSession implements RuntimeSession {
     try {
       const definition = tools.find(tool => tool.name === request.name);
       if (!definition) fail("PermissionDenied", "Tool not granted to this Run");
-      if (!validateTool(definition)(request.arguments)) fail("InvalidArguments", "Unexpected tool arguments");
+      if (!validateTool(definition)(request.arguments)) fail("InvalidArguments", request.name === "ask_questions" ? questionLimits : "Unexpected tool arguments");
       const { call } = await import("../mcp/server.js");
       checkCancelled(signal);
       const local = await Client.connect(this.socket, { sessionId, runId });

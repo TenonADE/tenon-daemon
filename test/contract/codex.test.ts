@@ -694,6 +694,15 @@ it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普�
   expect(f.requests("thread/start")[0]?.params).toMatchObject(overrides);
   expect(f.requests("thread/start")[1]?.params).not.toHaveProperty("config");
   expect(f.requests("thread/resume")[0]?.params).toMatchObject(overrides);
+  expect(f.requests("thread/start")[0]?.params?.config).toEqual(overrides.config);
+  const topic = { ...input, session: { ...input.session, topicOf: "main" } };
+  const native = await f.driver.startSession(topic);
+  await native.close();
+  await (await f.driver.resumeSession!(topic, native.nativeSessionId)).close();
+  for (const method of ["thread/start", "thread/resume"]) {
+    expect(f.requests(method).at(-1)?.params?.config).toEqual({ ...overrides.config,
+      "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false });
+  }
   await three.close();
   await two.close();
 });

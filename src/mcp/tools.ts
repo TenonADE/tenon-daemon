@@ -72,7 +72,16 @@ const propose = tool("propose_topics", "Suggest topics the user can open to sett
   topics: { type: "array", minItems: 1, maxItems: 5, items: { type: "object", additionalProperties: false, required: ["title", "message", "toDecide"],
     properties: { title: limited(80), message: limited(2000), toDecide: limited(300) } } },
 }, ["topics"]);
+export const questionLimits = "Pass only questions (1 to 4). Each needs question (max 300 characters), title (30), " +
+  "and 2 or 3 options, recommended first. Each option needs a label (80, unique within the question after trimming) " +
+  "and a trade-off description (200). Use nonblank strings and no extra fields.";
 const topicTools = [
+  tool("ask_questions", "Ask about independent decisions together. Recommend the first option and explain each trade-off. Free text is built in. End your turn immediately after asking.", {
+    questions: { type: "array", minItems: 1, maxItems: 4, items: { type: "object", additionalProperties: false,
+      required: ["question", "title", "options"], properties: { question: limited(300), title: limited(30),
+        options: { type: "array", minItems: 2, maxItems: 3, items: { type: "object", additionalProperties: false,
+          required: ["label", "description"], properties: { label: limited(80), description: limited(200) } } } } } },
+  }, ["questions"]),
   tool("submit_topic", "Hand the settled conclusion to the main conversation. Submit again to replace it. Give evidence, or noEvidenceReason if there is none.", {
     conclusion: limited(4000), evidence: { type: "array", maxItems: 20, items: limited(1000) }, noEvidenceReason: limited(300),
     openIssues: { type: "array", maxItems: 5, items: limited(200) }, files: { type: "array", maxItems: 50, items: string },

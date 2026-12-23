@@ -220,7 +220,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect(await main.data("memory_list")).toEqual([{ id: "x", content: "private" }]);
     expect((await main.data("task", { op: "list" })).tasks).toHaveLength(1);
     const { items } = await client.request({ type: "GetSessionInjections", sessionId: topic.id });
-    expect(items.map(i => i.name).sort()).toEqual(["memory_item", "memory_list", "memory_search", "read_session", "submit_topic", "task", "topic"]);
+    expect(items.map(i => i.name).sort()).toEqual(["ask_questions", "memory_item", "memory_list", "memory_search", "read_session", "submit_topic", "task", "topic"]);
     // 从主对话的消息分出时，也带上它的私有记忆和任务清单。
     const turn = await client.request({ type: "SendTurn", sessionId: main.id, text: "聊登录" });
     if (turn.type !== "Turn") throw new Error("Expected a turn");
