@@ -124,7 +124,7 @@ tenon plugin remove probe
 - 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，以及正在为其显示面板或视图的会话，`Subscribe` 每次从游标取下一帧。
 - `workspace.prepare`、`turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `usageHistory` 才能用 `host.request` 查询[用量记录](#用量记录)，范围是本机全部会话，不含对话内容。
-- 插件进程只继承 `PATH`、`HOME` 等基本环境变量，以及 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`ANTIGRAVITY_HOME`、`GROK_HOME` 这几个数据目录，不含密钥。
+- 插件进程只继承 `PATH`、`HOME` 等基本环境变量，以及 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`ANTIGRAVITY_HOME`、`GROK_HOME` 这几个数据目录，还有 `SSH_AUTH_SOCK` 和代理变量，不含其他密钥。
 - 声明 `sessionMessages` 才能用 `host.sendMessage` 唤醒直接绑定的会话。空闲时新轮带插件来源，忙时优先引导，不能引导时在内存排队至本轮结束。
 
 ### 内置插件

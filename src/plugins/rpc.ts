@@ -20,8 +20,9 @@ type Pending = PromiseWithResolvers<PluginRpcResult> & { request: PluginRpcReque
 
 function environment() {
   const env: NodeJS.ProcessEnv = { ...nodeEnv };
-  // 后一行是各 harness 的数据目录，读本机记录的插件要和 daemon 找到同一处。
-  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ",
+  // SSH_AUTH_SOCK 和代理变量让插件里的 git 和 ssh 能登录、走代理。最后一行是各 harness 的数据目录，读本机记录的插件要和 daemon 找到同一处。
+  for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSH_AUTH_SOCK",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GROK_HOME"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
