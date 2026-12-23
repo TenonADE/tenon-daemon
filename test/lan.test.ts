@@ -1,6 +1,6 @@
 import { EventEmitter, on, once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
@@ -310,7 +310,7 @@ it("已配对用户可以打开面板、读取界面文件并收到输出，旧�
   expect(await current.call({ type: "GetPluginAsset", pluginId, path: "ui/index.html" })).toMatchObject({ result: { type: "PluginAsset" } });
   expect(await current.call({ type: "GetPluginAsset", pluginId, path: "main.mjs" })).toMatchObject({ error: { code: "Forbidden" } });
   const opened = await current.call(open);
-  expect(opened).toMatchObject({ result: { type: "PluginPanelOpened", context: { projectId: project.id, cwd: home } } });
+  expect(opened).toMatchObject({ result: { type: "PluginPanelOpened", context: { projectId: project.id, cwd: home, computer: { name: hostname(), local: false } } } });
   if (opened.type !== "Response" || opened.result.type !== "PluginPanelOpened") throw new Error("Expected panel");
   const { streamId } = opened.result;
   current.send({ type: "Credit", streamId, credit: 1 });

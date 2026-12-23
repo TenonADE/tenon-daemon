@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type LanStatus, type Message, type PeerTarget, type Request, type SetLanEnabled,
+  type CommandResult, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import type { Core } from "../core/core.js";
@@ -25,6 +25,9 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
   const requests = new Map<string, AbortController>();
   let ready = false;
   let mcp: ReturnType<typeof bindMcp> | undefined;
+
+  const contextOf = (command: Parameters<typeof pluginContext>[1]): PluginContext =>
+    ({ ...pluginContext(core, command), computer: { name: lan.device.name, local } });
 
   const pending = new Map<string, PeerTarget>();
   let scheduled = false;
@@ -102,10 +105,10 @@ export function serveConnection(sink: FrameSink, core: Core, logger: Logger, pee
             case "ListPlugins":
               if (command.subscribe !== undefined) streams.watchPlugins(core.plugins, command.subscribe);
               return { type: "PluginList", plugins: core.plugins.list() };
-            case "GetPluginView": return await streams.pluginView(core.plugins, command, () => pluginContext(core, command), signal);
-            case "InvokePluginAction": return await core.plugins.invoke(command, pluginContext(core, command), signal);
+            case "GetPluginView": return await streams.pluginView(core.plugins, command, () => contextOf(command), signal);
+            case "InvokePluginAction": return await core.plugins.invoke(command, contextOf(command), signal);
             case "GetPluginAsset": return await core.plugins.asset(command);
-            case "OpenPluginPanel": return await streams.openPanel(core.plugins, command, pluginContext(core, command), signal);
+            case "OpenPluginPanel": return await streams.openPanel(core.plugins, command, contextOf(command), signal);
             case "PluginPanelMessage":
               streams.sendPanel(command);
               return { type: "Ok" };

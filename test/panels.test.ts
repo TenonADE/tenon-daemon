@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import type { GetPluginAsset, JsonValue, OpenPluginPanel, PluginPanelData, StreamEnd } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
@@ -142,7 +143,7 @@ it("上下文由宿主填写，缺少任务或项目时拒绝，项目读取沿�
   const { client, home, create, install, calls } = await setup();
   await install();
   const { id: sessionId } = await create();
-  const context = { sessionId, projectId: "work", projectRoot: home, cwd: home };
+  const context = { sessionId, projectId: "work", projectRoot: home, cwd: home, computer: { name: hostname(), local: true } };
   const panel = await openPanel(client, { sessionId, projectId: "ignored", locale: "zh", state: { tab: 1 } });
   expect(panel.context).toEqual({ ...context, locale: "zh" });
   expect(calls("panel.open")).toEqual([{ streamId: panel.streamId, viewId: "web", context: panel.context, state: { tab: 1 } }]);
