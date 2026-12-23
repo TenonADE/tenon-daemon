@@ -21,6 +21,7 @@ interface Stream {
   latest: number;
   credit: number;
   replayOnly: boolean;
+  paged: boolean;
   dispose: () => void;
 }
 
@@ -245,11 +246,11 @@ export class Subscriptions {
     });
   }
 
-  start({ sessionId, cursor }: Subscribe, replayOnly = false): Subscribed {
+  start({ sessionId, cursor }: Subscribe, replayOnly = false, paged = false): Subscribed {
     this.store.session(sessionId);
     const streamId = randomUUID();
     // 先监听提交，再取 H。监听器只记最新水位，事件正文始终从日志按序读取。
-    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0, replayOnly };
+    const stream = { sessionId, cursor, highWater: 0, latest: 0, credit: 0, replayOnly, paged };
     const dispose = this.store.subscribe(sessionId, seq => {
       if (seq <= stream.highWater) return;
       stream.latest = Math.max(stream.latest, seq);
@@ -412,12 +413,15 @@ export class Subscriptions {
       const { sessionId, latest, cursor, highWater, credit } = stream;
       if (!credit || cursor === latest) continue;
       if (!stream.replayOnly && latest - cursor > maxBacklog) {
-        // 快照没有分页。若响应放不进单帧，则保留原游标，继续逐页补推。
-        try {
-          encodeFrame({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
-        } catch (error) {
-          if (!isFrameTooLarge(error)) throw error;
-          stream.replayOnly = true;
+        // 协商了 snapshotPaging 的客户端只取最近一页，总能放进单帧。
+        // 其他客户端要取整份快照，若响应放不进单帧，则保留原游标，继续逐页补推。
+        if (!stream.paged) {
+          try {
+            encodeFrame({ type: "Response", requestId: streamId, result: this.store.snapshot(sessionId) });
+          } catch (error) {
+            if (!isFrameTooLarge(error)) throw error;
+            stream.replayOnly = true;
+          }
         }
         if (!stream.replayOnly) {
           const event = { type: "SnapshotRequired" as const, sessionId, seq: latest };

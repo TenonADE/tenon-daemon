@@ -15,6 +15,7 @@ import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { Attachments } from "./attachments.js";
 import { segments } from "./segments.js";
+import { snapshotPage } from "./snapshot-page.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
 import { RemoteStore, type RemoteResult } from "./remote.js";
@@ -320,12 +321,24 @@ export class Store {
     return row && decodeItem(JSON.parse(String(row.payload)));
   }
 
-  snapshot(sessionId: string): Snapshot {
-    // 单写者，读取期间没有异步间隙。所有投影与 cursor 对应同一水位。
+  // 单写者，读取期间没有异步间隙。所有投影与 cursor 对应同一水位。
+  private emptySnapshot(sessionId: string): Snapshot {
     const session = this.session(sessionId);
     if (session.workspace) session.workspace = workspace(session.workspace.path, session.projectId);
-    const cursor = this.highWater(sessionId);
-    const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor, entities: [session], items: [] };
+    return { type: "Snapshot", sessionId, cursor: this.highWater(sessionId), entities: [session], items: [] };
+  }
+
+  /** 最近一页，或 before 之前的一页。往前翻时会话和用量已经有了，不再带。 */
+  snapshotPage(sessionId: string, limit: number, before?: string): Snapshot {
+    const base = this.emptySnapshot(sessionId);
+    if (before !== undefined) return snapshotPage(this.db, { ...base, entities: [] }, limit, before);
+    const usage = this.db.prepare("SELECT payload FROM usage WHERE session_id = ?").get(sessionId);
+    if (usage) base.usage = JSON.parse(String(usage.payload));
+    return snapshotPage(this.db, base, limit);
+  }
+
+  snapshot(sessionId: string): Snapshot {
+    const snapshot = this.emptySnapshot(sessionId);
     let size = Buffer.byteLength(JSON.stringify(snapshot));
     function include(row: { payload?: unknown }) {
       size += Buffer.byteLength(String(row.payload));

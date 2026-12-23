@@ -212,7 +212,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         if (command.subscribe !== undefined) streams.watchRuntimes(core.registry, command.subscribe);
         return core.request(request, signal);
       // MCP 只为读日志里的历史而订阅，积压再多也不能换成快照。
-      case "Subscribe": return streams.start(command, !!mcp);
+      case "Subscribe": return streams.start(command, !!mcp, features.snapshotPaging);
       case "Unsubscribe":
         streams.end(command.streamId);
         return { type: "Ok" };
@@ -282,7 +282,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp,
+        sessionActivity: !mcp, snapshotPaging: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

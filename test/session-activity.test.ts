@@ -1,17 +1,12 @@
-import { connect } from "node:net";
 import { PassThrough } from "node:stream";
-import {
-  PROTOCOL_VERSIONS, type ActivitySummary, type Command, type EndStatus, type McpContext, type Message, type PeerFeatures,
-  type Run, type Session, type SessionItem, type Turn,
+import type {
+  ActivitySummary, Command, EndStatus, McpContext, PeerFeatures, Run, Session, SessionItem, Turn,
 } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { readFrames } from "../src/api/frames.js";
 import { Subscriptions } from "../src/api/subscriptions.js";
 import { clientFeatures } from "../src/peers/features.js";
 import { Store } from "../src/storage/store.js";
-import { encode } from "../src/wire.js";
-import { request } from "./helpers.js";
-import { launch } from "./socket.js";
+import { launch, phone as raw } from "./socket.js";
 
 const config = {};
 const turnId = "turn";
@@ -38,35 +33,17 @@ const start = (store: Store, id: string, turn = turnId, runId = id + ":run") => 
 const end = (store: Store, id: string, status: EndStatus, turn = turnId) =>
   store.commit(id, [{ type: "TurnEnded", turnId: id + turn, status }]);
 
-/** 逐帧记录收到的消息，和手机端一样只用协议。 */
-async function phone(path: string, features: PeerFeatures = { ...clientFeatures, sessionActivity: true }, mcp?: McpContext) {
-  const socket = connect(path);
-  onTestFinished(() => { socket.destroy(); });
-  const frames: Message[] = [];
-  readFrames(socket, message => { if (message) frames.push(message); }, () => socket.destroy());
-  const send = (message: Message) => socket.write(encode(message));
-  send({ type: "Hello", versions: PROTOCOL_VERSIONS, features, mcp });
-  const welcome = await vi.waitFor(() => {
-    const [first] = frames;
-    if (first?.type !== "Welcome") throw new Error("Expected Welcome");
-    return first;
-  });
-  async function call(command: Command) {
-    const { requestId } = request(command);
-    send({ type: "Request", requestId, command });
-    return vi.waitFor(() => {
-      const reply = frames.find(frame => (frame.type === "Response" || frame.type === "Error") && frame.requestId === requestId);
-      if (reply?.type !== "Response") throw new Error("No response: " + JSON.stringify(reply));
-      return reply.result;
-    });
-  }
+/** 带列表和摘要推送的手机连接。 */
+async function phone(path: string, features?: PeerFeatures, mcp?: McpContext) {
+  const connection = await raw(path, features ?? { ...clientFeatures, sessionActivity: true }, mcp);
+  const { frames, call } = connection;
   async function list(command: Partial<Command> = {}) {
     const result = await call({ type: "ListSessions", ...command } as Command);
     if (result.type !== "ListSessionsResult") throw new Error("Expected list");
     return result;
   }
   const pushes = () => frames.flatMap(frame => frame.type === "ActivityUpdated" ? [frame.activity] : []);
-  return { frames, features: welcome.features!, call, list, pushes };
+  return { ...connection, list, pushes };
 }
 
 it("状态取最近一轮，换 Run 后仍按最新的算，时间与会话一致", () => {

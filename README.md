@@ -517,6 +517,8 @@ tenon instructions set --base off
 
 本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。摘要直接查 SQLite，不读历史条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
 
+协商 `snapshotPaging` 后，`GetSnapshot` 可带 `limit` 只取最近一段，再用 `before` 往前翻。每页按索引从新到旧逐行读，条数或单帧大小先到为止，不读整个会话。首屏另带窗口外未结束的条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/events.md#分页)。
+
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
@@ -758,7 +760,7 @@ node test/record/native.mjs codex plan-mode
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
    插话交给原生端后，断线或撤回请求不会取消送达确认。同 ID 重试共用这次执行，确认后按原 turnId 写入用户消息和成功回执。无法确认送达时返回 `SteerUnconfirmed`，客户端不得自动改发新轮次。该错误只在当前 daemon 进程内去重，重启后只能恢复已写入的成功回执。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。
-4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。MCP 连接始终逐条回放，不发 `SnapshotRequired`。
+4. 待推超过 5000 条且快照能放入一帧时，下一份额度用于 `SnapshotRequired`，随后 `StreamEnd`。应用 `GetSnapshot` 后从 `cursor` 重订。CLI 此时打印一行完整的 `Snapshot` 再继续输出事件。不要用提示的 `seq` 推进 cursor。快照超限时按原 cursor 和额度分批回放，提示后才超限也一样。协商了 `snapshotPaging` 的连接总会收到提示，须带 `limit` 重取。MCP 连接始终逐条回放，不发 `SnapshotRequired`。
 5. 快照 `items` 按首次出现排序，含委派的最新卡片和交接条目。`entities` 包含会话、运行和轮次状态，`usage` 为最新用量。`ItemAdded` 首次插入，`ItemUpdated` 原位置整条替换，`ItemDelta` 用协议包的 `applyItemDelta` 追加。超长正文、命令输出、子任务原文和委派回执按编码字节拆分，末段可带 `endStatus` 和执行退出码。超长 diff 展示用 `truncated` 标记。单次回读大快照时用 `Subscribed.highWater` 判断何时退订。
 6. 请求撤回、中断、重启使待答条目 `expired`。不同请求 ID 不能重复回答。密文重试只核对会话和题目 ID，不保存可供比较的答案或摘要。只信任本机私有 socket 和已配对客户端，无法识别是否由真人操作。
 

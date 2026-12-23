@@ -1,13 +1,17 @@
 import { on, once } from "node:events";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { writeFileSync } from "node:fs";
-import { expect, onTestFinished } from "vitest";
-import type { StreamData, StreamEnd } from "@tenonade/protocol";
+import { expect, onTestFinished, vi } from "vitest";
+import {
+  PROTOCOL_VERSIONS, type Command, type McpContext, type Message, type PeerFeatures, type StreamData, type StreamEnd,
+} from "@tenonade/protocol";
 import { Client } from "../src/api/client.js";
+import { readFrames } from "../src/api/frames.js";
 import { startDaemon } from "../src/api/server.js";
 import { paths } from "../src/paths.js";
+import { encode } from "../src/wire.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { request, tempHome } from "./helpers.js";
 
 export async function sparePort() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -53,4 +57,29 @@ export async function subscribe(client: Client, sessionId: string, cursor: numbe
     return message.event;
   }
   return { streamId, next, event, credit: (amount: number) => client.credit(streamId, amount) };
+}
+
+/** 逐帧记录收到的消息，和手机端一样只用协议。 */
+export async function phone(path: string, features: PeerFeatures, mcp?: McpContext) {
+  const socket = connect(path);
+  onTestFinished(() => { socket.destroy(); });
+  const frames: Message[] = [];
+  readFrames(socket, message => { if (message) frames.push(message); }, () => socket.destroy());
+  const send = (message: Message) => socket.write(encode(message));
+  send({ type: "Hello", versions: PROTOCOL_VERSIONS, features, mcp });
+  const welcome = await vi.waitFor(() => {
+    const [first] = frames;
+    if (first?.type !== "Welcome") throw new Error("Expected Welcome");
+    return first;
+  });
+  async function call(command: Command) {
+    const { requestId } = request(command);
+    send({ type: "Request", requestId, command });
+    return vi.waitFor(() => {
+      const reply = frames.find(frame => (frame.type === "Response" || frame.type === "Error") && frame.requestId === requestId);
+      if (reply?.type !== "Response") throw new Error("No response: " + JSON.stringify(reply));
+      return reply.result;
+    });
+  }
+  return { frames, features: welcome.features!, send, call };
 }

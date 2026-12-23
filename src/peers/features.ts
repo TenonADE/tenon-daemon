@@ -9,9 +9,10 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
+  snapshotPaging: false,
 };
 
-// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要，所以不带 sessionActivity，由连接按来源开放。
+// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要和分页快照，所以不带 sessionActivity 和 snapshotPaging，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
@@ -39,6 +40,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   const message = command.type === "OpenTopic" ? command.message : command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
   if (["GetLogStatus", "SetTestLogging", "ClearLogs"].includes(command.type) && !features.logManagement) {
     fail("PeerUnsupported", "Log management unavailable");
+  }
+  if (command.type === "GetSnapshot" && command.limit !== undefined && !features.snapshotPaging) {
+    fail("PeerUnsupported", "Upgrade the daemon to load sessions in pages");
   }
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
   if (command.type === "ListDirectory" && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the daemon to browse directories");

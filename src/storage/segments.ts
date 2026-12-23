@@ -43,6 +43,25 @@ function compactTool(item: ToolItem, canFit: (tool: ToolItem) => boolean): ToolI
   return compact;
 }
 
+function tail(text: string, length: number) {
+  let start = text.length - length;
+  if (text.codePointAt(start - 1)! > 0xffff) start++;
+  return text.slice(start);
+}
+
+/** 分页快照里放不下的条目。去掉 diff 正文，再逐步缩短长文字，只留末尾，后续增量仍能接上。 */
+export function shorten(item: SessionItem, max: number): SessionItem {
+  const canFit = (value: SessionItem) => Buffer.byteLength(JSON.stringify(value)) <= max;
+  let short = item;
+  if (item.type === "tool") short = { ...item, content: item.content.map(block => block.type === "diff" ? compactDiff(block) : block) };
+  if (item.type === "approval") short = { ...item, diffs: item.diffs?.map(compactDiff) };
+  for (let keep = max; keep >= 1024 && !canFit(short); keep = Math.floor(keep / 2)) {
+    short = JSON.parse(JSON.stringify(short), (key, value) =>
+      typeof value === "string" && value.length > keep && key !== "url" ? tail(value, keep) : value);
+  }
+  return short.type === "tool" ? compactTool(short, canFit) : short;
+}
+
 export function* segments(
   sessionId: string, event: NewEvent, current: (id: string) => SessionItem | undefined,
 ): Generator<NewEvent> {

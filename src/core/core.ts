@@ -221,7 +221,10 @@ export class Core {
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.sessions(command) };
-      case "GetSnapshot": return this.store.snapshot(command.sessionId);
+      case "GetSnapshot": {
+        const { sessionId, limit, before } = command;
+        return limit ? this.store.snapshotPage(sessionId, limit, before) : this.store.snapshot(sessionId);
+      }
       case "GetDelegationTree": {
         const session = this.store.session(command.sessionId);
         const tree = this.links.tree(session, this.deviceId);
