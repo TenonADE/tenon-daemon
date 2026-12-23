@@ -26,6 +26,23 @@ function alias(value: string) {
   return "path#" + createHmac("sha256", aliasKey).update(value).digest("hex").slice(0, 12);
 }
 
+// message 可跨行，甚至包含伪造的 at 行。先跳过整个消息，再只提取 V8 帧中的安全字段。
+function stackFrames({ stack, message }: Error) {
+  if (typeof stack !== "string") return [];
+  const start = stack.indexOf(message);
+  if (start < 0) return [];
+  const frames = [];
+  for (const line of stack.slice(start + message.length).split("\n").slice(1)) {
+    const frame = /^\s+at (?:async )?(?:(?:new )?([\w.$#]{1,128})(?: \[as [\w$]+\])? \((.+)\)|(\S+))$/.exec(line);
+    if (!frame) continue;
+    const location = /(?:^|[/\\]|node:)([\w.-]{1,128}):(\d{1,9}):(\d{1,9})$/.exec(frame[2] ?? frame[3]!);
+    if (!location) continue;
+    frames.push({ function: frame[1] ?? "<anonymous>", file: location[1], line: Number(location[2]), column: Number(location[3]) });
+    if (frames.length === 10) break;
+  }
+  return frames;
+}
+
 /** 只遍历有界结构。工具参数、返回值和任意字典里的同名字段不继承协议的白名单。 */
 export function redact(data: object) {
   let left = 512;
@@ -42,9 +59,9 @@ export function redact(data: object) {
     }
     if (value instanceof Error) {
       const code = (value as NodeJS.ErrnoException).code;
-      return visit({ errorType: /^(?:Type|Syntax|Range|Reference|Abort|Request)?Error$/.test(value.name) ? value.name : "Error",
+      return { errorType: /^(?:Type|Syntax|Range|Reference|Abort|Request)?Error$/.test(value.name) ? value.name : "Error",
         code: code && /^E[A-Z_0-9]+$/.test(code) ? code : undefined,
-        message: value.message, stack: value.stack }, "", depth, true);
+        message: { type: "string", length: value.message.length }, stack: stackFrames(value) };
     }
     if (!value || typeof value !== "object") return value;
     if (Array.isArray(value)) {

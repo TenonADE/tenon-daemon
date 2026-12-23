@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
@@ -127,7 +127,7 @@ it("两类文件仅属主可读写，路径代号一致，错误、插件和工�
   expect(alias).toMatch(/^path#/);
   expect(test[0].frame).toMatchObject({ type: "assistant", id: alias, cwd: alias, projectId: alias,
     unknown: { type: "string", length: 15 } });
-  expect(daily[0]).toMatchObject({ pluginId: "probe", err: { code: "EACCES", message: { type: "string" }, stack: { type: "string" } } });
+  expect(daily[0]).toMatchObject({ pluginId: "probe", err: { code: "EACCES", message: { type: "string" }, stack: expect.any(Array) } });
   chmodSync(dir, 0o755);
   await start(home);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -206,4 +206,70 @@ it("stdio 在区分通知和无主回复前记录四个 harness 的帧，异常�
   expect(frames.every(row => row.frame.id === 99)).toBe(true);
   expect(JSON.stringify(frames)).not.toContain("PRIVATE_RAW");
   expect(logRecords(home, "daily").map(row => row.code)).toEqual([9, 9, 9, 9]);
+});
+
+it("异常堆栈去掉含伪造帧的多行消息和路径，只记前十个可解析的调用帧", async () => {
+  const home = tempHome();
+  const logs = await start(home);
+  const err = new TypeError("PRIVATE_MESSAGE\n    at fake (/Users/guest/PRIVATE.js:12:34)\nPRIVATE_MORE");
+  err.stack = [
+    err.toString(), "    at PRIVATE_BAD (unreadable)", "PRIVATE_LINE",
+    "    at async Core.request (file:///Users/guest/Private Folder/core.ts:115:6)",
+    "    at /Users/guest/server.js:23:9",
+    ...Array(12).fill("    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)"),
+  ].join("\n");
+  logs.logger.error({ err }, "Request failed");
+  await logs.close();
+  const [row] = logRecords(home, "daily");
+  expect(row.err.message).toEqual({ type: "string", length: err.message.length });
+  expect(row.err.stack).toHaveLength(10);
+  expect(row.err.stack.slice(0, 2)).toEqual([
+    { function: "Core.request", file: "core.ts", line: 115, column: 6 },
+    { function: "<anonymous>", file: "server.js", line: 23, column: 9 },
+  ]);
+  expect(JSON.stringify(row)).not.toMatch(/guest|PRIVATE|fake|[/\\]/);
+});
+
+it.each(["uncaughtException", "unhandledRejection"])("真实 daemon 子进程 %s 退出前同步写脱敏日志", origin => {
+  const home = tempHome();
+  const child = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "-e", `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith(".ts") && specifier.startsWith(".")) specifier = specifier.replace(/\\.js$/, ".ts");
+      return next(specifier, context);
+    } });
+    const { startDaemon } = await import("./src/api/server.ts");
+    await startDaemon();
+    setImmediate(function crash() {
+      const err = new TypeError("PRIVATE_MESSAGE\\n    at fake (/Users/guest/PRIVATE.js:1:2)");
+      ${origin === "uncaughtException" ? "throw err" : "Promise.reject(err)"};
+    });
+    //# sourceURL=file:///Users/guest/fixture.mjs
+  `], { env: { ...process.env, TENON_HOME: home }, stdio: "ignore", timeout: 4000 });
+  expect(child.status).toBe(1);
+  const rows = logRecords(home, "daily").filter(row => row.msg === "Daemon crashed");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ origin, level: 60, err: { errorType: "TypeError", message: { type: "string" } } });
+  expect(rows[0].err.stack[0]).toMatchObject({ function: "Immediate.crash", file: "fixture.mjs", line: expect.any(Number), column: expect.any(Number) });
+  expect(JSON.stringify(rows)).not.toMatch(/guest|PRIVATE|fake|[/\\]/);
+});
+
+it("同步崩溃日志遵守日常预算、私有权限，不跟随符号链接", () => {
+  const home = tempHome();
+  const dir = join(home, "logs");
+  mkdirSync(dir, { mode: 0o700 });
+  const old = join(dir, "daily-" + Date.now() + "-abc.jsonl");
+  writeFileSync(old, "", { mode: 0o600 });
+  truncateSync(old, 20_000_000);
+  const files = new LogFiles(dir, "daily");
+  files.crash("{}\n");
+  const entries = readdirSync(dir);
+  expect(entries).toHaveLength(1);
+  const stat = statSync(join(dir, entries[0]!));
+  expect(stat.size).toBe(3);
+  expect(stat.mode & 0o777).toBe(0o600);
+  renameSync(dir, dir + "-saved");
+  symlinkSync(dir + "-saved", dir);
+  expect(() => files.crash("{}\n")).toThrow("Unsafe log directory");
+  expect(readdirSync(dir + "-saved")).toEqual(entries);
 });

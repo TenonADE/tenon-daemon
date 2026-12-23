@@ -4,7 +4,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LogStatus, Message } from "@tenonade/protocol";
 import { pino } from "pino";
-import { freeBytes, LogFiles, prepare, type Category } from "./files.js";
+import { freeBytes, LogFiles, minFree, prepare, type Category } from "./files.js";
 import { redact } from "./redact.js";
 
 // 同一进程可启动多个隔离的 daemon。子进程、SDK 和网络回调沿用各自的上下文。
@@ -64,8 +64,19 @@ export class Logs {
   async start() {
     await this.maintain();
     this.timer = setInterval(() => void this.maintain(), 60_000).unref();
+    process.on("uncaughtExceptionMonitor", this.crash);
     return this;
   }
+
+  // monitor 同时收到默认会终止进程的 rejection，不接管 Node 的退出行为。
+  private crash = (err: Error, origin: NodeJS.UncaughtExceptionOrigin) => {
+    if (this.stopped) return;
+    try {
+      const row = { level: 60, time: Date.now(), pid: process.pid, msg: "Daemon crashed", origin,
+        ...redact({ err: err instanceof Error ? err : typeof err }) };
+      this.daily.crash(JSON.stringify(row) + "\n");
+    } catch { /* 日志失败不能覆盖原始异常。 */ }
+  };
 
   private serial(action: () => Promise<void>) {
     return this.work = this.work.then(action).catch(() => { this.stopped = true; });
@@ -74,8 +85,8 @@ export class Logs {
   private async checkSpace() {
     const free = await this.space(this.dir);
     this.low = free < 1024 ** 3;
-    if (free < 256 * 1024 ** 2) this.stopped = true;
-    return free >= 256 * 1024 ** 2;
+    if (free < minFree) this.stopped = true;
+    return free >= minFree;
   }
 
   private async persist() {
@@ -191,6 +202,7 @@ export class Logs {
   }
 
   async close() {
+    process.off("uncaughtExceptionMonitor", this.crash);
     clearInterval(this.timer);
     this.closed = true;
     await this.work;
