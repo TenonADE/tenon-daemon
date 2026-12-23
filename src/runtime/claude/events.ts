@@ -222,6 +222,8 @@ export class TurnOutput {
   }
 
   *read(frame: SDKMessage): Generator<RuntimeEvent> {
+    // tool_progress 的父 ID 可以是正在执行的普通工具（如 Bash），不能据此创建子会话。
+    if (frame.type === "tool_progress") return;
     const route = "parent_tool_use_id" in frame && frame.parent_tool_use_id;
     const lane = route ? this.children.get(route)?.lane : this.root;
     if (!lane) {

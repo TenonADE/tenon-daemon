@@ -676,6 +676,38 @@ it("同一消息的思考与正文分别校正，待办只投影一个条目，�
   ]);
 });
 
+it("Bash 心跳带有父工具 ID，轮末只保留命令输出，不创建子会话", async () => {
+  const { session } = await open(async function* () {
+    yield { type: "assistant", message: { id: "m", content: [
+      { type: "tool_use", id: "cmd", name: "Bash", input: { command: "sleep 36 && echo done" } },
+    ] } };
+    yield { type: "tool_progress", tool_use_id: "cmd-heartbeat-0", tool_name: "Bash",
+      parent_tool_use_id: "cmd", elapsed_time_seconds: 30, heartbeat: true };
+    yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "cmd", content: "done" }] } };
+    yield result;
+  });
+  const events = await run(session);
+  expect(events.filter(e => e.type === "ItemUpdated")).toMatchObject([
+    { item: { type: "tool", id: "cmd", title: "Bash", kind: "execute", status: "completed", output: "done" } },
+  ]);
+  expect(events.some(e => e.type === "ChildStarted")).toBe(false);
+  expect(getSessionMessages).not.toHaveBeenCalled();
+});
+
+it("只收到子助手回复时仍从原生历史回读任务原文", async () => {
+  const { session } = await open(async function* () {
+    yield { ...answer, parent_tool_use_id: "spawn" };
+    yield result;
+  });
+  vi.mocked(getSessionMessages).mockResolvedValue([{
+    type: "assistant", uuid: randomUUID(), session_id: "native", parent_tool_use_id: null, parent_agent_id: null,
+    message: { content: [{ type: "tool_use", id: "spawn", name: "Agent", input: { prompt: "check" } }] },
+  }]);
+  expect(await run(session)).toContainEqual(expect.objectContaining({
+    type: "ChildEnded", id: "spawn", task: "check", result: "ok", status: "completed",
+  }));
+});
+
 it("异步子任务先于任务声明发帧，启动回执和通知摘要不充当结果，按子 ID 取原文", async () => {
   const sdk = mockSdk(async function* () {
     yield { type: "assistant", parent_tool_use_id: "spawn", message: { id: "c", content: [
