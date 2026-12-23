@@ -114,6 +114,7 @@ it("原生子会话只读，随父会话隐藏，运行中挡住归档", async (
   ]);
   await expect(call({ type: "SetSuperAgentSettings", sessionId: "native", agentApproval: true }))
     .rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
+  await expect(call({ type: "OpenTopic", sessionId: "native" })).rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
   await expect(change("native", { archived: true })).rejects.toMatchObject({ detail: { code: "ReadOnlySession" } });
   await expect(change(root, { archived: true })).rejects.toMatchObject(busy);
   store.commit("native", [{ type: "TurnEnded", turnId: "turn", status: "completed" }]);

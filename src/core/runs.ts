@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentApprovalEnabled, delegationToolsEnabled } from "@tenonade/protocol";
-import type { PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
+import { agentApprovalEnabled, clipText, delegationToolsEnabled } from "@tenonade/protocol";
+import type { PluginInfo, PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
 import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
@@ -23,7 +23,7 @@ import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { remoteProjectId } from "./remote-projects.js";
 import { estimate, tenonEvent } from "./history.js";
-import { basePrompt, join, missing, resultPrompt, same, type Instruction, type Instructions } from "./instructions.js";
+import { basePrompt, join, missing, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
 import type { Timeline } from "./timeline.js";
 import type { startTitle } from "./titles.js";
 
@@ -66,6 +66,14 @@ type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
   requireTools?: boolean; references?: boolean;
 };
+
+/** agent 提交的内容会存进其他会话。屏蔽密文可能让文字变长，重新截到协议上限。 */
+export function redacted(store: Store, { turn, timeline }: ActiveTurn) {
+  return (text: string, limit: number) => clipText(store.remote.redact(turn.id, timeline.redact(text)), limit);
+}
+
+/** 话题向主对话借用的插件：内置记忆和总管的任务清单。 */
+const shared = ({ builtin, manifest }: PluginInfo) => builtin && (manifest.id === "memory" || manifest.contributes.coordinator);
 
 export class Runs {
   readonly live = new Map<string, LiveRun>();
@@ -143,8 +151,22 @@ export class Runs {
       coordinator: this.plugins.coordinates(session.plugins) };
   }
 
+  /** 会话能调用工具的插件。话题的记忆和任务清单以主对话的绑定为准。 */
+  toolPlugins(session: Session) {
+    const own = this.plugins.enabled(session);
+    if (!session.topicOf) return own;
+    return [...own.filter(info => !shared(info)), ...this.plugins.enabled(this.store.session(session.topicOf)).filter(shared)];
+  }
+
+  /** 以哪个会话的身份调用插件。话题只读主对话的数据。 */
+  pluginCaller(session: Session, info: PluginInfo) {
+    const borrowed = session.topicOf && shared(info);
+    const source = borrowed ? this.store.session(session.topicOf!) : session;
+    return { source, scope: info.builtin ? { ...this.memoryScope(source), ...(borrowed && { readOnly: true }) } : undefined };
+  }
+
   pluginTools(session: Session) {
-    return this.plugins.enabled(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
+    return this.toolPlugins(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
   }
 
   approvalEnabled(session: Session) {
@@ -191,14 +213,21 @@ export class Runs {
     if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools) });
     if (submits) items.push({ source: "tenon", name: "submitResult", text: resultPrompt });
     if (approval) items.push({ source: "tenon", name: "agentApproval", text: approvalPrompt });
-    for (const { manifest: { id, contributes } } of this.plugins.enabled(session)) {
-      const text = contributes.session?.instructions;
-      if (text) items.push({ source: "plugin:" + id, name: "instructions", text });
-      const role = session.superAgentSettings?.roleInstructions;
-      if (role && contributes.coordinator && session.plugins?.some(p => p.pluginId === id)) {
-        items.push({ source: "plugin:" + id, name: "roleInstructions", text: role });
+    const main = session.topicOf ? this.store.session(session.topicOf) : session;
+    if (session.topicOf) items.push({ source: "tenon", name: "topic", text: topicPrompt(main.title, !!session.forkedFrom) });
+    // 总管的角色说明也带给它的话题，插件的内置说明只给绑定它的会话。
+    const addRole = ({ manifest: { id, contributes } }: PluginInfo) => {
+      const text = main.superAgentSettings?.roleInstructions;
+      if (text && contributes.coordinator && main.plugins?.some(p => p.pluginId === id)) {
+        items.push({ source: "plugin:" + id, name: "roleInstructions", text });
       }
+    };
+    for (const info of this.plugins.enabled(session)) {
+      const text = info.manifest.contributes.session?.instructions;
+      if (text) items.push({ source: "plugin:" + info.manifest.id, name: "instructions", text });
+      addRole(info);
     }
+    if (session.topicOf) this.plugins.enabled(main).forEach(addRole);
     return items;
   }
 
@@ -254,8 +283,8 @@ export class Runs {
     const approval = enabled && this.approvalEnabled(session);
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
       enabled && this.remoteEnabled(), enabled && this.channels?.available(), approval,
-      this.scope(session).coordinator, references, submits);
-    for (const { manifest } of this.plugins.enabled(session)) {
+      this.scope(session).coordinator, references, submits, session.topicOf);
+    for (const { manifest } of this.toolPlugins(session)) {
       for (const item of pluginInjections(manifest)) {
         // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
         if (item.kind !== "mcpTool" || pluginTools && !pluginTools.includes(manifest)) continue;
@@ -287,12 +316,13 @@ export class Runs {
     const project = path ? { ...original, path } : original;
     if (!path && project.kind === "scratch") checkScratch(this.config, project);
     session.workspace = workspace(project.path, project.id);
-    const managed = this.scope(session);
+    const { topicOf } = session;
+    const managed = this.scope(topicOf ? this.store.session(topicOf) : session);
     const pluginTools = this.pluginTools(session);
-    const { coordinator } = managed;
+    const { coordinator } = this.scope(session);
     const references = !!options.references;
     if (pluginTools.length) checkTools(pluginTools);
-    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || references;
+    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || !!topicOf || references;
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = remote?.runtime ?? options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
@@ -308,13 +338,13 @@ export class Runs {
     const approval = requested && this.approvalEnabled(session);
     const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
       paths(dirname(this.config)).socket, id, [
-        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references, submits),
+        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references, submits, coordinator, !!topicOf),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
       ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, previous, fork);
     const input: OpenSession = { session, project, signal,
-      ...(!remote && coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
+      ...(!remote && managed.coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
       attachments: this.store.attachments.root,
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
       instructions: join(instructions.system) || undefined,

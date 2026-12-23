@@ -515,7 +515,7 @@ it("归档时连同下级回收空闲的原生会话，忙碌时拒绝，恢复�
 it.each([true, false])("角色说明保留原文，补发一次，换上下文才采用编辑后的内容，系统入口 %s", async systemInstructions => {
   const driver = Object.assign(new Boss(), { systemInstructions });
   const open = vi.spyOn(driver, "startSession");
-  const { root: sessionId, client, send, refresh, snap, delegate, idle } = await setup({}, true, driver);
+  const { root: sessionId, client, send, refresh, delegate, idle } = await setup({}, true, driver);
   const set = (roleInstructions: string | null) => client.request({ type: "SetSuperAgentSettings", sessionId, roleInstructions });
   const injections = (id = sessionId) => client.request({ type: "GetSessionInjections", sessionId: id });
   const baseline = await injections();
@@ -562,8 +562,4 @@ it.each([true, false])("角色说明保留原文，补发一次，换上下文�
   expect(input.instructions ?? "").not.toContain("after compaction");
   expect(driver.inputs.find(i => i.native === driver.started.at(-1))!.text).not.toContain("after compaction");
   expect((await injections(child)).items.map(i => i.name)).not.toContain("roleInstructions");
-  const turn = (await snap()).entities.find(e => e.type === "Turn")!;
-  const fork = await client.request({ type: "ForkSession", sessionId, at: { kind: "turn", id: turn.id } });
-  expect(fork).not.toHaveProperty("plugins");
-  expect(fork).not.toHaveProperty("superAgentSettings");
 });

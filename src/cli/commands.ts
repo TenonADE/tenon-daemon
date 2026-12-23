@@ -273,6 +273,26 @@ export function program() {
         at: args.turn ? { kind: "turn", id: args.turn } : { kind: "item", id: args.item },
         replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget) }));
     });
+  const topic = cli.command("topic").description("Side conversations of a Super Agent");
+  topic.command("list <superAgentId>").option("--archived", "Include archived topics").action((superAgentId, { archived }) =>
+    withClient(async client => {
+      const { sessions } = await client.request({ type: "ListSessions", includeArchived: archived });
+      return sessions.filter(s => s.topicOf === superAgentId);
+    }));
+  configurable(topic.command("open <superAgentId>").option("--runtime <id>", "Defaults to the Super Agent's runtime")
+    .addOption(new Option("--turn <id>", "Start from this point of the main conversation").conflicts(["item", "continue", "proposal"]))
+    .addOption(new Option("--item <id>", "Start from this message of the main conversation").conflicts(["continue", "proposal"]))
+    .addOption(new Option("--continue <topicId>", "Carry over a compact context from this topic").conflicts("proposal"))
+    .option("--archive-previous", "Archive the topic given to --continue")
+    .addOption(new Option("--proposal <itemId:topicId>", "Start a topic the Super Agent suggested").conflicts(["title", "message"]))
+    .option("--title <title>").option("--message <text>", "Send this first message")).action((sessionId, args) => {
+      const [itemId, topicId] = args.proposal?.split(":") ?? [];
+      if (args.proposal !== undefined && !(itemId && topicId)) throw new Error("Expected <itemId:topicId>");
+      return withClient(client => client.request({ type: "OpenTopic", sessionId, runtimeId: args.runtime, config: selection(args), title: args.title,
+        at: args.turn ? { kind: "turn", id: args.turn } : args.item ? { kind: "item", id: args.item } : undefined,
+        continueFrom: args.continue, archivePrevious: args.archivePrevious, proposal: itemId && topicId ? { itemId, topicId } : undefined,
+        message: args.message === undefined ? undefined : { text: args.message } }));
+    });
   session.command("unattended <sessionId> <state>").action((sessionId, state) => {
     if (state !== "on" && state !== "off") throw new Error("Expected on or off");
     return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));

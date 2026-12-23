@@ -23,14 +23,16 @@ function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
 }
 
 async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const { manifest, builtin } of core.plugins.enabled(session)) {
+  for (const info of core.runs.toolPlugins(session)) {
+    const { manifest } = info;
     if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
     if (!validateTool(tool)(command.arguments)) fail("InvalidArguments", "Invalid plugin tool arguments");
     const { rpc } = core.plugins.running(manifest.id);
-    const params = { sessionId: session.id, projectRoot: core.runs.projectRoot(session), name: tool.name,
-      arguments: command.arguments, ...(builtin && { scope: core.runs.memoryScope(session) }) };
+    const { source, scope } = core.runs.pluginCaller(session, info);
+    const params = { sessionId: source.id, projectRoot: core.runs.projectRoot(source), name: tool.name,
+      arguments: command.arguments, ...(scope && { scope }) };
     try {
       return await rpc.request({ method: "tool.call", params }, signal) as PluginToolResult;
     } catch (error) {
@@ -108,6 +110,15 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return core.submitResult(live, command);
   }
   const scope = runs.scope(parent);
+  if (command.type === "ProposeTopics") {
+    if (command.sessionId !== sessionId || !live.coordinator || !scope.coordinator) deny();
+    return;
+  }
+  if (parent.topicOf) {
+    if (command.type === "SubmitTopic" ? command.sessionId === sessionId
+      : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf) return;
+    deny();
+  }
   const allowed = (id: string) => scope.projectIds.includes(id);
   if (command.type === "ListProjects") {
     if (!live.coordinator || !scope.coordinator) deny();

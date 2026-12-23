@@ -9,7 +9,7 @@ import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, replyEntries, sessionEntries, sessionPage } from "./read-session.js";
-import { definitions, mirrorSource, remoteSource } from "./tools.js";
+import { definitions, mainSource, mirrorSource, remoteSource } from "./tools.js";
 
 async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
@@ -51,18 +51,21 @@ async function replay(client: Client, sessionId: string, found?: (item: SessionI
 
 async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
+  const { topics } = client.features;
+  const main = topics ? items.find(item => item.source.startsWith(mainSource))?.source.slice(mainSource.length) : undefined;
   const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
     items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource),
     client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
     items.some(item => item.source === "tenon" && item.name === "session_reference"),
-    client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"));
+    client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"),
+    topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main);
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
-  return { builtins, tools };
+  return { builtins, tools, main };
 }
 
 export async function call(client: Client, sessionId: string, name: string, args: Record<string, unknown>) {
-  const { builtins, tools } = await catalog(client, sessionId);
+  const { builtins, tools, main } = await catalog(client, sessionId);
   if (tools.some(tool => tool.name === name)) return send({ type: "CallPluginTool", name, arguments: args });
   const definition = builtins.find(tool => tool.name === name);
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
@@ -73,6 +76,15 @@ export async function call(client: Client, sessionId: string, name: string, args
   function send(value: unknown) {
     const command = decodeCommand(value);
     if (!command) fail("InvalidArguments", "Invalid tool parameters");
+    return client.request(command);
+  }
+  // 校验原文很长，只告诉模型限制。
+  function limited(value: unknown, limits: string) {
+    let command: Command | undefined;
+    try {
+      command = decodeCommand(value);
+    } catch { /* 统一在下面报错 */ }
+    if (!command) fail("InvalidArguments", limits);
     return client.request(command);
   }
   switch (name) {
@@ -111,7 +123,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       return send({ type: args.text === undefined ? "ReadReference" : "ReplyToReference", ...args });
     case "list_projects": {
       const { projects } = await client.request({ type: "ListProjects" });
-      const local = projects.map(({ id, name }) => ({ id, name }));
+      const local = projects.map(({ id, name, path }) => ({ id, name, path }));
       if (!client.features.remoteProjects) return local;
       const { computers } = await client.request({ type: "ListRemoteProjects" });
       return [...local, ...computers.flatMap(({ peerId, name: computer, projects }) => projects.map(({ id, ...project }) =>
@@ -143,6 +155,11 @@ export async function call(client: Client, sessionId: string, name: string, args
         ...(truncated && { note: "Only the most recent sessions are listed." }) };
     }
     case "read_session": {
+      if (main) {
+        const { cursor, query } = args;
+        if (Object.values(args).some(value => typeof value !== "string" || !value)) fail("InvalidArguments", "Expected cursor or query text");
+        return sessionPage(sessionEntries(await sessionItems(client, main)), cursor as string, query as string);
+      }
       const { revision, ...ids } = args;
       const { delegationId, cursor, query } = ids;
       if (Object.values(ids).some(value => typeof value !== "string" || !value) || (args.sessionId === undefined) === (delegationId === undefined) ||
@@ -174,13 +191,13 @@ export async function call(client: Client, sessionId: string, name: string, args
       return sessionPage(replyEntries(card), cursor as string, query as string);
     }
     case "submit_result": {
-      let command: Command | undefined;
-      try {
-        command = decodeCommand({ type: "SubmitResult", sessionId, ...args });
-      } catch { /* 校验原文很长，只告诉模型限制。 */ }
-      if (!command) fail("InvalidArguments", "Limits: summary 1200 characters, openIssues 5 items of 200, decision 300. outcome: done, partial or blocked");
-      return client.request(command);
+      return limited({ type: "SubmitResult", sessionId, ...args },
+        "Limits: summary 1200 characters, openIssues 5 items of 200, decision 300. outcome: done, partial or blocked");
     }
+    case "propose_topics": return limited({ type: "ProposeTopics", sessionId, ...args },
+      "Give 1 to 5 topics. Limits: title 80 characters, message 2000, toDecide 300. None may be blank");
+    case "submit_topic": return limited({ type: "SubmitTopic", sessionId, ...args },
+      "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
     case "send_message": {
       const { delegationId, messageId = randomUUID(), steer, ...message } = args;
       if ((delegationId === undefined) === (args.sessionId === undefined) ||

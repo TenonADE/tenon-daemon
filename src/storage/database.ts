@@ -65,6 +65,11 @@ const collaboration = `
     delegation_id TEXT, revision INTEGER, state TEXT NOT NULL DEFAULT 'pending',
     UNIQUE (session_id, plugin_id, delegation_id, revision)
   ) STRICT;
+  -- 话题交回的唤醒消息，指向主对话里的条目。
+  CREATE TABLE IF NOT EXISTS topic_messages (
+    message_id INTEGER PRIMARY KEY REFERENCES session_messages(id) ON DELETE CASCADE, topic_id TEXT NOT NULL REFERENCES sessions(id),
+    item_id TEXT NOT NULL
+  ) STRICT;
   -- 会话里由其他会话的 agent 写入的 userMessage。正文存原文，回放和整理上下文时不算用户说的话。
   CREATE TABLE IF NOT EXISTS agent_messages (
     session_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (session_id, item_id),

@@ -40,7 +40,7 @@ export type HostedRecord = Pick<OpenRemoteRun,
   Pick<RemoteRun, "nativeSessionId" | "permissionMode"> & { cwd: string };
 
 const localParent = (session: Session) =>
-  session.parentSessionId ?? (session.delegatedFrom?.peerId ? undefined : session.delegatedFrom?.sessionId);
+  session.parentSessionId ?? session.topicOf ?? (session.delegatedFrom?.peerId ? undefined : session.delegatedFrom?.sessionId);
 
 const restored = (session: Session): { sessionId: string; drafts: NewEvent[] } => ({
   sessionId: session.id, drafts: [{ type: "SessionUpdated", session: { ...session, archived: undefined } }],
@@ -132,10 +132,10 @@ export class Store {
     return !!this.db.prepare("SELECT 1 FROM turns WHERE status IS NULL LIMIT 1").get();
   }
 
-  // 包含全部本机下级。对方离线时委派停在 unknown，不能因此永远无法归档。
+  // 包含全部本机下级和话题。对方离线时委派停在 unknown，不能因此永远无法归档。
   busy(sessionId: string) {
     return !!this.db.prepare(`WITH RECURSIVE tree(id) AS (
-        SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'),
+        SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'), json_extract(s.payload, '$.topicOf'),
           CASE WHEN json_extract(s.payload, '$.delegatedFrom.peerId') IS NULL
             THEN json_extract(s.payload, '$.delegatedFrom.sessionId') END)
       ) SELECT 1 FROM tree WHERE EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id

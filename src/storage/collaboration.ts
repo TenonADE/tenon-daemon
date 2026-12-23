@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type ResultSummary, type Turn, type UserMessageItem,
+  type HistoryMessage, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -17,6 +17,8 @@ export interface Notification {
 export interface SessionMessage {
   messageId: number;
   pluginId?: string;
+  /** 话题交回时，主对话里对应的条目。 */
+  topicItem?: string;
   text: string;
 }
 
@@ -191,15 +193,41 @@ export class CollaborationStore {
       .run(sessionId, pluginId ?? null, text, unknown?.id ?? null, unknown?.revision ?? null);
   }
 
+  /** 话题最近一次交回。 */
+  topicResult(topicId: string) {
+    const row = this.db.prepare(`SELECT payload FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'topicResult'
+      ORDER BY rowid DESC LIMIT 1`).get(topicId);
+    return row && JSON.parse(String(row.payload)) as TopicResultItem;
+  }
+
+  addTopicMessage(sessionId: string, topicId: string, itemId: string, text: string) {
+    const { lastInsertRowid } = this.db.prepare("INSERT INTO session_messages(session_id, text) VALUES (?, ?)").run(sessionId, text);
+    this.db.prepare("INSERT INTO topic_messages VALUES (?, ?, ?)").run(lastInsertRowid, topicId, itemId);
+  }
+
+  /** 用户在这个会话里亲自输入的原文。 */
+  quotes(sessionId: string) {
+    return this.db.prepare(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.startedAt') AS time FROM items
+      WHERE session_id = ? AND json_extract(payload, '$.type') = 'userMessage' AND json_extract(payload, '$.replyFrom') IS NULL
+        AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %' AND trim(json_extract(payload, '$.text')) != ''
+        AND NOT EXISTS (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)
+      ORDER BY rowid`).all(sessionId).map(row => ({ text: String(row.text), time: row.time === null ? undefined : Number(row.time) }));
+  }
+
   nextMessage(sessionId: string): SessionMessage | undefined {
+    // 话题在送达前又交回过，只送最新一版。
+    this.db.prepare(`UPDATE session_messages SET state = 'sent' WHERE session_id = ? AND state = 'pending' AND id IN (
+      SELECT old.message_id FROM topic_messages old JOIN topic_messages new
+        ON new.topic_id = old.topic_id AND new.message_id > old.message_id)`).run(sessionId);
     // 排队期间已恢复联系的委派会照常交回执，不再为它单独唤醒一次。
     this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending' AND delegation_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
         WHERE k.session_id = session_messages.session_id AND k.id = delegation_id
         AND json_extract(i.payload, '$.delegation.state') = 'unknown')`).run(sessionId);
-    const row = this.db.prepare(`SELECT id, plugin_id, text FROM session_messages
+    const row = this.db.prepare(`SELECT id, plugin_id, text, item_id FROM session_messages LEFT JOIN topic_messages ON message_id = id
       WHERE session_id = ? AND state = 'pending' ORDER BY id LIMIT 1`).get(sessionId);
-    return row && { messageId: Number(row.id), text: String(row.text), ...(row.plugin_id !== null && { pluginId: String(row.plugin_id) }) };
+    return row && { messageId: Number(row.id), text: String(row.text), ...(row.plugin_id !== null && { pluginId: String(row.plugin_id) }),
+      ...(row.item_id !== null && { topicItem: String(row.item_id) }) };
   }
 
   steeringMessage({ messageId }: SessionMessage, steering: boolean) {
@@ -252,7 +280,9 @@ export class CollaborationStore {
 
   mute(sessionId: string) {
     this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND pending IS NOT NULL").run(sessionId);
-    this.db.prepare("DELETE FROM session_messages WHERE session_id = ? AND state = 'pending'").run(sessionId);
+    // 话题的结论是和用户商定的，停止任务时保留待送。
+    this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending'
+      AND NOT EXISTS (SELECT 1 FROM topic_messages WHERE message_id = id)`).run(sessionId);
   }
 
   override(sessionId: string) {

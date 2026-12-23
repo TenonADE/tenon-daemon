@@ -21,7 +21,7 @@ export function validateTool(tool: PluginTool) {
 }
 
 export function checkTools(manifests: PluginManifest[]) {
-  const names = new Set(definitions(true, true, false, false, true, true, true, true).map(tool => tool.name));
+  const names = new Set(definitions(true, true, false, false, true, true, true, true, true, true).map(tool => tool.name));
   for (const manifest of manifests) {
     for (const tool of manifest.contributes.session?.tools ?? []) {
       if (names.has(tool.name)) fail("InvalidPlugin", "Duplicate tool name: " + tool.name);

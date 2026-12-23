@@ -156,7 +156,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect(await memoryInfo()).toMatchObject({ enabled: true, status: "running", autoBind: false });
     for (const session of [before, await create()]) await expect(session.data("memory_list")).rejects.toMatchObject(denied);
     const unrelated = await create("b", [memory]);
-    expect(await one.invoke("list_projects")).toEqual([{ id: "a", name: "a" }, { id: "b", name: "b" }]);
+    expect(await one.invoke("list_projects")).toEqual(["a", "b"].map(id => ({ id, name: id, path: expect.any(String) })));
     const content = { op: "create", id: "x", content: "one only" };
     await one.data("memory_item", content);
     await one.data("memory_item", { ...content, projectId: "b", content: "shared" });
@@ -194,6 +194,34 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await enable("super-agent", false);
     expect(await one.data("memory_list")).toEqual([{ id: "x", content: "one only" }]);
     await expect(one.invoke("list_projects")).rejects.toMatchObject(denied);
+  });
+
+  it("话题只读主对话的私有记忆、项目记忆和任务清单，主对话停用插件后收回", async () => {
+    const { create, client, enable, agent } = await setup();
+    await enable("super-agent");
+    const main = await create("a", managed);
+    await main.data("memory_item", { op: "create", id: "x", content: "private" });
+    await main.data("memory_item", { op: "create", id: "p", content: "shared", projectId: "a" });
+    await main.data("task", { op: "upsert", title: "Build" });
+    const topic = await client.request({ type: "OpenTopic", sessionId: main.id });
+    expect(topic.plugins).toEqual([memory]);
+    const { invoke, data } = await agent(topic.id);
+    expect(await data("memory_list")).toEqual([{ id: "x", content: "private" }]);
+    expect(await data("memory_search", { keyword: "shared", projectId: "a" })).toMatchObject([{ id: "p" }]);
+    expect(await data("memory_item", { op: "read", id: "x" })).toEqual({ id: "x", content: "private" });
+    expect((await data("task", { op: "list" })).tasks).toMatchObject([{ title: "Build" }]);
+    const refused = { detail: { code: "PluginError" } };
+    const writes: PluginToolArguments[] = [{ op: "create", id: "y", content: "z" }, { op: "update", id: "x", content: "z" }, { op: "delete", id: "x" }];
+    for (const args of writes) {
+      await expect(invoke("memory_item", args)).rejects.toMatchObject(refused);
+    }
+    await expect(invoke("task", { op: "upsert", title: "Other" })).rejects.toMatchObject(refused);
+    expect(await main.data("memory_list")).toEqual([{ id: "x", content: "private" }]);
+    expect((await main.data("task", { op: "list" })).tasks).toHaveLength(1);
+    const { items } = await client.request({ type: "GetSessionInjections", sessionId: topic.id });
+    expect(items.map(i => i.name).sort()).toEqual(["memory_item", "memory_list", "memory_search", "read_session", "submit_topic", "task", "topic"]);
+    await enable("super-agent", false);
+    await expect(invoke("task", { op: "list" })).rejects.toMatchObject(denied);
   });
 
   it("只有创建时绑定的会话是 Super Agent，解绑后可以重新绑定，负责的项目可以省略", async () => {

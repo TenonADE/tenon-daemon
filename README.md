@@ -41,6 +41,7 @@ pnpm test
 | `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
 | `src/core/change-run.ts`、`src/core/history.ts` | 切换运行、预算回放与历史分页 |
 | `src/mcp/`、`src/api/mcp-access.ts` | stdio 工具、注入量估算和按会话授权 |
+| `src/core/topics.ts` | 总管的话题：开出、提议、交回和记录文件 |
 | `src/core/remote-projects.ts` | 其他电脑上的项目：汇总可选项、核对总管的绑定 |
 | `src/plugins/` | 本地目录预览和安装、插件进程、双向 JSON-RPC、动作与视图 |
 | `src/api/` | Unix socket、局域网加密通道、配对、连接路由、订阅和协议客户端 |
@@ -300,6 +301,24 @@ tenon session super-agent "$ROOT" --agent-approval follow --clear-role
 
 本机和已配对用户修改前须协商 `superAgentSettings`。会话须直接绑定声明 `coordinator` 的插件。停用后仍可修改，解绑后只保留设置，重新绑定并启用后生效。MCP、插件和 daemon 间连接不能修改。
 
+## 话题
+
+话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录、负责的项目和插件，但不能委派、分叉或更换上下文。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
+
+```sh
+tenon topic open "$ROOT" --title "登录方案" --message "比较两种方案"
+tenon topic open "$ROOT" --turn "$TURN_ID"
+tenon topic open "$ROOT" --continue "$TOPIC" --archive-previous
+tenon topic open "$ROOT" --proposal "$ITEM_ID:$PROPOSAL_ID" --runtime "$CODEX"
+tenon topic list "$ROOT"
+```
+
+- 总管用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
+- 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
+- 交回只把结论、遗留问题和目录位置送给主对话：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
+- 话题里可以读主对话、它的私有记忆、负责项目的记忆和任务清单，不能写。
+- Runtime 须支持会话级 MCP，否则不能开话题。
+
 ## 本机委派与回执
 
 人的 CLI 入口始终可用。以下命令均输出 JSON，`--from` 指定发起会话，省略 `--project` 沿用其项目。`--task` 和标准输入二选一，管道保留原文。配置选项与 `session create` 相同。
@@ -412,10 +431,12 @@ tenon mcp --session "$ROOT"
 | 工具 | 范围 |
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
-| `list_projects` | 仅协调会话可用，列出授权项目 ID 与名称，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
+| `list_projects` | 仅协调会话可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
 | `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
+| `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
+| `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
 | `send_message`、`cancel` | 给下级发新轮，指定 `turnId` 时引导。派到其他电脑的任务用 `delegationId` 指定，`steer: true` 插入正在进行的一轮，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
@@ -426,7 +447,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 667 tokens，开启时 799 tokens，启用了工作区提供者时 851 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，另计插件的 `task` 和说明共 540 tokens。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 430 tokens。话题没有委派工具，增加 `submit_topic` 171、`read_session` 79 和话题说明约 160 tokens（从消息分出时约 194），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 `SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
 
@@ -456,8 +477,9 @@ tenon instructions set --base off
 | 基础说明 | `tenon` / `base` | 默认开启，约 85 tokens，没有委派工具时约 56 tokens。开关存于 `config.json` 的 `instructions.base` |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
+| 话题说明 | `tenon` / `topic` | 话题，约 160 tokens，从消息分出时约 194 tokens |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
-| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
+| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管和它的话题，派出的子会话不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 
 | harness | 送达方式 |
 | --- | --- |
@@ -481,7 +503,7 @@ tenon instructions set --base off
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
-新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定和 Super Agent 设置。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
+新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 
 ## 手动交接
 

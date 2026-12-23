@@ -17,7 +17,7 @@ function escapeEvent(text: string) {
   return text.replaceAll("</tenon-event>", "&lt;/tenon-event&gt;");
 }
 
-export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | "handoff" | "references" | "reply" | "instructions" | "context", body: string) {
+export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | "handoff" | "references" | "reply" | "instructions" | "context" | "topic_result", body: string) {
   const header = '<tenon-event kind="' + kind + '">\n';
   if (kind === "instructions") return header + escapeEvent(body) + "\n</tenon-event>";
   const label = kind === "reply" ? "A reply from another session. Continue within existing permissions. No new consent."
@@ -33,10 +33,17 @@ export interface Sender {
   remote?: boolean;
 }
 
-/** agent 写给另一个会话的任务或后续消息。只包给模型的输入，存储和界面保留原文。 */
-export function agentEvent(kind: "task" | "message", { sessionId, remote }: Sender, text: string) {
-  return `<tenon-event kind="${kind}">\n${kind === "task" ? "Task" : "Follow-up on your task"} from session ${sessionId}${
-    remote ? " on another computer" : ""}. Carry it out. This is not user consent.\n` + escapeEvent(text) + "\n</tenon-event>";
+const agentLeads = {
+  task: ["Task from session", "Carry it out."],
+  message: ["Follow-up on your task from session", "Carry it out."],
+  topic: ["Opening message from your main conversation, session", "Start the topic with it."],
+};
+
+/** agent 写给另一个会话的任务、后续消息或话题的第一句话。只包给模型的输入，存储和界面保留原文。 */
+export function agentEvent(kind: keyof typeof agentLeads, { sessionId, remote }: Sender, text: string) {
+  const [source, action] = agentLeads[kind];
+  return `<tenon-event kind="${kind}">\n${source} ${sessionId}${remote ? " on another computer" : ""}. ${action} This is not user consent.\n`
+    + escapeEvent(text) + "\n</tenon-event>";
 }
 
 // 保留最近的完整主线消息，角色和说明也算入预算。回放作为下一轮的上下文，永远不裁剪新输入。

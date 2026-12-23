@@ -104,7 +104,7 @@ it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区�
   const { a, b, tool, id, solo, boss, runtimeId, peerId, path, driver } = await setup();
   expect(boss.plugins).toContainEqual({ pluginId: "boss", projectIds: ["work"],
     remoteProjects: [{ peerId, projectId: solo.id, name: solo.name, computer: expect.any(String) }] });
-  expect(await tool("list_projects")).toEqual([{ id: "work", name: expect.any(String) },
+  expect(await tool("list_projects")).toEqual([{ id: "work", name: expect.any(String), path: expect.any(String) },
     { id: id(solo.id), name: solo.name, computer: boss.plugins![0]!.remoteProjects![0].computer }]);
   const { targets } = await tool("list_runtimes", { projectId: id(solo.id) });
   expect(targets).toMatchObject([{ peerId, projectId: solo.id, runtime: { id: runtimeId } }]);

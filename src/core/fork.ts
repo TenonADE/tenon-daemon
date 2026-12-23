@@ -3,7 +3,8 @@ import {
   applyItemDelta, type ForkPoint, type ForkSession, type HistoryMessage, type Request, type Run,
   type Session, type SessionItem,
 } from "@tenonade/protocol";
-import type { Store } from "../storage/store.js";
+import type { Replay } from "../storage/collaboration.js";
+import type { NewEvent, Store } from "../storage/store.js";
 import { checkCancelled, fail } from "./errors.js";
 import { estimate, selectReplay } from "./history.js";
 import type { LiveRun, Runs } from "./runs.js";
@@ -60,44 +61,62 @@ function capture(store: Store, sessionId: string, at: ForkPoint) {
   return { throughSeq, prefix, run, point };
 }
 
-export async function forkSession(runs: Runs, request: Request, command: ForkSession, signal: AbortSignal) {
-  const { sessionId, at, title, replayBudgetTokens = 16_000 } = command;
+/** 已打开、尚未提交的新会话。prefix 是它从来源带来的历史。 */
+export interface Opened {
+  live: LiveRun;
+  prefix?: HistoryMessage[];
+  replay?: Omit<Replay, "runId">;
+}
+
+/** 按来源会话的某一点打开 session，并写好它的 forkedFrom。不能原生分叉或换了 Runtime 时回放。 */
+export async function openFork(runs: Runs, session: Session, sessionId: string, at: ForkPoint, signal: AbortSignal,
+  { preference, replayBudgetTokens = 16_000 }: { preference?: boolean; replayBudgetTokens?: number } = {}): Promise<Opened> {
   const { store } = runs;
   const source = store.session(sessionId);
   const { throughSeq, prefix, run, point } = capture(store, sessionId, at);
+  session.forkedFrom = { sessionId, at, throughSeq, method: "native", replayedTokens: 0 };
+  if (point && !run.peerId && !source.remote && !session.remote && run.runtimeId === session.runtimeId) {
+    const live = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
+    if (live) return { live, prefix };
+  }
+  const replay = selectReplay(prefix.map((message, index) => ({ index: index + 1, message })).reverse(), replayBudgetTokens);
+  session.forkedFrom = { sessionId, at, throughSeq, method: "replay", replayBudgetTokens, replayedTokens: estimate(replay.prompt) };
+  return { live: await runs.open(session, signal, { preference, replay }), prefix, replay };
+}
+
+/** 一次提交新会话、首个 Run、drafts 和其他会话的变化。 */
+export function saveOpened(runs: Runs, request: Request, session: Session, { live, prefix = [], replay }: Opened,
+  drafts: NewEvent[] = [], others: { sessionId: string; drafts: NewEvent[] }[] = [], preference = true) {
+  const { store } = runs;
+  store.keepListFields(session);
+  store.commitBatch([{ sessionId: session.id, drafts: [
+    { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run }, ...drafts,
+  ] }, ...others], { request, result: session }, () => {
+    store.work.setTools(session.id, preference);
+    store.work.savePrefix(session.id, prefix);
+    store.work.saveInstructions(session.id, live.run.nativeSessionId, live.instructions);
+    if (replay) store.work.saveReplay(session.id, { ...replay, runId: live.run.id });
+  });
+  runs.live.set(session.id, live);
+}
+
+export async function forkSession(runs: Runs, request: Request, command: ForkSession, signal: AbortSignal) {
+  const { sessionId, at, title, replayBudgetTokens } = command;
+  const source = runs.store.session(sessionId);
   const preference = runs.preference(sessionId);
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
     remote: source.remote, config: source.config, title, titleSource: title ? "user" : undefined,
     canDelegate: source.canDelegate, unattended: false,
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
-    forkedFrom: { sessionId, at, throughSeq, method: "native", replayedTokens: 0 },
   };
-  let native: LiveRun | undefined;
-  if (point && !run.peerId && !source.remote && run.runtimeId === source.runtimeId) {
-    native = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
-  }
-  const replay = native ? undefined :
-    selectReplay(prefix.map((message, index) => ({ index: index + 1, message })).reverse(), replayBudgetTokens);
-  if (replay) {
-    session.forkedFrom = { sessionId, at, throughSeq, method: "replay", replayBudgetTokens, replayedTokens: estimate(replay.prompt) };
-  }
-  const live = native ?? await runs.open(session, signal, { preference, replay });
+  const opened = await openFork(runs, session, sessionId, at, signal, { preference, replayBudgetTokens });
   try {
     checkCancelled(signal);
-    store.keepListFields(session);
-    store.commitBatch([{ sessionId: session.id, drafts: [
-      { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
-    ] }], { request, result: session }, () => {
-      store.work.setTools(session.id, preference);
-      store.work.savePrefix(session.id, prefix);
-      store.work.saveInstructions(session.id, live.run.nativeSessionId, live.instructions);
-      if (replay) store.work.saveReplay(session.id, { ...replay, runId: live.run.id });
-    });
-    runs.live.set(session.id, live);
+    saveOpened(runs, request, session, opened, undefined, undefined, preference);
     return session;
   } catch (error) {
-    await live.native.close();
+    await opened.live.native.close();
     throw error;
   }
 }

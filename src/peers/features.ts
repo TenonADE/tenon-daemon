@@ -15,7 +15,7 @@ export const clientFeatures = { ...peerFeatures, plugins: true, attachments: tru
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: false };
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -34,6 +34,8 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  // 话题的第一条消息与发送同样的内容需要同样的能力。
+  const message = command.type === "OpenTopic" ? command.message : command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
   if (["GetLogStatus", "SetTestLogging", "ClearLogs"].includes(command.type) && !features.logManagement) {
     fail("PeerUnsupported", "Log management unavailable");
   }
@@ -69,19 +71,19 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (!features.sessionCollaboration && (
     ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||
-    (command.type === "SendTurn" || command.type === "SteerTurn") && command.references ||
+    message?.references ||
     (command.type === "Delegate" || command.type === "ListDelegationTargets") && command.sourceProjectId ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
   if (!features.remoteProjects && (
     ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions", "ReadPeerSession"].includes(command.type) ||
-    (command.type === "SendTurn" || command.type === "SteerTurn") && command.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
+    message?.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
     command.type === "ResolveDelegationTarget" && command.head ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
   if (!features.attachments && (command.type === "UploadAttachment" || command.type === "ReadAttachment" ||
-      (command.type === "SendTurn" || command.type === "SteerTurn") && command.attachments)) {
+      message?.attachments)) {
     fail("PeerUnsupported", "Upgrade the daemon to support attachments");
   }
   if (!features.sessionManagement && (command.type === "UpdateSession" || command.type === "AddProject" ||
@@ -93,6 +95,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");
   if (command.type === "SendRemoteMessage" && !features.remoteMessages) {
     fail("PeerUnsupported", "Upgrade the daemon to message tasks on other computers");
+  }
+  if (["OpenTopic", "ProposeTopics", "SubmitTopic"].includes(command.type) && !features.topics) {
+    fail("PeerUnsupported", "Upgrade the daemon to use topics");
   }
   if (command.type === "SetSuperAgentSettings" && !features.superAgentSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to configure Super Agent sessions");

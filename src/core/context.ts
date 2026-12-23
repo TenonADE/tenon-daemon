@@ -63,14 +63,16 @@ function section(info: Pick<ContextSection, "kind" | "pluginId">, { lines, omitt
 
 async function collectPlugins(runs: Runs, session: Session, signal: AbortSignal) {
   // 协调插件的任务清单放在其他插件的内容之后。
-  const plugins = runs.plugins.enabled(session).filter(p => p.manifest.contributes.contextRefresh)
+  const plugins = runs.toolPlugins(session).filter(p => p.manifest.contributes.contextRefresh)
     .sort((a, b) => Number(!!a.manifest.contributes.coordinator) - Number(!!b.manifest.contributes.coordinator));
   const maxTokens = Math.min(limits.plugin, Math.floor(limits.plugins / Math.max(1, plugins.length)));
-  return Promise.all(plugins.map(async ({ manifest: { id: pluginId, name }, builtin }) => {
+  return Promise.all(plugins.map(async plugin => {
+    const { id: pluginId, name } = plugin.manifest;
     const info = { kind: "plugin" as const, pluginId };
     try {
+      const { source, scope } = runs.pluginCaller(session, plugin);
       const { title, entries, omitted, more } = await runs.plugins.running(pluginId).rpc.request({ method: "context.collect", params: {
-        sessionId: session.id, maxTokens, ...(builtin && { scope: runs.memoryScope(session) }),
+        sessionId: source.id, maxTokens, ...(scope && { scope }),
       } }, AbortSignal.any([signal, AbortSignal.timeout(collectTimeout)])) as ContextCollectResult;
       const heading = clip(title, 20), hint = clip(more, 100);
       const kept = fit(entries.map(entry), maxTokens - contextTokens(heading + hint) - 20);
