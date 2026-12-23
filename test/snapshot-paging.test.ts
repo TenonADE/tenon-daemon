@@ -352,6 +352,19 @@ it("工具改动的文件过多时省略 diff，首屏仍能取出", () => {
   expect(first.items).toMatchObject(["one", "two"].map(title => ({ title, status: "running", content: [{ type: "markdown" }] })));
 });
 
+it("审批涉及的文件过多时省略 diff，其余内容不变，首屏仍能取出", () => {
+  const store = memory();
+  start(store, "a");
+  const diffs = Array.from({ length: 6000 }, (_, i) => ({ type: "diff" as const, path: "/work/" + "目录/".repeat(6) + i,
+    hunks: [], additions: 1, deletions: 1, truncated: false }));
+  const ask = { ...approval("ask", "a", "call"), prompt: "改名".repeat(2000) };
+  add(store, tool("call", "a", { kind: "edit", status: "pending", content: diffs }), { ...ask, diffs });
+  notices(store, "a", 3);
+  const first = page(store, 2);
+  expect(first.truncatedItems).toEqual(["call", "ask"]);
+  expect(first.outsideItems![1]).toMatchObject({ ...ask, diffs: undefined });
+});
+
 it("父条目与子条目合计放不下时一起截短，翻到父条目时换成完整内容", () => {
   const store = memory();
   start(store, "a");

@@ -61,6 +61,8 @@ export function shorten(item: SessionItem, max: number): SessionItem {
     short = JSON.parse(JSON.stringify(short), (key, value) =>
       typeof value === "string" && value.length > keep && key !== "url" ? tail(value, keep) : value);
   }
+  // 省略 diff 后从原条目重新截短，说明文字能完整放下就不截。
+  if (item.type === "approval" && item.diffs && !canFit(short)) return shorten({ ...item, diffs: undefined }, max);
   return short.type === "tool" ? compactTool(short, canFit) : short;
 }
 
