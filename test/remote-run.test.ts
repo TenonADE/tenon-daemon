@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, symlinkSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { OpenRemoteRun, PeerAccess, RemoteRunEvent, SessionPlugin, Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
