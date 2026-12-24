@@ -39,7 +39,7 @@ async function user(features: PeerFeatures) {
   onTestFinished(() => { output.destroy(); });
   const { receive } = serveConnection({
     output, send: message => output.write(JSON.stringify(message)),
-  }, core, logs, peers, { clientId: "phone", direct: startDirect(peers, () => {}, logs) });
+  }, core, logs, peers, { version: "test" }, { clientId: "phone", direct: startDirect(peers, () => {}, logs) });
   receive({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
   receive(request({ type: "ListSessions", subscribe: true }));
   await vi.waitUntil(() => frames.length === 2, { interval: 0 });

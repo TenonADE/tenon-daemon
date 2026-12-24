@@ -41,7 +41,9 @@ export async function secureClient(ws: MessageSocket, device: Device, target: Ta
   }
   async function hello(features?: PeerFeatures) {
     send({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
-    expect(await next()).toMatchObject({ type: "Welcome", device, version: 4 });
+    const welcome = await next();
+    expect(welcome).toMatchObject({ type: "Welcome", device, version: 4 });
+    return welcome;
   }
   async function call(command: Command) {
     send(request(command));
