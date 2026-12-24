@@ -8,6 +8,7 @@ import { clientFeatures, requireFeatures } from "../src/peers/features.js";
 import { Store } from "../src/storage/store.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin, request, tempHome, testCore } from "./helpers.js";
+import { remotePair } from "./remote-pair.js";
 import { launch } from "./socket.js";
 
 const code = (code: string) => ({ detail: { code } });
@@ -165,7 +166,7 @@ it("对话分组推给其他客户端，加入沿用已有名字，改名和解�
   expect(await groups(again)).toEqual({ [a]: undefined, [b]: undefined });
 });
 
-it("Super Agent、话题和 Super Agent 派出的任务不能进分组，前两者也不能稍后提醒", async () => {
+it("Super Agent 和话题不能进分组或稍后提醒，Super Agent 派出的任务都可以", async () => {
   const { client, runtime } = await launch();
   const path = bossPlugin();
   const { digest } = await client.request({ type: "InspectPlugin", path });
@@ -177,9 +178,10 @@ it("Super Agent、话题和 Super Agent 派出的任务不能进分组，前两�
     projectId: "work", targetRuntimeId: runtime.id, task: "done", notification: "none" });
   const update = (sessionId: string, fields: Partial<UpdateSession>) => client.request({ type: "UpdateSession", sessionId, ...fields });
   const group = { id: "g", name: "登录" };
-  for (const id of [main.id, topic.id, childSessionId!]) await expect(update(id, { group })).rejects.toMatchObject(code("Forbidden"));
-  for (const id of [main.id, topic.id]) await expect(update(id, { snoozedUntil: later })).rejects.toMatchObject(code("Forbidden"));
-  expect(await update(childSessionId!, { snoozedUntil: later, pin: "project" })).toMatchObject({ snoozedUntil: later });
+  for (const id of [main.id, topic.id]) {
+    for (const fields of [{ group }, { snoozedUntil: later }]) await expect(update(id, fields)).rejects.toMatchObject(code("Forbidden"));
+  }
+  expect(await update(childSessionId!, { snoozedUntil: later, pin: "project", group })).toMatchObject({ snoozedUntil: later, group });
 });
 
 it("项目分组推给其他客户端，移除的项目重新添加后回到分组", async () => {
@@ -192,8 +194,9 @@ it("项目分组推给其他客户端，移除的项目重新添加后回到分�
   await watcher.request({ type: "ListProjects", subscribe: true });
   const groups = async () => (await watcher.request({ type: "ListProjects" })).projects.map(p => p.group?.name);
   const update = (projectId: string, name: string) => client.request({ type: "UpdateProject", projectId, group: { id: "g", name } });
-  expect(await update(join(home, "a"), "Tenon")).toMatchObject({ name: "a", group: { id: "g", name: "Tenon" } });
-  expect((await update("b", "旧名字")).group).toEqual({ id: "g", name: "Tenon" });
+  const first = await update(join(home, "a"), "Tenon");
+  expect(first).toMatchObject({ name: "a", group: { id: "g", name: "Tenon", updatedAt: expect.any(Number) } });
+  expect((await update("b", "旧名字")).group).toEqual(first.group);
   await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("projects"));
   await client.request({ type: "RemoveProject", projectId: "b" });
   changed.mockClear();
@@ -204,6 +207,30 @@ it("项目分组推给其他客户端，移除的项目重新添加后回到分�
   expect((await client.request({ type: "UpdateProject", projectId: "b", group: null })).group).toBeUndefined();
   await client.request({ type: "UpdateGroup", list: "projects", groupId: "g", name: null });
   expect(await groups()).toEqual([undefined, undefined]);
+});
+
+it("两台电脑的项目用同一个分组 ID，各存自己的成员，改名时间晚的是最新名字", async () => {
+  const { a, b } = await remotePair();
+  const all = [a.client, b];
+  await a.client.request({ type: "UpdateProject", projectId: "work", group: { id: "g", name: "Tenon" } });
+  await b.request({ type: "UpdateProject", projectId: "match", group: { id: "g", name: "Tenon" } });
+  const list = async (client: Client) => (await client.request({ type: "ListProjects" })).projects.flatMap(p => p.group ?? []);
+  const [mine] = await list(a.client);
+  const [theirs] = await list(b);
+  const now = vi.spyOn(Date, "now").mockReturnValue(Math.max(mine!.updatedAt, theirs!.updatedAt) + 1000);
+  const renamed = { type: "UpdateGroup", list: "projects", groupId: "g", name: "产品" } as const;
+  await b.request(renamed);
+  const [fresh] = await list(b);
+  expect(await list(a.client)).toEqual([mine]);
+  expect(fresh).toMatchObject({ id: "g", name: "产品" });
+  expect(fresh!.updatedAt).toBeGreaterThan(theirs!.updatedAt);
+  // 名字没变时不改时间。
+  now.mockReturnValue(fresh!.updatedAt + 1000);
+  await b.request(renamed);
+  now.mockRestore();
+  expect(await list(b)).toEqual([fresh]);
+  await Promise.all(all.map(client => client.request({ ...renamed, name: null })));
+  for (const client of all) expect(await list(client)).toEqual([]);
 });
 
 it("没有协商 sessionOrganization 时拒绝新命令和新字段，agent 不能使用", async () => {

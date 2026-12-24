@@ -83,7 +83,7 @@ export function updateProject(file: string, deviceId: string, change: UpdateProj
   if (change.group === null) delete config.projects[index].group;
   else if (change.group) {
     const { id, name } = change.group;
-    config.projects[index].group = groupMembers(config, id)[0]?.group ?? { id, name: name.trim() };
+    config.projects[index].group = groupMembers(config, id)[0]?.group ?? { id, name: name.trim(), updatedAt: Date.now() };
   }
   const project = projectsFrom(config.projects, deviceId)[index]!;
   writePrivateJson(file, config);
@@ -97,9 +97,10 @@ function groupMembers(config: ReturnType<typeof readConfig>, groupId: string) {
 
 export function updateProjectGroup(file: string, { groupId, name }: UpdateGroup) {
   const config = readConfig(file);
+  const updatedAt = Date.now();
   for (const entry of groupMembers(config, groupId)) {
     if (name === null) delete entry.group;
-    else entry.group.name = name.trim();
+    else if (entry.group.name !== name.trim()) entry.group = { id: groupId, name: name.trim(), updatedAt };
   }
   writePrivateJson(file, config);
 }

@@ -10,7 +10,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
-  directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false,
+  directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -31,7 +31,7 @@ export function peerCommand(command: Command) {
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
-    case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return true;
+    case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": case "ListPeerGroups": return true;
     default: return false;
   }
 }
@@ -113,6 +113,14 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
       command.type === "UpdateSession" && (command.pin !== undefined || command.snoozedUntil !== undefined || command.group !== undefined) ||
       command.type === "UpdateProject" && command.group !== undefined)) {
     fail("PeerUnsupported", "Upgrade the daemon to pin to a computer or project, snooze or group");
+  }
+  if (!features.sessionOrganization && (command.type === "ReadAvatar" ||
+      command.type === "SetSuperAgentSettings" && command.avatar !== undefined)) {
+    fail("PeerUnsupported", "Upgrade the daemon to use Super Agent avatars");
+  }
+  if (!features.delegationGroups && (command.type === "ListPeerGroups" ||
+      (command.type === "Delegate" || command.type === "AcceptRemoteDelegation") && command.group !== undefined)) {
+    fail("PeerUnsupported", "Upgrade the daemon to choose a group for tasks");
   }
   if (["GetAgentApproval", "SetAgentApproval", "DecideAgentApproval", "DecideRemoteApproval"].includes(command.type)
       && !features.agentApproval) fail("PeerUnsupported", "Upgrade the daemon to support agent approval");

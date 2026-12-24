@@ -107,6 +107,10 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+  -- Super Agent 上传的头像，每个会话只存当前这一张。
+  CREATE TABLE IF NOT EXISTS avatars (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id), id TEXT NOT NULL, mime_type TEXT NOT NULL, bytes BLOB NOT NULL
+  ) STRICT;
   -- 主会话和它的原生子 agent 记在同一个 session_id 下。
   CREATE TABLE IF NOT EXISTS usage_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),

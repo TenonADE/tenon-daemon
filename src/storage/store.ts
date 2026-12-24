@@ -5,15 +5,16 @@ import { stateChange } from "../logging/state.js";
 import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type ActivitySummary, type ListChanged, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
+  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { Attachments } from "./attachments.js";
+import { Avatars } from "./avatars.js";
 import { segments } from "./segments.js";
 import { snapshotPage } from "./snapshot-page.js";
 import { openDatabase, transaction } from "./database.js";
@@ -67,8 +68,9 @@ export class Store {
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
   readonly requests: UsageStore;
-  /** 列表内容或某个会话的活动摘要有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string] }>().setMaxListeners(0);
+  readonly avatars: Avatars;
+  /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -78,6 +80,7 @@ export class Store {
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
     this.requests = new UsageStore(this.db);
+    this.avatars = new Avatars(this.db);
   }
 
   close() {
@@ -133,6 +136,17 @@ export class Store {
     return this.activities([sessionId])[0]!;
   }
 
+  /** 最近一次工具调用、回复或错误，用于总管的短文字。跑着和出错时只看最近一轮。 */
+  latestItem(sessionId: string, status: ActivitySummary["status"]) {
+    const types = status === "running" ? ["tool", "agentMessage"] : status === "failed" ? ["error"] : ["agentMessage"];
+    const row = this.db.prepare(`SELECT payload FROM items WHERE session_id = ?1
+      AND (?2 OR turn_id = (SELECT t.id FROM turns t JOIN runs r ON r.id = t.run_id WHERE r.session_id = ?1 ORDER BY t.rowid DESC LIMIT 1))
+      AND json_extract(payload, '$.type') IN (${types.map(type => `'${type}'`)}) AND json_extract(payload, '$.parentItemId') IS NULL
+      AND (json_extract(payload, '$.type') != 'agentMessage' OR trim(json_extract(payload, '$.text'), char(9, 10, 13, 32)) != '')
+      ORDER BY rowid DESC LIMIT 1`).get(sessionId, status === "running" || status === "failed" ? 0 : 1);
+    return row && decodeItem(JSON.parse(String(row.payload)));
+  }
+
   private changesActivity(sessionId: string, event: SessionEvent) {
     switch (event.type) {
       case "TurnStarted": case "TurnEnded": return true;
@@ -173,12 +187,17 @@ export class Store {
     }
     if (snoozedUntil !== undefined) session.snoozedUntil = snoozedUntil ?? undefined;
     if (group !== undefined) {
-      session.group = group ? this.members(group.id)[0]?.group ?? { id: group.id, name: group.name.trim(), updatedAt: Date.now() } : undefined;
+      session.group = group ? this.savedGroup(group) : undefined;
     }
     const parents = archived === false ? this.archived(session) : [];
     this.commitBatch([{ sessionId, drafts: [{ type: "SessionUpdated", session }] }, ...parents.map(restored)],
       { request, result: session });
     return session;
+  }
+
+  /** 加入分组时写进会话的内容。这台电脑上已有成员时沿用它们的名字。 */
+  savedGroup({ id, name }: Group): SavedGroup {
+    return this.members(id)[0]?.group ?? { id, name: name.trim(), updatedAt: Date.now() };
   }
 
   private members(groupId: string) {
@@ -406,7 +425,11 @@ export class Store {
   }
 
   // 密文问题只能核对会话和题目 ID。回执不保存答案、摘要或可离线猜测的散列。
+  // 头像只留内容标识，换掉的图片不会留在回执里。
   commandKey(command: Command) {
+    if (command.type === "SetSuperAgentSettings" && command.avatar?.type === "image") {
+      return JSON.stringify({ ...command, avatar: { type: "image", id: hash("sha256", command.avatar.data) } });
+    }
     if (command.type === "AnswerQuestion") {
       const item = this.item(command.sessionId, command.questionId);
       if (item?.type === "question" && item.secret) {
@@ -436,6 +459,7 @@ export class Store {
     const logs = this.logs;
     const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
     const active = new Set<string>();
+    const progress = new Set<string>();
     const needsUser = new Set<string>();
     let listed = false;
     const result = transaction(this.db, () => {
@@ -467,6 +491,7 @@ export class Store {
               if (event.type === "TurnEnded" && event.status === "failed") needsUser.add(sessionId);
               if ("item" in event && awaitsUser(event.item)) needsUser.add(this.owner(sessionId));
             }
+            if (event.type === "ItemDelta" || "item" in event && ["tool", "agentMessage"].includes(event.item.type)) progress.add(sessionId);
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
@@ -504,6 +529,7 @@ export class Store {
     }
     if (listed) this.lists.emit("changed", "sessions");
     for (const id of active) this.lists.emit("activity", id);
+    for (const id of progress) this.lists.emit("progress", id);
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
   }

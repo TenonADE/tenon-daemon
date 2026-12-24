@@ -20,6 +20,7 @@ import { readForPeer, type Sender } from "./history.js";
 import { requireComputer } from "./remote-projects.js";
 import type { Approvals } from "./approvals.js";
 import type { LiveRun, Runs } from "./runs.js";
+import { localGroups, type TaskGroups } from "./task-groups.js";
 
 function status({ request, delegation, changeSeq, reason }: Inbound): RemoteDelegationStatus {
   return { type: "RemoteDelegationStatus", key: request.key, delegation, changeSeq, reason };
@@ -80,6 +81,7 @@ export class RemoteDelegations {
     private readonly stop: (id: string, newer: Set<string>) => Promise<unknown>,
     private readonly deliver: (command: SendTurn | SteerTurn, signal: AbortSignal,
       options: { sender: Sender; persist: () => void; handing: () => void; refused: () => void }) => Promise<unknown>,
+    private readonly groups: TaskGroups,
   ) {
     peers.on("update", peer => {
       if (shutdown.aborted) return;
@@ -418,6 +420,7 @@ export class RemoteDelegations {
       fail("PeerIdentityMismatch", "Resolved target does not match request");
     }
     const { runtime, projectId, access } = target;
+    const grouping = await this.groups.assign(command, parent, { peerId, projectId }, prior);
     const parentContext = await this.context(store.session(parent.id), path, signal);
     // 预检期间用户可能收回了项目，登记授权或发往对端前再核对。
     const current = store.session(parent.id);
@@ -440,6 +443,7 @@ export class RemoteDelegations {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,
       task, canDelegate, config: command.config, notification, parentContext,
       ...(notification !== "none" && this.runs.scope(current).coordinator && { submitResult: true }),
+      ...(grouping.group && { group: grouping.group }),
     };
     const item: DelegationItem = {
       type: "delegation", id: prior?.id ?? randomUUID(), status: "pending", turnId, notification, task,
@@ -447,7 +451,7 @@ export class RemoteDelegations {
         type: "Delegation", id: key.delegationId, parentSessionId: parent.id, parentDeviceId: parentContext.rootDeviceId,
         rootSessionId: parentContext.rootSessionId, rootDeviceId: parentContext.rootDeviceId, depth: path.length,
         deviceId, targetPeerId: peerId, projectId, base: resolved.base, runtimeId: targetRuntimeId, canDelegate,
-        effectiveAccess: access, permissionMode, state: "queued", revision: 0, ...(permissionRequest && { permissionRequest }),
+        effectiveAccess: access, permissionMode, state: "queued", revision: 0, ...(permissionRequest && { permissionRequest }), ...grouping,
       },
     };
     checkCard(item);
@@ -509,6 +513,7 @@ export class RemoteDelegations {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command);
       case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(sourcePeerId, command);
+      case "ListPeerGroups": return localGroups(this.runs);
       case "AcceptRemoteDelegation": {
         const operation = this.accept(sourcePeerId, command, signal);
         this.accepting.add(operation);
@@ -679,6 +684,7 @@ export class RemoteDelegations {
       const child: Session = {
         type: "Session", id, projectId, workspaceId: workspace.id, runtimeId: runtime.id, title: delegatedTitle(task),
         kind: "main", titleSource: "delegation", readOnly: false, config, canDelegate, unattended,
+        ...(request.group && { group: store.savedGroup(request.group) }),
         delegatedFrom: { deviceId: rootDeviceId, peerId: source, sessionId: key.parentSessionId, delegationId: key.delegationId,
           ...(parentContext.authorizedMode && { authorizedMode: parentContext.authorizedMode }),
           ...(request.submitResult && { submitResult: true }) },

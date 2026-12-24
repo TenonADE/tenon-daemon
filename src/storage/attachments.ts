@@ -13,7 +13,7 @@ export const attachmentChunk = 512 * 1024;
 const maxImage = 3.75 * 1024 * 1024;
 const unsentLifetime = 7 * 24 * 60 * 60 * 1000;
 
-function mimeType(head: Buffer, whole: boolean) {
+export function mimeType(head: Buffer, whole: boolean) {
   const text = head.toString("latin1");
   if (text.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
   if (text.startsWith("\xff\xd8\xff")) return "image/jpeg";

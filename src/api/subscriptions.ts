@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  AttentionRef, Credit, GetPluginView, JsonValue, ListChanged, OpenPluginPanel, PeerEvent, PluginContext, PluginPanelMessage, PluginPanelOpened, RemoteRunEvent,
+  ActivitySummary, AttentionRef, Credit, GetPluginView, JsonValue, ListChanged, OpenPluginPanel, PeerEvent, PluginContext, PluginPanelMessage, PluginPanelOpened, RemoteRunEvent,
   PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import type { PanelClose, ViewChanged } from "@tenonade/protocol/plugin-rpc";
@@ -62,6 +62,8 @@ function* peerFrames(streamId: string, event: PeerEvent): Generator<PeerEvent> {
 }
 
 const maxBacklog = 5000;
+// 只有短文字变化时，每个会话最多这么久推一次。
+const textInterval = 1000;
 // 正常的插件会等上一条发出，超过说明它没有等待。
 const maxPanelBacklog = 256;
 
@@ -76,6 +78,9 @@ export class Subscriptions {
   private readonly stopLists = new Map<ListChanged["list"], () => void>();
   private readonly listUpdates = new Set<ListChanged["list"]>();
   private readonly activityUpdates = new Set<string>();
+  private readonly textTimers = new Map<string, NodeJS.Timeout>();
+  private readonly sentTexts = new Map<string, string | undefined>();
+  private describe?: (activity: ActivitySummary) => ActivitySummary;
   private stopPlugins?: () => void;
   private stopRuntimes?: () => void;
   private scheduled = false;
@@ -205,7 +210,8 @@ export class Subscriptions {
     return true;
   }
 
-  watchList(list: ListChanged["list"], enabled: boolean, activities = false) {
+  /** describe 给摘要补上总管的短文字，不提供时也不因文字变化而推送。 */
+  watchList(list: ListChanged["list"], enabled: boolean, activities = false, describe?: (activity: ActivitySummary) => ActivitySummary) {
     if (!enabled) {
       this.stopLists.get(list)?.();
       this.stopLists.delete(list);
@@ -223,12 +229,29 @@ export class Subscriptions {
       this.activityUpdates.add(sessionId);
       this.schedule();
     };
+    // 到时间才取值，所以最后一次变化总会推出去。
+    const progress = (sessionId: string) => {
+      if (this.textTimers.has(sessionId)) return;
+      this.textTimers.set(sessionId, setTimeout(() => {
+        this.textTimers.delete(sessionId);
+        if (describe!(this.store.activity(sessionId)).text !== this.sentTexts.get(sessionId)) active(sessionId);
+      }, textInterval));
+    };
     const { lists } = this.store;
     lists.on("changed", changed);
-    if (list === "sessions" && activities) lists.on("activity", active);
+    if (list === "sessions" && activities) {
+      lists.on("activity", active);
+      this.describe = describe;
+      if (describe) lists.on("progress", progress);
+    }
     this.stopLists.set(list, () => {
       lists.off("changed", changed);
       lists.off("activity", active);
+      lists.off("progress", progress);
+      if (list !== "sessions") return;
+      for (const timer of this.textTimers.values()) clearTimeout(timer);
+      this.textTimers.clear();
+      this.sentTexts.clear();
     });
   }
 
@@ -406,7 +429,12 @@ export class Subscriptions {
     for (const sessionId of this.activityUpdates) {
       if (this.sink.output.writableNeedDrain) return;
       this.activityUpdates.delete(sessionId);
-      if (!this.sink.send({ type: "ActivityUpdated", activity: this.store.activity(sessionId) })) return;
+      let activity = this.store.activity(sessionId);
+      if (this.describe) {
+        activity = this.describe(activity);
+        this.sentTexts.set(sessionId, activity.text);
+      }
+      if (!this.sink.send({ type: "ActivityUpdated", activity })) return;
     }
     for (const [streamId, stream] of this.streams) {
       if (this.sink.output.writableNeedDrain) return;

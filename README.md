@@ -332,6 +332,8 @@ tenon session super-agent "$ROOT" --agent-approval follow --clear-role
 
 本机和已配对用户修改前须协商 `superAgentSettings`。会话须直接绑定声明 `coordinator` 的插件。停用后仍可修改，解绑后只保留设置，重新绑定并启用后生效。MCP、插件和 daemon 间连接不能修改。
 
+头像用同一条命令的 `avatar` 设置，另须协商 `sessionOrganization`，CLI 不提供。可以是内置形象的名字，或 64 KB 以内的正方形 PNG、JPEG、WebP。图片存在数据库的 `avatars` 表，每个会话只留当前一张，会话里只带内容标识，用 `ReadAvatar` 读取。规则见[协议说明](../protocol/docs/v4.md#super-agent-头像)。
+
 ## 话题
 
 话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录、负责的项目和插件，但不能委派、分叉或更换上下文。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
@@ -472,7 +474,7 @@ tenon mcp --session "$ROOT"
 
 | 工具 | 范围 |
 | --- | --- |
-| `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派 |
+| `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派，可选 `group` 按名字指定对话分组 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
 | `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
@@ -486,9 +488,11 @@ tenon mcp --session "$ROOT"
 
 有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
 
+`delegate` 的 `group` 在新任务的项目或它所在的项目分组里找同名的对话分组，有就加入，没有就新建，跨机时两台电脑用同一个 ID。不能进组时照常派出，返回的 `ungroupedReason` 写明原因。派出前会向已连接的电脑查询分组，最多等 5 秒。规则见[协议说明](../protocol/docs/delegation.md#指定对话分组)。
+
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 661 tokens，开启时 777 tokens，启用了工作区提供者时 829 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 683 tokens，开启时 799 tokens，启用了工作区提供者时 850 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 513 tokens。话题没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 218 tokens（从消息分出时约 237，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
@@ -544,7 +548,7 @@ tenon instructions set --base off
 
 `tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。
 
-本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。摘要直接查 SQLite，不读历史条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
+本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，总管的摘要还带一句短文字，说明正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
 
 协商 `snapshotPaging` 后，`GetSnapshot` 可带 `limit` 只取最近一段，再用 `before` 往前翻。每页按索引从新到旧逐行读，条数或单帧大小先到为止，不读整个会话。首屏另带窗口外未结束的条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/events.md#分页)。
 

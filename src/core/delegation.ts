@@ -11,6 +11,7 @@ import { fits } from "../storage/segments.js";
 import type { Notification } from "../storage/collaboration.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import type { Runs } from "./runs.js";
+import type { Grouping } from "./task-groups.js";
 import { fail, RequestError } from "./errors.js";
 
 export function permission(runtime: Runtime, config: SessionConfig, native?: RuntimeSession): DelegationPermissionMode {
@@ -146,7 +147,7 @@ export class Delegations {
   }
 
   queue(command: Delegate, parent: Session, target: Runtime, path: SessionRef[], turnId?: string,
-    permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem) {
+    permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem, grouping: Grouping = {}) {
     const id = randomUUID();
     const problem = remoteDelegationPathError(path, parent.canDelegate, target.deviceId, id);
     if (problem) throw new RequestError(problem);
@@ -155,6 +156,7 @@ export class Delegations {
     const title = delegatedTitle(task);
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, titleSource: "delegation", config, kind: "main",
       ...(parent.workspaceId && projectId === parent.projectId && { workspaceId: parent.workspaceId }),
+      ...(grouping.group && { group: this.store.savedGroup(grouping.group) }),
       readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId,
         ...(permissionRequest?.decision && { authorizedMode: permissionRequest.requestedMode }) } };
     const item: DelegationItem = {
@@ -164,7 +166,7 @@ export class Delegations {
         parentSessionId: parent.id, rootSessionId: path[0]!.sessionId,
         ...(path[0]!.deviceId !== target.deviceId && { rootDeviceId: path[0]!.deviceId, parentDeviceId: target.deviceId }),
         runtimeId: target.id, deviceId: target.deviceId,
-        projectId, permissionMode: permission(target, config), ...(permissionRequest && { permissionRequest }),
+        projectId, permissionMode: permission(target, config), ...(permissionRequest && { permissionRequest }), ...grouping,
       },
     };
     this.save(command, item, !!prior);

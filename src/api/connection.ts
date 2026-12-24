@@ -245,7 +245,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "ListProjects":
       case "ListSessions":
         if (command.subscribe !== undefined) {
-          streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity);
+          streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity,
+            features.sessionOrganization ? activity => core.describe(activity) : undefined);
         }
         return core.request(request, signal);
       case "ListRuntimes":
@@ -277,7 +278,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
       // 紧挨着发送计算，之后的变化都会再推一次。
       if (result.type === "ListSessionsResult" && features.sessionActivity) {
-        result = { ...result, activities: core.store.activities(result.sessions.map(session => session.id)) };
+        const activities = core.store.activities(result.sessions.map(session => session.id));
+        result = { ...result, activities: features.sessionOrganization ? activities.map(activity => core.describe(activity)) : activities };
       }
       send({ type: "Response", requestId, result });
     } catch (err) {

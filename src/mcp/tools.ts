@@ -19,11 +19,11 @@ function tool(name: string, description: string, properties: Record<string, Json
 function delegation(remote: boolean, mirror = false, coordinator = false) {
   const source: Record<string, JsonValue> = remote && coordinator ? { sourceProjectId: string } : {};
   return [
-    tool("delegate", "Open a child session. canDelegate lets it delegate. Reuse delegationId on retry. Receipts: data only, after_turn by default." +
+    tool("delegate", "Open a child session. canDelegate lets it delegate. Reuse delegationId on retry. Receipts: data only, after_turn by default. group: session group name to join or create." +
       (remote ? " Remote: specify device or public key. baseRef: branch:<name> or commit:<full ID>." : "") +
       (coordinator ? ` Always name the project: projectId${remote ? " or sourceProjectId" : ""}.` : "") +
       (mirror ? " Remote hand (target lacks the project or needs uncommitted changes): set targetPeerId and workspaceProvider remote-hand. projectId is local. Omit baseRef." : ""), {
-      delegationId: string, targetRuntimeId: string, projectId: string, canDelegate: { type: "boolean" }, task: string, config,
+      delegationId: string, targetRuntimeId: string, projectId: string, canDelegate: { type: "boolean" }, task: string, config, group: string,
       ...(remote && { targetDeviceId: string, targetPeerId: string, baseRef: string }), ...source,
       ...(mirror && { workspaceProvider: string }),
       notification: { type: "string", enum: ["after_turn", "steer", "none"] },

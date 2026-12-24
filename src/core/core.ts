@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
+  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
@@ -33,6 +33,9 @@ import { Approvals, type Review } from "./approvals.js";
 import { collectContext, contextStatus, type NewContext } from "./context.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
+import { activityText } from "./activity-text.js";
+import { TaskGroups } from "./task-groups.js";
+import { decodeAvatar } from "../storage/avatars.js";
 import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
@@ -76,6 +79,7 @@ export class Core {
   readonly approvals: Approvals;
   private readonly topics: Topics;
   private readonly questions: QuestionReplies;
+  private readonly groups: TaskGroups;
   readonly remote?: RemoteDelegations;
   readonly hosted?: HostedRuns;
   get deviceId() { return this.registry.deviceId; }
@@ -144,6 +148,7 @@ export class Core {
     this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session));
     this.plugins.on("plugin", () => this.approvals.recheck());
     this.questions = new QuestionReplies(store);
+    this.groups = new TaskGroups(this.runs, peers);
     this.topics = new Topics(this.runs, {
       exclusive: this.exclusive.bind(this), waiting: id => this.waiting(id), opened: session => this.sessionBound(session),
       send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
@@ -152,7 +157,7 @@ export class Core {
     if (peers) {
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
         this.startChild(child, live, task), id => this.notify(id), this.links, this.approvals, (id, newer) => this.cancel(undefined, id, undefined, newer),
-        (command, signal, options) => command.type === "SendTurn" ? this.send(command, signal, options) : this.steer(command, signal, options));
+        (command, signal, options) => command.type === "SendTurn" ? this.send(command, signal, options) : this.steer(command, signal, options), this.groups);
       const hosted = this.hosted = new HostedRuns(this.runs, this.runs.channels!);
       this.plugins.on("plugin", () => hosted.recheck());
       const remote = this.remote;
@@ -194,7 +199,7 @@ export class Core {
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
-            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
+            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
@@ -251,6 +256,9 @@ export class Core {
         this.store.session(command.sessionId);
         return readHistory(this.store.work, command.sessionId, this.runs.replay(command.sessionId), command.cursor);
       case "UploadAttachment": return this.store.attachments.upload(command);
+      case "ReadAvatar":
+        this.store.session(command.sessionId);
+        return this.store.avatars.read(command.sessionId);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "SendRemoteMessage": return this.remote?.sendMessage(command) ?? fail("TargetOffline", "Peer is not connected");
       case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));
@@ -368,7 +376,7 @@ export class Core {
         return this.exclusive(command.sessionId, signal, operation =>
           this.refresh(command, "manual", operation, request), "SessionBusy");
       case "SetSuperAgentSettings": {
-        const { sessionId, agentApproval, roleInstructions } = command;
+        const { sessionId, agentApproval, roleInstructions, avatar } = command;
         const session = this.store.session(sessionId);
         if (caller || !this.plugins.coordinates(session.plugins)) {
           fail("Forbidden", "Only users can change settings on Super Agent sessions");
@@ -378,9 +386,14 @@ export class Core {
         else if (agentApproval !== undefined) settings.agentApproval = agentApproval;
         if (roleInstructions === null) delete settings.roleInstructions;
         else if (roleInstructions !== undefined) settings.roleInstructions = roleInstructions;
+        const image = avatar?.type === "image" ? decodeAvatar(avatar.data) : undefined;
+        if (avatar === null) delete settings.avatar;
+        else if (avatar) settings.avatar = avatar.type === "image" ? { type: "image", id: image!.id } : avatar;
         if (Object.keys(settings).length) session.superAgentSettings = settings;
         else delete session.superAgentSettings;
-        this.store.commit(sessionId, [{ type: "SessionUpdated", session }], { request, result: session });
+        this.store.commitBatch([{ sessionId, drafts: [{ type: "SessionUpdated", session }] }], { request, result: session }, () => {
+          if (avatar !== undefined) this.store.avatars.save(sessionId, image);
+        });
         this.approvals.recheck();
         return session;
       }
@@ -450,15 +463,19 @@ export class Core {
 
   private checkOrganize(session: Session, { pin, snoozedUntil, group }: UpdateSession) {
     if (pin === "project" && session.projectId.startsWith("scratch:")) fail("InvalidArguments", "This session has no project to be pinned in");
-    const isSuperAgent = (target?: Session) => this.plugins.coordinates(target?.plugins);
-    if ((snoozedUntil != null || group) && (session.topicOf || isSuperAgent(session))) {
+    if ((snoozedUntil != null || group) && (session.topicOf || this.plugins.coordinates(session.plugins))) {
       fail("Forbidden", "Super Agent sessions and topics cannot be snoozed or grouped");
     }
-    // 上级在其他电脑上时，只有要求提交结果的任务能确定由 Super Agent 派出。
-    const from = session.delegatedFrom;
-    if (group && from && (from.peerId ? from.submitResult : isSuperAgent(this.store.find(from.sessionId)))) {
-      fail("Forbidden", "Tasks from a Super Agent cannot be grouped");
-    }
+  }
+
+  /** 给总管的摘要补上短文字，其他会话原样返回。 */
+  describe(activity: ActivitySummary): ActivitySummary {
+    const { sessionId, status } = activity;
+    if (!status || !this.plugins.coordinates(this.store.session(sessionId).plugins)) return activity;
+    const item = this.store.latestItem(sessionId, status);
+    const text = item?.type === "agentMessage" ? activityText(item.text, true)
+      : item?.type === "tool" ? activityText(item.title, false) : item?.type === "error" ? activityText(item.message, false) : "";
+    return text ? { ...activity, text } : activity;
   }
 
   private activeTurn({ sessionId, turnId }: SteerTurn | CancelTurn) {
@@ -772,6 +789,7 @@ export class Core {
       return await result;
     } finally {
       this.launching.delete(key);
+      this.groups.release(key);
     }
   }
 
@@ -821,6 +839,7 @@ export class Core {
       this.checkExecution(parent);
       checkChild(resolveDelegate(command, parent, target).config);
     }
+    const grouping = await this.groups.assign(command, parent, { projectId: command.projectId ?? parent.projectId }, prior);
     const current = this.store.session(parent.id);
     const source = this.runs.live.get(parent.id);
     const sourceRuntime = source?.runtime ?? await this.runs.discover(current, signal);
@@ -832,7 +851,7 @@ export class Core {
     if (destination) requireMode(destination.access, "full-access", mode, !!current.unattended, target);
     const ask = this.links.permissionRequest(parent.id, parentMode, target, mode, prior);
     const { item, child } = this.links.queue(command, current, mirror ? { ...target, deviceId: this.deviceId } : target,
-      path, turnId, ask, prior);
+      path, turnId, ask, prior, grouping);
     if (ask && !ask.decision) return item.delegation;
     if (item.notification !== "none" && this.runs.scope(current).coordinator) child.delegatedFrom!.submitResult = true;
     let pending = item;
