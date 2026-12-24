@@ -136,6 +136,12 @@ export class Store {
     return this.activities([sessionId])[0]!;
   }
 
+  /** 正在等用户处理的条目里最早的一条。 */
+  waitingItem(sessionId: string) {
+    return this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending' ORDER BY rowid").all(sessionId)
+      .map(row => decodeItem(JSON.parse(String(row.payload)))).find(awaitsUser);
+  }
+
   /** 最近一次工具调用、回复或错误，用于总管的短文字。跑着和出错时只看最近一轮。 */
   latestItem(sessionId: string, status: ActivitySummary["status"]) {
     const types = status === "running" ? ["tool", "agentMessage"] : status === "failed" ? ["error"] : ["agentMessage"];

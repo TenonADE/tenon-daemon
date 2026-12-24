@@ -25,7 +25,15 @@ async function setup() {
     return { call, list, pushes };
   }
   const send = (text: string, sessionId = id) => client.request({ type: "SendTurn", sessionId, text });
-  return { ...context, id, phone, send };
+  /** daemon 自己的 Store，直接写条目时推送照常发出。 */
+  async function liveStore() {
+    const listing = vi.spyOn(Store.prototype, "activities");
+    await phone();
+    const store = listing.mock.contexts[0] as Store;
+    listing.mockRestore();
+    return store;
+  }
+  return { ...context, id, phone, send, liveStore };
 }
 
 it.each([
@@ -43,15 +51,15 @@ it("工具标题和出错原因保留原文", () => {
   expect(activityText("rg '**' `src`\n--files", false)).toBe("rg '**' `src` --files");
 });
 
-it("总管跑时是工具标题或回复，跑完是最近的回复，普通会话没有", async () => {
+it("总管等审批时是要批准的事，跑完是最近的回复，普通会话没有", async () => {
   const { id, create, client, phone, send, driver } = await setup();
   const { id: normal } = await create();
   const { list, pushes } = await phone();
   expect(await list()).not.toHaveProperty("text");
   await send("approve");
-  await vi.waitFor(async () => expect(await list()).toMatchObject({ status: "running", waitingCount: 1, text: "read" }));
+  await vi.waitFor(async () => expect(await list()).toMatchObject({ status: "running", waitingCount: 1, text: "Read file?" }));
   // 等用户的推送马上带上文字。
-  await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ waitingCount: 1, text: "read" }));
+  await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ waitingCount: 1, text: "Read file?" }));
   const { items } = await client.request({ type: "GetSnapshot", sessionId: id });
   await client.request({ type: "DecideApproval", sessionId: id, approvalId: items.find(i => i.type === "approval")!.id, decision: "allowOnce" });
   await vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ status: "completed", text: "allowOnce" }));
@@ -69,6 +77,48 @@ it("总管跑时是工具标题或回复，跑完是最近的回复，普通会�
   for (const activity of [await list(normal), ...pushes(normal)]) expect(activity).not.toHaveProperty("text");
 });
 
+it("等用户处理时是最早一条要决定的事，逐条处理后依次换掉，都处理完按状态给出", async () => {
+  const { phone, send, id, driver, runtime, liveStore } = await setup();
+  const store = await liveStore();
+  const { pushes, list } = await phone();
+  const { id: turnId } = await send("wait") as { id: string };
+  await driver.ready.promise;
+  const put = (item: SessionItem, type: "ItemAdded" | "ItemUpdated" = "ItemAdded") => store.commit(id, [{ type, item }]);
+  const shown = (waitingCount: number, text: string) =>
+    vi.waitFor(() => expect(pushes().at(-1)).toMatchObject({ status: "running", waitingCount, text }));
+  const tool = { type: "tool", id: "tool", turnId, kind: "execute", status: "pending", title: "Bash", command: "git push \\\n  origin release",
+    output: "", rawInput: null, content: [], locations: [] } satisfies SessionItem;
+  const base = { turnId, parentItemId: "tool", status: "pending" } as const;
+  const approval = { ...base, type: "approval", id: "approval", prompt: "Claude wants to run a command\nBash", options: ["allowOnce", "deny"] } satisfies SessionItem;
+  const noCommand = { ...approval, id: "read", parentItemId: "other", prompt: "\nRead **.env**\n{\"path\":\".env\"}" } satisfies SessionItem;
+  const secret = { ...base, type: "question", id: "secret", prompt: "**发布**用的令牌？", options: [], multiSelect: false, allowFreeText: true, secret: true } satisfies SessionItem;
+  const batch = { type: "questionBatch", id: "batch", turnId, status: "pending", questions: [{ title: "发布时间", question: "什么时候发布？",
+    options: [{ label: "今天", description: "快" }, { label: "明天", description: "稳" }] }] } satisfies SessionItem;
+  const task = { type: "delegation", id: "task", turnId, status: "pending", task: "\n## 修复登录\n先看日志", notification: "none",
+    delegation: { type: "Delegation", id: "d", rootSessionId: id, parentSessionId: id, depth: 1, deviceId: runtime.deviceId, runtimeId: runtime.id,
+      projectId: "work", state: "queued", revision: 0, permissionRequest: { harness: "fake", parentMode: "auto", requestedMode: "full-access" } } } satisfies SessionItem;
+  put(tool);
+  put({ ...tool, id: "other", kind: "read", command: undefined, output: undefined } as unknown as SessionItem);
+  for (const item of [approval, noCommand, secret, batch, task]) put(item);
+  await shown(5, "git push \\ origin release");
+  // 上级会话正在判断的审批不用用户处理。
+  put({ ...approval, reviewingSession: "parent" }, "ItemUpdated");
+  await shown(4, "Read **.env**");
+  put({ ...approval, status: "answered", decision: "deny", decidedBy: "user" }, "ItemUpdated");
+  put({ ...noCommand, status: "answered", decision: "deny", decidedBy: "user" }, "ItemUpdated");
+  await shown(3, "发布用的令牌？");
+  put({ ...secret, status: "answered" }, "ItemUpdated");
+  await shown(2, "发布时间");
+  put({ ...batch, status: "skipped" }, "ItemUpdated");
+  await shown(1, "修复登录");
+  put({ ...task, task: "** **" }, "ItemUpdated");
+  // 取不到文字时按状态给出。
+  await vi.waitFor(async () => expect(await list()).toMatchObject({ waitingCount: 1, text: "Bash" }));
+  put({ ...task, status: "cancelled", reason: "Denied", delegation: { ...task.delegation, state: "cancelled",
+    permissionRequest: { ...task.delegation.permissionRequest, decision: "deny" } } }, "ItemUpdated");
+  await shown(0, "Bash");
+});
+
 it("出错时是出错原因", async () => {
   const { phone, send, driver } = await setup();
   const { pushes } = await phone();
@@ -79,11 +129,9 @@ it("出错时是出错原因", async () => {
 });
 
 it("回复一直在写时每秒最多推一次，停下后推出最后的文字，未协商时不推", async () => {
-  const { phone, send, id, driver } = await setup();
-  const listing = vi.spyOn(Store.prototype, "activities");
+  const { phone, send, id, driver, liveStore } = await setup();
+  const store = await liveStore();
   const current = await phone();
-  const store = listing.mock.contexts[0] as Store;
-  listing.mockRestore();
   const old = await phone(false);
   const { id: turnId } = await send("wait") as { id: string };
   await driver.ready.promise;

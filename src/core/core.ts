@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
+  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionItem,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
@@ -36,7 +36,7 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { decodeAvatar } from "../storage/avatars.js";
-import { Delegations, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
+import { Delegations, delegatedTitle, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
@@ -471,11 +471,27 @@ export class Core {
   /** 给总管的摘要补上短文字，其他会话原样返回。 */
   describe(activity: ActivitySummary): ActivitySummary {
     const { sessionId, status } = activity;
-    if (!status || !this.plugins.coordinates(this.store.session(sessionId).plugins)) return activity;
-    const item = this.store.latestItem(sessionId, status);
-    const text = item?.type === "agentMessage" ? activityText(item.text, true)
-      : item?.type === "tool" ? activityText(item.title, false) : item?.type === "error" ? activityText(item.message, false) : "";
+    if (!this.plugins.coordinates(this.store.session(sessionId).plugins)) return activity;
+    const waiting = activity.waitingCount ? this.store.waitingItem(sessionId) : undefined;
+    const text = this.itemText(sessionId, waiting) || (status ? this.itemText(sessionId, this.store.latestItem(sessionId, status)) : "");
     return text ? { ...activity, text } : activity;
+  }
+
+  private itemText(sessionId: string, item?: SessionItem) {
+    switch (item?.type) {
+      case "approval": {
+        // 审批没有单独的标题。命令最清楚，没有命令时用说明的第一行。
+        const tool = this.store.item(sessionId, item.parentItemId);
+        return activityText(tool?.type === "tool" && tool.command || item.prompt.trimStart().split("\n", 1)[0]!, false);
+      }
+      case "question": return activityText(item.prompt, true);
+      case "questionBatch": return activityText(item.questions[0].title, false);
+      case "delegation": return activityText(delegatedTitle(item.task), true);
+      case "agentMessage": return activityText(item.text, true);
+      case "tool": return activityText(item.title, false);
+      case "error": return activityText(item.message, false);
+      default: return "";
+    }
   }
 
   private activeTurn({ sessionId, turnId }: SteerTurn | CancelTurn) {
