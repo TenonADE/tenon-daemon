@@ -270,7 +270,8 @@ const relayMain = fileURLToPath(new URL("../../relay/dist/main.js", import.meta.
 describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
   async function startRelay(port = 0) {
     const child = spawn(process.execPath, [relayMain], {
-      env: { TENON_RELAY_ACCESS_TOKEN: accessToken, TENON_RELAY_PORT: String(port) }, stdio: ["ignore", "pipe", "inherit"],
+      env: { TENON_RELAY_ACCESS_TOKEN: accessToken, TENON_RELAY_PORT: String(port), TENON_RELAY_STUN_PORT: "off" },
+      stdio: ["ignore", "pipe", "inherit"],
     });
     const exited = once(child, "exit");
     const stop = async () => {
@@ -342,6 +343,8 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
     await second.hello(features);
     second.close();
     await second.closed;
+    // 停得太早，relay 来不及把关闭码告诉 daemon。
+    await vi.waitFor(() => expect(contents(join(home, "logs"))).toContain('"code":4411'), 5000);
 
     // relay 重启后自动登记，手机用原来的公钥和路由重连。
     await relay.stop();
@@ -378,7 +381,6 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
 
     const log = contents(join(home, "logs"));
     expect(log).toContain("Relay client connected");
-    expect(log).toContain('"code":4411');
     for (const hidden of [accessToken, route!.routeId, readFileSync(files.relayRoute).toString("base64url")]) {
       expect(log + relay.logs() + restarted.logs()).not.toContain(hidden);
     }
