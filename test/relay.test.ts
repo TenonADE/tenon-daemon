@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
@@ -6,7 +5,6 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import type { SetRelay } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -19,10 +17,9 @@ import { clientFeatures } from "../src/peers/features.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, tempHome } from "./helpers.js";
+import { accessToken, openClient, relayBuilt, relayProtocol, startRealRelay } from "./real-relay.js";
 import { secureClient } from "./secure-client.js";
 
-const accessToken = "test-access-token-0123456789abcdef";
-const relayProtocol = "tenon-relay.v1";
 
 async function launch(home = tempHome()) {
   const files = paths(home);
@@ -289,40 +286,9 @@ it("邀请按开关带地址和 relay，电脑之间配对只用其中的地址"
   expect(relay.requests.map(req => req.url)).toEqual(["/host"]);
 });
 
-// relay 是独立仓库。并排检出并构建后才跑，单独检出 daemon 时跳过。
-const relayMain = fileURLToPath(new URL("../../relay/dist/main.js", import.meta.url));
-
-describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
-  async function startRelay(port = 0) {
-    const child = spawn(process.execPath, [relayMain], {
-      env: { TENON_RELAY_ACCESS_TOKEN: accessToken, TENON_RELAY_PORT: String(port), TENON_RELAY_STUN_PORT: "off" },
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const exited = once(child, "exit");
-    const stop = async () => {
-      child.kill();
-      await exited;
-    };
-    onTestFinished(stop);
-    let output = "";
-    child.stdout.on("data", chunk => { output += chunk; });
-    const ready = await vi.waitFor(() => {
-      const line = output.split("\n").find(item => item.includes('"listening"'));
-      if (!line) throw new Error("Relay not ready");
-      return JSON.parse(line) as { port: number };
-    }, 5000);
-    return { port: ready.port, url: `ws://127.0.0.1:${ready.port}`, stop, logs: () => output };
-  }
-
-  async function open(url: string, routeId: string) {
-    const ws = new WebSocket(url + "/client", [relayProtocol, routeId], { perMessageDeflate: false });
-    onTestFinished(() => ws.terminate());
-    await once(ws, "open");
-    return ws;
-  }
-
+describe.skipIf(!relayBuilt)("真实 relay", () => {
   it("配对、收发命令和事件、大消息、重启恢复、撤销和关闭时断开", async () => {
-    const relay = await startRelay();
+    const relay = await startRealRelay();
     const { home, daemon, local, set, state, pair, files } = await launch();
     const { device } = daemon.peers.lan;
     await set({ enabled: true, url: relay.url, accessToken });
@@ -333,7 +299,7 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
     const trustedHost = { deviceId: device.id, publicKey };
     const features = { ...clientFeatures, heartbeat: true };
     const dial = async (target: Parameters<typeof secureClient>[2] = { trustedHost }, key = secretKey) =>
-      secureClient(await open(route!.url, route!.routeId), device, target, key);
+      secureClient(await openClient(route!.url, route!.routeId), device, target, key);
 
     await expect(dial()).rejects.toMatchObject({ reason: "unknown_client" });
     const phone = await dial({ pairingLink: link });
@@ -375,7 +341,7 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
     await relay.stop();
     await phone.closed;
     await state("connecting");
-    const restarted = await startRelay(relay.port);
+    const restarted = await startRealRelay(relay.port);
     await state("online");
     const again = await dial();
     await again.hello(features);
@@ -412,7 +378,7 @@ describe.skipIf(!existsSync(relayMain))("真实 relay", () => {
   }, 30_000);
 
   it("令牌错误时停下，改对后恢复。两个 daemon 用同一路由时，先登记的停下", async () => {
-    const relay = await startRelay();
+    const relay = await startRealRelay();
     const one = await launch();
     await one.set({ enabled: true, url: relay.url, accessToken: accessToken + "x" });
     expect(await one.state("stopped")).toMatchObject({ reason: "unauthorized" });

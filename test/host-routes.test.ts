@@ -119,7 +119,7 @@ it("换端口和关闭局域网时，直连的客户端在断开前收到新内�
   expect(lan.config.enabled).toBe(false);
 });
 
-it("网卡地址变化后在下次检查时发送，只换顺序不发，没有客户端时不检查", async () => {
+it("网卡地址变化后在下次检查时发送，只换顺序或多出代理网卡时不发，没有客户端时不检查", async () => {
   const { lan, connect } = await launch();
   const { port } = lan.config;
   expect(vi.getTimerCount()).toBe(0);
@@ -127,7 +127,7 @@ it("网卡地址变化后在下次检查时发送，只换顺序不发，没有�
   await client.next();
   expect(vi.getTimerCount()).toBe(1);
 
-  network("100.101.102.103", "192.168.1.8");
+  network("100.101.102.103", "192.168.1.8", "198.18.0.1", "198.19.255.1");
   vi.advanceTimersByTime(30_000);
   await client.quiet();
   network("10.0.0.5");

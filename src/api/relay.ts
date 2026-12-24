@@ -1,11 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { DaemonInfo, RelayStatus, SetRelay } from "@tenonade/protocol";
+import type { RelayStatus, SetRelay } from "@tenonade/protocol";
 import { MAX_FRAME_BYTES, protectedRecordByteLength } from "@tenonade/protocol/connection";
 import WebSocket from "ws";
-import type { Core } from "../core/core.js";
 import type { Logs } from "../logging/index.js";
 import type { PeerManager } from "../peers/manager.js";
-import { accept } from "./lan-server.js";
+import type { MessageSocket } from "./lan-server.js";
 
 // 接入规则见 relay 仓库的 docs/protocol.md。
 const relayProtocol = "tenon-relay.v1";
@@ -116,7 +115,7 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
   };
 }
 
-export function startRelay(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
+export function startRelay(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs) {
   const access = peers.lan;
   let link: ReturnType<typeof connect> | undefined;
 
@@ -125,7 +124,7 @@ export function startRelay(peers: PeerManager, core: Core, logs: Logs, info: Dae
     link = undefined;
     if (!enabled) return;
     try {
-      link = connect({ url: url!, token: access.relayToken, route: access.route }, ws => accept(ws, peers, core, logs, info), logs);
+      link = connect({ url: url!, token: access.relayToken, route: access.route }, serve, logs);
     } catch (err) {
       // 密钥文件损坏只影响 relay，不能让 daemon 启动失败。
       logs.logger.error({ err }, "Relay disabled: cannot read its key files");

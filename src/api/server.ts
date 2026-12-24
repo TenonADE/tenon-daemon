@@ -18,7 +18,8 @@ import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
-import { startLan, type LanBind } from "./lan-server.js";
+import { startDirect } from "./direct.js";
+import { accept, startLan, type LanBind, type MessageSocket } from "./lan-server.js";
 import { startRelay } from "./relay.js";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -78,6 +79,7 @@ async function listen(options: Options, logs: Logs) {
   let peers: PeerManager;
   let lan: Awaited<ReturnType<typeof startLan>> | undefined;
   let relay: ReturnType<typeof startRelay> | undefined;
+  let direct: ReturnType<typeof startDirect>;
   const server = createServer(socket => {
     if (!ready || !lan || !relay) return socket.destroy();
     clients.add(socket);
@@ -117,9 +119,11 @@ async function listen(options: Options, logs: Logs) {
       unlinkSync(files.pid);
     }
     logs.phase = "lan";
-    lan = await startLan(peers, core, logs, info, options.lanBind);
+    const serve = (ws: MessageSocket) => accept(ws, peers, core, logs, info, direct);
+    direct = startDirect(peers, serve, logs);
+    lan = await startLan(peers, serve, logs, options.lanBind);
     logs.phase = "relay";
-    relay = startRelay(peers, core, logs, info);
+    relay = startRelay(peers, serve, logs);
     // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
     logs.phase = "pid";
     writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });
@@ -142,6 +146,7 @@ async function listen(options: Options, logs: Logs) {
     peers.close();
     for (const socket of clients) socket.destroy();
     try {
+      direct.close();
       await relay?.close();
       await lan?.close();
       await core.close();

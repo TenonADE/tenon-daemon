@@ -5,6 +5,7 @@ import {
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import type { DirectChannels } from "./direct.js";
 import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
@@ -19,7 +20,7 @@ const silenceLimit = 60_000;
 // Node 没有网卡变化事件，只能定时检查。
 const routesInterval = 30_000;
 
-type Caller = LanCaller | {
+type Caller = Extract<LanCaller, { sourcePeerId: string }> | { clientId: string; direct: DirectChannels } | {
   setLan(command: SetLanEnabled): Promise<LanStatus>;
   relay: { status(): RelayStatus; set(command: SetRelay): RelayStatus };
   stop(): void;
@@ -177,6 +178,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "BindDelegationPeer":
         if (local) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
+      case "OpenDirectChannel":
+        if (local) fail("Forbidden", "Requires a paired user");
+        return caller.direct.open(caller.clientId, command.offer, output, signal);
       case "GetPeerIdentity": case "PairPeer": case "RegisterPeerTarget": case "ListPeers":
       case "SetPeerEnabled": case "GetPeerGrant": case "SetPeerGrant": case "ForgetPeer":
         if (!local || mcp) fail("Forbidden", "Requires the local Unix socket");
@@ -316,7 +320,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local,
+        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

@@ -12,6 +12,7 @@ import {
   type paths, privateDirectory, readLan, readProjects, readRelay, readRelayToken, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
+import { isProxyAddress } from "./network.js";
 
 type Binding = {
   identity: PeerIdentity;
@@ -89,7 +90,7 @@ export class LanAccess {
   /** 手机可以用来连接的途径，邀请和推送共用。 */
   get routes(): HostRoutes {
     const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
-      .filter(item => !item.internal && item.family === "IPv4")
+      .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address))
       .map(item => `${item.address}:${this.config.port}`);
     return { type: "HostRoutes", addresses, relay: this.relayRoute };
   }

@@ -6,16 +6,29 @@ import {
 } from "@tenonade/protocol/connection";
 import Bonjour from "bonjour-service";
 import type { Logs } from "../logging/index.js";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocketServer } from "ws";
 import type { Core } from "../core/core.js";
 import { fail } from "../core/errors.js";
 import { encodeFrame } from "../wire.js";
 import { serveConnection } from "./connection.js";
+import type { DirectChannels } from "./direct.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
 
-/** 局域网监听和 relay 共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
-export function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
+/** 加密通道需要的收发接口，每次收发一条完整消息。WebSocket 直接满足，DataChannel 由 DirectSocket 包装。 */
+export interface MessageSocket {
+  /** 写出后才回调，据此限流。 */
+  send(bytes: Uint8Array, done?: (error?: Error) => void): void;
+  close(): void;
+  terminate(): void;
+  on(event: "message", listener: (data: Buffer, binary: boolean) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  off(event: "message", listener: (data: Buffer, binary: boolean) => void): unknown;
+  once(event: "close", listener: () => void): unknown;
+}
+
+/** 局域网、relay 和 WebRTC 直连共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
+export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, direct: DirectChannels) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -52,7 +65,7 @@ export function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logs, peers, info, caller);
+      }, core, logs, peers, info, "clientId" in caller ? { ...caller, direct } : caller);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。
@@ -90,13 +103,13 @@ export function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs
 
 export type LanBind = { host: string; port: number };
 
-async function listen(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, port: number, host?: string) {
+async function listen(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs, port: number, host?: string) {
   const { peerId: pk, deviceId } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
-  server.on("connection", ws => accept(ws, peers, core, logs, info));
+  server.on("connection", serve);
   await once(server, "listening");
   server.on("error", err => logs.logger.error({ err }, "LAN listener failed"));
   // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
@@ -136,7 +149,7 @@ async function listen(peers: PeerManager, core: Core, logs: Logs, info: DaemonIn
   return { port, close };
 }
 
-export async function startLan(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, bind?: LanBind) {
+export async function startLan(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs, bind?: LanBind) {
   const access = peers.lan;
   let listener: Awaited<ReturnType<typeof listen>> | undefined;
   let initialPort = bind?.port;
@@ -146,7 +159,7 @@ export async function startLan(peers: PeerManager, core: Core, logs: Logs, info:
     if (enabled === !!listener && (port === undefined || port === current.port)) return { type: "LanStatus", ...current };
     // 先占新端口，再原子写配置。两步都成功才替换旧监听，不碰出站连接。
     const number = port ?? initialPort ?? current.port;
-    const next = enabled ? await listen(peers, core, logs, info, number, bind?.host).catch(error => {
+    const next = enabled ? await listen(peers, serve, logs, number, bind?.host).catch(error => {
       fail("LanListenFailed", `Cannot listen on LAN port ${number}: ${error.message}`);
     }) : undefined;
     const actual = next?.port ?? port ?? current.port;
