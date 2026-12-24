@@ -116,7 +116,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (!features.sessionOrganization && (command.type === "ReadAvatar" ||
       command.type === "SetSuperAgentSettings" && command.avatar !== undefined)) {
-    fail("PeerUnsupported", "Upgrade the daemon to use Super Agent avatars");
+    fail("PeerUnsupported", "Upgrade the daemon to use Domo avatars");
   }
   if (!features.delegationGroups && (command.type === "ListPeerGroups" ||
       (command.type === "Delegate" || command.type === "AcceptRemoteDelegation") && command.group !== undefined)) {
@@ -135,7 +135,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to use question batches");
   }
   if (command.type === "SetSuperAgentSettings" && !features.superAgentSettings) {
-    fail("PeerUnsupported", "Upgrade the daemon to configure Super Agent sessions");
+    fail("PeerUnsupported", "Upgrade the daemon to configure Domo sessions");
   }
   if (["GetPluginAsset", "OpenPluginPanel", "PluginPanelMessage", "ClosePluginPanel"].includes(command.type)) {
     if (!features.pluginPanels) fail("PeerUnsupported", "Upgrade the daemon to support plugin panels");

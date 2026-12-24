@@ -379,7 +379,7 @@ export class Core {
         const { sessionId, agentApproval, roleInstructions, avatar } = command;
         const session = this.store.session(sessionId);
         if (caller || !this.plugins.coordinates(session.plugins)) {
-          fail("Forbidden", "Only users can change settings on Super Agent sessions");
+          fail("Forbidden", "Only users can change settings on Domo sessions");
         }
         const settings = session.superAgentSettings ?? {};
         if (agentApproval === null) delete settings.agentApproval;
@@ -464,7 +464,7 @@ export class Core {
   private checkOrganize(session: Session, { pin, snoozedUntil, group }: UpdateSession) {
     if (pin === "project" && session.projectId.startsWith("scratch:")) fail("InvalidArguments", "This session has no project to be pinned in");
     if ((snoozedUntil != null || group) && (session.topicOf || this.plugins.coordinates(session.plugins))) {
-      fail("Forbidden", "Super Agent sessions and topics cannot be snoozed or grouped");
+      fail("Forbidden", "Domo sessions and topics cannot be snoozed or grouped");
     }
   }
 
@@ -575,7 +575,7 @@ export class Core {
     const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
     const superAgent = this.plugins.coordinates(command.plugins);
     if (superAgent && command.projectId !== undefined) {
-      fail("InvalidArguments", "A Super Agent works in its own directory. Omit projectId and list its projects in projectIds");
+      fail("InvalidArguments", "A Domo works in its own directory. Omit projectId and list its projects in projectIds");
     }
     if (command.plugins) this.plugins.validate(command.plugins);
     const bindings = command.plugins &&
@@ -645,7 +645,7 @@ export class Core {
   // 须在 exclusive 内调用，此时没有进行中的轮次。失败时旧的原生会话继续使用。
   private async refresh(command: RefreshContext, trigger: "manual" | "auto", signal: AbortSignal, request?: Request) {
     const session = this.store.session(command.sessionId);
-    if (!this.runs.scope(session).coordinator) fail("Forbidden", "Only Super Agent sessions can refresh context");
+    if (!this.runs.scope(session).coordinator) fail("Forbidden", "Only Domo sessions can refresh context");
     if (this.waiting(session.id)) fail("SessionBusy", "Waiting for an approval or a native subtask");
     const context = await collectContext(this.runs, session, trigger, signal);
     try {
@@ -667,7 +667,7 @@ export class Core {
     }
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
-        fail("Forbidden", "Create a new Super Agent instead. This session was not created as one");
+        fail("Forbidden", "Create a new Domo instead. This session was not created as one");
       }
       this.plugins.validate(command.plugins, session.projectId);
       command = { ...command, plugins: this.plugins.withProjects(

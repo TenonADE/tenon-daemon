@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AcceptRemoteDelegation, Command, Delegate, Delegation, Session } from "@tenonade/protocol";
@@ -14,6 +15,9 @@ const code = (code: string) => ({ detail: { code } });
 const outside = "Not grouped: this group has sessions outside the task's project and project group";
 const saved = (group: { id: string; name: string }) => ({ ...group, updatedAt: expect.any(Number) });
 
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
+const commit = ["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "test"];
+
 async function boss(client: Client, runtimeId: string, fields = {}) {
   const path = bossPlugin();
   const { digest } = await client.request({ type: "InspectPlugin", path });
@@ -29,6 +33,8 @@ async function setup(driver = new FakeRuntime()) {
   const others: string[] = [];
   for (const name of ["docs", "app"]) {
     mkdirSync(join(home, name));
+    // 临时目录可能在别的仓库里，各自建仓库才是不同的项目。
+    git(join(home, name), "init");
     others.push((await client.request({ type: "AddProject", path: join(home, name) })).id);
   }
   const main = await boss(client, runtime.id, { projectIds: ["work", ...others] });
@@ -89,6 +95,38 @@ it("同一项目分组里的项目共用对话分组，其他项目照常派出�
   expect((await delegate("d", "登录", { sessionId: stranger, projectId: app })).group!.id).not.toBe(first.group!.id);
   await update({ type: "UpdateProject", projectId: docs, group: null });
   expect(await delegate("e", "登录", { projectId: docs })).toMatchObject({ ungroupedReason: outside });
+});
+
+it("同一仓库的两个工作树算一个项目，项目分组记在任一工作树上都算", async () => {
+  const { client, home, parent, delegate, childGroup, update, docs, app } = await setup();
+  const repo = join(home, "repo"), tree = join(home, "tree");
+  mkdirSync(repo);
+  git(repo, "init", "-b", "main");
+  git(repo, ...commit);
+  git(repo, "worktree", "add", "-b", "feat", tree);
+  const [main, feat] = [(await client.request({ type: "AddProject", path: repo })).id, (await client.request({ type: "AddProject", path: tree })).id];
+  const run = (id: string, projectId: string, group = "登录") => delegate(id, group, { sessionId: parent, projectId });
+  const first = await run("a", main);
+  const second = await run("b", feat);
+  expect(second.group).toEqual(first.group);
+  expect(await childGroup(second)).toEqual(await childGroup(first));
+  expect(await run("c", docs)).toMatchObject({ ungroupedReason: outside });
+  for (const projectId of [feat, docs]) await update({ type: "UpdateProject", projectId, group: { id: "p", name: "Tenon" } });
+  expect((await run("d", docs)).group).toEqual(first.group);
+  expect((await run("e", main, "支付")).group).toEqual((await run("f", docs, "支付")).group);
+  expect(await run("g", app)).toMatchObject({ ungroupedReason: outside });
+});
+
+it("无项目的对话算同一个项目，和其他项目不能同组", async () => {
+  const { client, runtime, delegate, parent } = await setup();
+  const scratch = async () => (await client.request({ type: "CreateSession", runtimeId: runtime.id })).id;
+  const [one, two] = [await scratch(), await scratch()];
+  const run = (id: string, sessionId: string, projectId?: string) => delegate(id, "登录", { sessionId, projectId });
+  const first = await run("a", one);
+  expect(first.projectId).toBe("scratch:" + one);
+  expect((await run("b", two)).group).toEqual(first.group);
+  expect(await run("c", one, "work")).toMatchObject({ ungroupedReason: outside });
+  expect((await run("d", parent, "work")).group!.id).not.toBe(first.group!.id);
 });
 
 it("重试不改组也不另建，换了分组名报冲突", async () => {
@@ -171,6 +209,23 @@ it("加入只在 B 上有成员的分组，同名分组跨出范围时不进组�
   expect(await groupOf(a.client, refused.childSessionId!)).toBeUndefined();
 });
 
+it("对方电脑上的两个工作树算一个项目，和本机的同一仓库不算", async () => {
+  const { a, b, targetHome, runtimeId, remote, local } = await pair();
+  const tree = join(targetHome, "tree");
+  git(join(targetHome, "repo"), "worktree", "add", "-b", "feat", tree);
+  const { id: feat } = await b.request({ type: "AddProject", path: tree });
+  const { id } = await b.request({ type: "CreateSession", projectId: feat, runtimeId });
+  await b.request({ type: "UpdateSession", sessionId: id, group: { id: "g", name: "登录" } });
+  expect((await remote("r", { projectId: "match" })).group).toEqual({ id: "g", name: "登录" });
+  expect(await local("l")).toMatchObject({ ungroupedReason: outside });
+  // 两台电脑的项目分组，B 的记在另一个工作树上。
+  await a.client.request({ type: "UpdateProject", projectId: "work", group: { id: "p", name: "Tenon" } });
+  await b.request({ type: "UpdateProject", projectId: feat, group: { id: "p", name: "Tenon" } });
+  expect((await local("m")).group).toEqual({ id: "g", name: "登录" });
+  const { group } = await local("n", "支付");
+  expect((await remote("s", { projectId: "match", group: "支付" })).group).toEqual(group);
+});
+
 it("对方版本较旧或查不到分组时照常派出，不带分组，并说明原因", async () => {
   const { a, b, peerId, remote, groupOf } = await pair();
   const { peers } = a.daemon;
@@ -219,7 +274,7 @@ it("对端只列还在的项目和未归档的会话，未协商时拒绝分组"
   const gone = await create("other");
   const list = () => a.daemon.peers.request(peerId, { type: "ListPeerGroups" });
   expect(await list()).toEqual({ type: "PeerGroups", projects: [{ projectId: "match", group: saved({ id: "p", name: "Tenon" }) }],
-    sessions: expect.arrayContaining(["match", "other"].map(projectId => ({ projectId, group: saved(group) }))) });
+    sessions: expect.arrayContaining(["match", "other"].map(projectId => ({ projectId, group: saved(group) }))), repositories: [] });
   expect((await list()).sessions).toHaveLength(2);
   await b.request({ type: "UpdateSession", sessionId: gone, archived: true });
   expect((await list()).sessions).toHaveLength(2);

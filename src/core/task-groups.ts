@@ -2,13 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { Delegate, Delegation, DelegationItem, PeerGroups, Session } from "@tenonade/protocol";
 import type { PeerManager } from "../peers/manager.js";
 import { untilAbort } from "../runtime/stdio.js";
+import { projectList } from "../workspaces/metadata.js";
 import type { Runs } from "./runs.js";
 
 export type Grouping = Pick<Delegation, "group" | "ungroupedReason">;
 type Project = { peerId?: string; projectId: string };
 type Member = { project: string; group: { id: string; name: string; updatedAt?: number } };
 
-const keyOf = ({ peerId, projectId }: Project) => JSON.stringify([peerId, projectId]);
+// 同一台电脑上的“无项目”会话算一个项目。
+const keyOf = ({ peerId, projectId }: Project) =>
+  JSON.stringify([peerId, projectId.startsWith("scratch:") ? "scratch:" : projectId]);
 const pick = ({ group, ungroupedReason }: Delegation): Grouping =>
   ({ ...(group && { group }), ...(ungroupedReason && { ungroupedReason }) });
 const refuse = (reason: string): Grouping => ({ ungroupedReason: "Not grouped: " + reason });
@@ -19,15 +22,17 @@ const nameOf = (members: Member[]) =>
 
 /** 这台电脑上的分组。归档的会话和已移除的项目在侧栏里看不到，不算。 */
 export function localGroups(runs: Runs): PeerGroups {
-  const projects = runs.projects();
+  const projects = projectList(runs.projects());
   const ids = new Set(projects.map(project => project.id));
   const sessions = new Map(runs.store.listSessions().flatMap(({ projectId, group }) =>
     group && ids.has(projectId) ? [[JSON.stringify([projectId, group.id]), { projectId, group }]] : []));
+  const repositories = Map.groupBy(projects.filter(p => p.kind !== "scratch" && p.repository), p => p.repository!.id);
   return { type: "PeerGroups", projects: projects.flatMap(({ id, group }) => group ? [{ projectId: id, group }] : []),
-    sessions: [...sessions.values()] };
+    sessions: [...sessions.values()],
+    repositories: [...repositories.values()].filter(list => list.length > 1).map(list => ({ projectIds: list.map(p => p.id) })) };
 }
 
-/** 派任务时按名字选定对话分组。成员须在同一个项目，或都在同一个项目分组里。 */
+/** 派任务时按名字选定对话分组。成员须在同一个项目，或都在同一个项目分组里，同一仓库的几个工作树算一个项目。 */
 export class TaskGroups {
   private last: Promise<unknown> = Promise.resolve();
   // 已选定分组、子会话还没创建的任务。
@@ -71,17 +76,26 @@ export class TaskGroups {
     }));
     if (!computers.has(target.peerId)) return refuse("could not read the other computer's groups");
 
+    // 同一仓库的几个项目 → 其中第一个。
+    const folders = new Map<string, string>();
+    const folderOf = (project: string) => folders.get(project) ?? project;
     const scopes = new Map<string, string>();
-    for (const [peerId, { projects, sessions }] of computers) {
-      for (const { projectId, group } of projects) scopes.set(keyOf({ peerId, projectId }), group.id);
+    for (const [peerId, { projects, sessions, repositories = [] }] of computers) {
+      for (const { projectIds } of repositories) {
+        for (const projectId of projectIds) folders.set(keyOf({ peerId, projectId }), keyOf({ peerId, projectId: projectIds[0]! }));
+      }
+      for (const { projectId, group } of projects) {
+        const folder = folderOf(keyOf({ peerId, projectId }));
+        if (!scopes.has(folder)) scopes.set(folder, group.id);
+      }
       for (const { projectId, group } of sessions) members.push({ project: keyOf({ peerId, projectId }), group });
     }
-    const scopeOf = (project: string) => scopes.get(project) ?? project;
-    const project = keyOf(target);
+    const scopeOf = (folder: string) => scopes.get(folder) ?? folder;
+    const folder = folderOf(keyOf(target));
     const groups = Map.groupBy(members, member => member.group.id);
     const fitting = [...groups].filter(([, list]) => nameOf(list) === name &&
-      list.every(member => scopeOf(member.project) === scopeOf(project)));
-    const [id] = fitting.find(([, list]) => list.some(member => member.project === project)) ?? fitting[0] ?? [];
+      list.every(member => scopeOf(folderOf(member.project)) === scopeOf(folder)));
+    const [id] = fitting.find(([, list]) => list.some(member => folderOf(member.project) === folder)) ?? fitting[0] ?? [];
     if (id) return { group: { id, name } };
     // 发起方想进的是它自己所在的，或先前用过的分组，另建一个同名的会让人误以为在一起。
     for (const { group, peerId } of [...(parent.group ? [{ group: parent.group, peerId: undefined }] : []), ...mine]) {

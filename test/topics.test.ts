@@ -154,7 +154,7 @@ it("从零开话题：沿用主对话的助手和配置，共用目录和负责�
   const { project, additionalDirectories, instructions } = driver.opened.at(-1)!;
   expect(project.path).toBe(root);
   expect(additionalDirectories).toEqual([home]);
-  expect(instructions).toMatch(/^You are in a topic: a side conversation of the user's Super Agent "发布"\. Your job/);
+  expect(instructions).toMatch(/^You are in a topic: a side conversation of Domo, the user's Super Agent "发布"\. Your job/);
   for (const text of ["Boss rules.", "Answer in haiku."]) expect(instructions).not.toContain(text);
   expect(instructions).not.toContain("Earlier history");
 

@@ -37,7 +37,7 @@ export class Topics {
     const { store, plugins } = this.runs;
     const main = store.session(command.sessionId);
     if (main.topicOf) fail("Forbidden", "Topics cannot open topics");
-    if (!plugins.coordinates(main.plugins)) fail("Forbidden", "Only Super Agent sessions have topics");
+    if (!plugins.coordinates(main.plugins)) fail("Forbidden", "Only Domo sessions have topics");
     if (!command.proposal) return this.create(request, command, main, signal);
     const { topicSessionId } = this.proposed(main.id, command.proposal).topic;
     if (topicSessionId) return store.session(topicSessionId);
@@ -61,7 +61,7 @@ export class Topics {
     let topic: Session;
     if (continueFrom) {
       const previous = this.runs.store.session(continueFrom);
-      if (previous.topicOf !== main.id) fail("InvalidArguments", "continueFrom is not a topic of this Super Agent");
+      if (previous.topicOf !== main.id) fail("InvalidArguments", "continueFrom is not a topic of this Domo");
       topic = await this.host.exclusive(previous.id, signal, operation => {
         if (this.host.waiting(previous.id)) fail("SessionBusy", "Waiting for an approval or a native subtask");
         return this.start(request, command, main, operation, previous);
@@ -102,7 +102,7 @@ export class Topics {
       const live = runs.live.get(main.id);
       const mainMode = permission(live?.runtime ?? mainRuntime, store.session(main.id).config, live?.native);
       if (proposal && higherPermission(mainMode, permission(runtime, config, native))) {
-        fail("PermissionDenied", "A proposed topic cannot exceed the permission mode of its Super Agent");
+        fail("PermissionDenied", "A proposed topic cannot exceed the permission mode of its Domo");
       }
     };
     check();

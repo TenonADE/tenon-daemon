@@ -80,8 +80,8 @@ async function watch(client: Client, sessionId: string, cursor: number) {
 
 function bindingOptions(command: Command) {
   return command.option("--plugin <id>", "Bind a session plugin (repeatable)", repeat)
-    .option("--managed-project <id>", "Add a Super Agent project (repeatable)", repeat)
-    .option("--remote-project <peerId:projectId>", "Add a Super Agent project on a connected computer (repeatable)", repeat);
+    .option("--managed-project <id>", "Add a Domo project (repeatable)", repeat)
+    .option("--remote-project <peerId:projectId>", "Add a Domo project on a connected computer (repeatable)", repeat);
 }
 
 // 远端的项目和会话都写作 <peerId>:<id>。
@@ -297,7 +297,7 @@ export function program() {
         at: args.turn ? { kind: "turn", id: args.turn } : { kind: "item", id: args.item },
         replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget) }));
     });
-  const topic = cli.command("topic").description("Side conversations of a Super Agent");
+  const topic = cli.command("topic").description("Side conversations of a Domo");
   topic.command("list <superAgentId>").option("--archived", "Include archived topics").action((superAgentId, { archived }) =>
     withClient(async client => {
       const { sessions } = await client.request({ type: "ListSessions", includeArchived: archived });
@@ -312,12 +312,12 @@ export function program() {
     .description('Send a JSON array in question order, e.g. [{"option":0},{},{"text":"Other"}], with an optional message')
     .action((sessionId, itemId, results, text = "") => withClient(client =>
       client.request({ type: "SendTurn", sessionId, answers: { itemId, results: JSON.parse(results) }, text })));
-  configurable(topic.command("open <superAgentId>").option("--runtime <id>", "Defaults to the Super Agent's runtime")
+  configurable(topic.command("open <superAgentId>").option("--runtime <id>", "Defaults to the Domo's runtime")
     .addOption(new Option("--turn <id>", "Start from this point of the main conversation").conflicts(["item", "continue", "proposal"]))
     .addOption(new Option("--item <id>", "Start from this message of the main conversation").conflicts(["continue", "proposal"]))
     .addOption(new Option("--continue <topicId>", "Carry over a compact context from this topic").conflicts("proposal"))
     .option("--archive-previous", "Archive the topic given to --continue")
-    .addOption(new Option("--proposal <itemId:topicId>", "Start a topic the Super Agent suggested").conflicts(["title", "message"]))
+    .addOption(new Option("--proposal <itemId:topicId>", "Start a topic the Domo suggested").conflicts(["title", "message"]))
     .option("--title <title>").option("--message <text>", "Send this first message")).action((sessionId, args) => {
       const [itemId, topicId] = args.proposal?.split(":") ?? [];
       if (args.proposal !== undefined && !(itemId && topicId)) throw new Error("Expected <itemId:topicId>");
@@ -330,7 +330,7 @@ export function program() {
     if (state !== "on" && state !== "off") throw new Error("Expected on or off");
     return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));
   });
-  session.command("super-agent <sessionId>").description("View or change Super Agent settings")
+  session.command("super-agent <sessionId>").description("View or change Domo settings")
     .addOption(new Option("--agent-approval <state>").choices(["follow", "on", "off"]))
     .addOption(new Option("--role <text>").conflicts(["roleFile", "clearRole"]))
     .addOption(new Option("--role-file <path>").conflicts("clearRole"))
@@ -370,7 +370,7 @@ export function program() {
         : client.request({ type: "ListRuntimes" }));
     });
   }
-  const create = session.command("create").option("--project <id>", "Omit for a Super Agent or a private workspace").requiredOption("--runtime <id>")
+  const create = session.command("create").option("--project <id>", "Omit for a Domo or a private workspace").requiredOption("--runtime <id>")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
     .option("--no-delegation-tools", "Skip delegation tools");
@@ -446,7 +446,7 @@ export function program() {
         ...(title && { title: choice(title) }), ...(suggestion && { suggestion: choice(suggestion) }),
       }));
     });
-  const context = cli.command("context").description("Refresh a Super Agent's context and set when it happens automatically");
+  const context = cli.command("context").description("Refresh a Domo's context and set when it happens automatically");
   context.command("status <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetContextStatus", sessionId })));
   context.command("refresh <sessionId>").action(sessionId =>
