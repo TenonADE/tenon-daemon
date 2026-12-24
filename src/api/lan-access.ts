@@ -91,8 +91,16 @@ export class LanAccess {
     const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
       .filter(item => !item.internal && item.family === "IPv4")
       .map(item => `${item.address}:${this.config.port}`);
-    const relay = this.relay.enabled ? { url: this.relay.url!, routeId: this.route.id } : undefined;
-    return { type: "HostRoutes", addresses, relay };
+    return { type: "HostRoutes", addresses, relay: this.relayRoute };
+  }
+
+  private get relayRoute() {
+    if (!this.relay.enabled) return;
+    try {
+      return { url: this.relay.url!, routeId: this.route.id };
+    } catch {
+      // 路由密钥读不出来，relay 已由 startRelay 停用并记日志。
+    }
   }
 
   request(command: GetLanStatus | CreatePairingOffer | ListTrustedClients | RevokeTrustedClient): CommandResult {

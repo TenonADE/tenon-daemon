@@ -594,7 +594,7 @@ tenon relay disable
 - `status` 输出 `enabled`、`url`、`state` 和停下的原因 `reason`，含义见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成，随后用 `status` 查看。
 - 不带参数的 `enable` 沿用保存的地址和令牌，停下后用它重试。换地址时必须重新给令牌。daemon 未运行时修改保存的配置，下次启动生效。
 - 地址只接受 `wss://<host>[:port]`，本机回环地址可以用 `ws://`。
-- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的手机直连一次就能更新，其他手机要重新配对。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
+- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的手机直连一次就能更新，其他手机要重新配对。密钥文件损坏或属于其他用户时只停用 relay，`status` 的 `reason` 为 `routeDenied`，本机和局域网照常；删掉它再运行 `tenon relay enable` 会生成新路由。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
 - 断线后从约 1 秒开始逐次拉长重连间隔，最长 30 秒，被 relay 限流时等 1 分钟。75 秒没收到 relay 的 ping 视为断线。令牌错误、密钥不符、版本不支持或被取代时停下。控制连接断开不影响已接通的手机。
 - 关闭 relay 或 daemon 时断开所有经它的连接。配对、信任、撤销、心跳和权限与局域网直连相同，两个开关互不影响。
 - 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。电脑之间只直连，不走 relay。

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -196,6 +196,31 @@ it("忽略看不懂的控制消息", async () => {
   await set({ enabled: true, url: relay.url, accessToken });
   await state("online");
   expect(relay.requests).toHaveLength(1);
+});
+
+it("路由密钥损坏时只停用 relay，本机和局域网照常，换新密钥后恢复", async () => {
+  const relay = await fakeRelay();
+  const first = await launch();
+  const { home, files } = first;
+  await first.set({ enabled: true, url: relay.url, accessToken });
+  await first.state("online");
+  await first.daemon.close();
+  writeFileSync(files.relayRoute, "short");
+
+  const { local, set, status, state, pair } = await launch(home);
+  const stopped = { type: "RelayStatus", enabled: true, url: relay.url, state: "stopped", reason: "routeDenied" };
+  expect(await status()).toEqual(stopped);
+  expect(await set({ enabled: true })).toEqual(stopped);
+  await expect(pair()).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
+  await local.request({ type: "SetLanEnabled", enabled: true });
+  expect(await pair()).not.toContain("relay");
+  expect(relay.requests).toHaveLength(1);
+  await vi.waitFor(() => expect(contents(join(home, "logs"))).toContain("Relay disabled"));
+
+  rmSync(files.relayRoute);
+  await set({ enabled: true });
+  await state("online");
+  expect(await pair()).toContain("relay");
 });
 
 it("拒绝不安全的地址和无效令牌，换地址必须重新给令牌，报错不含令牌", async () => {

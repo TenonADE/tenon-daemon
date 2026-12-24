@@ -122,7 +122,15 @@ export function startRelay(peers: PeerManager, core: Core, logs: Logs, info: Dae
 
   function open() {
     const { enabled, url } = access.relay;
-    link = enabled ? connect({ url: url!, token: access.relayToken, route: access.route }, ws => accept(ws, peers, core, logs, info), logs) : undefined;
+    link = undefined;
+    if (!enabled) return;
+    try {
+      link = connect({ url: url!, token: access.relayToken, route: access.route }, ws => accept(ws, peers, core, logs, info), logs);
+    } catch (err) {
+      // 密钥文件损坏只影响 relay，不能让 daemon 启动失败。
+      logs.logger.error({ err }, "Relay disabled: cannot read its key files");
+      link = { status: { state: "stopped", reason: "routeDenied" }, close: async () => {} };
+    }
   }
   const status = (): RelayStatus => ({ type: "RelayStatus", ...access.relay, ...link?.status });
 
