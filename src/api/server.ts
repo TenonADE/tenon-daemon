@@ -2,11 +2,10 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { once } from "node:events";
 import {
-  chmodSync, lstatSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, realpathSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { DaemonInfo } from "@tenonade/protocol";
 import { logging, Logs } from "../logging/index.js";
 import { Core } from "../core/core.js";
@@ -14,6 +13,7 @@ import { defaultHome, loadDevice, paths, privateDirectory, readProjects } from "
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
 import { Store } from "../storage/store.js";
+import { packageRoot, version } from "../version.js";
 import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
@@ -21,9 +21,6 @@ import { PeerManager } from "../peers/manager.js";
 import { startDirect } from "./direct.js";
 import { accept, startLan, type LanBind, type MessageSocket } from "./lan-server.js";
 import { startRelay } from "./relay.js";
-
-const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
-const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 
 /** 按安装目录区分完整 App 和独立服务，其他位置（如源码运行）不报安装方式。 */
 function daemonInfo(home: string): DaemonInfo {

@@ -11,8 +11,8 @@ import { launch } from "./socket.js";
 
 afterEach(() => vi.useRealTimers());
 
-async function start(home: string, space?: () => Promise<number>) {
-  const logs = await new Logs(home, space).start();
+async function start(home: string, space?: () => Promise<number>, version?: string) {
+  const logs = await new Logs(home, space, version).start();
   onTestFinished(() => logs.close());
   return logs;
 }
@@ -36,6 +36,76 @@ it("测试开关只保留两小时，重启不续期，清空后保留到期时�
   expect(await second.status()).toEqual({ type: "LogStatus", testEnabled: false, writeStopped: false, sizeBytes: 0 });
   await second.close();
   expect(await (await start(home)).status()).not.toHaveProperty("testExpiresAt");
+});
+
+const alpha = "0.2.0-alpha.4+0123456789ab";
+const beta = "0.2.0-beta.1+0123456789ab";
+const release = "0.2.0+0123456789ab";
+const twoHours = 7_200_000;
+
+/** 用指定版本启动一次，可选地拨动开关，返回关闭前的状态。 */
+async function run(home: string, version?: string, enabled?: boolean) {
+  const logs = await start(home, undefined, version);
+  const status = await logs.status(enabled);
+  logs.frame("pi", { type: "event" });
+  await logs.close();
+  return status;
+}
+
+it.each([["内测版", alpha, true], ["测试版", beta, false], ["正式版", release, false], ["源码运行", undefined, false]])(
+  "%s的测试日志默认值", async (_name, version, enabled) => {
+    const home = tempHome();
+    expect((await run(home, version)).testEnabled).toBe(enabled);
+    expect(logRecords(home, "test")).toHaveLength(enabled ? 1 : 0);
+  });
+
+it("内测版超过两小时仍打开，开关在重启和更新后保持", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const home = tempHome();
+  const logs = await start(home, undefined, alpha);
+  vi.setSystemTime(Date.now() + 2 * twoHours);
+  await logs.maintain();
+  expect(await logs.status()).toMatchObject({ testEnabled: true, testExpiresAt: Date.now() + twoHours });
+  logs.frame("pi", { type: "event" });
+  await logs.close();
+  expect(logRecords(home, "test")).toHaveLength(1);
+  const next = "0.2.0-alpha.5+ba9876543210";
+  expect(await run(home, alpha, false)).not.toHaveProperty("testExpiresAt");
+  expect((await run(home, alpha)).testEnabled).toBe(false);
+  expect((await run(home, next)).testEnabled).toBe(false);
+  expect(logRecords(home, "test")).toHaveLength(1);
+  await run(home, next, true);
+  vi.setSystemTime(Date.now() + 2 * twoHours);
+  expect((await run(home, next)).testEnabled).toBe(true);
+  expect(logRecords(home, "test")).toHaveLength(3);
+});
+
+it("正式版不能打开测试日志，忽略旧状态，仍可清理旧文件", async () => {
+  const home = tempHome();
+  await run(home, beta, true);
+  expect((await run(home, release)).testEnabled).toBe(false);
+  const logs = await start(home, undefined, release);
+  expect(await logs.status(true)).not.toHaveProperty("testExpiresAt");
+  logs.frame("pi", { type: "event" });
+  expect((await logs.status()).sizeBytes).toBeGreaterThan(0);
+  expect(logRecords(home, "test")).toHaveLength(1);
+  expect((await logs.status("clear")).sizeBytes).toBe(0);
+});
+
+it("换版本级别后各按自己的规则读取开关", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const home = tempHome();
+  await run(home, alpha, true);
+  expect((await run(home, beta)).testEnabled).toBe(false);
+  await run(home, beta, true);
+  expect((await run(home, alpha)).testEnabled).toBe(true);
+  expect((await run(home, beta)).testEnabled).toBe(true);
+  vi.setSystemTime(Date.now() + twoHours);
+  expect((await run(home, beta)).testEnabled).toBe(false);
+  expect((await run(home, alpha)).testEnabled).toBe(true);
+  await run(home, alpha, false);
+  expect((await run(home, beta)).testEnabled).toBe(false);
+  expect((await run(home, alpha)).testEnabled).toBe(false);
 });
 
 it("按批次大小轮转，两类预算分别为 20 MB、50 MB，启动和每小时清过期文件", async () => {

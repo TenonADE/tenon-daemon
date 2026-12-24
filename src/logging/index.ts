@@ -6,18 +6,27 @@ import type { LogStatus, Message } from "@tenonade/protocol";
 import { pino } from "pino";
 import { freeBytes, LogFiles, minFree, prepare, type Category } from "./files.js";
 import { redact } from "./redact.js";
+import { version } from "../version.js";
 
 // 同一进程可启动多个隔离的 daemon。子进程、SDK 和网络回调沿用各自的上下文。
 export const logging = new AsyncLocalStorage<Logs>();
 const hour = 3_600_000;
 const maxQueue = 1_000_000;
 
+// 打包时版本会带上 +<摘要>，源码运行没有，按测试版处理。
+function testLevel(version: string) {
+  if (version.includes("-alpha.")) return "alpha";
+  return version.includes("+") && !version.includes("-beta.") ? "release" : "beta";
+}
+
 export class Logs {
   private dir: string;
   private state: string;
   private daily: LogFiles;
   private test: LogFiles;
+  // 0 表示关闭，内测版打开时为 Infinity。
   private expires = 0;
+  private level: ReturnType<typeof testLevel>;
   private dirty = false;
   private stopped = false;
   private low = false;
@@ -49,7 +58,8 @@ export class Logs {
   readonly logger = this.writer("daily");
   private trace = this.writer("test");
 
-  constructor(root: string, private space = freeBytes) {
+  constructor(root: string, private space = freeBytes, daemonVersion = version) {
+    this.level = testLevel(daemonVersion);
     this.dir = join(root, "logs");
     this.state = join(root, "test-logging-until");
     this.daily = new LogFiles(this.dir, "daily");
@@ -90,17 +100,13 @@ export class Logs {
   }
 
   private async persist() {
-    if (this.expires <= Date.now()) {
-      await rm(this.state, { force: true });
-    } else {
-      const temp = this.state + "." + randomUUID();
-      try {
-        await writeFile(temp, String(this.expires), { mode: 0o600, flag: "wx" });
-        await rename(temp, this.state);
-      } catch (err) {
-        await rm(temp, { force: true });
-        throw err;
-      }
+    const temp = this.state + "." + randomUUID();
+    try {
+      await writeFile(temp, String(this.expires), { mode: 0o600, flag: "wx" });
+      await rename(temp, this.state);
+    } catch (err) {
+      await rm(temp, { force: true });
+      throw err;
     }
     this.dirty = false;
   }
@@ -111,12 +117,14 @@ export class Logs {
         await prepare(this.dir);
         await this.daily.scan();
         await this.test.scan();
-        if (!this.dirty) {
+        if (!this.dirty && this.level !== "release") {
           const until = Number(await readFile(this.state, "utf8").catch(err => {
             if (err.code !== "ENOENT") throw err;
-            return 0;
+            return NaN;
           }));
-          this.expires = Number.isSafeInteger(until) ? until : 0;
+          // 内测版只认用户关掉时写的 0，其余都算打开。
+          if (this.level === "alpha") this.expires = until === 0 ? 0 : Infinity;
+          else this.expires = Number.isSafeInteger(until) ? until : 0;
         }
         this.nextScan = Date.now() + hour;
       }
@@ -190,14 +198,15 @@ export class Logs {
         await prepare(this.dir);
         await this.daily.scan(true);
         await this.test.scan(true);
-      } else if (typeof action === "boolean") {
-        this.expires = action ? Date.now() + 2 * hour : 0;
+      } else if (typeof action === "boolean" && this.level !== "release") {
+        this.expires = !action ? 0 : this.level === "alpha" ? Infinity : Date.now() + 2 * hour;
         this.dirty = true;
         if (!action || await this.checkSpace()) await this.persist();
       }
     });
     const testEnabled = this.expires > Date.now();
-    return { type: "LogStatus", testEnabled, ...(testEnabled && { testExpiresAt: this.expires }),
+    // 协议要求打开时带到期时间，内测版不会到期，每次都报两小时后。
+    return { type: "LogStatus", testEnabled, ...(testEnabled && { testExpiresAt: this.level === "alpha" ? Date.now() + 2 * hour : this.expires }),
       sizeBytes: this.daily.size + this.test.size, writeStopped: this.stopped };
   }
 

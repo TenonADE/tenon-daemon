@@ -107,12 +107,20 @@ node dist/cli.js daemon stop
 前台、App 后台启动、launchd 和 systemd 都由 daemon 写入 `$TENON_HOME/logs/`。目录权限 0700，文件 0600。每行一条 JSON，启动失败时可查 `Daemon startup failed` 的阶段和错误码。
 
 - `daily-*.jsonl` 默认记录版本、启停、连接和配对、命令类型、请求 ID、耗时、错误码、会话状态变化、插件启停和进程异常。保留 7 天，合计最多 20 MB。
-- `test-*.jsonl` 默认关闭。开启后额外记录状态前后差异、协议收发摘要和五个 harness 在过滤前的帧结构。Claude 的 `Harness frame` 和 `Converted events` 可按进程与 `frameId` 对照，空事件列表表示该帧未生成条目。保留 3 天，合计最多 50 MB。
+- `test-*.jsonl` 是否记录由 daemon 自己的版本决定，见下表。记录时额外包含状态前后差异、协议收发摘要和五个 harness 在过滤前的帧结构。Claude 的 `Harness frame` 和 `Converted events` 可按进程与 `frameId` 对照，空事件列表表示该帧未生成条目。保留 3 天，合计最多 50 MB。
 - 两类都省略密钥、令牌、环境变量值和配对邀请。路径用代号，正文、命令、输出和异常消息只记类型和长度。堆栈最多保留 10 个调用帧，只记函数名、文件名和行列号。过大的帧限制深度和字段数。原文请查本机任务记录。
 - 未捕获异常或未处理的 Promise 拒绝导致进程退出时，daemon 会在退出前同步写一条脱敏的日常日志，仍受停写条件和容量上限约束。查找 `Daemon crashed` 和 `origin` 可区分两种来源。
 - 单文件达到 2 MB 前轮转，启动、轮转和每小时清理。异步队列拥塞时先丢测试记录，日常日志记录丢弃数量。剩余空间低于 1 GB 暂停测试记录，低于 256 MB 或写入失败暂停全部记录，每分钟检查恢复。
 
-本机用户和已配对用户协商 `logManagement` 后可调用 `GetLogStatus`、`SetTestLogging { enabled }` 和 `ClearLogs`。委派连接和 MCP 不开放。每次开启测试日志有效 2 小时，重启沿用原到期时间。清理只删这两类日志，保留开关和任务记录。三条命令均返回 `LogStatus`，包含 `testEnabled`、开启时的 `testExpiresAt`（Unix 毫秒）、合计 `sizeBytes` 和全部停写标记 `writeStopped`。
+| 版本 | 测试日志 |
+| --- | --- |
+| 内测版（`-alpha.`） | 默认打开，不自动关闭。关掉后重启和更新都保持关闭 |
+| 测试版（`-beta.`）和未打包的源码运行 | 默认关闭，每次打开有效 2 小时，重启沿用原到期时间 |
+| 正式版 | 不记录，`SetTestLogging` 也不能打开，以前留下的文件照常清理 |
+
+打包脚本会在版本号后加 `+<摘要>`，没有摘要的就是源码运行。开关存在 `$TENON_HOME/test-logging-until`，`0` 表示用户关掉了。
+
+本机用户和已配对用户协商 `logManagement` 后可调用 `GetLogStatus`、`SetTestLogging { enabled }` 和 `ClearLogs`。委派连接和 MCP 不开放。清理只删这两类日志，保留开关和任务记录。三条命令均返回 `LogStatus`，包含 `testEnabled`、开启时的 `testExpiresAt`（Unix 毫秒，内测版不会到期，固定返回两小时后）、合计 `sizeBytes` 和全部停写标记 `writeStopped`。
 
 ### 本地插件
 
