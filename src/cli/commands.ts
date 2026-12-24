@@ -15,6 +15,7 @@ import { projectList, repository } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection, tokenInput } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
+import { runUpdate } from "../update/worker.js";
 
 function print(value: unknown) {
   console.log(JSON.stringify(value));
@@ -117,14 +118,18 @@ export function program() {
   const cli = new Command().name("tenon");
   const daemon = cli.command("daemon");
   daemon.command("start").option("--detach", "Run in the background")
-    .option("--shell-env", "Load environment variables from the login shell").action(async ({ detach, shellEnv }) => {
-    if (detach) print(await startDetached(shellEnv));
+    .option("--shell-env", "Load environment variables from the login shell")
+    .addOption(new Option("--updating").hideHelp()).action(async ({ detach, shellEnv, updating }) => {
+    if (detach) print(await startDetached(shellEnv, updating));
     else await startForeground(shellEnv);
   });
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").option("--force", "Stop even when installed as a service, until the next login")
     .option("--if-idle", "Stop only when no work is running, otherwise leave it running and print its status")
     .action(async ({ force, ifIdle }) => print(await stop({ force, idle: ifIdle })));
+
+  // 由系统的一次性任务运行，执行 daemon 已受理的更新。
+  cli.command("update-worker", { hidden: true }).action(runUpdate);
 
   const services = cli.command("service");
   services.command("status").action(async () => print(await service("status")));

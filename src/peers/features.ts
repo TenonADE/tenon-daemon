@@ -10,10 +10,10 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
   snapshotPaging: false, heartbeat: false, relayControl: false, hostRoutes: false,
-  directChannel: false,
+  directChannel: false, remoteUpdate: false,
 };
 
-// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址和 WebRTC 直连，所以不带 sessionActivity、snapshotPaging、heartbeat、hostRoutes 和 directChannel，由连接按来源开放。
+// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以不带 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
@@ -51,6 +51,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (command.type === "OpenDirectChannel" && !features.directChannel) {
     fail("PeerUnsupported", "Upgrade the daemon to open direct channels");
+  }
+  if ((command.type === "GetUpdateStatus" || command.type === "StartUpdate") && !features.remoteUpdate) {
+    fail("PeerUnsupported", "Upgrade the daemon to update it remotely");
   }
   if (command.type === "ListDirectory" && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the daemon to browse directories");
   if ((command.type === "GetAssistSettings" || command.type === "SetAssistSettings") && !features.assistSettings) {

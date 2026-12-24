@@ -57,16 +57,18 @@ WantedBy=default.target
 `;
 }
 
+export const plistString = (value: string) =>
+  `<string>${value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</string>`;
+
 function plist({ node, cli, path, home, userHome, nodeEnv }: Environment, name: string) {
-  const string = (value: string) => `<string>${value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</string>`;
   // 默认目录不写出来，否则会话里从源码运行桌面端时，会被当成用户指定了数据目录。
   const env = { PATH: path, ...(home === join(userHome, ".tenon") ? {} : { TENON_HOME: home }), ...nodeEnv };
   // 代理和 API key 等不写进文件，由 daemon 启动时从登录 shell 读取。
   return `<plist version="1.0"><dict>
-  <key>Label</key>${string(name)}
-  <key>ProgramArguments</key><array>${[node, cli, "daemon", "start", "--shell-env"].map(string).join("")}</array>
+  <key>Label</key>${plistString(name)}
+  <key>ProgramArguments</key><array>${[node, cli, "daemon", "start", "--shell-env"].map(plistString).join("")}</array>
   <key>EnvironmentVariables</key><dict>
-    ${Object.entries(env).map(([key, value]) => `<key>${key}</key>${string(value)}`).join("\n    ")}
+    ${Object.entries(env).map(([key, value]) => `<key>${key}</key>${plistString(value)}`).join("\n    ")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

@@ -202,9 +202,30 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - `daemon stop --if-idle` 经 socket 发 `StopDaemon`。其余情况下 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
+- 换了 daemon 版本后第一次启动时，先把数据库备份为 `data/tenon.db.backup-<原版本>` 再打开，`data/tenon.db.version` 记录最近打开它的版本。复制前已取得监听权，并把 WAL 并入主文件、关闭连接。在 APFS 上是写时复制，不占额外时间和空间。备份失败则不启动。新版连续运行一分钟后删除备份。在此之前换回原来的版本，原来的版本启动时用备份还原，之后写入的内容不保留。远程更新、SSH 更新和桌面端更换 daemon 都适用。0.2.0-alpha.5 及更早的版本不会还原，需要停止 daemon 后手动用备份覆盖 `tenon.db`，并删除同名的 `-wal` 和 `-shm`。
 - `data/tenon.db` 使用 `node:sqlite`、WAL、`synchronous=NORMAL` 和 SQLite 自动检查点。业务协议 v4 要求 `user_version = 4`。旧库无法推断委派授权，启动时明确拒绝，保留文件原状。开发期验证请使用新的 `TENON_HOME`。写入、更新投影和记录回执共用同步事务，提交后通知客户端。会话、轮次和条目的起止时间统一在这里写入，规则见 [protocol 会话事件](../protocol/docs/events.md#时间)。
 - 每个 Session 同时只有一个活动 Run，每个 Run 同时只有一轮。原生进程在空闲时退出，下一次 SendTurn 先用原生 ID 续接并新建 Run，尚未发过输入的空会话可以重开。重启后仍沿用原工作区，原生分叉即使没有新输入也必须续接已经复制的上下文。续接失败时不提交输入。轮次一经提交，即使接收回执前断线也不会自动重发。daemon 异常退出后，重启会把未结束的轮次和运行标为 failed。
 - 取消后给原生端 2 秒收尾。超时后按父子关系和进程组终止该会话的进程树，轮次结束为 `cancelled`，下一轮重新续接。Pi 先限时清队列，即使失败也发 `abort`。
+
+### 更新
+
+本机和已配对的用户客户端协商 `remoteUpdate` 后，用 `GetUpdateStatus` 和 `StartUpdate` 更新这台电脑的后台服务（`daemon`）或桌面 App（`app`）。委派连接、MCP 和插件不能使用。判断顺序、阶段和结果码见 [protocol 更新电脑](../protocol/docs/v4.md#更新电脑)。
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/update/index.ts` | 受理请求、查询记录、补上中断的结果 |
+| `src/update/job.ts` | 启动和查询独立任务，macOS 用 launchd 一次性任务，Linux 用 `systemd-run --user` |
+| `src/update/worker.ts` | 任务入口 `tenon update-worker`：下载、校验、替换、确认和还原 |
+| `src/update/source.ts` | 发布仓库地址和 App 位置，固定在代码里，没有配置项和环境变量 |
+| `test/smoke/update.mjs` | 真实进程测试，用法见文件开头 |
+
+- 下载地址由发布仓库、目标版本和固定文件名拼出。下载用 `curl`，代理取自登录 shell 的环境变量。摘要不对、签名不对或包内版本与清单不同都记 `verificationFailed`。
+- 记录存于 `$TENON_HOME/update-records.json`，保留最近 20 次。进行中占用 `$TENON_HOME/.updating`，与 SSH 更新脚本互斥。SSH 更新进行时两个组件的 `blockedReason` 为 `updating`。
+- 更新后台服务：单独安装的用 `daemon-arm64.tgz`，随 App 安装的从 `Tenon-arm64.zip` 取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
+- 更换期间，其他地方执行的 `daemon start --detach`（如已打开的 App 重连）会等更换结束，不会抢先启动旧版。
+- 更新 App：只处理 `/Applications/Tenon.app`。App 开着时发 SIGTERM，等它退出后替换，再在后台打开，30 秒内没有写入 `TENON_UPDATE_DIR/ready` 就还原。30 秒内没退出则不替换，记 `failed`。App 没开时只换文件。
+- 系统不允许修改 App 时记 `confirmationRequired`。用户需要在“系统设置 → 隐私与安全性 → App 管理”中允许后重试。
+- 日志只记组件、版本、阶段和结果码。
 
 ### 自动命名和输入建议
 

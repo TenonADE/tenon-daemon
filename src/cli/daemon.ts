@@ -7,6 +7,8 @@ import { RequestError } from "../core/errors.js";
 import { nodeEnv } from "../node.js";
 import { Logs } from "../logging/index.js";
 import { defaultHome, paths } from "../paths.js";
+import { alive } from "../update/job.js";
+import { readEntries } from "../update/state.js";
 import { serviceInstalled } from "./service.js";
 import { loadShellEnv } from "./shell-env.js";
 
@@ -48,7 +50,20 @@ export async function startForeground(shellEnv = false) {
   process.send?.("ready");
 }
 
-export async function startDetached(shellEnv = false) {
+/** 更新任务正在停止旧版、启动新版。 */
+async function replacing() {
+  const { record, job } = readEntries(defaultHome()).at(-1) ?? {};
+  return record?.component === "daemon" && record.phase === "restarting" && await alive(job!);
+}
+
+/** updating 由更新任务自己传入。 */
+export async function startDetached(shellEnv = false, updating = false) {
+  if (!updating && await replacing()) {
+    // 已打开的 App 断线后会马上来启动旧版，等更新任务换完再看。
+    while (await replacing()) await delay(200);
+    const current = await status();
+    if (current.running) return { running: true, pid: current.pid };
+  }
   const child = fork(new URL("../cli.js", import.meta.url), ["daemon", "start", ...(shellEnv ? ["--shell-env"] : [])], {
     detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
   });

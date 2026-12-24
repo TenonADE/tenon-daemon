@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { Writable } from "node:stream";
-import type { DaemonInfo, LanStatus, SetLanEnabled } from "@tenonade/protocol";
+import type { LanStatus, SetLanEnabled } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
@@ -14,6 +14,7 @@ import { serveConnection } from "./connection.js";
 import type { DirectChannels } from "./direct.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
+import type { Updates } from "../update/index.js";
 
 /** 加密通道需要的收发接口，每次收发一条完整消息。WebSocket 直接满足，DataChannel 由 DirectSocket 包装。 */
 export interface MessageSocket {
@@ -28,7 +29,7 @@ export interface MessageSocket {
 }
 
 /** 局域网、relay 和 WebRTC 直连共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
-export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, direct: DirectChannels) {
+export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -65,7 +66,7 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logs, peers, info, "clientId" in caller ? { ...caller, direct } : caller);
+      }, core, logs, peers, updates, "clientId" in caller ? { ...caller, direct } : caller);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。

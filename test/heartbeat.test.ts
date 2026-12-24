@@ -8,6 +8,7 @@ import { Logs } from "../src/logging/index.js";
 import { paths } from "../src/paths.js";
 import { clientFeatures } from "../src/peers/features.js";
 import { PeerManager } from "../src/peers/manager.js";
+import { Updates } from "../src/update/index.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { logRecords, request, tempHome, testCore } from "./helpers.js";
 import { launch, phone } from "./socket.js";
@@ -39,7 +40,7 @@ async function user(features: PeerFeatures) {
   onTestFinished(() => { output.destroy(); });
   const { receive } = serveConnection({
     output, send: message => output.write(JSON.stringify(message)),
-  }, core, logs, peers, { version: "test" }, { clientId: "phone", direct: startDirect(peers, () => {}, logs) });
+  }, core, logs, peers, new Updates(home, { version: "test" }, () => false, logs.logger), { clientId: "phone", direct: startDirect(peers, () => {}, logs) });
   receive({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
   receive(request({ type: "ListSessions", subscribe: true }));
   await vi.waitUntil(() => frames.length === 2, { interval: 0 });

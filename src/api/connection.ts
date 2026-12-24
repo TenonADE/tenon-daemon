@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type DaemonInfo, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
+  type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -12,6 +12,7 @@ import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
+import type { Updates } from "../update/index.js";
 import { Subscriptions } from "./subscriptions.js";
 import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
@@ -26,7 +27,7 @@ type Caller = Extract<LanCaller, { sourcePeerId: string }> | { clientId: string;
   stop(): void;
 };
 
-export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, daemon: DaemonInfo, caller: Caller) {
+export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, updates: Updates, caller: Caller) {
   const local = "setLan" in caller;
   const { lan } = peers;
   let features = negotiatePeerFeatures();
@@ -204,6 +205,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
             peers.forget(command.peerId);
             return { type: "Ok" };
         }
+      // 委派连接和 MCP 协商不到 remoteUpdate，已在前面拒绝。
+      case "GetUpdateStatus": return updates.status(command.updateId);
+      case "StartUpdate": return updates.start(command);
       case "GetLogStatus": return logs.status();
       case "SetTestLogging": return logs.status(command.enabled);
       case "ClearLogs": return logs.status("clear");
@@ -320,7 +324,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local,
+        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
@@ -334,7 +338,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
-      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon, features });
+      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features });
       ready = true;
       if (features.heartbeat) {
         silence = setTimeout(() => {

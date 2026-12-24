@@ -12,8 +12,10 @@ import { Core } from "../core/core.js";
 import { defaultHome, loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
+import { guardDatabase } from "../storage/backup.js";
 import { Store } from "../storage/store.js";
 import { packageRoot, version } from "../version.js";
+import { Updates } from "../update/index.js";
 import { encode } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import { readFrames } from "./frames.js";
@@ -31,6 +33,9 @@ function daemonInfo(home: string): DaemonInfo {
   if (path === join(runtime, "daemon")) return { version, install: "standalone" };
   return { version };
 }
+
+// 更新程序最多等新版 35 秒，连续运行一分钟后不会再换回旧版。
+const confirmDelay = 60_000;
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -71,7 +76,7 @@ async function listen(options: Options, logs: Logs) {
   await removeStaleSocket(files.socket);
   const clients = new Set<Socket>();
   let ready = false;
-  let info: DaemonInfo;
+  let updates: Updates;
   let core: Core;
   let peers: PeerManager;
   let lan: Awaited<ReturnType<typeof startLan>> | undefined;
@@ -84,20 +89,20 @@ async function listen(options: Options, logs: Logs) {
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logs, peers, info, { setLan: lan.setLan, relay, stop });
+    }, core, logs, peers, updates, { setLan: lan.setLan, relay, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
   await once(server, "listening");
 
   let store: Store | undefined;
+  let confirming: NodeJS.Timeout | undefined;
   try {
     chmodSync(files.socket, 0o600);
     // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
     rmSync(files.assist, { recursive: true, force: true });
     logs.phase = "device";
     const device = loadDevice(files.root);
-    info = daemonInfo(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
     logs.phase = "peers";
@@ -106,9 +111,11 @@ async function listen(options: Options, logs: Logs) {
       logger.info({ deviceId, state, outboundEnabled, access }, "Peer changed"));
     logs.phase = "database";
     privateDirectory(files.data);
+    const confirm = guardDatabase(files.database, version);
     store = new Store(files.database);
     logs.phase = "core";
     core = new Core(store, () => readProjects(files.config, device.id), registry, logger, files.config, peers, options.builtins);
+    updates = new Updates(files.root, daemonInfo(files.root), () => core.busy, logger);
     logs.phase = "pid";
     const previous = lstatSync(files.pid, { throwIfNoEntry: false });
     if (previous) {
@@ -116,7 +123,7 @@ async function listen(options: Options, logs: Logs) {
       unlinkSync(files.pid);
     }
     logs.phase = "lan";
-    const serve = (ws: MessageSocket) => accept(ws, peers, core, logs, info, direct);
+    const serve = (ws: MessageSocket) => accept(ws, peers, core, logs, updates, direct);
     direct = startDirect(peers, serve, logs);
     lan = await startLan(peers, serve, logs, options.lanBind);
     logs.phase = "relay";
@@ -128,6 +135,8 @@ async function listen(options: Options, logs: Logs) {
     peers.start();
     core.plugins.start();
     ready = true;
+    confirming = setTimeout(confirm, confirmDelay).unref();
+    void updates.status().catch(err => logger.error({ err }, "Could not check the last update"));
   } catch (err) {
     server.close();
     await relay?.close();
@@ -140,6 +149,7 @@ async function listen(options: Options, logs: Logs) {
 
   async function close() {
     ready = false;
+    clearTimeout(confirming);
     peers.close();
     for (const socket of clients) socket.destroy();
     try {
