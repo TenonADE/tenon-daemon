@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
@@ -473,8 +473,19 @@ export class Core {
     const { sessionId, status } = activity;
     if (!this.plugins.coordinates(this.store.session(sessionId).plugins)) return activity;
     const waiting = activity.waitingCount ? this.store.waitingItem(sessionId) : undefined;
-    const text = this.itemText(sessionId, waiting) || (status ? this.itemText(sessionId, this.store.latestItem(sessionId, status)) : "");
+    const text = this.itemText(sessionId, waiting) || this.itemText(sessionId, this.latestItem(sessionId, status));
     return text ? { ...activity, text } : activity;
+  }
+
+  private latestItem(sessionId: string, status: ActivitySummary["status"]) {
+    const { store } = this;
+    switch (status) {
+      // 模型自己说的话比工具调用好懂，后面又调了工具也继续用它。
+      case "running": return store.latestItem(sessionId, "agentMessage", true) ?? store.latestItem(sessionId, "tool", true);
+      case "failed": return store.latestItem(sessionId, "error", true);
+      case undefined: return;
+      default: return store.latestItem(sessionId, "agentMessage", false);
+    }
   }
 
   private itemText(sessionId: string, item?: SessionItem) {
@@ -488,7 +499,11 @@ export class Core {
       case "questionBatch": return activityText(item.questions[0].title, false);
       case "delegation": return activityText(delegatedTitle(item.task), true);
       case "agentMessage": return activityText(item.text, true);
-      case "tool": return activityText(item.title, false);
+      case "tool": {
+        const { command, title, locations: [file] } = item;
+        // 有些 harness 的标题已经带文件名，不再重复路径。
+        return activityText(command || (file && !title.includes(basename(file.path)) ? `${title} ${file.path}` : title), false);
+      }
       case "error": return activityText(item.message, false);
       default: return "";
     }

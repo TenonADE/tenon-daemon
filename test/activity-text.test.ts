@@ -119,6 +119,37 @@ it("等用户处理时是最早一条要决定的事，逐条处理后依次换�
   await shown(0, "Bash");
 });
 
+it("跑时先用这一轮最近的回复，还没有回复时用最近的工具调用", async () => {
+  const { phone, send, id, driver, liveStore } = await setup();
+  const store = await liveStore();
+  const { list } = await phone();
+  await send("上一轮的回复");
+  await vi.waitFor(async () => expect(await list()).toMatchObject({ status: "completed", text: "上一轮的回复" }));
+  const { id: turnId } = await send("wait") as { id: string };
+  await driver.ready.promise;
+  const text = async () => (await list())!.text;
+  const add = (item: SessionItem) => store.commit(id, [{ type: "ItemAdded", item }]);
+  const base = { type: "tool" as const, turnId, status: "completed" as const, rawInput: null, content: [], locations: [] };
+  const reply = (id: string, text: string): SessionItem => ({ type: "agentMessage", id, turnId, status: "completed", text });
+  expect(await text()).toBeUndefined();
+  add({ ...base, id: "t1", kind: "other", title: "mcp__tenon__delegate" });
+  expect(await text()).toBe("mcp__tenon__delegate");
+  add({ ...base, id: "t2", kind: "read", title: "Read", locations: [{ path: "/repo/src/a.ts" }, { path: "/repo/b.ts" }] });
+  expect(await text()).toBe("Read /repo/src/a.ts");
+  add({ ...base, id: "t3", kind: "read", title: "Read src/a.ts", locations: [{ path: "/repo/src/a.ts" }] });
+  expect(await text()).toBe("Read src/a.ts");
+  add({ ...base, id: "t4", kind: "execute", title: "Bash", command: "pnpm test\n", output: "", locations: [{ path: "/repo" }] });
+  expect(await text()).toBe("pnpm test");
+  add(reply("blank", " \n"));
+  expect(await text()).toBe("pnpm test");
+  add(reply("m1", "我先核对**安装包签名**。"));
+  add({ ...base, id: "t5", kind: "execute", title: "Bash", command: "codesign -v", output: "" });
+  add(reply("blank2", ""));
+  expect(await text()).toBe("我先核对安装包签名。");
+  add(reply("m2", "签名没问题，开始打包。"));
+  expect(await text()).toBe("签名没问题，开始打包。");
+});
+
 it("出错时是出错原因", async () => {
   const { phone, send, driver } = await setup();
   const { pushes } = await phone();

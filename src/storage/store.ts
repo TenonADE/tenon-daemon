@@ -142,14 +142,13 @@ export class Store {
       .map(row => decodeItem(JSON.parse(String(row.payload)))).find(awaitsUser);
   }
 
-  /** 最近一次工具调用、回复或错误，用于总管的短文字。跑着和出错时只看最近一轮。 */
-  latestItem(sessionId: string, status: ActivitySummary["status"]) {
-    const types = status === "running" ? ["tool", "agentMessage"] : status === "failed" ? ["error"] : ["agentMessage"];
+  /** 最近一条这种条目，用于总管的短文字。没有内容的回复不算。 */
+  latestItem(sessionId: string, type: "tool" | "agentMessage" | "error", currentTurn: boolean) {
     const row = this.db.prepare(`SELECT payload FROM items WHERE session_id = ?1
-      AND (?2 OR turn_id = (SELECT t.id FROM turns t JOIN runs r ON r.id = t.run_id WHERE r.session_id = ?1 ORDER BY t.rowid DESC LIMIT 1))
-      AND json_extract(payload, '$.type') IN (${types.map(type => `'${type}'`)}) AND json_extract(payload, '$.parentItemId') IS NULL
-      AND (json_extract(payload, '$.type') != 'agentMessage' OR trim(json_extract(payload, '$.text'), char(9, 10, 13, 32)) != '')
-      ORDER BY rowid DESC LIMIT 1`).get(sessionId, status === "running" || status === "failed" ? 0 : 1);
+      ${currentTurn ? "AND turn_id = (SELECT t.id FROM turns t JOIN runs r ON r.id = t.run_id WHERE r.session_id = ?1 ORDER BY t.rowid DESC LIMIT 1)" : ""}
+      AND json_extract(payload, '$.type') = ?2 AND json_extract(payload, '$.parentItemId') IS NULL
+      AND (?2 != 'agentMessage' OR trim(json_extract(payload, '$.text'), char(9, 10, 13, 32)) != '')
+      ORDER BY rowid DESC LIMIT 1`).get(sessionId, type);
     return row && decodeItem(JSON.parse(String(row.payload)));
   }
 
