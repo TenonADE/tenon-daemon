@@ -1,6 +1,5 @@
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import type { IncomingMessage } from "node:http";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -15,11 +14,11 @@ import { startDaemon } from "../src/api/server.js";
 import { addProject, paths } from "../src/paths.js";
 import { clientFeatures } from "../src/peers/features.js";
 import { useCli } from "./cli.js";
+import { fakeRelay, register } from "./fake-relay.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, tempHome } from "./helpers.js";
 import { accessToken, openClient, relayBuilt, relayProtocol, startRealRelay } from "./real-relay.js";
 import { secureClient } from "./secure-client.js";
-
 
 async function launch(home = tempHome()) {
   const files = paths(home);
@@ -37,26 +36,6 @@ async function launch(home = tempHome()) {
   }, 5000);
   const pair = async () => (await local.request({ type: "CreatePairingOffer" })).link;
   return { home, files, daemon, local, set, status, state, pair };
-}
-
-/** 只实现控制连接，由用例决定怎样回应。 */
-async function fakeRelay(answer: (ws: WebSocket, count: number) => void = register) {
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  await once(server, "listening");
-  onTestFinished(() => {
-    for (const ws of server.clients) ws.terminate();
-    server.close();
-  });
-  const requests: IncomingMessage[] = [];
-  server.on("connection", (ws, req) => {
-    requests.push(req);
-    answer(ws, requests.length);
-  });
-  return { url: `ws://127.0.0.1:${(server.address() as { port: number }).port}`, requests, server };
-}
-
-function register(ws: WebSocket) {
-  ws.send(JSON.stringify({ type: "registered" }));
 }
 
 function contents(directory: string): string {
@@ -287,8 +266,9 @@ it("邀请按开关带地址和 relay，电脑之间配对只用其中的地址"
 });
 
 describe.skipIf(!relayBuilt)("真实 relay", () => {
-  it("配对、收发命令和事件、大消息、重启恢复、撤销和关闭时断开", async () => {
-    const relay = await startRealRelay();
+  it("配对、收发命令和事件、大消息、公网地址、重启恢复、撤销和关闭时断开", async () => {
+    const stunAddress = "203.0.113.10";
+    const relay = await startRealRelay(0, stunAddress);
     const { home, daemon, local, set, state, pair, files } = await launch();
     const { device } = daemon.peers.lan;
     await set({ enabled: true, url: relay.url, accessToken });
@@ -352,7 +332,8 @@ describe.skipIf(!relayBuilt)("真实 relay", () => {
 
     const last = await dial({ pairingLink: await pair() });
     await last.hello({ ...features, hostRoutes: true });
-    const routes = { type: "HostRoutes", addresses: [], relay: route };
+    // 重启后的 relay 没有提供公网地址，沿用上次的。
+    const routes = { type: "HostRoutes", addresses: [], relay: { ...route, stunAddress } };
     expect(await last.next()).toEqual(routes);
     // 开关局域网不影响经 relay 的连接，只推送新地址。
     await local.request({ type: "SetLanEnabled", enabled: true });
@@ -372,7 +353,7 @@ describe.skipIf(!relayBuilt)("真实 relay", () => {
 
     const log = contents(join(home, "logs"));
     expect(log).toContain("Relay client connected");
-    for (const hidden of [accessToken, route!.routeId, readFileSync(files.relayRoute).toString("base64url")]) {
+    for (const hidden of [accessToken, stunAddress, route!.routeId, readFileSync(files.relayRoute).toString("base64url")]) {
       expect(log + relay.logs() + restarted.logs()).not.toContain(hidden);
     }
   }, 30_000);

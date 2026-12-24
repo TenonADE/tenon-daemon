@@ -33,6 +33,8 @@ export function routeIdOf(secret: Uint8Array) {
 export class LanAccess {
   config;
   relay;
+  /** relay 告诉的公网 IPv4，只放在内存里。控制连接断开时保留，已接通的手机仍可能协商直连。 */
+  stunAddress?: string;
   private key?: Uint8Array;
   private host?: PeerIdentity;
   private offer?: PairingOffer;
@@ -72,7 +74,9 @@ export class LanAccess {
   }
 
   configureRelay(command: SetRelay) {
+    const { url } = this.relay;
     this.relay = setRelay(this.files, command);
+    if (!this.relay.enabled || this.relay.url !== url) this.stunAddress = undefined;
     this.offer = undefined;
   }
 
@@ -87,7 +91,7 @@ export class LanAccess {
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
-  /** 手机可以用来连接的途径，邀请和推送共用。 */
+  /** 手机可以用来连接的途径，邀请和推送共用。邀请不带 stunAddress。 */
   get routes(): HostRoutes {
     const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
       .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address))
@@ -98,7 +102,7 @@ export class LanAccess {
   private get relayRoute() {
     if (!this.relay.enabled) return;
     try {
-      return { url: this.relay.url!, routeId: this.route.id };
+      return { url: this.relay.url!, routeId: this.route.id, stunAddress: this.stunAddress };
     } catch {
       // 路由密钥读不出来，relay 已由 startRelay 停用并记日志。
     }

@@ -584,7 +584,7 @@ tenon clients revoke <clientId>
 - `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
-- 已配对的用户客户端协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay，局域网或 relay 的设置变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类客户端时不检查。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
+- 已配对的用户客户端协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类客户端时不检查。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
 - 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 经 relay 连接手机
@@ -615,7 +615,7 @@ tenon relay disable
 手机经 relay 连上后，可以在已加密的连接里协商一条 WebRTC 直连，成功后不再占用 relay 的流量。由客户端发起，目前只有手机使用，daemon 只应答已配对的用户客户端。格式、分片和错误码见[协议说明](../protocol/docs/connection.md#webrtc-直连)。
 
 - **地址会让对方看到**：协商内容含这台电脑的内网和公网地址，只经加密连接发给已配对的设备。日志只记直连的打开和关闭，不记协商内容和地址。
-- STUN 用 relay 的主机名和 UDP 3478 端口，用来得知公网地址。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。
+- STUN 用 relay 的 UDP 3478 端口，用来得知公网地址。relay 登记后会提供自己的公网 IPv4，daemon 优先用它，并经 `HostRoutes` 转告手机，没有时用 relay 的主机名。这个地址只放在内存里，不进配置、日志和配对链接，断线重连时保留，换 relay 或关闭 relay 时清掉。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。
 - 每个客户端同时只有一条在建的协商，新的取代旧的。30 秒没打开、发起的连接断开时释放。打开后与其他连接一样握手、判断信任和心跳，原连接断开不影响它。撤销配对或关闭 daemon 时断开。
 - 发送缓冲超过 256 KiB 时暂停，降到 64 KiB 继续。
 - 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。许可证声明见 [NOTICE](NOTICE)。
@@ -623,7 +623,8 @@ tenon relay disable
 电脑开着代理或 VPN 时：
 
 - 默认路由被虚拟网卡接管（`utun`、`tun`、`wg` 等，或有 `198.18.0.0/15` 的网卡）时，只用物理网卡的 IPv4 地址打洞，否则数据会从代理出口发出。没被接管时使用全部网卡和 IPv6。
-- 代理开了 Fake-IP，把 relay 域名解析到 `198.18.0.0/15` 时，STUN 不可能连通，daemon 会跳过它，日志记 `STUN skipped`。此时只有手机能直接访问这台电脑的本机地址才能打通。解决办法是在代理软件里把 relay 域名加进 Fake-IP 排除列表（Clash 的 `fake-ip-filter`）。
+- 代理开了 Fake-IP，把 relay 域名解析到 `198.18.0.0/15` 时，STUN 用 relay 提供的公网 IPv4，不用改代理设置。
+- 只有连旧版 relay，或 relay 拿不到自己的公网地址时，才会受 Fake-IP 影响：daemon 跳过 STUN，日志记 `STUN skipped`，只有手机能直接访问这台电脑的本机地址才能打通。这时先升级 relay，或按 [relay 的说明](../relay/README.md#stun)填写公网地址。也可以在代理软件里把 relay 域名加进 Fake-IP 排除列表（Clash 的 `fake-ip-filter`）。
 
 `test/direct.test.ts` 用 `node-datachannel` 扮演手机。经真实 relay 的用例同样需要构建好的 `../relay`。
 

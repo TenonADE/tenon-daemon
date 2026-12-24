@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { RelayStatus, SetRelay } from "@tenonade/protocol";
 import { MAX_FRAME_BYTES, protectedRecordByteLength } from "@tenonade/protocol/connection";
@@ -21,7 +22,7 @@ function connectionIdOf(message: any): string | undefined {
 }
 
 /** 保持一条控制连接，每个客户端再开一条数据连接。 */
-function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, { logger }: Logs) {
+function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, onPublicAddress: (address: string) => void, { logger }: Logs) {
   const sockets = new Set<WebSocket>();
   const closing = new AbortController();
   const status: Pick<RelayStatus, "state" | "reason"> = { state: "connecting" };
@@ -37,7 +38,6 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
   }
 
   function answer(connectionId: string) {
-    if (closing.signal.aborted) return;
     const ws = open("/data", connectionId);
     // 首包可能紧跟着到达，必须在 open 回调里同步接上。
     ws.once("open", () => {
@@ -62,6 +62,8 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
     });
     ws.on("ping", () => silence?.refresh());
     ws.on("message", data => {
+      // 关闭后可能还有已收到的消息，不能把旧 relay 的地址留给新 relay。
+      if (closing.signal.aborted) return;
       let message;
       try {
         message = JSON.parse(data.toString());
@@ -69,6 +71,7 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
         return;
       }
       if (message?.type === "registered") online();
+      if (message?.type === "publicAddress" && typeof message.address === "string" && isIPv4(message.address)) onPublicAddress(message.address);
       const connectionId = connectionIdOf(message);
       if (connectionId) answer(connectionId);
     });
@@ -124,7 +127,10 @@ export function startRelay(peers: PeerManager, serve: (ws: MessageSocket) => voi
     link = undefined;
     if (!enabled) return;
     try {
-      link = connect({ url: url!, token: access.relayToken, route: access.route }, serve, logs);
+      link = connect({ url: url!, token: access.relayToken, route: access.route }, serve, address => {
+        access.stunAddress = address;
+        peers.emit("routes");
+      }, logs);
     } catch (err) {
       // 密钥文件损坏只影响 relay，不能让 daemon 启动失败。
       logs.logger.error({ err }, "Relay disabled: cannot read its key files");

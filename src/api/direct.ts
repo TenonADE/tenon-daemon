@@ -78,8 +78,9 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
   }
 
   async function iceServers() {
-    const { enabled, url } = peers.lan.relay;
+    const { relay: { enabled, url }, stunAddress } = peers.lan;
     if (!enabled) return [];
+    if (stunAddress) return [{ hostname: stunAddress, port: stunPort }];
     const hostname = new URL(url!).hostname.replace(/^\[|\]$/g, "");
     if (await resolvesToProxy(hostname)) {
       logger.warn("STUN skipped: the relay host resolves to a proxy Fake-IP");
