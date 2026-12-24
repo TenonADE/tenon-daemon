@@ -20,6 +20,7 @@
     "bonjour-service": "1.4.4",
     "commander": "15.1.0",
     "diff": "9.0.0",
+    "node-datachannel": "0.33.7",
     "pino": "10.4.0",
     "ws": "8.23.4"
   },
