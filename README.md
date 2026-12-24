@@ -752,7 +752,7 @@ node test/record/native.mjs codex plan-mode
 
 ## 客户端约定
 
-1. 本机使用 UTF-8 NDJSON，一行一条 protocol Message。远端先完成 Noise 握手，每条 WebSocket 二进制消息承载一帧密文，解密后为一条 UTF-8 JSON 消息。明文最多 1 MiB。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。远端从 WebSocket 建立到 Hello 的超时为 10 秒。
+1. 本机使用 UTF-8 NDJSON，一行一条 protocol Message。远端先完成 Noise 握手，每条 WebSocket 二进制消息承载一帧密文，解密后为一条 UTF-8 JSON 消息。明文最多 1 MiB。先发 Hello，收到 Welcome 并核对版本后才发送请求。收到 Reject 则结束连接。`Welcome.daemon` 带 daemon 版本和安装方式：从 `$TENON_HOME/runtime/<版本>/Contents/Resources/daemon` 运行为 `app`，从 `$TENON_HOME/runtime/<版本>/daemon` 运行为 `standalone`，其他位置省略 `install`。它只供显示，配对和加密握手不携带。远端从 WebSocket 建立到 Hello 的超时为 10 秒。
 2. Request 通过 requestId 对应 Response 或 Error。写命令使用全局唯一请求 ID。重试同一命令和 ID 取回原结果，复用 ID 改参数会报错。Cancel 取消在途请求，已提交的轮次用 CancelTurn 中断。断开客户端不终止后台轮次。
    插话交给原生端后，断线或撤回请求不会取消送达确认。同 ID 重试共用这次执行，确认后按原 turnId 写入用户消息和成功回执。无法确认送达时返回 `SteerUnconfirmed`，客户端不得自动改发新轮次。该错误只在当前 daemon 进程内去重，重启后只能恢复已写入的成功回执。
 3. Subscribe 带 sessionId 和已消费的 cursor，0 从头读。拿到 Subscribed.streamId 后发送 Credit。初始额度为 0，每条 StreamData 扣 1，StreamEnd 不扣。先监听提交再读取水位 H，回放 (cursor, H] 后推送大于 H 的新事件。客户端按会话保存处理完的 seq。Unsubscribe 结束流。

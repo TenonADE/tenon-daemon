@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
+  type CommandResult, type DaemonInfo, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type Request, type SetLanEnabled,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -16,7 +16,7 @@ import { authorizeMcp, bindMcp } from "./mcp-access.js";
 
 type Caller = LanCaller | { setLan(command: SetLanEnabled): Promise<LanStatus>; stop(): void };
 
-export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, caller: Caller) {
+export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, daemon: DaemonInfo, caller: Caller) {
   const local = "setLan" in caller;
   const { lan } = peers;
   let features = negotiatePeerFeatures();
@@ -291,7 +291,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
-      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, features });
+      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon, features });
       ready = true;
       logger.info({ connectionId, role: mcp ? "mcp" : local ? "local" : "sourcePeerId" in caller ? "peer" : "user" }, "Connected");
       return;

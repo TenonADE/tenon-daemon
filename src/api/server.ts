@@ -2,9 +2,12 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import { once } from "node:events";
 import {
-  chmodSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { DaemonInfo } from "@tenonade/protocol";
 import { logging, Logs } from "../logging/index.js";
 import { Core } from "../core/core.js";
 import { defaultHome, loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
@@ -17,7 +20,18 @@ import { readFrames } from "./frames.js";
 import { PeerManager } from "../peers/manager.js";
 import { startLan, type LanBind } from "./lan-server.js";
 
-const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
+const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
+
+/** 按安装目录区分完整 App 和独立服务，其他位置（如源码运行）不报安装方式。 */
+function daemonInfo(home: string): DaemonInfo {
+  // Node 加载模块时已解开 runtime/current 等软链，数据目录也要取真实路径再比较。
+  const path = relative(realpathSync(home), realpathSync(packageRoot));
+  const runtime = join("runtime", version);
+  if (path === join(runtime, "Contents/Resources/daemon")) return { version, install: "app" };
+  if (path === join(runtime, "daemon")) return { version, install: "standalone" };
+  return { version };
+}
 
 async function removeStaleSocket(path: string) {
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -58,6 +72,7 @@ async function listen(options: Options, logs: Logs) {
   await removeStaleSocket(files.socket);
   const clients = new Set<Socket>();
   let ready = false;
+  let info: DaemonInfo;
   let core: Core;
   let peers: PeerManager;
   let lan: Awaited<ReturnType<typeof startLan>> | undefined;
@@ -68,7 +83,7 @@ async function listen(options: Options, logs: Logs) {
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logs, peers, { setLan: lan.setLan, stop });
+    }, core, logs, peers, info, { setLan: lan.setLan, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -81,6 +96,7 @@ async function listen(options: Options, logs: Logs) {
     rmSync(files.assist, { recursive: true, force: true });
     logs.phase = "device";
     const device = loadDevice(files.root);
+    info = daemonInfo(files.root);
     const registry = new RuntimeRegistry(device.id);
     for (const driver of options.drivers ?? []) registry.register(driver);
     logs.phase = "peers";
@@ -99,7 +115,7 @@ async function listen(options: Options, logs: Logs) {
       unlinkSync(files.pid);
     }
     logs.phase = "lan";
-    lan = await startLan(peers, core, logs, options.lanBind);
+    lan = await startLan(peers, core, logs, info, options.lanBind);
     // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
     logs.phase = "pid";
     writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });

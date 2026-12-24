@@ -1,5 +1,6 @@
 import { EventEmitter, on, once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { basename, join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type Message, type PeerFeatures, type PeerTarget } from "@tenonade/protocol";
@@ -14,15 +15,14 @@ import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { request, sessionProbe, tempHome } from "./helpers.js";
 
-async function launchLan(builtins?: string) {
-  const home = tempHome();
+async function launchLan(builtins?: string, home = tempHome(), run = startDaemon) {
   const files = paths(home);
   setLan(files.config, true);
   addProject(files.config, home);
   const driver = new FakeRuntime();
   let port = 0;
   async function start(bindPort = port) {
-    const daemon = await startDaemon({ home, builtins, drivers: [driver], lanBind: { host: "127.0.0.1", port: bindPort } });
+    const daemon = await run({ home, builtins, drivers: [driver], lanBind: { host: "127.0.0.1", port: bindPort } });
     port = daemon.peers.lan.config.port;
     onTestFinished(() => daemon.close());
     const local = await Client.connect(files.socket);
@@ -73,7 +73,9 @@ async function launchLan(builtins?: string) {
     }
     async function hello(features?: PeerFeatures) {
       send({ type: "Hello", versions: PROTOCOL_VERSIONS, features });
-      expect(await next()).toMatchObject({ type: "Welcome", device, version: 4 });
+      const welcome = await next();
+      expect(welcome).toMatchObject({ type: "Welcome", device, version: 4 });
+      return welcome;
     }
     async function call(command: Command) {
       send(request(command));
@@ -83,6 +85,34 @@ async function launchLan(builtins?: string) {
   }
   return { daemon, local, dial, pair, start, url, files, port, home };
 }
+
+it.each([
+  ["完整 App", "Contents/Resources/daemon", "app"],
+  ["独立服务", "daemon", "standalone"],
+  ["源码运行", undefined, undefined],
+])("%s 的版本和安装方式经本机和局域网 Welcome 送达", async (_, layout, install) => {
+  const home = tempHome();
+  let run = startDaemon;
+  let version = JSON.parse(readFileSync("package.json", "utf8")).version;
+  if (layout) {
+    version = "0.2.0-alpha.2+7ca6b8e217a6";
+    const root = join(home, "runtime", version, layout);
+    cpSync("src", join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version, type: "module" }));
+    symlinkSync(version, join(home, "runtime/current"));
+    ({ startDaemon: run } = await import(join(home, "runtime/current", layout, "src/api/server.ts")));
+  }
+  const { files, pair, dial } = await launchLan(undefined, home, run);
+  const daemon = { version, ...(install && { install }) };
+  const socket = connect(files.socket);
+  onTestFinished(() => { socket.destroy(); });
+  socket.write(JSON.stringify({ type: "Hello", versions: PROTOCOL_VERSIONS }) + "\n");
+  const [data] = await once(socket, "data");
+  expect(JSON.parse(data.toString())).toMatchObject({ type: "Welcome" });
+  expect(JSON.parse(data.toString()).daemon).toEqual(daemon);
+  const remote = await dial((await pair()).link);
+  expect(await remote.hello()).toHaveProperty("daemon", daemon);
+});
 
 it("配对只用一次，信任与主机密钥重启保留，撤销断开所有连接并拒绝重连", async () => {
   const { daemon, local, pair, dial, files, port, start } = await launchLan();

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { Writable } from "node:stream";
-import type { LanStatus, SetLanEnabled } from "@tenonade/protocol";
+import type { DaemonInfo, LanStatus, SetLanEnabled } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
@@ -14,7 +14,7 @@ import { serveConnection } from "./connection.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
 
-function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs) {
+function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -51,7 +51,7 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs) {
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logs, peers, caller);
+      }, core, logs, peers, info, caller);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。
@@ -89,13 +89,13 @@ function accept(ws: WebSocket, peers: PeerManager, core: Core, logs: Logs) {
 
 export type LanBind = { host: string; port: number };
 
-async function listen(peers: PeerManager, core: Core, logs: Logs, port: number, host?: string) {
+async function listen(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, port: number, host?: string) {
   const { peerId: pk, deviceId } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
-  server.on("connection", ws => accept(ws, peers, core, logs));
+  server.on("connection", ws => accept(ws, peers, core, logs, info));
   await once(server, "listening");
   server.on("error", err => logs.logger.error({ err }, "LAN listener failed"));
   // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
@@ -135,7 +135,7 @@ async function listen(peers: PeerManager, core: Core, logs: Logs, port: number, 
   return { port, close };
 }
 
-export async function startLan(peers: PeerManager, core: Core, logs: Logs, bind?: LanBind) {
+export async function startLan(peers: PeerManager, core: Core, logs: Logs, info: DaemonInfo, bind?: LanBind) {
   const access = peers.lan;
   let listener: Awaited<ReturnType<typeof listen>> | undefined;
   let initialPort = bind?.port;
@@ -145,7 +145,7 @@ export async function startLan(peers: PeerManager, core: Core, logs: Logs, bind?
     if (enabled === !!listener && (port === undefined || port === current.port)) return { type: "LanStatus", ...current };
     // 先占新端口，再原子写配置。两步都成功才替换旧监听，不碰出站连接。
     const number = port ?? initialPort ?? current.port;
-    const next = enabled ? await listen(peers, core, logs, number, bind?.host).catch(error => {
+    const next = enabled ? await listen(peers, core, logs, info, number, bind?.host).catch(error => {
       fail("LanListenFailed", `Cannot listen on LAN port ${number}: ${error.message}`);
     }) : undefined;
     const actual = next?.port ?? port ?? current.port;
