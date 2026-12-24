@@ -391,7 +391,7 @@ tenon session cancel "$ROOT"
 
 [双机验收脚本](test/cross-machine/README.md) 覆盖 E01–E15，E16 真实驱动需单独开启。
 
-A 发起委派，B 执行。B 先按下文[局域网直连](#局域网直连)的步骤开启监听，登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
+A 发起委派，B 执行。B 先按下文开启[局域网监听](#局域网直连)或 [relay](#经-relay-连接)，两个都开也可以，再登记 Git 项目并用 `tenon pair` 生成一次性邀请。A 只需运行本机 daemon，无需开启监听或 relay。通过可信渠道传递邀请，避免在命令行参数和 shell 历史中留下链接。
 
 ```sh
 # A 查看本机身份，运行 pair 后粘贴链接或完整邀请 JSON，按回车。终端不回显。
@@ -421,7 +421,7 @@ tenon delegation cancel "$ROOT" verify
 - `peer grant` 只带来源公钥时查看授权。`--access` 调整档位，`--enabled true|false` 单独改变开关。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
 - `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时可选用下方的镜像委派。
-- 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。重试沿用相同 ID 及参数。
+- 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。从 relay 切到直连不算断线，见[电脑之间的连接](#电脑之间的连接)。重试沿用相同 ID 及参数。
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
 - A 用 `tenon peer disable -- "$B_PEER"` 关闭出站，B 用 `tenon peer grant --enabled false -- "$A_PEER"` 关闭入站授权。`tenon peer forget -- "$PEER"` 移除本机登记。B 如需同时撤销用户配对，用 `tenon clients revoke "$CLIENT_ID"`。
 
@@ -604,13 +604,13 @@ tenon clients revoke <clientId>
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。链接和推送的地址不含代理软件虚拟网卡的 `198.18.0.0/15`，其他 VPN 地址保留。
 - `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
-- 已配对的用户客户端协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
-- 已配对的用户客户端协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类客户端时不检查。本机 socket、MCP 和 daemon 间的连接不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
+- 已配对的用户客户端和其他电脑的 daemon 协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
+- 已配对的用户客户端和其他电脑的 daemon 协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类连接时不检查。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
 - 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
-## 经 relay 连接手机
+## 经 relay 连接
 
-手机与电脑直连不通时，可以都连到自己部署的 [relay](../relay/README.md)。默认关闭，关闭时 daemon 不连接 relay，也不生成路由密钥。
+手机或其他电脑与这台电脑直连不通时，可以都连到自己部署的 [relay](../relay/README.md)。默认关闭，关闭时 daemon 不连接 relay，也不生成路由密钥。
 
 ```sh
 # 运行后粘贴访问令牌，按回车。终端不回显，也可以从管道输入。
@@ -623,11 +623,23 @@ tenon relay disable
 - `status` 输出 `enabled`、`url`、`state` 和停下的原因 `reason`，含义见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成，随后用 `status` 查看。
 - 不带参数的 `enable` 沿用保存的地址和令牌，停下后用它重试。换地址时必须重新给令牌。daemon 未运行时修改保存的配置，下次启动生效。
 - 地址只接受 `wss://<host>[:port]`，本机回环地址可以用 `ws://`。
-- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的手机直连一次就能更新，其他手机要重新配对。密钥文件损坏或属于其他用户时只停用 relay，`status` 的 `reason` 为 `routeDenied`，本机和局域网照常；删掉它再运行 `tenon relay enable` 会生成新路由。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
-- 断线后从约 1 秒开始逐次拉长重连间隔，最长 30 秒，被 relay 限流时等 1 分钟。75 秒没收到 relay 的 ping 视为断线。令牌错误、密钥不符、版本不支持或被取代时停下。控制连接断开不影响已接通的手机。
+- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的设备直连一次就能更新，其他设备要重新配对。密钥文件损坏或属于其他用户时只停用 relay，`status` 的 `reason` 为 `routeDenied`，本机和局域网照常；删掉它再运行 `tenon relay enable` 会生成新路由。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
+- 断线后从约 1 秒开始逐次拉长重连间隔，最长 30 秒，被 relay 限流时等 1 分钟。75 秒没收到 relay 的 ping 视为断线。令牌错误、密钥不符、版本不支持或被取代时停下。控制连接断开不影响已接通的设备。
 - 关闭 relay 或 daemon 时断开所有经它的连接。配对、信任、撤销、心跳和权限与局域网直连相同，两个开关互不影响。
-- 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。电脑之间只直连，不走 relay。
+- 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。
 - 日志记录 relay 的连接、断开、关闭码和被拒绝的 HTTP 状态。
+
+### 电脑之间的连接
+
+A 的 daemon 连接 B 时，直连和 relay 用同一套规则，能做的事也相同。实现在 `src/peers/dial.ts` 和 `src/peers/manager.ts`。
+
+- **拨号**：B 的所有地址和 relay 同时连，按打开的先后逐个握手，先完成的先用。邀请只能用一次，所以不并行握手。
+- **换到直连**：先连上 relay 时立即再试直连，不通就隔 30 秒、1 分钟、2 分钟，之后每 5 分钟再试，收到新地址时马上重试。直连断开后按平常的间隔重连，仍然两种途径同时拨。日志用 `Peer connected` 的 `relay` 和 `switched` 记录每次用的途径。
+- **换途径时的任务**：新请求走新连接，委派的订阅从已保存的位置接上。原连接等在途请求和它上面的远端 Run 结束后才关闭，请求不重发。远端 Run 绑定在打开它的连接上，所以会话关闭或换用别的 Runtime 之前一直走原途径。
+- **真的断线**：在途的委派显示 `unknown`，连上后按原键核对，不自动重跑。进行中的远端 Run 会中断。
+- **发现断线**：协商 `heartbeat` 后每 15 秒发 `Ping`，连续 45 秒没收到任何消息就断开重连。对方是旧版时只用 WebSocket ping，经 relay 时发现得较慢。
+- **地址更新**：B 推送的地址和 relay 通过检查后立即存进 `peer-targets.json`，不断开正在用的连接。对方是旧版时由桌面端重新登记。
+- relay 限流时等 1 分钟再连它，不支持协议版本时不再连，直到重新登记、直连成功或 daemon 重启。这期间照常试直连。
 
 `test/relay.test.ts` 中对接真实 relay 的用例需要并排检出并构建 `../relay`，没有时自动跳过。
 

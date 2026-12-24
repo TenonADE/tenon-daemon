@@ -39,7 +39,7 @@ export class RemoteDriver implements RuntimeDriver {
     const { id: sessionId, runtimeId, config, unattended = false } = session;
     const { runId, tools, target: { access, runtime } } = this;
     requireMode(access, this.ceiling, config.permissionMode, unattended, runtime);
-    const client = this.peers.online(peerId);
+    this.peers.online(peerId);
     const { rpc } = this.plugins.running(workspaceProvider);
     // 首次准备可能早于 Run，立即发布活动，失败或取消时仍可查阅。
     if (!this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
@@ -53,15 +53,19 @@ export class RemoteDriver implements RuntimeDriver {
     if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,
       workspaceKey, workspaceProvider, runId, resumeRunId, tools };
+    // 准备期间可能换了途径。对方把 Run 绑定在打开它的连接上，之后一直用这一条。
+    const client = this.peers.online(peerId);
+    const release = client.hold();
     try {
       const opened = await client.request(command, undefined, signal);
       if (opened.runId !== runId) fail("InvalidRuntime", "Unexpected Run");
       requireMode(access, this.ceiling, opened.permissionMode, unattended, runtime);
       const { streamId } = await client.request({ type: "WatchRemoteRun", runId }, undefined, signal);
       checkCancelled(signal);
-      return new RemoteSession(client, streamId, command, opened, this.socket);
+      return new RemoteSession(client, release, streamId, command, opened, this.socket);
     } catch (error) {
       await client.request({ type: "RemoteRunInput", runId, input: { type: "close" } }).catch(() => {});
+      release();
       throw error;
     }
   }
@@ -90,7 +94,7 @@ class RemoteSession implements RuntimeSession {
   private readonly callbacks = new Map<string, AbortController>();
   private readonly received = new Set<string>();
 
-  constructor(private readonly client: Client, private readonly streamId: string, private readonly command: OpenRemoteRun,
+  constructor(private readonly client: Client, private readonly release: () => void, private readonly streamId: string, private readonly command: OpenRemoteRun,
     opened: RemoteRun, private readonly socket: string) {
     this.nativeSessionId = opened.nativeSessionId;
     this.permissionMode = opened.permissionMode === "runtime-default" ? undefined : opened.permissionMode;
@@ -108,6 +112,7 @@ class RemoteSession implements RuntimeSession {
     for (const child of this.children.values()) child.close();
     this.children.clear();
     for (const controller of this.callbacks.values()) controller.abort();
+    this.release();
   };
 
   private receive = (frame: PeerStreamData | StreamEnd) => {
@@ -152,8 +157,10 @@ class RemoteSession implements RuntimeSession {
 
   async close() {
     if (!this.alive) return;
+    // 先发出再释放，已换下的连接会等到对方答复才关闭。
+    const closed = this.input({ type: "close" }).catch(() => {});
     this.lost();
-    await this.input({ type: "close" }).catch(() => {});
+    await closed;
   }
 
   // 回到 A 的本机门面，Hello 固定本会话与本轮 Run，参数和权限由 authorizeMcp 再核验。

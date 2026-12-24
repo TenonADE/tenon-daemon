@@ -188,7 +188,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         switch (command.type) {
           case "GetPeerIdentity": return lan.identity;
           case "PairPeer": return peers.pair(command.link, signal);
-          case "RegisterPeerTarget": return peers.register(command);
+          case "RegisterPeerTarget": return peers.register(command, features.peerRelay);
           case "ListPeers":
             if (command.subscribe !== undefined) watchPeers(command.subscribe);
             return { type: "PeerList", peers: peers.list() };
@@ -325,6 +325,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        peerRelay: local && !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {

@@ -149,7 +149,7 @@ it("审批和提问记下作答设备：本机、已配对客户端，绑定过�
   const session = await local.request({ type: "CreateSession", projectId: project.id, runtimeId: runtimes[0]!.id });
   const { id: sessionId } = session;
   const user = await dial((await pair()).link);
-  await user.hello(peerFeatures);
+  await user.hello({ ...peerFeatures, hostRoutes: false });
   const items = async () => (await local.request({ type: "GetSnapshot", sessionId })).items;
   async function answer(text: "approve" | "ask", send: (command: Command) => Promise<unknown>) {
     await local.request({ type: "SendTurn", sessionId, text });
@@ -483,7 +483,7 @@ it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能�
   const { link } = await pair();
   const { publicKey } = parsePairingLink(link);
   const user = await dial(link);
-  await user.hello(peerFeatures);
+  await user.hello({ ...peerFeatures, hostRoutes: false });
   const bind = (daemonPublicKey: string) => ({
     type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: "source", name: "Source",
   });
@@ -496,7 +496,7 @@ it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能�
   await daemon.close();
   const next = await start();
   const again = await dial(publicKey);
-  await again.hello(peerFeatures);
+  await again.hello({ ...peerFeatures, hostRoutes: false });
   for (const peerId of [first, key().id]) {
     expect(await again.call(bind(peerId))).toMatchObject({ result: { peerId } });
     expect(await next.local.request({ type: "GetPeerGrant", peerId })).toMatchObject({ enabled: false });
@@ -508,7 +508,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   const { dial, pair, local, daemon } = await launchLan();
   const { link } = await pair();
   const user = await dial(link);
-  await user.hello(peerFeatures);
+  await user.hello({ ...peerFeatures, hostRoutes: false });
   const { clients } = await local.request({ type: "ListTrustedClients" });
   const bind = (daemonPublicKey: string) => ({
     type: "BindDelegationPeer" as const, daemonPublicKey, deviceId: "source", name: "Source",
@@ -530,8 +530,10 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
   remote.send({ type: "Hello", versions: PROTOCOL_VERSIONS,
-    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, heartbeat: true, hostRoutes: true } });
-  expect(await remote.next()).toMatchObject({ type: "Welcome", features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, heartbeat: false, hostRoutes: false } });
+    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, peerRelay: true } });
+  expect(await remote.next()).toMatchObject({ type: "Welcome",
+    features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, peerRelay: false, heartbeat: true, hostRoutes: true } });
+  expect(await remote.next()).toMatchObject({ type: "HostRoutes" });
   expect(await remote.call({ type: "SetSuperAgentSettings", sessionId: "p", agentApproval: true }))
     .toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "DecideRemoteApproval", key: { parentSessionId: "p", delegationId: "d" },

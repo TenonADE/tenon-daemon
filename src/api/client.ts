@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type Device, type CommandResult, type McpContext, type Message, type PeerStreamData, type PeerTarget,
+  type Command, type Device, type CommandResult, type HostRoutes, type McpContext, type Message, type PeerStreamData, type PeerTarget,
   type ListChanged, type PluginPanelData, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
 } from "@tenonade/protocol";
 import { checkCancelled, RequestError } from "../core/errors.js";
@@ -16,12 +16,16 @@ export type Result<C extends Command> = Extract<CommandResult, { type: (typeof c
 export class Client extends EventEmitter<{
   plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]];
   device: [Device]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
-  stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; close: [];
+  stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; routes: []; close: [];
 }> {
   private readonly pending = new Map<string, PromiseWithResolvers<CommandResult>>();
   private readonly welcome = Promise.withResolvers<void>();
   device?: Device;
+  /** 对方最近推送的地址。可能紧跟 Welcome 到达，早于使用方挂上监听。 */
+  routes?: HostRoutes;
   private ready = false;
+  private holds = 0;
+  private retired = false;
   private error?: Error;
   features = negotiatePeerFeatures();
 
@@ -94,6 +98,9 @@ export class Client extends EventEmitter<{
     } else if (message.type === "DeviceUpdated" && this.features.displaySettings) {
       this.device = message.device;
       this.emit("device", this.device);
+    } else if (message.type === "HostRoutes" && this.features.hostRoutes) {
+      this.routes = message;
+      this.emit("routes");
     } else if (message.type === "PeerUpdated") {
       this.emit("peer", message.peer);
     } else if (message.type === "PeerStreamData") {
@@ -104,7 +111,7 @@ export class Client extends EventEmitter<{
         this.emit("peerStream", message);
         this.emit("panel", message);
       }
-    } else {
+    } else if (message.type !== "Pong" || !this.features.heartbeat) {
       this.close();
     }
   }
@@ -132,7 +139,30 @@ export class Client extends EventEmitter<{
     } finally {
       signal?.removeEventListener("abort", abort);
       this.pending.delete(requestId);
+      this.closeIfDone();
     }
+  }
+
+  /** 状态绑定在这条连接上的使用方先占住它，用完再调用返回的函数。 */
+  hold() {
+    this.holds++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.holds--;
+      this.closeIfDone();
+    };
+  }
+
+  /** 已换用别的连接。等在途请求和占用结束后关闭。 */
+  retire() {
+    this.retired = true;
+    this.closeIfDone();
+  }
+
+  private closeIfDone() {
+    if (this.retired && !this.holds && !this.pending.size) this.close();
   }
 
   credit(streamId: string, credit: number) {

@@ -13,6 +13,7 @@ import type { RuntimeEvent } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin, sessionProbe, tempHome } from "./helpers.js";
+import { accessToken, relayBuilt, startRealRelay } from "./real-relay.js";
 import { launch, subscribe } from "./socket.js";
 
 const pluginId = "probe";
@@ -211,6 +212,43 @@ it("断线中断 B 的在途轮次，A 下一轮重验工作区并续接，不�
   expect(calls("turn.ending")).toHaveLength(2);
   expect((await snap(id)).entities.filter(e => e.type === "Run")).toHaveLength(2);
 });
+
+it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原连接上跑完，会话关闭后原连接才关闭", async () => {
+  const { a, b, target, create, send, done, driver, runtimeId, start, peer } = await setup();
+  const relay = await startRealRelay();
+  const { peerId, pairedClientId } = JSON.parse(readFileSync(a.files.peerTargets, "utf8"))[0];
+  const { port } = target.peers.lan.config;
+  await b.request({ type: "SetRelay", enabled: true, url: relay.url, accessToken });
+  await wait(async () => expect((await b.request({ type: "GetRelayStatus" })).state).toBe("online"));
+  await b.request({ type: "SetLanEnabled", enabled: false });
+  const { peers } = a.daemon;
+  await wait(async () => {
+    expect(peers.status(peerId)?.state).toBe("online");
+    expect(peers.client(peerId)).not.toBe(peer);
+  });
+  const relayed = peers.online(peerId);
+  const closed = vi.fn();
+  relayed.on("close", closed);
+  const { id } = await create();
+  await send(id, "wait");
+  await driver.ready.promise;
+
+  await b.request({ type: "SetLanEnabled", enabled: true, port });
+  const { device } = target.peers.lan;
+  await a.client.request({ type: "RegisterPeerTarget", peerId, deviceId: device.id, name: device.name, pairedClientId,
+    addresses: ["127.0.0.1:" + port], relay: target.peers.lan.routes.relay });
+  await wait(async () => expect(peers.client(peerId)).not.toBe(relayed));
+  expect(closed).not.toHaveBeenCalled();
+  const native = await start.mock.results[0]!.value;
+  await native.steerTurn("", "done");
+  await done(id);
+  expect(driver.turns).toHaveLength(1);
+  expect(driver.started).toHaveLength(1);
+  expect(closed).not.toHaveBeenCalled();
+  await a.client.request({ type: "Handoff", sessionId: id, toRuntimeId: runtimeId });
+  await wait(async () => expect(closed).toHaveBeenCalledOnce());
+  expect(peers.status(peerId)?.state).toBe("online");
+}, 10_000);
 
 it("A 处理远端审批、密文问答和无人值守，协作档不允许中途开启", async () => {
   const { create, send, snap, done, driver, client, grant } = await setup();

@@ -9,16 +9,16 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
-  snapshotPaging: false, heartbeat: false, relayControl: false, hostRoutes: false,
-  directChannel: false, remoteUpdate: false,
+  snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
+  directChannel: false, remoteUpdate: false, peerRelay: false,
 };
 
-// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以不带 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
-export const clientFeatures = { ...peerFeatures, plugins: true, attachments: true, sessionManagement: true,
+// CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
+export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true };
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -48,6 +48,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
   if ((command.type === "GetRelayStatus" || command.type === "SetRelay") && !features.relayControl) {
     fail("PeerUnsupported", "Upgrade the daemon to use a relay");
+  }
+  if (command.type === "RegisterPeerTarget" && (command.relay || !command.addresses.length) && !features.peerRelay) {
+    fail("PeerUnsupported", "Upgrade the daemon to reach other computers through a relay");
   }
   if (command.type === "OpenDirectChannel" && !features.directChannel) {
     fail("PeerUnsupported", "Upgrade the daemon to open direct channels");

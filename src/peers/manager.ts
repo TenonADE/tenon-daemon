@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -10,13 +10,27 @@ import type { Client } from "../api/client.js";
 import type { Subscriptions } from "../api/subscriptions.js";
 import type { FrameSink } from "../api/frames.js";
 import { LanAccess } from "../api/lan-access.js";
+import { logging } from "../logging/index.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { type paths, writePrivateJson } from "../paths.js";
-import { connectPeer } from "./dial.js";
+import { connectPeer, DialError, type Connection, type Routes } from "./dial.js";
 import { loadKey, readPrivate } from "./keys.js";
 
 type Target = RegisterPeerTarget & { outboundEnabled: boolean };
-type Link = { controller: AbortController; status: PeerTarget; client?: Client };
+type Link = {
+  controller: AbortController;
+  status: PeerTarget;
+  /** 正在用的连接。经 relay 时没有 address。 */
+  client?: Client;
+  address?: string;
+  /** 还没关闭的全部连接，包括已换下、等在途请求结束的。 */
+  clients: Set<Client>;
+  /** 正在试直连时，收到新地址就中止它，马上重试。 */
+  moved?: AbortController;
+};
+
+/** 经 relay 连上后再试直连的间隔，第一次立即开始。 */
+const upgradeDelays = [30_000, 60_000, 120_000, 300_000];
 
 export type PeerHandler = (
   caller: { sourcePeerId: string; access: PeerAccess; agentApproval: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
@@ -29,12 +43,16 @@ function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarge
 
 export class PeerManager extends EventEmitter<{
   device: [Device, FrameSink]; routes: []; update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
+  /** 没有断线，换用了另一条连接。订阅要在新连接上重建。 */
+  switched: [string];
 }> {
   readonly lan: LanAccess;
   handleRequest?: PeerHandler;
   private targets: Target[] = [];
   private readonly links = new Map<string, Link>();
   private readonly shutdown = new AbortController();
+  // 登记命令来自本机 socket，那里没有日志上下文。
+  private readonly inContext = AsyncLocalStorage.snapshot();
 
   constructor(private readonly files: ReturnType<typeof paths>, device: Device) {
     super();
@@ -73,18 +91,13 @@ export class PeerManager extends EventEmitter<{
   }
 
   async pair(pairingLink: string, signal: AbortSignal) {
-    const { addresses, publicKey } = parsePairingLink(pairingLink);
-    // 电脑之间只直连，不使用邀请里的 relay。
-    if (!addresses.length) {
-      fail("PeerAddressMissing", "This invitation has no direct address. Computers cannot connect through a relay: "
-        + "run tenon lan enable on the other computer, then create a new invitation");
-    }
+    const { addresses, relay, publicKey } = parsePairingLink(pairingLink);
     const peerId = Buffer.from(publicKey).toString("base64url");
     const { identity } = this.lan;
     if (peerId === identity.peerId) fail("PeerIdentityMismatch", "Cannot pair with self");
     const operation = AbortSignal.any([this.shutdown.signal, signal, AbortSignal.timeout(30_000)]);
     const key = loadKey(this.files.peerClientKey);
-    const { client, host } = await connectPeer(addresses, key, identity.name, { pairingLink }, operation);
+    const { client, host } = await connectPeer({ addresses, relay }, key, identity.name, { pairingLink }, operation);
     const close = () => client.close();
     operation.addEventListener("abort", close, { once: true });
     try {
@@ -94,31 +107,53 @@ export class PeerManager extends EventEmitter<{
       checkCancelled(operation);
       if (binding.peerId !== identity.peerId) fail("PeerIdentityMismatch", "Unexpected binding");
       return this.register({ type: "RegisterPeerTarget", peerId, deviceId: host.deviceId, name: host.name,
-        addresses: [...new Set(addresses)] as RegisterPeerTarget["addresses"], pairedClientId: binding.pairedClientId });
+        addresses: [...new Set(addresses)], relay, pairedClientId: binding.pairedClientId });
     } finally {
       operation.removeEventListener("abort", close);
       close();
     }
   }
 
-  register(command: RegisterPeerTarget) {
-    if (command.peerId === this.lan.identity.peerId) fail("PeerIdentityMismatch", "Cannot register self");
-    const previous = this.targets.find(item => item.peerId === command.peerId);
-    // 桌面端刷新显示名时保留正在使用的委派通道。
-    if (previous && previous.name !== command.name && previous.deviceId === command.deviceId &&
-        previous.pairedClientId === command.pairedClientId && isDeepStrictEqual(previous.addresses, command.addresses)) {
-      this.rename(previous, command.name);
-      const link = this.links.get(command.peerId)!;
-      link.status = { ...link.status, name: command.name };
-      this.emit("update", link.status);
+  /** 发送方不认识 relay 时，省略它不代表对方没开，保留已存的。 */
+  register(command: RegisterPeerTarget, knowsRelay = true) {
+    const { peerId, deviceId, pairedClientId, name, addresses } = command;
+    if (peerId === this.lan.identity.peerId) fail("PeerIdentityMismatch", "Cannot register self");
+    const previous = this.targets.find(item => item.peerId === peerId);
+    const relay = knowsRelay ? command.relay : previous?.relay;
+    const link = this.links.get(peerId);
+    // 已经连上时只更新名称和途径，不打断正在进行的委派。
+    if (previous && link?.client && previous.deviceId === deviceId && previous.pairedClientId === pairedClientId) {
+      this.change(previous, link, { name, addresses, relay });
+      if (link.status.name !== name) {
+        link.status = { ...link.status, name };
+        this.emit("update", link.status);
+      }
       return link.status;
     }
-    return this.save({ ...command, outboundEnabled: previous?.outboundEnabled ?? true });
+    return this.save({ ...command, relay, outboundEnabled: previous?.outboundEnabled ?? true });
   }
 
-  private rename(target: Target, name: string) {
-    writePrivateJson(this.files.peerTargets, this.targets.map(item => item === target ? { ...target, name } : item));
-    target.name = name;
+  private change(target: Target, link: Link, change: Partial<Pick<Target, "name" | "addresses" | "relay">>) {
+    const next = { ...target, ...change };
+    if (JSON.stringify(next) === JSON.stringify(target)) return;
+    writePrivateJson(this.files.peerTargets, this.targets.map(item => item === target ? next : item));
+    const moved = next.addresses.some(address => !target.addresses.includes(address));
+    Object.assign(target, change);
+    if (moved) link.moved?.abort();
+  }
+
+  /** 按对方推送的内容更新途径，规则见 ../protocol/docs/connection.md 的“更新主机地址”。 */
+  private follow(target: Target, link: Link) {
+    const { addresses, relay } = link.client!.routes!;
+    if (!addresses.length && !relay) return;
+    try {
+      // 正在用的地址对方不一定知道，例如经过端口转发。
+      const command = decodeCommand({ ...target, relay,
+        addresses: [...new Set(link.address ? [link.address, ...addresses] : addresses)] });
+      if (command?.type === "RegisterPeerTarget") this.change(target, link, { addresses: command.addresses, relay: command.relay });
+    } catch (err) {
+      logging.getStore()?.logger.warn({ err }, "Could not update peer routes");
+    }
   }
 
   enable(peerId: string, enabled: boolean) {
@@ -156,53 +191,56 @@ export class PeerManager extends EventEmitter<{
     if (!link) return;
     this.links.delete(peerId);
     link.controller.abort();
-    link.client?.close();
+    for (const client of link.clients) client.close();
   }
 
   private open(target: Target) {
-    const link: Link = { controller: new AbortController(), status: summary(target) };
+    const link: Link = { controller: new AbortController(), status: summary(target), clients: new Set() };
     this.links.set(target.peerId, link);
     this.emit("update", link.status);
-    if (target.outboundEnabled) void this.connect(target, link);
+    if (target.outboundEnabled) void this.inContext(() => this.connect(target, link));
     return link.status;
   }
 
   // 一个目标只有一个拨号循环。离线时不排队，断线只恢复连接，不重发请求。
   private async connect(target: Target, link: Link) {
-    const { peerId, addresses } = target;
     const { signal } = link.controller;
-    const trustedHost = { publicKey: Buffer.from(peerId, "base64url") };
     const update = (state: PeerTarget["state"], error?: string) => {
       link.status = { ...summary(target), state, error, features: link.client?.features };
       this.emit("update", link.status);
     };
     let backoff = 1000;
+    let relayFrom = 0;
     while (!signal.aborted) {
       try {
-        const { client } = await connectPeer(addresses, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal);
-        if (signal.aborted) return client.close();
-        const device = client.device;
-        if (device && device.id === target.deviceId && device.name !== target.name) {
+        const relay = performance.now() < relayFrom ? undefined : target.relay;
+        const first = await this.dial(target, { addresses: target.addresses, relay }, signal);
+        const { client: { device }, client } = first;
+        if (device && device.id === target.deviceId) {
           try {
-            this.rename(target, device.name);
+            this.change(target, link, { name: device.name });
           } catch (error) {
             client.close();
             throw error;
           }
         }
-        link.client = client;
         backoff = 1000;
-        client.on("peerStream", frame => {
-          if (!signal.aborted) this.emit("stream", peerId, frame);
-        });
-        const closed = once(client, "close");
+        relayFrom = 0;
+        this.use(target, link, first);
         update("online");
-        await closed;
+        for (let current: Connection | undefined = first; current;) {
+          const closed = once(current.client, "close");
+          const direct: Connection | undefined = current.address ? undefined : await this.upgrade(target, link, current.client);
+          if (direct) this.use(target, link, direct);
+          else await closed;
+          current = direct;
+        }
         link.client = undefined;
         if (signal.aborted) return;
         update("offline", "TargetOffline");
       } catch (cause) {
         if (signal.aborted) return;
+        if (cause instanceof DialError && cause.relayPause) relayFrom = performance.now() + cause.relayPause;
         const code = cause instanceof RequestError && cause.detail.type === "CommandError" ? cause.detail.code : "TargetOffline";
         update(code === "TargetOffline" ? "offline" : "error", code);
       }
@@ -210,6 +248,53 @@ export class PeerManager extends EventEmitter<{
       backoff = Math.min(30_000, backoff * 2);
       if (!signal.aborted) update("connecting");
     }
+  }
+
+  private dial({ peerId }: Target, routes: Routes, signal: AbortSignal) {
+    const trustedHost = { publicKey: Buffer.from(peerId, "base64url") };
+    return connectPeer(routes, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal);
+  }
+
+  /** 经 relay 连着时继续试直连，成功后返回新连接，原连接断开后返回 undefined。 */
+  private async upgrade(target: Target, link: Link, client: Client) {
+    const closed = new AbortController();
+    client.once("close", () => closed.abort());
+    for (let attempt = 0; !closed.signal.aborted; attempt++) {
+      const moved = link.moved = new AbortController();
+      const signal = AbortSignal.any([closed.signal, moved.signal]);
+      try {
+        if (target.addresses.length) return await this.dial(target, { addresses: target.addresses }, signal);
+      } catch { /* 直连不通时继续用 relay。 */ }
+      await delay(upgradeDelays[Math.min(attempt, upgradeDelays.length - 1)], undefined, { signal }).catch(() => {});
+      if (moved.signal.aborted) attempt = -1;
+    }
+  }
+
+  /** 换用 next。新请求立即走它，换下的连接等在途请求和 Run 结束后关闭，因此不丢也不重发。 */
+  private use(target: Target, link: Link, { client, address }: Connection) {
+    const { signal } = link.controller;
+    const { peerId, deviceId } = target;
+    const old = link.client;
+    link.client = client;
+    link.address = address;
+    link.clients.add(client);
+    client.once("close", () => link.clients.delete(client));
+    client.on("peerStream", frame => {
+      if (!signal.aborted && link.client === client) this.emit("stream", peerId, frame);
+    });
+    client.on("routes", () => {
+      if (!signal.aborted && link.client === client) this.follow(target, link);
+    });
+    logging.getStore()?.logger.info({ deviceId, relay: !address, switched: !!old }, "Peer connected");
+    if (old) {
+      this.emit("switched", peerId);
+      old.retire();
+    }
+    if (client.routes) this.follow(target, link);
+  }
+
+  client(peerId: string) {
+    return this.links.get(peerId)?.client;
   }
 
   online(peerId: string) {

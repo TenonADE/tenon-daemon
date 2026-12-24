@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SetRelay } from "@tenonade/protocol";
-import { encodePairingLink, generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
+import { generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "../src/api/client.js";
@@ -242,7 +242,7 @@ it("CLI 只从 stdin 读令牌，daemon 没运行时改保存的配置", async (
   expect(await cli("relay", "enable")).toEqual({ enabled: true, url: relay.url, state: "connecting" });
 });
 
-it("邀请按开关带地址和 relay，电脑之间配对只用其中的地址", async () => {
+it("邀请按开关带地址和 relay", async () => {
   const relay = await fakeRelay();
   const b = await launch();
   await b.local.request({ type: "SetLanEnabled", enabled: true });
@@ -254,15 +254,7 @@ it("邀请按开关带地址和 relay，电脑之间配对只用其中的地址"
   expect(parsePairingLink(plain).addresses).toEqual(addresses);
 
   await b.set({ enabled: true, url: relay.url, accessToken });
-  const both = parsePairingLink(await b.pair());
-  expect(both).toMatchObject({ addresses, relay: { url: relay.url } });
-
-  const a = await launch();
-  const link = encodePairingLink({ ...both, addresses: [`127.0.0.1:${port}`] });
-  await expect(a.local.request({ type: "PairPeer", link: encodePairingLink({ ...both, addresses: [] }) }))
-    .rejects.toMatchObject({ detail: { code: "PeerAddressMissing" } });
-  expect(await a.local.request({ type: "PairPeer", link })).toMatchObject({ type: "PeerTarget", deviceId: both.deviceId });
-  expect(relay.requests.map(req => req.url)).toEqual(["/host"]);
+  expect(parsePairingLink(await b.pair())).toMatchObject({ addresses, relay: { url: relay.url } });
 });
 
 describe.skipIf(!relayBuilt)("真实 relay", () => {

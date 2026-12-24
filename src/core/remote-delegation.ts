@@ -40,6 +40,10 @@ function verify(link: Outbound, d: Delegation) {
   }
 }
 
+function keyOf({ parentSessionId, delegationId }: Key) {
+  return JSON.stringify([parentSessionId, delegationId]);
+}
+
 function idle(d: Delegation) {
   return ["completed", "cancelled", "failed", "reported"].includes(d.state);
 }
@@ -63,6 +67,7 @@ export class RemoteDelegations {
   private readonly starting = new Map<string, AbortController>();
   private readonly watches = new Map<string, Watch>();
   private readonly connected = new Set<string>();
+  private readonly launching = new Set<string>();
 
   constructor(
     private readonly runs: Runs,
@@ -83,10 +88,15 @@ export class RemoteDelegations {
       if (peers.status(peerId)?.state === "online") {
         if (this.connected.has(peerId)) return;
         this.connected.add(peerId);
-        for (const key of runs.store.remote.outboundKeys(peerId)) void this.watch(peerId, key);
+        for (const key of this.settled(peerId)) void this.watch(peerId, key);
         // 会话本身在对端运行时，之前的回执可能因断线没有送达。
         for (const id of runs.store.work.waitingSessions()) this.notify(id);
       } else if (this.connected.delete(peerId)) this.disconnected(peerId);
+    });
+    peers.on("switched", peerId => {
+      if (shutdown.aborted) return;
+      this.unwatch(peerId);
+      for (const key of this.settled(peerId)) void this.watch(peerId, key);
     });
     peers.on("stream", (peerId, frame) => {
       if (shutdown.aborted) return;
@@ -110,11 +120,20 @@ export class RemoteDelegations {
     this.disconnected();
   }
 
-  private disconnected(peerId?: string) {
+  /** 不含等受理答复的。它们可能还在换下的连接上，由 launch 得到结果后再订阅，重复订阅会互相结束。 */
+  private settled(peerId?: string) {
+    return this.runs.store.remote.outboundKeys(peerId).filter(key => !this.launching.has(keyOf(key)));
+  }
+
+  private unwatch(peerId?: string) {
     for (const [id, watch] of this.watches) {
       if (!peerId || watch.peerId === peerId) this.watches.delete(id);
     }
-    for (const key of this.runs.store.remote.outboundKeys(peerId)) {
+  }
+
+  private disconnected(peerId?: string) {
+    this.unwatch(peerId);
+    for (const key of this.settled(peerId)) {
       const { item } = this.runs.store.remote.outbound(key)!;
       if (item.delegation.cancelPending || ["queued", "accepted", "running", "awaiting_input"].includes(item.delegation.state)) {
         this.unknown(key, "Remote connection lost");
@@ -147,8 +166,8 @@ export class RemoteDelegations {
     const { remote } = this.runs.store;
     const link = remote.outbound(key)!;
     if (!link.item.delegation.childSessionId && link.item.delegation.state === "failed") return;
-    const connection = this.peers.status(peerId);
-    const current = () => !this.shutdown.aborted && this.peers.status(peerId) === connection;
+    const client = this.peers.client(peerId);
+    const current = () => !this.shutdown.aborted && this.peers.client(peerId) === client;
     try {
       const { revision: afterRevision, changeSeq: afterChangeSeq } = link;
       let status: RemoteDelegationStatus | undefined;
@@ -441,8 +460,11 @@ export class RemoteDelegations {
     const queued = store.remote.queue(command, request, item);
     if (!queued.created) return queued.item.delegation;
     let result: RemoteDelegationStatus | undefined;
+    const client = this.peers.client(peerId);
+    const launching = keyOf(key);
+    this.launching.add(launching);
     try {
-      result = await this.peers.request(peerId, request);
+      result = await this.peers.request(peerId, request).finally(() => this.launching.delete(launching));
       this.reconcile(store.remote.outbound(key)!, result);
       void this.watch(peerId, key, false, true);
     } catch (error) {
@@ -452,6 +474,9 @@ export class RemoteDelegations {
         throw error;
       }
       store.remote.updateOutbound(key, { state: "unknown", reason: "Remote acceptance unconfirmed" });
+      // 换途径后原连接才断，不会再有重连来触发核对。
+      const current = this.peers.client(peerId);
+      if (current && current !== client) void this.watch(peerId, key);
     }
     return store.work.get(parent.id, key.delegationId).delegation;
   }

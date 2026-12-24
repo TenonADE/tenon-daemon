@@ -157,7 +157,7 @@ export function program() {
   lan.command("disable").action(() => configure(false));
   lan.command("status").action(() => configure());
 
-  const relay = cli.command("relay").description("Let phones connect through your own relay");
+  const relay = cli.command("relay").description("Let phones and other computers connect through your own relay");
   const configureRelay = async (change?: Omit<SetRelay, "type">) => {
     try {
       return await withClient(async client => {

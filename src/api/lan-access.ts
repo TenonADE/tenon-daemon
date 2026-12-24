@@ -91,7 +91,7 @@ export class LanAccess {
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
-  /** 手机可以用来连接的途径，邀请和推送共用。邀请不带 stunAddress。 */
+  /** 其他设备可以用来连接的途径，邀请和推送共用。邀请不带 stunAddress。 */
   get routes(): HostRoutes {
     const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
       .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address))
