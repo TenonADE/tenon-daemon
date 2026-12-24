@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type ActivitySummary, type ListChanged, type ListUsageRequests, type UpdateSession, type UsageRequestPage, type UsageUpdated,
+  type ActivitySummary, type ListChanged, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -153,11 +153,11 @@ export class Store {
   keepListFields(session: Session) {
     const current = this.find(session.id);
     if (!current) return;
-    const { title, titleSource, archived, pinned, superAgentSettings } = current;
-    Object.assign(session, { title, titleSource, archived, pinned, superAgentSettings });
+    const { title, titleSource, archived, pinned, pin, snoozedUntil, group, superAgentSettings } = current;
+    Object.assign(session, { title, titleSource, archived, pinned, pin, snoozedUntil, group, superAgentSettings });
   }
 
-  updateSession(request: Request, { sessionId, title, archived, pinned }: UpdateSession) {
+  updateSession(request: Request, { sessionId, title, archived, pinned, pin, snoozedUntil, group }: UpdateSession) {
     const session = this.session(sessionId);
     if (archived && !session.archived && this.busy(sessionId)) fail("SessionBusy", "Session or a descendant is still active");
     if (title !== undefined) {
@@ -165,11 +165,40 @@ export class Store {
       session.titleSource = "user";
     }
     if (archived !== undefined) session.archived = archived || undefined;
-    if (pinned !== undefined) session.pinned = pinned || undefined;
+    // 旧客户端只会写 pinned。旧数据只有 pinned，都是全局置顶，没有置顶时间。
+    const scope = pinned === undefined ? pin : pinned ? "global" : null;
+    if (scope !== undefined && scope !== (session.pin?.scope ?? (session.pinned ? "global" : null))) {
+      session.pin = scope ? { scope, at: Date.now() } : undefined;
+      session.pinned = scope === "global" || undefined;
+    }
+    if (snoozedUntil !== undefined) session.snoozedUntil = snoozedUntil ?? undefined;
+    if (group !== undefined) {
+      session.group = group ? this.members(group.id)[0]?.group ?? { id: group.id, name: group.name.trim(), updatedAt: Date.now() } : undefined;
+    }
     const parents = archived === false ? this.archived(session) : [];
     this.commitBatch([{ sessionId, drafts: [{ type: "SessionUpdated", session }] }, ...parents.map(restored)],
       { request, result: session });
     return session;
+  }
+
+  private members(groupId: string) {
+    return this.listSessions(undefined, true).filter(session => session.group?.id === groupId);
+  }
+
+  updateGroup(request: Request, { groupId, name }: UpdateGroup) {
+    const result = { type: "Ok" } as const;
+    const updatedAt = Date.now();
+    this.commitBatch(this.members(groupId).filter(session => session.group!.name !== name?.trim()).map(session => ({
+      sessionId: session.id,
+      drafts: [{ type: "SessionUpdated", session: { ...session, group: name === null ? undefined : { id: groupId, name: name.trim(), updatedAt } } }],
+    })), { request, result });
+    return result;
+  }
+
+  /** 取消会话的稍后提醒，没有设置时为空。 */
+  unsnooze(sessionId: string): NewEvent[] {
+    const session = this.session(sessionId);
+    return session.snoozedUntil === undefined ? [] : [{ type: "SessionUpdated", session: { ...session, snoozedUntil: undefined } }];
   }
 
   /** 任意会话有未结束的轮次，包括父轮结束后仍在跑的原生子会话。 */
@@ -282,10 +311,15 @@ export class Store {
     return row && JSON.parse(String(row.payload));
   }
 
+  /** 原生子会话所属的会话，其余返回自身。 */
+  private owner(sessionId: string): string {
+    const { parentSessionId } = this.session(sessionId);
+    return parentSessionId ? this.owner(parentSessionId) : sessionId;
+  }
+
   private recordRequest({ sessionId, runId, request }: UsageUpdated) {
     if (!request) return;
-    let root = this.session(sessionId);
-    while (root.parentSessionId) root = this.session(root.parentSessionId);
+    const root = this.session(this.owner(sessionId));
     const child = root.id !== sessionId;
     const turn = this.db.prepare("SELECT id FROM turns WHERE run_id = ? AND status IS NULL").get(runId);
     this.requests.add({ sessionId: root.id, ...(child && { childSessionId: sessionId }), runtimeId: root.runtimeId, runId,
@@ -402,6 +436,7 @@ export class Store {
     const logs = this.logs;
     const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
     const active = new Set<string>();
+    const needsUser = new Set<string>();
     let listed = false;
     const result = transaction(this.db, () => {
       if (receipt) {
@@ -427,7 +462,11 @@ export class Store {
               const change = stateChange(event, previous);
               if (change) changes.push(change);
             }
-            if (this.changesActivity(sessionId, event)) active.add(sessionId);
+            if (this.changesActivity(sessionId, event)) {
+              active.add(sessionId);
+              if (event.type === "TurnEnded" && event.status === "failed") needsUser.add(sessionId);
+              if ("item" in event && awaitsUser(event.item)) needsUser.add(this.owner(sessionId));
+            }
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);
@@ -449,6 +488,7 @@ export class Store {
       for (const { sessionId, drafts } of groups) {
         if (drafts.some(draft => draft.type === "TurnStarted")) this.archived(this.session(sessionId)).map(restored).forEach(write);
       }
+      for (const sessionId of needsUser) write({ sessionId, drafts: this.unsnooze(sessionId) });
       persist?.();
       if (receipt) {
         const { request: { requestId, command }, result } = receipt;

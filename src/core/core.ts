@@ -4,10 +4,10 @@ import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
-  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UserMessageItem,
+  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject, updateProject } from "../paths.js";
+import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -327,10 +327,19 @@ export class Core {
         return result;
       }
       case "UpdateSession": {
+        this.checkOrganize(this.store.session(command.sessionId), command);
         const result = this.store.updateSession(request, command);
         if (command.title !== undefined) this.titles.get(command.sessionId)?.cancel();
         if (command.archived) await this.release([result.id, ...this.links.descendants(result.id).map(d => d.childSessionId),
           ...this.store.listSessions(undefined, true).filter(s => s.topicOf === result.id).map(s => s.id)]);
+        return result;
+      }
+      case "UpdateGroup": {
+        if (command.list === "sessions") return this.store.updateGroup(request, command);
+        const result = { type: "Ok" } as const;
+        updateProjectGroup(this.runs.config, command);
+        this.store.lists.emit("changed", "projects");
+        this.store.commitBatch([], { request, result });
         return result;
       }
       case "SetAssistSettings": {
@@ -439,6 +448,19 @@ export class Core {
     }
   }
 
+  private checkOrganize(session: Session, { pin, snoozedUntil, group }: UpdateSession) {
+    if (pin === "project" && session.projectId.startsWith("scratch:")) fail("InvalidArguments", "This session has no project to be pinned in");
+    const isSuperAgent = (target?: Session) => this.plugins.coordinates(target?.plugins);
+    if ((snoozedUntil != null || group) && (session.topicOf || isSuperAgent(session))) {
+      fail("Forbidden", "Super Agent sessions and topics cannot be snoozed or grouped");
+    }
+    // 上级在其他电脑上时，只有要求提交结果的任务能确定由 Super Agent 派出。
+    const from = session.delegatedFrom;
+    if (group && from && (from.peerId ? from.submitResult : isSuperAgent(this.store.find(from.sessionId)))) {
+      fail("Forbidden", "Tasks from a Super Agent cannot be grouped");
+    }
+  }
+
   private activeTurn({ sessionId, turnId }: SteerTurn | CancelTurn) {
     const live = this.runs.live.get(sessionId);
     if (!live?.active || live.active.turn.id !== turnId) fail("TurnNotActive", "Turn is not active");
@@ -476,6 +498,7 @@ export class Core {
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
         status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
+      if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
         if (sender) this.store.work.markAgent(sessionId, id);
         persist?.();
@@ -997,7 +1020,9 @@ export class Core {
           latest.title = promptTitle(text) ?? attachments?.[0].name;
           latest.titleSource = "prompt";
         }
-        if (command.config || first) events.push({ type: "SessionUpdated", session: { ...latest, config } });
+        const snoozed = byUser && latest.snoozedUntil !== undefined;
+        if (snoozed) delete latest.snoozedUntil;
+        if (command.config || first || snoozed) events.push({ type: "SessionUpdated", session: { ...latest, config } });
         if (notice || message && !pluginId) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });

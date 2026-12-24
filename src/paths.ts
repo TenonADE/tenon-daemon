@@ -10,7 +10,7 @@ import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
   type ContextSettings, type Device, type ListDirectoryResult, type Project, type SetAssistSettings, type SetContextSettings,
-  type UpdateDevice, type UpdateProject,
+  type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { checkRelayUrl } from "@tenonade/protocol/connection";
 import { repository } from "./workspaces/metadata.js";
@@ -80,9 +80,28 @@ export function updateProject(file: string, deviceId: string, change: UpdateProj
   const entry = config.projects[index];
   if (typeof entry === "string") config.projects[index] = { path: entry };
   applyDisplay(config.projects[index], change);
+  if (change.group === null) delete config.projects[index].group;
+  else if (change.group) {
+    const { id, name } = change.group;
+    config.projects[index].group = groupMembers(config, id)[0]?.group ?? { id, name: name.trim() };
+  }
   const project = projectsFrom(config.projects, deviceId)[index]!;
   writePrivateJson(file, config);
   return { ...project, repository: repository(project.path) };
+}
+
+// 已移除的项目也算成员，重新添加后回到分组。
+function groupMembers(config: ReturnType<typeof readConfig>, groupId: string) {
+  return [...config.projects, ...config.removedProjects ?? []].filter(entry => entry.group?.id === groupId);
+}
+
+export function updateProjectGroup(file: string, { groupId, name }: UpdateGroup) {
+  const config = readConfig(file);
+  for (const entry of groupMembers(config, groupId)) {
+    if (name === null) delete entry.group;
+    else entry.group.name = name.trim();
+  }
+  writePrivateJson(file, config);
 }
 
 export function privateDirectory(path: string) {
@@ -133,7 +152,7 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | Display & { id?: string; path: string })[], deviceId: string): Project[] {
+function projectsFrom(entries: (string | Display & Pick<Project, "group"> & { id?: string; path: string })[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
@@ -142,6 +161,7 @@ function projectsFrom(entries: (string | Display & { id?: string; path: string }
     const project = decodeEntity({
       type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
+      ...(item.group && { group: item.group }),
     });
     if (project?.type !== "Project" || ids.has(project.id)) throw new Error("Invalid or duplicate project");
     ids.add(project.id);
