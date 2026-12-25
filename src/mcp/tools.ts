@@ -19,7 +19,7 @@ function tool(name: string, description: string, properties: Record<string, Json
 function delegation(remote: boolean, mirror = false, coordinator = false) {
   const source: Record<string, JsonValue> = remote && coordinator ? { sourceProjectId: string } : {};
   return [
-    tool("delegate", "Open a child session. Start task with a short action title on line 1. canDelegate lets it delegate. Set worktree=true locally when several agents edit the same project concurrently. Default: use the current directory. Reuse delegationId on retry. Receipts: data only, after_turn by default. group: session group name to join or create." +
+    tool("delegate", "Open a child session. Start task with a short action title on line 1. canDelegate lets it delegate. Set worktree=true locally when several agents edit the same project concurrently. Default: use the current directory. Reuse delegationId on retry. Receipts: data only, after_turn by default. In replies, refer to the task as [title](link) using the returned link. group: session group name to join or create." +
       (remote ? " Remote: specify device or public key. baseRef: branch:<name> or commit:<full ID>." : "") +
       (coordinator ? ` Always name the project: projectId${remote ? " or sourceProjectId" : ""}.` : "") +
       (mirror ? " Remote hand (target lacks the project or needs uncommitted changes): set targetPeerId and workspaceProvider remote-hand. projectId is local. Omit baseRef." : ""), {

@@ -114,7 +114,9 @@ it("本机 MCP 委派默认沿用目录，显式独立工作区时双方收到�
   const { id } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id });
   const mcp = await stdio(files.socket, id);
   const args = { targetRuntimeId: runtime.id, task: "test", canDelegate: false, notification: "none" };
-  expect(await mcp.call("delegate", { ...args, delegationId: "normal" })).not.toHaveProperty("workspace");
+  const normal = await mcp.call("delegate", { ...args, delegationId: "核对 1" });
+  expect(normal).not.toHaveProperty("workspace");
+  expect(normal.link).toBe("tenon://delegation/%E6%A0%B8%E5%AF%B9%201");
   expect(start.mock.calls.at(-1)![0].project.path).toBe(path);
   const job = { ...args, delegationId: "isolated", worktree: true, canDelegate: true };
   const { workspace, childSessionId } = await mcp.call("delegate", job);
@@ -441,19 +443,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(748);
+  const original = await measure(766);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("a1c6f78d2981c91b7c42dcdc33940411706ee0cbb75bd1d2bb9c4414ba57a216");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("a0c44897c31dad6f60bcb29b76d071814bb1b255d6ac77f0ba30c34c6631a590");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(864);
+  await measure(882);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(864);
+  await measure(882);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(748)).toBe(original);
+  expect(await measure(766)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {

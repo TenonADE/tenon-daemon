@@ -163,10 +163,12 @@ export async function call(client: Client, sessionId: string, name: string, args
         fail("InvalidArguments", "Remote hand needs targetPeerId and a local projectId, without baseRef or sourceProjectId");
       }
       const command = { type: "Delegate", sessionId, ...fields, ...(remote && !args.workspaceProvider && { fetch: false }) };
-      if (baseRef === undefined) return send(command);
+      // 界面把这种链接显示成带实时状态的标签。
+      const delegate = async (value: unknown) => ({ ...await send(value), link: "tenon://delegation/" + encodeURIComponent(String(args.delegationId)) });
+      if (baseRef === undefined) return delegate(command);
       const match = typeof baseRef === "string" && /^(branch|commit):(.+)$/.exec(baseRef);
       if (!match || !remote) fail("InvalidArguments", "Expected remote target and branch:… or commit:…");
-      return send({ ...command, base: { type: match[1] === "branch" ? "Branch" : "Commit", value: match[2] } });
+      return delegate({ ...command, base: { type: match[1] === "branch" ? "Branch" : "Commit", value: match[2] } });
     }
     case "session_reference":
       if (args.cursor !== undefined && args.text !== undefined) fail("InvalidArguments", "Choose read or reply");
