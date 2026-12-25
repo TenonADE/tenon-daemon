@@ -704,6 +704,8 @@ it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开�
   expect(command()?.status).toBe("running");
   await call({ type: "SendTurn", sessionId, text: "wait" });
   await vi.waitFor(() => expect(f.requests("turn/start")).toHaveLength(2));
+  await expect(call({ type: "UpdateSession", sessionId, archived: true, stopBackground: true }))
+    .rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   f.children[0]!.send("command");
   await vi.waitFor(() => expect(command()).toMatchObject({ status: "completed", output: "late", exitCode: 0 }));
   expect(store.session(sessionId).background).toBe(true);
@@ -713,6 +715,44 @@ it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开�
   ]));
   expect(store.session(sessionId).background).toBeUndefined();
   expect(snapshot().entities.at(-1)).toMatchObject({ status: "running" });
+});
+
+it("Codex 审批过的后台命令没有进程标识也要确认归档，结束后正常收尾", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "approved-background" });
+  const snapshot = () => store.snapshot(sessionId);
+  const archive = { type: "UpdateSession", sessionId, archived: true } as const;
+  const approval = await vi.waitFor(() => {
+    const item = snapshot().items.find(i => i.type === "approval");
+    expect(item).toBeDefined();
+    return item!;
+  });
+  await expect(call({ ...archive, stopBackground: true })).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision: "allowOnce" });
+  await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  await expect(call(archive)).rejects.toMatchObject({ detail: { code: "BackgroundRunning" } });
+  f.children[0]!.send("done");
+  await vi.waitFor(() => expect(snapshot().items.find(i => i.type === "tool")?.status).toBe("completed"));
+  await expect(call(archive)).resolves.toMatchObject({ archived: true });
+});
+
+it("Codex 归档先确认后台命令和子线程，移除项目仍被阻止", async () => {
+  const f = fixture();
+  const { create, call, store, core } = testCore(f.driver, f.input.project);
+  const { id: sessionId, projectId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  await vi.waitFor(() => expect(store.session(sessionId).background).toBe(true));
+  const archive = { type: "UpdateSession", sessionId, archived: true } as const;
+  await expect(core.removeProject(projectId)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await expect(call(archive)).rejects.toMatchObject({ detail: { code: "BackgroundRunning", sessionId } });
+  const child = store.snapshot(sessionId).items.find(i => i.type === "subagent")!;
+  await expect(call({ ...archive, stopBackground: true })).resolves.toMatchObject({ archived: true });
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "tool" || i.type === "subagent"))
+    .toMatchObject([{ status: "cancelled" }, { status: "cancelled" }]);
+  expect(store.snapshot(child.childSessionId).entities.at(-1)).toMatchObject({ status: "cancelled" });
+  expect(store.session(sessionId).background).toBeUndefined();
 });
 
 it("Codex 空闲时进程断开，收起后台标记并结束未交回的命令和子任务", async () => {

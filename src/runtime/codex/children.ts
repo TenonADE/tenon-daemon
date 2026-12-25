@@ -57,8 +57,11 @@ export class BackgroundChildren {
     return true;
   }
 
-  close() {
-    for (const child of this.pending.values()) child.close?.();
+  close(cancelled: boolean) {
+    for (const [id, child] of this.pending) {
+      if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id, status: "cancelled", task: child.task });
+      child.close?.();
+    }
     this.pending.clear();
   }
 }

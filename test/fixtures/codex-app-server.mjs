@@ -108,6 +108,13 @@ function turn(threadId, text, id) {
       send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 0 } } } });
       finish("ok");
       break;
+    case "approved-background": {
+      const cmd = { type: "commandExecution", id: "tool", processId: null, command: "sleep 3", source: "agent" };
+      item("started", { ...cmd, status: "inProgress" });
+      ask("item/commandExecution/requestApproval", { command: cmd.command });
+      process.once("message", () => item("completed", { ...cmd, status: "completed", exitCode: 0 }));
+      break;
+    }
     case "background": {
       const cmd = { type: "commandExecution", id: "bg", processId: "391", command: "sleep 3", source: "unifiedExecStartup" };
       item("started", { ...cmd, status: "inProgress" });

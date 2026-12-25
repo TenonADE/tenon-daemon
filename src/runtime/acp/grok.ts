@@ -118,10 +118,10 @@ export class GrokBackground {
     }
   }
 
-  close() {
+  close(cancelled = false) {
     this.next.close();
     for (const job of this.commands.values()) job.finish?.();
-    for (const child of this.children.values()) child.resolve({ status: "failed" });
+    for (const child of this.children.values()) child.resolve({ status: cancelled ? "cancelled" : "failed" });
     const running = this.running;
     this.commands.clear();
     this.children.clear();

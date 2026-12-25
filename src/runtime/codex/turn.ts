@@ -256,9 +256,10 @@ export class CodexTurn {
         }
         if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
-          if (!child && item.type === "commandExecution" && item.source === "unifiedExecStartup" && item.processId) {
-            if (method === "item/started") this.terminals.add(idOf(item.id));
-            else this.terminals.delete(idOf(item.id));
+          // 0.179 需审批的命令只发一次 agent 启动通知，没有 processId。完成时仍按条目 ID 配对。
+          if (!child && item.type === "commandExecution") {
+            if (method === "item/completed") this.terminals.delete(idOf(item.id));
+            else if (item.source === "unifiedExecStartup" || item.source === "agent") this.terminals.add(idOf(item.id));
           }
           if (item.type === "userMessage" && typeof item.clientId === "string") {
             const receipt = this.receipts.get(item.clientId);

@@ -297,10 +297,10 @@ class CodexSession implements RuntimeSession {
 
   continued() { return this.next.wait(); }
 
-  private clear() {
+  private clear(cancelled = false) {
     this.next.close();
     this.commands.close();
-    this.children.close();
+    this.children.close(cancelled);
     this.changed();
   }
 
@@ -404,7 +404,7 @@ class CodexSession implements RuntimeSession {
       await active.interrupt(AbortSignal.timeout(2000)).catch(() => {});
       active.receive(new Error("Codex session closed"));
     }
-    this.clear();
+    this.clear(true);
     await this.server.close();
     this.closed?.();
   }

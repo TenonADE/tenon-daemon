@@ -38,7 +38,7 @@ export class Commands {
     const item = fields(params.item);
     const turnId = string(params.turnId), processId = string(item.processId);
     // 向旧终端写入并不转移其归属。中断时原生端也可能把仍存活的命令标为 failed。
-    if (!turnId || !processId || item.type !== "commandExecution" || item.source === "unifiedExecInteraction") return;
+    if (!turnId || item.type !== "commandExecution" || item.source === "unifiedExecInteraction") return;
     const turn = this.get(turnId);
     if (method === "item/completed") {
       const key = turnId + ":" + item.id;
@@ -48,8 +48,8 @@ export class Commands {
         job.finish?.(command(job.item.id, item, status(item, true), job.item));
         this.changed();
       }
-      if (!turn.interrupted && (item.status === "completed" || typeof item.exitCode === "number")) turn.ids.delete(processId);
-    } else if (!turn.ids.has(processId)) {
+      if (processId && !turn.interrupted && (item.status === "completed" || typeof item.exitCode === "number")) turn.ids.delete(processId);
+    } else if (processId && !turn.ids.has(processId)) {
       turn.ids.add(processId);
       if (turn.interrupted) this.terminate(processId);
     }

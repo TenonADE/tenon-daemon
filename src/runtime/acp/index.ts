@@ -495,6 +495,7 @@ class AcpSession implements RuntimeSession {
       await this.cancelTurn(this.active.id, new AbortController().signal);
       this.active?.push(new Error("ACP closed"));
     }
+    this.grok?.close(true);
     await disconnect(this.connection);
   }
 }

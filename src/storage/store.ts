@@ -328,15 +328,27 @@ export class Store {
   }
 
   // 包含全部本机下级和话题。对方离线时委派停在 unknown，不能因此永远无法归档。
-  sessionTree(sessionId: string) {
-    return this.db.prepare(`WITH RECURSIVE tree(id) AS (
-        SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'), json_extract(s.payload, '$.topicOf'),
+  sessionTree(sessionId: string, stoppable: string[] = []) {
+    // 只有归档可以确认停止原生后台工作。只读子线程随宿主结束，委派和话题仍独立检查。
+    return this.db.prepare(`WITH RECURSIVE hosts(id) AS (SELECT value FROM json_each(?)),
+      tree(id, backgroundChild) AS (
+        SELECT ?, 0 UNION SELECT s.id,
+          json_extract(s.payload, '$.kind') = 'subagent' AND (tree.backgroundChild OR tree.id IN hosts)
+        FROM sessions s JOIN tree ON tree.id = coalesce(
+          json_extract(s.payload, '$.parentSessionId'), json_extract(s.payload, '$.topicOf'),
           CASE WHEN json_extract(s.payload, '$.delegatedFrom.peerId') IS NULL
             THEN json_extract(s.payload, '$.delegatedFrom.sessionId') END)
-      ) SELECT id, EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
+      ) SELECT id, NOT backgroundChild AND EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
           WHERE r.session_id = tree.id AND t.status IS NULL)
         OR EXISTS (SELECT 1 FROM items WHERE session_id = tree.id AND status IN ('pending', 'running')
-          AND json_extract(payload, '$.type') != 'questionBatch' AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') AS busy FROM tree`).all(sessionId)
+          AND json_extract(payload, '$.type') != 'questionBatch' AND json_extract(payload, '$.delegation.state') IS NOT 'unknown'
+          AND CASE
+            WHEN status = 'pending' OR json_extract(payload, '$.type') = 'delegation' THEN 1
+            WHEN tree.backgroundChild THEN 0
+            WHEN tree.id NOT IN hosts THEN 1
+            ELSE json_extract(payload, '$.type') != 'subagent' AND items.id NOT IN (SELECT value FROM json_each(?))
+          END) AS busy FROM tree`)
+      .all(JSON.stringify(stoppable), sessionId, JSON.stringify([...this.backgroundTools]))
       .map(row => ({ id: String(row.id), busy: !!row.busy }));
   }
 

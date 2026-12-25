@@ -779,7 +779,8 @@ export class Core {
   async removeProject(projectId: string): Promise<ProjectRemoved> {
     const sessions = this.store.listSessions(undefined, true);
     const own = sessions.filter(session => session.projectId === projectId);
-    const active = own.find(session => !session.parentSessionId && (this.opening.has(session.id) || this.store.busy(session.id)));
+    const active = own.find(({ id, parentSessionId }) => !parentSessionId &&
+      (this.opening.has(id) || this.runs.live.get(id)?.native.background || this.store.busy(id)));
     if (active) fail("SessionBusy", "A task in this project is still active: " + (active.title ?? active.id), active.id);
     removeProject(this.runs.config, projectId, this.deviceId);
     this.store.projectAvatars.save(projectId);
@@ -800,7 +801,9 @@ export class Core {
   }
 
   private archiveTargets(sessionId: string, stopBackground = false) {
-    const tree = this.store.sessionTree(sessionId);
+    const stoppable = [...this.runs.live].filter(([, { native, runtime }]) =>
+      native.background && (runtime.harness === "codex" || runtime.harness === "grok")).map(([id]) => id);
+    const tree = this.store.sessionTree(sessionId, stoppable);
     if (tree.some(({ id, busy }) => busy || this.opening.has(id))) fail("SessionBusy", "Session or a descendant is still active");
     const targets = tree.map(row => row.id);
     const background = targets.find(id => this.runs.live.get(id)?.native.background);

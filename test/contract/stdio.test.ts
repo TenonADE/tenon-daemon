@@ -829,6 +829,21 @@ it.each([["pi-children", "child"], ["pi-project", "child"], ["pi-children", "no-
   }
 });
 
+it.each(["background", "background-child"])("Grok 归档确认后取消 %s", async text => {
+  const f = fixture("grok");
+  const { create, call, store, core } = testCore(f.driver, f.input.project);
+  const { id: sessionId, projectId } = await create();
+  await call({ type: "SendTurn", sessionId, text });
+  await vi.waitFor(() => expect(store.session(sessionId).background).toBe(true));
+  const archive = { type: "UpdateSession", sessionId, archived: true } as const;
+  await expect(core.removeProject(projectId)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  await expect(call(archive)).rejects.toMatchObject({ detail: { code: "BackgroundRunning", sessionId } });
+  const item = store.snapshot(sessionId).items.find(i => i.status === "running")!;
+  await expect(call({ ...archive, stopBackground: true })).resolves.toMatchObject({ archived: true });
+  expect(store.item(sessionId, item.id)?.status).toBe("cancelled");
+  expect(store.session(sessionId).background).toBeUndefined();
+});
+
 it("Grok 后台子任务保留任务原文和终稿，主会话单独接收子任务唤醒的续写", async () => {
   const f = fixture("grok");
   const { create, call, store } = testCore(f.driver, f.input.project);

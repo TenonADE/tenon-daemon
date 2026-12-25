@@ -70,12 +70,14 @@ it("归档顶层时三层一起隐藏，恢复后单独归档的下级仍隐藏�
 });
 
 it("下级原生后台工作也要在归档上级时确认", async () => {
-  const { root, change, delegate, idle, core } = await setup();
+  const { root, change, delegate, idle, core, store } = await setup();
   const child = await delegate(root, "a");
   await idle(child);
   const native = core.runs.live.get(child)!.native;
   Object.assign(native, { background: true });
   const close = vi.spyOn(native, "close");
+  // 有些驱动只报告后台标记，没有运行中的工具条目。
+  await expect(core.removeProject(store.session(child).projectId)).rejects.toMatchObject(busy);
   await expect(change(root, { archived: true })).rejects.toMatchObject({ detail: { code: "BackgroundRunning", sessionId: child } });
   expect(close).not.toHaveBeenCalled();
   expect(await change(root, { archived: true, stopBackground: true })).toMatchObject({ archived: true });
