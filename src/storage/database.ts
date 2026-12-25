@@ -41,6 +41,7 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS runtime_quota (
     runtime_id TEXT PRIMARY KEY, account_hash TEXT NOT NULL, payload TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS unconfirmed_steers (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS hosted_runs (
     source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (source, id)
   ) STRICT;

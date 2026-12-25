@@ -469,6 +469,20 @@ export class Store {
     return JSON.stringify(command);
   }
 
+  // 交给原生端前占住请求键。只存指纹，不保存正文和原生错误。
+  steering(request: Request, active: boolean) {
+    if (active) this.db.prepare("INSERT INTO unconfirmed_steers VALUES (?, ?)")
+      .run(request.requestId, hash("sha256", this.commandKey(request.command)));
+    else this.db.prepare("DELETE FROM unconfirmed_steers WHERE request_id = ?").run(request.requestId);
+  }
+
+  checkSteer(requestId: string, key: string) {
+    const row = this.db.prepare("SELECT fingerprint FROM unconfirmed_steers WHERE request_id = ?").get(requestId);
+    if (!row) return;
+    if (row.fingerprint !== hash("sha256", key)) fail("RequestConflict", "Request ID already used");
+    fail("SteerUnconfirmed", "Input delivery not confirmed");
+  }
+
   receipt(request: Request): CommandResult | undefined {
     const row = this.db.prepare("SELECT command, response FROM commands WHERE request_id = ?")
       .get(request.requestId);

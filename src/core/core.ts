@@ -1,5 +1,5 @@
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { hash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionItem,
@@ -91,8 +91,6 @@ export class Core {
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, { command: string; result: Promise<CommandResult> }>();
-  // 送达不明的插话只在本次运行中保留请求指纹，不保留正文或原生错误。
-  private readonly unconfirmed = new Map<string, string>();
 
   constructor(
     readonly store: Store,
@@ -281,11 +279,7 @@ export class Core {
       if (command.type === "DecideDelegation") return this.store.work.get(command.sessionId, command.delegationId).delegation;
       return command.type === "OpenTopic" && command.proposal && previous.type === "Session" ? this.store.session(previous.id) : previous;
     }
-    const uncertain = this.unconfirmed.get(requestId);
-    if (uncertain) {
-      if (uncertain !== hash("sha256", key)) fail("RequestConflict", "Request ID already used");
-      fail("SteerUnconfirmed", "Input delivery not confirmed");
-    }
+    this.store.checkSteer(requestId, key);
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     // 开始提议时别的客户端可能也在等同一次创建，同样不随一个客户端断线而中止。
     const operation = command.type === "SteerTurn" || command.type === "OpenTopic" && command.proposal ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
@@ -584,6 +578,7 @@ export class Core {
     const { turn } = active;
     if (references) turn.references = [...turn.references ?? [], ...references] as typeof references;
     if (remoteReferences) turn.remoteReferences = [...turn.remoteReferences ?? [], ...remoteReferences] as typeof remoteReferences;
+    if (request) this.store.steering(request, true);
     handing?.();
     try {
       await native.steerTurn!(turnId, text, signal, images);
@@ -596,6 +591,7 @@ export class Core {
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
+        if (request) this.store.steering(request, false);
         if (sender) this.store.work.markAgent(sessionId, id);
         persist?.();
       });
@@ -610,11 +606,11 @@ export class Core {
         if (!turn.remoteReferences?.length) delete turn.remoteReferences;
         // 扩展已消费输入，仍需阻止客户端自动重发。
         if (!handled) {
+          if (request) this.store.steering(request, false);
           refused?.();
           throw error;
         }
       }
-      if (request) this.unconfirmed.set(request.requestId, hash("sha256", this.store.commandKey(request.command)));
       fail("SteerUnconfirmed", "Input delivery not confirmed");
     }
   }
