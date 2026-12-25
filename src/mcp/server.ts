@@ -191,8 +191,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
       if (!args.includeRemote) return send({ type: "ListRuntimes" });
       if (builtins.some(t => t.name === "list_projects" || Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
-        const result = await client.request(targets);
-        const mirrors = await client.request({ type: "ListRemoteRuntimes" });
+        const [result, mirrors] = await Promise.all([client.request(targets), client.request({ type: "ListRemoteRuntimes" })]);
         return { ...result, mirrors: mirrors.runtimes };
       }
       return send(targets);

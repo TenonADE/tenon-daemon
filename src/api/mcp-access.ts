@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { validateTool } from "../plugins/tools.js";
-import { remoteIntent } from "../peers/features.js";
+import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
 function deny(): never {
   fail("PermissionDenied", "Tool or session outside the current MCP scope");
@@ -139,9 +140,11 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (!live.approval || !runs.approvalEnabled(parent)) deny();
     return core.approvals.decide(parent, command);
   }
+  const quotaRequestId = command.type === "ListDelegationTargets" || command.type === "ListRemoteRuntimes"
+    ? quotaPrefix + randomUUID() : undefined;
   const matches = async (peerId?: string, sourceProjectId?: string) => {
     if (sourceProjectId && !allowed(sourceProjectId)) deny();
-    const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId, sourceProjectId }, signal, true);
+    const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId, sourceProjectId }, signal, true, quotaRequestId);
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
   };
@@ -154,12 +157,12 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   switch (command.type) {
     case "ListRemoteRuntimes":
       if (!runs.channels || !(runs.channels.available() || scope.coordinator) || core.links.checkPath(parent, core.deviceId).inbound) deny();
-      return;
+      return runs.channels.list(signal, undefined, quotaRequestId);
     case "ListDelegationTargets": {
       if (command.sessionId !== sessionId) deny();
       if (command.projectId) {
         if (!manages(command.peerId, command.projectId)) deny();
-        return remoteTargets(core, command, signal);
+        return remoteTargets(core, command, signal, false, quotaRequestId);
       }
       const directory = async () => {
         const result = await matches(command.peerId, command.sourceProjectId);
@@ -171,6 +174,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       return directory();
     }
     case "ListRuntimes":
+      return core.registry.listForDelegation().then(runtimes => ({ type: "ListRuntimesResult", runtimes }));
     case "Unsubscribe": return;
     case "ListPeerSessions": {
       const { peerId, projectId } = command;

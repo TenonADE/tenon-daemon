@@ -14,7 +14,7 @@ import { launch } from "./socket.js";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
-export async function remotePair() {
+export async function remotePair(driver = new FakeRuntime()) {
   const targetHome = tempHome();
   const target = paths(targetHome);
   const source = await launch();
@@ -35,7 +35,6 @@ export async function remotePair() {
   probe.close();
   await once(probe, "close");
   setLan(target.config, true, address.port);
-  const driver = new FakeRuntime();
   const daemon = await startDaemon({ home: targetHome, drivers: [driver] });
   onTestFinished(() => daemon.close());
   const b = await Client.connect(target.socket);

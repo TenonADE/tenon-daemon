@@ -9,6 +9,7 @@ import {
   type SendTurn, type SteerTurn,
 } from "@tenonade/protocol";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
+import { quotaPrefix } from "../peers/features.js";
 import type { PeerHandler, PeerManager } from "../peers/manager.js";
 import { requireConfig } from "../runtime/registry.js";
 import type { Inbound, Outbound } from "../storage/remote.js";
@@ -509,9 +510,9 @@ export class RemoteDelegations {
     return live.active.dialogs;
   }
 
-  readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command }, signal, _sink, streams) => {
+  readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command, requestId }, signal, _sink, streams) => {
     switch (command.type) {
-      case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command);
+      case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command, requestId.startsWith(quotaPrefix));
       case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(sourcePeerId, command);
       case "ListPeerGroups": return localGroups(this.runs);
       case "AcceptRemoteDelegation": {
@@ -599,7 +600,7 @@ export class RemoteDelegations {
     return readForPeer(store.work, sessionId, cursor);
   }
 
-  private async resolve(source: string, command: ResolveDelegationTarget): Promise<ResolvedTarget> {
+  private async resolve(source: string, command: ResolveDelegationTarget, refreshQuota: boolean): Promise<ResolvedTarget> {
     const { lan } = this.peers;
     const { targetRuntimeId, projectId, repositoryKey, head, fetch } = command;
     let { base } = command;
@@ -624,7 +625,9 @@ export class RemoteDelegations {
     }
     if (!matches.length && (base || projectId)) missingProject();
     if (base && matches.length !== 1) fail("AmbiguousProject", "Select one matching project");
-    const runtimes = targetRuntimeId ? [await this.runs.registry.discover(targetRuntimeId)] : this.runs.registry.list();
+    const { registry } = this.runs;
+    const runtimes = targetRuntimeId ? [await registry.discover(targetRuntimeId)]
+      : refreshQuota && matches.length ? await registry.listForDelegation() : registry.list();
     const targets: DelegationTarget[] = [];
     for (const project of matches) {
       const access = lan.authorize(source, command, project.id);

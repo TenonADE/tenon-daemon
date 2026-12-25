@@ -38,6 +38,9 @@ const schema = `
 
 // 委派正文只在 items 里保留一份。额外的表保存幂等依据、尚未交付的各版通知和会话设置。
 const collaboration = `
+  CREATE TABLE IF NOT EXISTS runtime_quota (
+    runtime_id TEXT PRIMARY KEY, account_hash TEXT NOT NULL, payload TEXT NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS hosted_runs (
     source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (source, id)
   ) STRICT;

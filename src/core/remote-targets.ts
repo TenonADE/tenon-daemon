@@ -5,7 +5,7 @@ import { checkCancelled, fail } from "./errors.js";
 import { requireComputer } from "./remote-projects.js";
 
 export async function remoteTargets(
-  core: Core, { sessionId, peerId, sourceProjectId, projectId }: ListDelegationTargets, signal: AbortSignal, scoped = false,
+  core: Core, { sessionId, peerId, sourceProjectId, projectId }: ListDelegationTargets, signal: AbortSignal, scoped = false, requestId?: string,
 ): Promise<DelegationTargets> {
   const parent = core.store.session(sessionId);
   if (core.links.checkPath(parent, core.deviceId).inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
@@ -17,7 +17,7 @@ export async function remoteTargets(
   if (!peers || !online?.length) return result;
 
   if (projectId) {
-    const { targets } = await peers.request(peerId!, { type: "ResolveDelegationTarget", projectId });
+    const { targets } = await peers.request(peerId!, { type: "ResolveDelegationTarget", projectId }, requestId);
     checkCancelled(signal);
     return { ...result, targets };
   }
@@ -29,7 +29,7 @@ export async function remoteTargets(
   if (scoped && !repositoryKey) return result;
   checkCancelled(signal);
   const groups = await Promise.all(online.map(async peer => {
-    const { targets } = await peers.request(peer.peerId, { type: "ResolveDelegationTarget", repositoryKey })
+    const { targets } = await peers.request(peer.peerId, { type: "ResolveDelegationTarget", repositoryKey }, requestId)
       .catch(error => {
         // 查询期间已断开的对端不应阻断其他在线目标。
         if (peers.status(peer.peerId) !== peer) return { targets: [] };

@@ -103,8 +103,6 @@ async function listen(options: Options, logs: Logs) {
     rmSync(files.assist, { recursive: true, force: true });
     logs.phase = "device";
     const device = loadDevice(files.root);
-    const registry = new RuntimeRegistry(device.id);
-    for (const driver of options.drivers ?? []) registry.register(driver);
     logs.phase = "peers";
     peers = new PeerManager(files, device);
     peers.on("update", ({ deviceId, state, outboundEnabled, access }) =>
@@ -113,6 +111,8 @@ async function listen(options: Options, logs: Logs) {
     privateDirectory(files.data);
     const confirm = guardDatabase(files.database, version);
     store = new Store(files.database);
+    const registry = new RuntimeRegistry(device.id, store);
+    for (const driver of options.drivers ?? []) registry.register(driver);
     logs.phase = "core";
     core = new Core(store, () => readProjects(files.config, device.id), registry, logger, files.config, peers, options.builtins);
     updates = new Updates(files.root, daemonInfo(files.root), () => core.busy, logger);

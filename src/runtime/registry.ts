@@ -5,6 +5,8 @@ import {
   decodeEntity, sessionConfigError, type Capability, type QuotaWindow, type Runtime, type SessionConfig,
 } from "@tenonade/protocol";
 import { fail, RequestError } from "../core/errors.js";
+import type { Store } from "../storage/store.js";
+import { untilAbort } from "./stdio.js";
 import { checkUpdate, installation, updateCli } from "./maintenance.js";
 import { cliVersion } from "./discovery.js";
 import type { RuntimeDriver, RuntimeSession } from "./driver.js";
@@ -18,6 +20,14 @@ interface Entry {
   query?: Promise<Runtime>;
 }
 
+function currentQuota(quota: Runtime["quota"]) {
+  if (!quota) return;
+  const now = Date.now();
+  const windows = quota.windows.filter(w => w.resetsAt === undefined || w.resetsAt > now);
+  if (windows.length === quota.windows.length) return quota;
+  return windows.length ? { windows } : undefined;
+}
+
 export class RuntimeRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(runtime: Runtime) => void>();
@@ -25,7 +35,7 @@ export class RuntimeRegistry {
   private readonly manual = new Set<string>();
   private readonly shutdown = new AbortController();
 
-  constructor(readonly deviceId: string) {}
+  constructor(readonly deviceId: string, private readonly store?: Store) {}
 
   register(driver: RuntimeDriver): Runtime {
     const { deviceId } = this;
@@ -36,6 +46,7 @@ export class RuntimeRegistry {
     const runtime = decodeEntity({ type: "Runtime", id, deviceId, harness, accountId, capabilities, models: [],
       discoveryStatus: driver.cli && !driver.cli() ? "not-installed" : driver.discover ? "discovering" : "ready" });
     if (runtime?.type !== "Runtime") throw new Error("Invalid runtime");
+    if (!driver.discover) runtime.quota = currentQuota(this.store?.quota(id));
     this.entries.set(id, { runtime, driver, accountRevision: 0 });
     return runtime;
   }
@@ -43,8 +54,26 @@ export class RuntimeRegistry {
   list() {
     return Array.from(this.entries.values(), ({ runtime, discovery }) => {
       if (runtime.discoveryStatus === "discovering" && !discovery) void this.discover(runtime.id);
+      if (runtime.quota) runtime.quota = currentQuota(runtime.quota);
       return { ...runtime };
     });
+  }
+
+  async listForDelegation() {
+    // 目录只等六秒。慢探测结束后仍要查完并保存，供下次派活使用。
+    const deadline = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(6000)]);
+    const jobs = this.list().map(async ({ id, capabilities, discoveryStatus }) => {
+      if (!capabilities.refreshQuota && !capabilities.quotaReport ||
+          discoveryStatus !== "ready" && discoveryStatus !== "discovering") return;
+      // 重启后的首次探测会核对账号并恢复额度，之后再判断是否要查。
+      const runtime = await this.discover(id);
+      if (this.shutdown.signal.aborted || runtime.discoveryStatus !== "ready" || !runtime.capabilities.refreshQuota) return;
+      const windows = runtime.quota?.windows;
+      if (windows?.length && windows.every(w => Date.now() - w.updatedAt < 300_000)) return;
+      await this.refreshQuota(id);
+    });
+    await untilAbort(Promise.allSettled(jobs), deadline).catch(() => {});
+    return this.list();
   }
 
   subscribe(listener: (runtime: Runtime) => void) {
@@ -87,7 +116,9 @@ export class RuntimeRegistry {
       const binary = driver.cli?.();
       const version = result.cliVersion ?? (binary && status !== "not-installed" ? await cliVersion(binary, runtime.harness, signal) : undefined);
       const changed = entry.accountKey !== accountKey;
-      const quota = status || changed ? undefined : runtime.quota;
+      // 账号标识只在内存里使用，库里只留用于核对的摘要。
+      const quota = status ? undefined : currentQuota(changed || !runtime.quota
+        ? this.store?.quota(runtime.id, accountKey) : runtime.quota);
       const installed = installation(binary);
       const next = decodeEntity({ ...runtime, discoveryStatus: status ?? "ready", models: status ? [] : models,
         defaultModelId: !status && models.some(model => model.id === defaultModelId) ? defaultModelId : undefined,
@@ -96,7 +127,10 @@ export class RuntimeRegistry {
         capabilities: { ...driver.capabilities, ...capabilities,
           ...(installed && this.manual.has(installed) ? { updateCli: false } : {}) } });
       if (next?.type !== "Runtime") throw new Error("Invalid runtime catalog");
-      if (changed || status) entry.accountRevision++;
+      if (changed || status) {
+        entry.accountRevision++;
+        if (!quota) this.store?.saveQuota(runtime.id);
+      }
       entry.accountKey = accountKey;
       Object.assign(runtime, next, { quota });
       if (next.cliVersion === undefined) delete runtime.cliVersion;
@@ -134,8 +168,9 @@ export class RuntimeRegistry {
   }
 
   private setQuota(runtime: Runtime, windows: QuotaWindow[]) {
-    const quota = { windows };
+    const quota = currentQuota({ windows });
     decodeEntity({ ...runtime, quota });
+    this.store?.saveQuota(runtime.id, this.get(runtime.id).accountKey, quota);
     runtime.quota = quota;
     this.publish(runtime);
   }
@@ -144,14 +179,17 @@ export class RuntimeRegistry {
     const entry = this.get(id);
     const { driver, runtime } = entry;
     requireCapability(runtime, "refreshQuota");
+    await this.discover(id);
+    requireAvailable(runtime);
     if (entry.query) return entry.query;
     const query = async () => {
-      await this.discover(id);
-      requireAvailable(runtime);
+      const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(15_000)]);
       const { accountRevision } = entry;
       const before = new Set(runtime.quota?.windows);
       try {
-        const result = await driver.refreshQuota!(this.shutdown.signal);
+        signal.throwIfAborted();
+        // 驱动即使不响应中止，也要释放共享查询，让后续刷新能重试。
+        const result = await untilAbort(driver.refreshQuota!(signal), signal);
         if (accountRevision !== entry.accountRevision || result.some(w => w.source !== "query")) throw new Error();
         // 同一毫秒也可能先收到回报。逐窗口比较引用，保留查询开始后才替换或新增的值。
         const merged = new Map(result.map(w => [w.id, w]));

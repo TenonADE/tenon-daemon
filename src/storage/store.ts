@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { hash, randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
-  type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type Request, type Run, type Session, type SessionEvent, type Snapshot,
+  type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
@@ -87,6 +87,18 @@ export class Store {
 
   close() {
     this.db.close();
+  }
+
+  quota(id: string, accountKey?: string): QuotaSnapshot | undefined {
+    const row = this.db.prepare("SELECT payload FROM runtime_quota WHERE runtime_id = ? AND account_hash = ?")
+      .get(id, hash("sha256", accountKey ?? ""));
+    return row && JSON.parse(String(row.payload));
+  }
+
+  saveQuota(id: string, accountKey?: string, quota?: QuotaSnapshot) {
+    if (!quota) this.db.prepare("DELETE FROM runtime_quota WHERE runtime_id = ?").run(id);
+    else this.db.prepare("INSERT OR REPLACE INTO runtime_quota VALUES (?, ?, ?)")
+      .run(id, hash("sha256", accountKey ?? ""), JSON.stringify(quota));
   }
 
   createWorkspace(record: WorkspaceRecord): void {

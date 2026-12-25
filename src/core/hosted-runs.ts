@@ -9,6 +9,7 @@ import type { WorkspaceResolveResult } from "@tenonade/protocol/plugin-rpc";
 import type { FrameSink } from "../api/frames.js";
 import type { Subscriptions } from "../api/subscriptions.js";
 import { requireMode } from "../peers/authorization.js";
+import { quotaPrefix } from "../peers/features.js";
 import type { PeerHandler } from "../peers/manager.js";
 import type { PeerPlugins } from "../peers/plugins.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
@@ -201,13 +202,15 @@ export class HostedRuns {
     this.runs.store.saveHosted(run.source, run.command.runId, run.record);
   }
 
-  readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command }, signal, sink, streams) => {
+  readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command, requestId }, signal, sink, streams) => {
     const { plugins } = this;
     switch (command.type) {
       case "ListRemoteRuntimes": {
+        const { registry } = this.runs;
+        const listed = requestId.startsWith(quotaPrefix) ? await registry.listForDelegation() : registry.list();
         const peerId = plugins.peers.lan.identity.peerId;
         const workspaceProviders = plugins.providers();
-        const runtimes = this.runs.registry.list().map(runtime => ({ runtime, access, peerId,
+        const runtimes = listed.map(runtime => ({ runtime, access, peerId,
           workspaceProviders: access === "read-only" || !runtime.capabilities.sessionMcp ? [] : workspaceProviders }));
         return { type: "RemoteRuntimes", runtimes };
       }

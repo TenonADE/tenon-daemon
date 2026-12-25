@@ -27,12 +27,12 @@ export class PeerPlugins {
     return this.providers().length > 0 && this.peers.list().some(peer => peer.outboundEnabled);
   }
 
-  async list(signal: AbortSignal, only?: string): Promise<RemoteRuntimes> {
+  async list(signal: AbortSignal, only?: string, requestId?: string): Promise<RemoteRuntimes> {
     const online = this.peers.list().filter(p => p.outboundEnabled && p.state === "online" && p.features?.remoteRun &&
       (!only || only === p.peerId));
     const groups = await Promise.all(online.map(async peer => {
       const { peerId } = peer;
-      const { runtimes } = await this.peers.online(peerId).request({ type: "ListRemoteRuntimes" }, undefined, signal).catch(error => {
+      const { runtimes } = await this.peers.online(peerId).request({ type: "ListRemoteRuntimes" }, requestId, signal).catch(error => {
         if (this.peers.status(peerId) !== peer) return { runtimes: [] };
         throw error;
       });
