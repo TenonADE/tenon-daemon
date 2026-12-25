@@ -52,6 +52,18 @@ it("最后一步失败回滚事件和投影，不留回执或通知，重试不�
   expect(store.events(session.id, 1, 2)).toEqual([{ type: "RunStarted", run, sessionId: "s", seq: 2 }]);
 });
 
+it("重启正常关闭空闲 Run，不给已完成的轮次加错误卡", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  store.commit(session.id, [
+    { type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn },
+    { type: "TurnEnded", turnId: turn.id, status: "completed" },
+  ]);
+  store.recover();
+  expect(store.snapshot(session.id).items).toEqual([]);
+  expect(store.events(session.id, 4, 5)).toEqual([{ type: "RunEnded", sessionId: session.id, seq: 5, runId: run.id, status: "completed" }]);
+});
+
 it("WAL 文件重开后保留回执，异常中断只补一次终态并关闭未决审批", () => {
   const path = join(tempHome(), "test.db");
   const first = new Store(path);

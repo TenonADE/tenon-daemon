@@ -663,7 +663,8 @@ export class Store {
         }
         events.push({ type: "TurnEnded", turnId, status: "failed", reason, error: { kind: "transport" } });
       }
-      events.push({ type: "RunEnded", runId: String(row.run_id), status: "failed", reason });
+      events.push({ type: "RunEnded", runId: String(row.run_id), status: row.turn_id ? "failed" : "completed",
+        reason: row.turn_id ? reason : undefined });
       this.commit(String(row.session_id), events);
     }
     for (const row of this.db.prepare(`SELECT session_id, payload FROM items WHERE status = 'running'
