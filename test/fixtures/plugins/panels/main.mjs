@@ -30,7 +30,7 @@ async function message({ streamId, payload }) {
   const push = payload => request("host.panelMessage", { streamId, payload });
   if (kind === "crash") process.exit(3);
   if (kind === "close") return request("host.closePanel", { streamId, reason: "done" });
-  if (kind === "keep") return send({ method: "keepAlive", params: { active: count === "on" } });
+  if (kind === "keep") return send({ method: "keepAlive", params: count === "idle" ? { active: true, busy: false } : { active: count === "on" } });
   if (kind === "read") {
     const command = { type: "GetSnapshot", sessionId: count };
     return push(await request("host.request", { command }).then(snapshot => ({ read: snapshot.sessionId }), error => ({ error })));

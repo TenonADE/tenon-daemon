@@ -6,7 +6,7 @@ import type {
   PluginActionResult, PluginContext, PluginInfo, PluginUpdated, PluginView, SetPluginEnabled, Session, SessionPlugin,
 } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
-import type { PanelClose, ViewChanged, ViewGetResult } from "@tenonade/protocol/plugin-rpc";
+import type { KeepAlive, PanelClose, ViewChanged, ViewGetResult } from "@tenonade/protocol/plugin-rpc";
 import type { Logger } from "pino";
 import { fail } from "../core/errors.js";
 import { privateDirectory, writePrivateJson } from "../paths.js";
@@ -24,7 +24,7 @@ interface Plugin {
   /** 打开的面板、订阅的视图和在途请求。按需启动的插件没有使用者时停下，任务也只在使用期间可读。 */
   uses: Set<{ sessionId?: string }>;
   panels: Map<string, PanelClient>;
-  keepAlive?: boolean;
+  keepAlive?: KeepAlive["params"];
   idle?: NodeJS.Timeout;
 }
 
@@ -92,7 +92,7 @@ export class PluginHost extends EventEmitter<{
 
   /** 插件用 keepAlive 报告还有后台工作。 */
   get busy() {
-    return [...this.plugins.values()].some(plugin => plugin.keepAlive);
+    return [...this.plugins.values()].some(({ keepAlive }) => keepAlive && keepAlive.busy !== false);
   }
 
   start() {
@@ -248,7 +248,7 @@ export class PluginHost extends EventEmitter<{
         if (plugin.rpc !== rpc) return;
         if (event.method === "view.changed") this.emit("view", id, event.params);
         else {
-          plugin.keepAlive = event.params.active;
+          plugin.keepAlive = event.params.active ? event.params : undefined;
           this.settle(plugin);
         }
       }, async (call, signal) => {
@@ -325,7 +325,7 @@ export class PluginHost extends EventEmitter<{
 
   private endPanels(plugin: Plugin, reason: string) {
     for (const panel of plugin.panels.values()) panel.end(reason);
-    plugin.keepAlive = false;
+    plugin.keepAlive = undefined;
     clearTimeout(plugin.idle);
   }
 
