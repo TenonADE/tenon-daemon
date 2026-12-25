@@ -46,6 +46,7 @@ export interface ActiveTurn {
   answered?: boolean;
   // 原生端明确拒收，或驱动没有给出终态就报错。
   broken?: boolean;
+  refused?: boolean;
 }
 
 export interface LiveRun {

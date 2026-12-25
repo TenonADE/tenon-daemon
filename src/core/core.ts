@@ -1252,7 +1252,10 @@ export class Core {
       const known = [...live.instructions.known], replay = this.runs.replay(run.sessionId);
       end = await this.drive(live, active);
       if (live.active !== active) return;
-      if (end.status === "failed" && (active.broken || native.alive === false) && !active.answered && !active.cancel && !active.mute) {
+      // 话题已交给驱动后，断线不能证明没收到。只有明确拒收才重新排队。
+      const topic = active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
+      if (end.status === "failed" && (topic ? active.refused : active.broken || native.alive === false) &&
+          !active.answered && !active.cancel && !active.mute) {
         this.takeBack(live, active, known, replay);
         held = !!active.delivery;
       } else if (active.delivery && "messageId" in active.delivery) this.store.work.finishMessage(active.delivery);
@@ -1332,7 +1335,6 @@ export class Core {
     const { work } = this.store;
     if ("messageId" in delivery) {
       work.steeringMessage(delivery, true);
-      this.topicDelivered(sessionId, delivery, turn.id);
     } else this.store.commitBatch([{ sessionId, drafts: this.links.delivered(sessionId, delivery, turn.id) }], undefined,
       () => work.acknowledge(sessionId, delivery, turn.id));
   }
@@ -1351,11 +1353,9 @@ export class Core {
       instructions.known = known;
       work.saveInstructions(sessionId, nativeSessionId, instructions);
     });
-    if (message) this.topicDelivered(sessionId, message);
   }
 
-  /** 在主对话的条目上写明话题交回送到了哪一轮，省略 turnId 表示收回。 */
-  private topicDelivered(sessionId: string, { topicItem }: SessionMessage, turnId?: string) {
+  private topicDelivered(sessionId: string, { topicItem }: SessionMessage, turnId: string) {
     const item = topicItem && this.store.item(sessionId, topicItem);
     if (item && item.type === "topicResult") {
       this.store.commit(sessionId, [{ type: "ItemUpdated", item: { ...item, deliveredToTurnId: turnId } }]);
@@ -1366,17 +1366,33 @@ export class Core {
     const { native, runtime } = live;
     const { turn, dialogs, timeline } = active;
     try {
-      if (native.alive === false) throw new Error("Runtime disconnected");
+      if (native.alive === false) {
+        active.refused = true;
+        throw new Error("Runtime disconnected");
+      }
       this.handOver(live, active);
       const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
       dialogs.callbacks.inputAccepted = accepted => {
-        if (accepted) active.answered = true;
-        else active.broken = true;
+        if (!accepted) {
+          active.refused = active.broken = true;
+          return;
+        }
+        if (active.answered) return;
+        active.answered = true;
+        const { delivery } = active;
+        if (delivery && "messageId" in delivery && delivery.topicItem) this.topicDelivered(live.run.sessionId, delivery, turn.id);
       };
       for await (const event of native.sendTurn(input, dialogs.callbacks)) {
         if (live.active !== active) break;
-        if (event.type === "TurnEnded") return event;
-        active.answered = true;
+        if (event.type === "TurnEnded") {
+          if (event.status === "completed") dialogs.callbacks.inputAccepted(true);
+          return event;
+        }
+        // 用量、重试提示和错误都可能先于输入接收，不能据此确认话题。
+        const topic = active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
+        if (!topic || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
+          dialogs.callbacks.inputAccepted(true);
+        }
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
         // Pi 的扩展可能只安装在当前项目，临时目录探测不到。优先采用会话明确确认的子任务能力。
         if (event.type === "ChildStarted" && native.capabilities?.subagents !== true) {

@@ -248,6 +248,7 @@ type CommandLifecycle = { type: "command_lifecycle"; command_uuid: string; state
 
 function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
   const confirm = (id: string) => {
+    if (id === active.promptId) active.callbacks.inputAccepted?.(true);
     const steer = active.steers.get(id);
     if (!steer) return;
     if (!steer.confirmed) {

@@ -24,6 +24,7 @@ class TopicRuntime extends FakeRuntime {
   readonly steered: string[] = [];
   native!: Awaited<ReturnType<FakeRuntime["startSession"]>>;
   steerError?: Error;
+  wake?: PromiseWithResolvers<"accepted" | "rejected" | "lost">;
   broken = false;
   closed = 0;
   gate?: PromiseWithResolvers<void>;
@@ -57,7 +58,19 @@ class TopicRuntime extends FakeRuntime {
       this.steered.push(text);
       await steer(id, text);
     };
+    const wake = () => this.wake;
     session.sendTurn = async function* (turn, callbacks) {
+      const gate = wake();
+      if (gate && turn.text.includes('kind="topic_result"')) {
+        yield { type: "ItemAdded", item: { type: "notice", id: "retry", status: "completed", text: "Native retry" } };
+        const result = await gate.promise;
+        if (result === "lost") throw new Error("Disconnected");
+        callbacks.inputAccepted?.(result === "accepted");
+        if (result === "rejected") {
+          yield { type: "TurnEnded", status: "failed" };
+          return;
+        }
+      }
       if (callbacks.forkPoint) callbacks.forkPoint("point:" + turn.id);
       yield* send(turn, callbacks);
     };
@@ -510,6 +523,24 @@ it("记录目录名去掉路径字符并限长，重名另取，目录被换成�
 
 const delivered = (items: TopicResultItem[]) => items.map(i => !!i.deliveredToTurnId);
 const wakes = (driver: TopicRuntime) => [...driver.turns.map(t => t.text), ...driver.steered].filter(text => text.includes('kind="topic_result"'));
+
+it.each(["accepted", "rejected", "lost"] as const)("话题唤醒主对话要等原生确认，只补发明确拒收的结论 %s", async result => {
+  const { driver, open, handBack, items, turns, restart } = await setup();
+  const topic = await open();
+  const wake = driver.wake = Promise.withResolvers<"accepted" | "rejected" | "lost">();
+  await handBack(topic.id);
+  await wait(async () => expect((await turns())[0]?.status).toBe("running"));
+  const before = delivered(await items("topicResult"));
+  driver.wake = undefined;
+  wake.resolve(result);
+  await wait(async () => expect((await turns())[0]?.status).toBe(result === "accepted" ? "completed" : "failed"));
+  expect(before).toEqual([false]);
+  expect(delivered(await items("topicResult"))).toEqual([result === "accepted"]);
+  const after = await restart();
+  if (result === "rejected") await after.idle();
+  expect((await after.turns()).length).toBe(result === "rejected" ? 2 : 1);
+  expect(delivered(await after.items("topicResult"))).toEqual([result !== "lost"]);
+});
 
 it("主对话空闲时交回开新一轮，只带结论、遗留问题和位置，不写成用户消息", async () => {
   const { open, handBack, items, turns, driver, idle, restart } = await setup();
