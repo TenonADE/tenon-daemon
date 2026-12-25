@@ -255,17 +255,19 @@ function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
       active.steerWait = undefined;
       steer.resolve();
     }
-    // 先收到用户回显也可能还在排队。等结果明确列出已消费的 UUID 再移除。
+    // 保留到结果帧，以便判断是否还有下一段回复。
     if (frame.type === "result") active.steers.delete(id);
   };
-  if (frame.type === "user" && frame.uuid && !frame.isSynthetic) confirm(frame.uuid);
+  // 回显和 started 都可能早于撤销，只认回复帧列出的已消费 UUID。
   if (frame.type === "assistant" || frame.type === "stream_event" || frame.type === "result") {
     for (const uuid of frame.user_message_uuids ?? []) confirm(uuid);
-    if (frame.user_message_uuid) confirm(frame.user_message_uuid);
+    // 失败结果的单个 UUID 也可能只是投递失败的队列键。
+    if (frame.user_message_uuid && (frame.type !== "result" || frame.subtype === "success" && !frame.is_error)) {
+      confirm(frame.user_message_uuid);
+    }
   }
   if (frame.type === "command_lifecycle") {
     const id = frame.command_uuid;
-    if (frame.state === "started") confirm(id);
     if (frame.state === "cancelled" || frame.state === "discarded" || frame.state === "refused") {
       if (id === active.promptId) return frame.state;
       active.steers.get(id)?.reject(new RequestError({ type: "CommandError", code: "SessionBusy", message: `Claude steer ${frame.state}` }));

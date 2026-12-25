@@ -71,6 +71,7 @@ runtimeContract("Claude", scenario => {
       if (scenario === "steer") {
         if (prompt.message.content === "one") continue;
         yield { ...prompt, isReplay: true };
+        yield { ...delta, user_message_uuid: prompt.uuid };
       }
       if (scenario === "approval") replies.push(await options.canUseTool!("Write", file, tool));
       if (scenario === "question") replies.push(await options.canUseTool!("AskUserQuestion", { questions }, tool));
@@ -337,7 +338,7 @@ it("Claude 2.1.354 首个 result 队列为 0，紧接着才启动插话，等第
   expect(events.filter(e => e.type === "TurnEnded")).toEqual([{ type: "TurnEnded", status: "completed", finalText: "second" }]);
 });
 
-it("Claude 已回显插话，result 未列出 UUID 且队列为空时立即结束", async () => {
+it.each(["cancelled", "discarded", "refused"])("Claude 回显和 started 后仍可能 %s，不能提前确认插话", async state => {
   const running = Promise.withResolvers<void>();
   const { session, input } = await open(async function* (prompts) {
     for await (const prompt of prompts) {
@@ -346,6 +347,44 @@ it("Claude 已回显插话，result 未列出 UUID 且队列为空时立即结�
         continue;
       }
       yield { ...prompt, isReplay: true };
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" };
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state };
+      yield result;
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await expect(session.steerTurn!("turn", "two", input.signal)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect((await finished).at(-1)).toMatchObject({ status: "completed" });
+});
+
+it("Claude 失败结果只回显队列键、不带已消费列表时不确认插话", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...result, subtype: "error_during_execution", is_error: true, errors: ["delivery failed"], user_message_uuid: prompt.uuid };
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await expect(session.steerTurn!("turn", "two", input.signal)).rejects.toThrow("Claude turn ended");
+  expect((await finished).at(-1)).toMatchObject({ status: "failed" });
+});
+
+it("Claude 流式回复已确认插话，result 未列出 UUID 且队列为空时立即结束", async () => {
+  const running = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        running.resolve();
+        continue;
+      }
+      yield { ...prompt, isReplay: true };
+      yield { ...delta, user_message_uuid: prompt.uuid };
       yield { ...result, queued_turn_count: 0 };
       throw new Error("Unexpected extra read");
     }
@@ -423,7 +462,7 @@ it("Claude 收到插话后客户端断线，重试沿用原生回执，不再提
   expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["one", "two"]);
 });
 
-it("已确认的引导还在排队时，收完第二段回复再结束这一轮", async () => {
+it("已回显的引导还在排队时，收完第二段回复再结束这一轮", async () => {
   const running = Promise.withResolvers<void>();
   const { session, input } = await open(async function* (prompts) {
     for await (const prompt of prompts) {
