@@ -100,31 +100,42 @@ it("单会话清理留下的 ID 空洞不占全库名额", () => {
 
 it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量，整段结果到达后以它为准", async () => {
   const usage = new ClaudeUsage();
-  const observe = (frame: object) => [...usage.observe(frame as never)];
+  let context: object | undefined;
+  const sdk = { getContextUsage: async () => context } as never;
+  const observe = async (frame: object) => {
+    const events = [];
+    for await (const event of usage.observe(frame as never, sdk, new AbortController().signal)) events.push(event);
+    return events;
+  };
   const start = { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "a", model: "opus",
     usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 1 } } } };
   const end = (creation?: object) => ({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_delta",
     usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 9, cache_creation: creation } } });
-  expect(observe(start)).toEqual([]);
-  expect(observe(end({ ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 5 }))).toEqual([{ type: "UsageUpdated", inputTokens: 34, outputTokens: 9,
+  expect(await observe(start)).toEqual([]);
+  expect(await observe(end({ ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 5 }))).toEqual([{ type: "UsageUpdated", inputTokens: 34, outputTokens: 9,
     cacheTtlSeconds: 300, request: { at, model: "opus", inputTokens: 4, cacheReadTokens: 10, cacheWriteTokens: 20, outputTokens: 9 } }]);
-  observe(start);
-  expect(observe(end({ ephemeral_1h_input_tokens: 20 }))).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 3600 }]);
-  observe(start);
-  expect(observe(end())[0]).not.toHaveProperty("cacheTtlSeconds");
+  await observe(start);
+  expect(await observe(end({ ephemeral_1h_input_tokens: 20 }))).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 3600 }]);
+  await observe(start);
+  expect((await observe(end()))[0]).not.toHaveProperty("cacheTtlSeconds");
   const child = { type: "assistant", parent_tool_use_id: "tool", message: { id: "b", model: "haiku",
     usage: { input_tokens: 3, output_tokens: 1 } } };
-  expect(observe(child)).toMatchObject([{ inputTokens: 102, request: { model: "haiku", inputTokens: 3, subagent: true } }]);
-  expect(observe(child)).toEqual([]);
+  expect(await observe(child)).toMatchObject([{ inputTokens: 102, request: { model: "haiku", inputTokens: 3, subagent: true } }]);
+  expect(await observe(child)).toEqual([]);
   const result = { uuid: "r", total_cost_usd: 0.5, usage: { input_tokens: 12, cache_read_input_tokens: 30, cache_creation_input_tokens: 60, output_tokens: 27 } };
-  const context = { totalTokens: 50, rawMaxTokens: 200, categories: [
+  context = { totalTokens: 50, rawMaxTokens: 200, categories: [
     { name: "Messages", tokens: 40, kind: "used" }, { name: "Free space", tokens: 150, kind: "free" },
   ] };
-  expect(await usage.read(result as never, { getContextUsage: async () => context } as never)).toEqual({ type: "UsageUpdated",
+  expect(await usage.read(result as never, sdk)).toEqual({ type: "UsageUpdated",
     inputTokens: 102, outputTokens: 27, contextUsedTokens: 50, contextLimitTokens: 200, costUsd: 0.5, context: [{ name: "Messages", tokens: 40 }] });
-  // 下一次请求完成时仍带着最近一次的占用。
-  observe(start);
-  expect(observe(end())).toMatchObject([{ inputTokens: 136, outputTokens: 36, contextUsedTokens: 50, costUsd: 0.5 }]);
+  // 一轮进行中，每次请求完成都带上当时的占用。
+  context = { totalTokens: 80, rawMaxTokens: 200 };
+  await observe(start);
+  expect(await observe(end())).toMatchObject([{ inputTokens: 136, outputTokens: 36, contextUsedTokens: 80, contextLimitTokens: 200, costUsd: 0.5 }]);
+  // 取不到时沿用上一次的。
+  context = undefined;
+  await observe(start);
+  expect(await observe(end())).toMatchObject([{ contextUsedTokens: 80, contextLimitTokens: 200 }]);
 });
 
 it("Pi 给出缓存、模型和费用", () => {

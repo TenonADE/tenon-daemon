@@ -35,13 +35,21 @@ function permission(config: SessionConfig) {
   return config.planMode ? "plan" : config.permissionMode && modes[config.permissionMode];
 }
 
-function catalog(models: ModelInfo[], fast: boolean): RuntimeModel[] {
+/** 不指定强度时实际会用的一档。SDK 有这个方法，类型里没有声明。 */
+async function defaultEffort(sdk: Query): Promise<string | undefined> {
+  const settings = await (sdk as Query & { getSettings?(): Promise<{ applied?: { effort?: string | null } }> }).getSettings?.();
+  return settings?.applied?.effort ?? undefined;
+}
+
+function catalog(models: ModelInfo[], fast: boolean, defaults: { modelId?: string; effort?: string } = {}): RuntimeModel[] {
   return models.map(model => {
     const optionDescriptors: RuntimeModel["optionDescriptors"] = [];
     const [first, ...rest] = model.supportedEffortLevels ?? [];
     if (model.supportsEffort !== false && first) optionDescriptors.push({
       type: "select", id: "effort", label: "Reasoning effort",
       options: [{ id: first, label: first }, ...rest.map(id => ({ id, label: id }))],
+      // Claude 只报告默认模型的默认强度，其他模型不猜。
+      ...(model.value === defaults.modelId && [first, ...rest].some(id => id === defaults.effort) ? { defaultValue: defaults.effort } : {}),
     });
     if (fast && model.supportsFastMode) optionDescriptors.push({ type: "boolean", id: "fast", label: "Fast mode" });
     return { id: model.value, label: model.displayName || model.value, optionDescriptors };
@@ -170,9 +178,11 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         }
         if (!Array.isArray(models)) throw new Error("Missing Claude initialize models");
         const auto = models.some(model => model.supportsAutoMode);
+        const defaultModelId = defaultModel(models);
+        const effort = await withSignal(deadline, () => defaultEffort(sdk)).catch(() => undefined);
         return { cliVersion, accountKey: account && JSON.stringify([account.email, account.organization, account.apiProvider,
-          account.tokenSource, account.apiKeySource]), models: catalog(models, !result.fast_mode_disabled_reason),
-          defaultModelId: defaultModel(models),
+          account.tokenSource, account.apiKeySource]), models: catalog(models, !result.fast_mode_disabled_reason, { modelId: defaultModelId, effort }),
+          defaultModelId,
           capabilities: { permissionModes: this.capabilities.permissionModes.filter(mode => mode !== "auto" || auto) } };
       } finally {
         prompt.end();
@@ -573,7 +583,7 @@ class ClaudeSession implements RuntimeSession {
           break;
         }
         if (frame.type !== "result") {
-          yield* this.usage.observe(frame);
+          yield* this.usage.observe(frame, this.sdk, active.steerWait ?? active.deadline.signal);
           // 上一段已经结束，排队的引导全被撤销，原生端不会再发结果。
           yield* converted(frameId, output.read(frame));
           if (end && !active.steers.size && !output.waiting) break;

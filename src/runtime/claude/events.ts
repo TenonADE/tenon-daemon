@@ -5,6 +5,7 @@ import type { EndStatus, UsageRequest, UsageUpdated } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
+import { withSignal } from "./permissions.js";
 import { claudeTool, exitPlan, finishTool, object, textContent, todoSteps } from "./tools.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
@@ -51,7 +52,19 @@ export class ClaudeUsage {
       outputTokens: this.outputTokens + this.partial.output, ...this.window, ...change };
   }
 
-  *observe(frame: SDKMessage): Generator<RuntimeEvent> {
+  /** 当前窗口的占用。Claude 按最近一次回复估算，不另发请求，一轮进行中也能取。 */
+  private async measure(sdk: Query) {
+    const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);
+    const limit = context?.rawMaxTokens || context?.maxTokens;
+    const categories = context?.categories?.filter(row => row.kind === "used" && row.name).map(({ name, tokens }) => ({ name, tokens }));
+    return {
+      ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}),
+      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}),
+      ...(categories?.length ? { context: categories } : {}),
+    };
+  }
+
+  async *observe(frame: SDKMessage, sdk: Query, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
     if (frame.type === "assistant" && frame.parent_tool_use_id) {
       const { id, model, usage } = frame.message;
       const request = { at: Date.now(), model, ...counts(usage), subagent: true };
@@ -70,6 +83,7 @@ export class ClaudeUsage {
       this.request = undefined;
       this.partial.input += size(request);
       this.partial.output += request.outputTokens;
+      this.window = { ...this.window, ...await withSignal(signal, () => this.measure(sdk)) };
       const { ephemeral_5m_input_tokens: short = 0, ephemeral_1h_input_tokens: long = 0 } = usage.cache_creation ?? {};
       yield this.report({ request, ...(short + long > 0 && { cacheTtlSeconds: long >= short ? 3600 : 300 }) });
     }
@@ -85,15 +99,12 @@ export class ClaudeUsage {
     this.partial = { input: 0, output: 0 };
     this.request = undefined;
     const models = Object.values(result.modelUsage ?? {});
-    const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);
-    const limit = context?.rawMaxTokens || context?.maxTokens || (models.length === 1 ? models[0]?.contextWindow : undefined);
-    const categories = context?.categories?.filter(row => row.kind === "used" && row.name).map(({ name, tokens }) => ({ name, tokens }));
+    const limit = models.length === 1 ? models[0]?.contextWindow : undefined;
     // SDK 的费用已含同一原生会话之前的累计。启动失败时为 0，不当作实际费用。
     const costUsd = result.total_cost_usd || this.window.costUsd;
     this.window = {
       ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}),
-      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}),
-      ...(categories?.length ? { context: categories } : {}),
+      ...await this.measure(sdk),
       ...(costUsd ? { costUsd } : {}),
     };
     return this.report();

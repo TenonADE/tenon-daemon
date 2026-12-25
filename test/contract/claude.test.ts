@@ -37,6 +37,7 @@ function mockSdk(script: Script) {
   const setPermissionMode = vi.fn(async (mode: string) => ({ mode }));
   const applyFlagSettings = vi.fn(async () => {});
   const interrupt = vi.fn(async () => {});
+  const getSettings = vi.fn(async (): Promise<object> => ({}));
   const closed = vi.fn();
   const sessions = new Set<string>();
   vi.mocked(getSessionInfo).mockImplementation(async id =>
@@ -47,11 +48,11 @@ function mockSdk(script: Script) {
     const stream = script(prompt, options);
     // 只模拟驱动使用的控制请求和流，不启动 CLI 或请求 API。
     return {
-      next: () => stream.next(), initializationResult: init, interrupt, setPermissionMode, applyFlagSettings,
+      next: () => stream.next(), initializationResult: init, interrupt, setPermissionMode, applyFlagSettings, getSettings,
       return: async () => { closed(); return stream.return(); },
     } as unknown as Query;
   });
-  return { driver: createClaudeDriver(), init, interrupt, closed, setPermissionMode, applyFlagSettings };
+  return { driver: createClaudeDriver(), init, interrupt, closed, setPermissionMode, applyFlagSettings, getSettings };
 }
 
 runtimeContract("Claude", scenario => {
@@ -682,6 +683,18 @@ it.each([
   ] });
   const { registry, runtime } = testCore(sdk.driver);
   expect((await registry.discover(runtime.id)).defaultModelId).toBe(expected);
+});
+
+it.each([["medium", "medium"], ["turbo", undefined], [null, undefined]])("默认模型带上 Claude 报告的默认强度 %s，其他模型不写", async (effort, expected) => {
+  vi.stubEnv("CLAUDE_CONFIG_DIR", "/nonexistent");
+  vi.stubEnv("ANTHROPIC_MODEL", "opus");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const sdk = mockSdk(async function* () { yield result; });
+  sdk.getSettings.mockResolvedValue({ applied: { effort } });
+  sdk.init.mockResolvedValue({ models: ["opus", "haiku"].map(value => ({ value, displayName: value, supportedEffortLevels: ["low", "medium"] })) });
+  const { registry, runtime } = testCore(sdk.driver);
+  const { models } = await registry.discover(runtime.id);
+  expect(models.map(model => model.optionDescriptors[0]?.defaultValue)).toEqual([expected, undefined]);
 });
 
 it("读取模型的真实选项并使用原生控制请求调整权限和计划模式", async () => {
