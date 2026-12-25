@@ -7,6 +7,7 @@ import { approvalPrompt } from "../src/mcp/tools.js";
 import { baseInstructions } from "../src/paths.js";
 import { inspect } from "../src/plugins/install.js";
 import type { NativeFork, OpenSession } from "../src/runtime/driver.js";
+import { launch, phone } from "./socket.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { sessionProbe, tempHome, testCore, testProject } from "./helpers.js";
@@ -171,10 +172,10 @@ it.each([true, false])("总管派出的子会话多一层提交说明，系统�
 it.each([true, false])("改开关只影响新的原生会话，重新打开后已有会话随下一条消息补上，systemInstructions=%s", async system => {
   const c = setup(system);
   const set = (value: boolean) => c.call({ type: "SetInstructionSettings", base: value });
-  expect(await c.call({ type: "GetInstructionSettings" })).toEqual({ type: "InstructionSettings", base: true });
+  expect(await c.call({ type: "GetInstructionSettings" })).toEqual({ type: "InstructionSettings", base: true, questionCards: false });
   const before = await c.create();
   await c.send(before, "one");
-  expect(await set(false)).toEqual({ type: "InstructionSettings", base: false });
+  expect(await set(false)).toEqual({ type: "InstructionSettings", base: false, questionCards: false });
   await c.send(before, "two");
   expect(await c.prompts(before)).toHaveLength(1);
   const after = await c.create();
@@ -183,6 +184,16 @@ it.each([true, false])("改开关只影响新的原生会话，重新打开后�
   await set(true);
   await c.send(after, "four", "five");
   expect(c.texts()).toEqual([system ? "one" : note(base) + "one", "two", "three", note(base) + "four", "five"]);
+});
+
+it("旧客户端只读写基础说明，提问卡按电脑保存且不受影响", async () => {
+  const { client, files } = await launch();
+  const old = await phone(files.socket, { instructionSettings: true, questionBatches: true });
+  expect(old.features.questionCards).toBe(false);
+  expect(await client.request({ type: "SetInstructionSettings", questionCards: true })).toMatchObject({ base: false, questionCards: true });
+  expect(await old.call({ type: "SetInstructionSettings", base: true })).toEqual({ type: "InstructionSettings", base: true });
+  expect(await client.request({ type: "GetInstructionSettings" })).toMatchObject({ base: true, questionCards: true });
+  await expect(old.call({ type: "SetInstructionSettings", questionCards: false })).rejects.toThrow("PeerUnsupported");
 });
 
 it("CLI 查询和修改基础说明开关，默认开启，保留其他配置", async () => {

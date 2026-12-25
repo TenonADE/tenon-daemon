@@ -9,7 +9,7 @@ import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
-  type ContextSettings, type Device, type ListDirectoryResult, type Project, type ProjectAvatar, type SetAssistSettings, type SetContextSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { checkRelayUrl } from "@tenonade/protocol/connection";
@@ -222,15 +222,20 @@ export function contextSettings(file: string, change?: SetContextSettings): Cont
   return { type: "ContextSettings", autoRefreshPercent };
 }
 
-export function baseInstructions(file: string, enabled?: boolean): boolean {
+export function instructionSettings(file: string, change?: Omit<SetInstructionSettings, "type">) {
   const config = readConfig(file);
-  if (enabled !== undefined) {
-    config.instructions = { base: enabled };
+  const { base = true, questionCards = false } = config.instructions ?? {};
+  if (typeof base !== "boolean" || typeof questionCards !== "boolean") throw new Error("Invalid instructions configuration");
+  const settings = { base: change?.base ?? base, questionCards: change?.questionCards ?? questionCards };
+  if (change) {
+    config.instructions = settings;
     writePrivateJson(file, config);
   }
-  const { base } = config.instructions ?? { base: true };
-  if (typeof base !== "boolean") throw new Error("Invalid instructions configuration");
-  return base;
+  return { type: "InstructionSettings" as const, ...settings };
+}
+
+export function baseInstructions(file: string, enabled?: boolean) {
+  return instructionSettings(file, enabled === undefined ? undefined : { base: enabled }).base;
 }
 
 function delegationConfig(value: { tools?: boolean } = {}) {

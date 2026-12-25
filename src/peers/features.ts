@@ -10,7 +10,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
-  instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
+  instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
   directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
@@ -20,7 +20,7 @@ export const peerFeatures: Required<PeerFeatures> = {
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
-  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
+  pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
   displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true, sessionOrganization: true,
   projectAvatars: true };
 
@@ -71,6 +71,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if ((command.type === "GetInstructionSettings" || command.type === "SetInstructionSettings") && !features.instructionSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to change its instructions");
+  }
+  if (command.type === "SetInstructionSettings" && command.questionCards !== undefined && !features.questionCards) {
+    fail("PeerUnsupported", "Upgrade the daemon to configure question cards");
   }
   if (command.type === "SteerTurn" && (command.references || command.remoteReferences) && !features.steerReferences) {
     fail("PeerUnsupported", "Upgrade the daemon to mention sessions while a turn is running");

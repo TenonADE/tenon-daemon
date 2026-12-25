@@ -275,6 +275,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     try {
       let result = await route(request, controller.signal);
       if (!output.writable) return;
+      if (result.type === "InstructionSettings" && !features.questionCards) result = { type: "InstructionSettings", base: result.base };
       if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
       // 紧挨着发送计算，之后的变化都会再推一次。
       if (result.type === "ListSessionsResult" && features.sessionActivity) {
@@ -323,7 +324,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
-        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, steerReferences: !mcp,
+        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,

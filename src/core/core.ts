@@ -7,7 +7,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, baseInstructions, contextSettings, createScratch, listDirectory, removeProject, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, removeProject, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -239,7 +239,7 @@ export class Core {
       case "GetAgentApproval": return agentApproval(this.runs.config);
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
-      case "GetInstructionSettings": return { type: "InstructionSettings", base: baseInstructions(this.runs.config) };
+      case "GetInstructionSettings": return instructionSettings(this.runs.config);
       case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
       case "ListUsageRequests": return this.usageRequests(command);
       case "SummarizeUsage": return this.store.requests.summary(command);
@@ -392,7 +392,7 @@ export class Core {
         return result;
       }
       case "SetInstructionSettings": {
-        const result = { type: "InstructionSettings" as const, base: baseInstructions(this.runs.config, command.base) };
+        const result = instructionSettings(this.runs.config, command);
         this.store.commitBatch([], { request, result });
         return result;
       }
