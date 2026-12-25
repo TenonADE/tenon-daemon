@@ -75,7 +75,15 @@ for await (const frame of frames(process.stdin)) {
     if (message === "native-title") state.sessionName = "Pi title";
     reply({ disposition: "started" });
     user(message);
-    if (message === "background") {
+    if (message === "wake") {
+      finish("primary");
+      // Pi 1.11.0 的 triggerTurn 会紧跟在上一条 agent_settled 后自行开轮。
+      send({ type: "agent_start" });
+      send({ type: "turn_start" });
+      send({ type: "message_end", message: { role: "custom", customType: "subagent-notify", content: "done" } });
+      start();
+      finish("resumed");
+    } else if (message === "background") {
       const runId = "00001111-2026-0000-0000-000000000002";
       const base = { toolName: "subagent", toolCallId: "background-tool" };
       const details = { runId, asyncId: runId, toolCallId: base.toolCallId, mode: "single", results: [] };

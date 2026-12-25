@@ -13,6 +13,7 @@ import { choices, tool } from "../items.js";
 import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { catalog, defaultModel, PiConfig } from "./config.js";
+import { Continuations } from "../continuations.js";
 import { PiItems, PiUsage } from "./events.js";
 import { forkPi } from "./fork.js";
 import { hasSubagents, PiChildren } from "./children.js";
@@ -176,13 +177,33 @@ class PiSession implements RuntimeSession {
   private readonly pending = new Set<Steering>();
   private closed = false;
   private leaf?: string;
+  private readonly next = new Continuations<Fields>();
+  private settled = false;
+  onBackgroundChange?: () => void;
+
+  get background() { return !!this.children?.background; }
+  continued() { return this.next.wait(); }
 
   constructor(private rpc: Stdio, readonly nativeSessionId: string, private cwd: string,
     private settings: PiConfig, readonly models: RuntimeModel[], private readonly persisted: boolean,
     private readonly children?: PiChildren) {
     const idle = rpc.incoming;
-    rpc.incoming = frame => this.active ? this.active.push(frame) : idle(frame);
-    rpc.disconnected = error => this.active?.push(error);
+    if (children) children.onBackgroundChange = () => this.onBackgroundChange?.();
+    rpc.incoming = frame => {
+      // agent_end 后可能还会重试。只有 agent_settled 之后的 agent_start 才是新一轮。
+      if (frame.type === "agent_start" && this.settled) {
+        this.next.start("");
+        this.settled = false;
+      }
+      if (this.next.pending) this.next.pending.frames.push(frame);
+      else if (this.active && !this.settled) this.active.push(frame);
+      else idle(frame);
+      if (frame.type === "agent_settled") this.settled = true;
+    };
+    rpc.disconnected = error => {
+      this.next.close();
+      this.active?.push(error);
+    };
   }
 
   get capabilities() { return { subagents: !!this.children, subSessions: !!this.children }; }
@@ -230,12 +251,18 @@ class PiSession implements RuntimeSession {
     if (this.active || this.closed) throw new Error("Pi session closed or busy");
     const active = this.active = new TurnInbox(turn.id);
     const items = new PiItems(this.cwd, this.usage, this.settings.limit);
-    let initial = true;
+    const next = this.next.take(turn.continues);
+    let initial = !turn.continues;
     let failure: string | undefined;
     try {
-      void this.rpc.request("prompt", { message: turn.text, images: piImages(turn.images) }, 0).then(result => {
-        if (result.disposition === "handled") active.push({ type: "agent_settled" });
-      }, active.push);
+      if (next) {
+        for (const frame of next.frames) active.push(frame);
+      } else {
+        this.settled = false;
+        void this.rpc.request("prompt", { message: turn.text, images: piImages(turn.images) }, 0).then(result => {
+          if (result.disposition === "handled") active.push({ type: "agent_settled" });
+        }, active.push);
+      }
       for await (const frame of active.events) {
         if (frame instanceof Error) throw frame;
         if (frame.type === "agent_settled") {

@@ -826,6 +826,19 @@ it.each([["pi-children", "child"], ["pi-project", "child"], ["pi-children", "no-
   }
 });
 
+it("Pi 只发一次 prompt，接收 agent_settled 后由扩展触发的独立回复", async () => {
+  const f = fixture("pi");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "wake" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().items.filter(i => i.type === "agentMessage").map(i => i.text))
+    .toEqual(["primary", "resumed"]));
+  expect(snapshot().entities.filter(i => i.type === "Turn")).toMatchObject([{ status: "completed" }, { status: "completed" }]);
+  expect(snapshot().items.filter(i => i.type === "userMessage")).toHaveLength(1);
+  expect(f.sent("prompt")).toHaveLength(1);
+});
+
 async function background() {
   const f = fixture("pi", undefined, "pi-children");
   const root = f.input.project.path;
@@ -864,7 +877,9 @@ async function background() {
 
 it("Pi 后台任务在父轮结束后继续，跨轮进度和原生终稿各一份，原文文件晚到也能读回", async () => {
   const { store, child, cards, send, status, output, sessionId } = await background();
+  expect(store.session(sessionId).background).toBe(true);
   await send("continue");
+  expect(store.session(sessionId).background).toBe(true);
   expect(cards()[0]?.status).toBe("running");
   // 父轮结束不保证后台观察已读到工具结果，按子会话提交检查进度。
   const tools = () => store.snapshot(child).items.filter(i => i.type === "tool");
@@ -881,6 +896,7 @@ it("Pi 后台任务在父轮结束后继续，跨轮进度和原生终稿各一�
   await new Promise(resolve => setTimeout(resolve, 470));
   writeFileSync(output, "  actual output\n");
   await vi.waitFor(() => expect(cards()).toMatchObject([{ result: "  actual output\n", status: "completed" }]));
+  expect(store.session(sessionId).background).toBeUndefined();
   expect(store.snapshot(child).items.map(i => i.type)).toEqual(["userMessage", "tool", "agentMessage"]);
   expect(store.snapshot(child).entities.at(-1)).toMatchObject({ status: "completed" });
   expect(store.snapshot(sessionId).items.filter(i => i.type === "agentMessage").map(i => i.text)).toEqual(["parent", "continue"]);

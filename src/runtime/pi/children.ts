@@ -126,6 +126,19 @@ export class PiChildren {
 
   constructor(private readonly parent: string) {}
 
+  private running = 0;
+  onBackgroundChange?: () => void;
+  get background() { return this.running > 0; }
+
+  private async *watch(child: Child, run: string, call: string, signal: AbortSignal) {
+    if (++this.running === 1) this.onBackgroundChange?.();
+    try {
+      yield* observe(child, run, call, this.parent, signal);
+    } finally {
+      if (--this.running === 0) this.onBackgroundChange?.();
+    }
+  }
+
   async *read(event: Fields): AsyncGenerator<RuntimeEvent> {
     if (event.toolName !== "subagent") return;
     const call = string(event.toolCallId);
@@ -151,7 +164,7 @@ export class PiChildren {
       const child: Child = { id, task, lane: new Items(id) };
       const record = await history(this.parent, run, 0);
       yield { type: "ChildStarted", id, task, nativeSessionId: record?.id,
-        watch: signal => observe(child, run, call, this.parent, signal) };
+        watch: signal => this.watch(child, run, call, signal) };
       return;
     }
     if (!Array.isArray(data.results)) return;
