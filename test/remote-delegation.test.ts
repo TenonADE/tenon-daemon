@@ -1121,7 +1121,7 @@ it("续发消息在等待答复时断线报 MessageUnconfirmed，重连后同键
 });
 
 it("send_message 给其他电脑的任务先插话再新开一轮，回复丢失后用同一 messageId 重试不重复投递", async () => {
-  const { connect, send, a, driver, open, sessionId, card, offline, enable, online } = await setup();
+  const { connect, send, a, driver, open, sessionId, card, offline, enable, online, target } = await setup();
   await connect();
   await send({ task: "first", notification: "after_turn" });
   await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
@@ -1142,6 +1142,10 @@ it("send_message 给其他电脑的任务先插话再新开一轮，回复丢失
   expect(await message("m1", "wait")).toEqual({ type: "Ok" });
   await expect(message("m1", "other")).rejects.toMatchObject(error("RequestConflict"));
   expect(driver.turns.map(turn => taskText(turn.text))).toEqual(["first", "wait"]);
+  const snapshot = await target.client.request({ type: "GetSnapshot", sessionId: card().delegation.childSessionId! });
+  expect(snapshot.items.at(-1)).toMatchObject({
+    type: "userMessage", text: "wait", origin: { kind: "session", sessionId, remote: true },
+  });
 
   const native = await open.mock.results.at(-1)!.value;
   native.capabilities = { steer: false };

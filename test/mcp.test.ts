@@ -212,6 +212,9 @@ it("给执行中的子会话发消息插进当前轮，刚好结束就新开一�
   expect(await message("wait")).toMatchObject({ type: "Turn" });
   expect(steer).toHaveBeenCalledTimes(3);
   expect(await texts()).toEqual(["wait", "joined", "wait"]);
+  const snapshot = await client.request({ type: "GetSnapshot", sessionId: child });
+  expect(snapshot.items.at(-1)).toMatchObject({ type: "userMessage", text: "wait", origin: { kind: "session", sessionId } });
+  expect(snapshot.entities.filter(e => e.type === "Turn").at(-1)).not.toHaveProperty("origin");
   native.capabilities = { steer: false };
   expect(await message("no", true)).toMatchObject({ type: "UnsupportedCapability", capability: "steer",
     message: "Not delivered: this agent cannot take messages while working. Wait for its result, or cancel and delegate again." });

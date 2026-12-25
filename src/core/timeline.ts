@@ -16,10 +16,10 @@ interface Child extends Target {
 }
 
 export function startTurn(turn: Turn, attachments?: UserMessageItem["attachments"], itemId = randomUUID(),
-  answersTo?: UserMessageItem["answersTo"]): NewEvent[] {
+  answersTo?: UserMessageItem["answersTo"], origin?: UserMessageItem["origin"]): NewEvent[] {
   return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
     type: "userMessage", id: itemId, turnId: turn.id, status: "completed", text: turn.text, ...(answersTo && { answersTo }),
-    ...(turn.references && { references: turn.references }),
+    ...(origin && { origin }), ...(turn.references && { references: turn.references }),
     ...(turn.remoteReferences && { remoteReferences: turn.remoteReferences }), ...(turn.replyFrom && { replyFrom: turn.replyFrom }),
     ...(attachments && { attachments }),
   } }];
