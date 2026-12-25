@@ -60,7 +60,13 @@ export async function openDelegated(runs: Runs, child: Session, runtime: Runtime
 }
 
 export function delegatedTitle(task: string) {
-  return task.trimStart().match(/^.{1,80}/u)?.[0].trimEnd() ?? "Delegated task";
+  // 兼容把项目和工作目录写在任务开头的委派，正文仍原样交给子会话。
+  const action = task.trimStart()
+    .replace(/^(?:项目|project)[ \t:：]+[^\r\n(（]+[（(]~?\/[^)）\r\n]+[)）][，,。.:：;；]?\s*/i, "")
+    .replace(/^(?:项目|project)[ \t:：]+\S+[ \t]*\r?\n\s*/i, "")
+    .replace(/^(?:路径|path)[ \t:：]+~?\/[^\r\n]+\r?\n\s*/i, "")
+    .replace(/^(?:任务|task)[:：]\s*/i, "");
+  return action.match(/^.{1,80}/u)?.[0].trimEnd() ?? "Delegated task";
 }
 
 export function checkCard(item: DelegationItem) {

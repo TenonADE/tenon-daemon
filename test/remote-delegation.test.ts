@@ -81,7 +81,7 @@ async function setup(mode: PermissionMode = "full-access", boss = false) {
   const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId,
     ...(boss ? { plugins: [{ pluginId: "boss", projectIds: ["a"] }] } : { projectId: "a" }), config: { permissionMode: mode } });
   const command: Delegate = { type: "Delegate", delegationId: "d", sessionId, targetPeerId: peerId,
-    targetRuntimeId: runtimes[0]!.id, canDelegate: true, task: "  \n  首轮任务  \n全文\n", notification: "none" };
+    targetRuntimeId: runtimes[0]!.id, canDelegate: true, task: "  \n  项目 sample-shop（/work/sample-shop）\n  首轮任务  \n全文\n", notification: "none" };
   const send = (fields: Partial<Delegate> = {}) => client.request({ ...command, ...fields });
   const grant = (access: PeerAccess, project?: PeerAccess) => target.client.request({
     type: "SetPeerGrant", peerId: source.peerId, enabled: true, access,

@@ -66,6 +66,18 @@ it("子会话标题取首个非空行，按 Unicode 码点截断，任务原文�
   expect(store.session(long).title).toBe(title);
 });
 
+it.each([
+  ["项目 sample-shop（/Users/me/sample-shop）。修复购物车", "修复购物车"],
+  ["项目：sample-shop\n路径：/Users/me/sample-shop\n任务：修复购物车", "修复购物车"],
+  ["Project sample-shop (/work/sample-shop): Fix cart", "Fix cart"],
+  ["项目列表加载失败时显示提示", "项目列表加载失败时显示提示"],
+])("委派标题去掉项目说明，保留任务原文 %s", async (task, title) => {
+  const { delegate, store, driver } = await setup();
+  const child = await delegate({ task, notification: "none" });
+  expect(store.session(child).title).toBe(title);
+  expect(taskText(driver.turns[0]!.text)).toBe(task);
+});
+
 it("上级忙时两轮回执都排队，父轮结束后按序送达，旧版不覆盖新版", async () => {
   const { call, delegate, card, driver, sessionId, store } = await setup();
   await call({ type: "SendTurn", sessionId, text: "wait" });
