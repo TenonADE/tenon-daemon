@@ -128,6 +128,50 @@ for await (const frame of frames(process.stdin)) {
       }
       continue;
     }
+    if (input === "background-child") {
+      const notify = update => send({ method: "_x.ai/session_notification", params: { sessionId, update } });
+      update("tool_call", { toolCallId: "spawn", title: "spawn_subagent",
+        rawInput: { prompt: "Check all lines", background: true } });
+      update("tool_call_update", { toolCallId: "spawn", status: "completed", rawOutput: { type: "Text",
+        text: "Subagent started in background.\nsubagent_id: native-child\ndescription: Check" } });
+      notify({ sessionUpdate: "subagent_spawned", subagent_id: "native-child", child_session_id: "native-child" });
+      update("agent_message_chunk", { content: text("primary") });
+      end();
+      process.once("message", () => {
+        notify({ sessionUpdate: "subagent_finished", subagent_id: "native-child", status: "completed", output: "CHILD_OK", will_wake: true });
+        const runningPromptId = "subagent-completed-native-child";
+        send({ method: "_x.ai/queue/changed", params: { sessionId, runningPromptId, runningText: "Subagent completed" } });
+        notify({ sessionUpdate: "turn_completed", prompt_id: "stale", stop_reason: "cancelled" });
+        send({ method: "session/update", params: { sessionId, _meta: { promptId: "stale" },
+          update: { sessionUpdate: "agent_message_chunk", content: text("stale") } } });
+        update("agent_message_chunk", { content: text("resumed") });
+        notify({ sessionUpdate: "turn_completed", prompt_id: runningPromptId, stop_reason: "end_turn" });
+      });
+      continue;
+    }
+    if (input === "background") {
+      const notify = (method, data) => send({ method: "_x.ai/" + method, params: { sessionId, ...data } });
+      const toolCallId = "shell";
+      update("tool_call", { toolCallId, kind: "execute", status: "in_progress", rawInput: { command: "sleep 9" } });
+      notify("task_backgrounded", { update: { sessionUpdate: "task_backgrounded", task_id: "t", tool_call_id: toolCallId } });
+      update("tool_call_update", { toolCallId, status: "completed", rawOutput: {
+        type: "BackgroundTaskStarted", task_id: "t", status: "running",
+      } });
+      update("agent_message_chunk", { content: text("primary") });
+      end();
+      process.once("message", () => {
+        update("tool_call_update", { toolCallId, rawOutput: { type: "Bash", output: [79, 75], exit_code: 0 } });
+        notify("task_completed", { update: { sessionUpdate: "task_completed", will_wake: true,
+          task_snapshot: { task_id: "t", output: "OK", exit_code: 0, kind: "bash" } } });
+        const runningPromptId = "task-completed-t";
+        notify("queue/changed", { runningPromptId, runningText: "Background task completed" });
+        send({ method: "session/update", params: { sessionId, _meta: { promptId: runningPromptId },
+          update: { sessionUpdate: "agent_message_chunk", content: text("resumed") } } });
+        notify("session_notification", { update: { sessionUpdate: "turn_completed", prompt_id: runningPromptId,
+          stop_reason: "end_turn", usage: { inputTokens: 9, outputTokens: 3 } } });
+      });
+      continue;
+    }
     if (input === "quota-error" || input === "log-only-error") {
       send({ id, error: { code: -32001, message: "429", data: { code: "insufficient_quota", resets_at: 123 } } });
     } else if (input === "mapping") mapping();

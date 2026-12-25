@@ -826,6 +826,49 @@ it.each([["pi-children", "child"], ["pi-project", "child"], ["pi-children", "no-
   }
 });
 
+it("Grok 后台子任务保留任务原文和终稿，主会话单独接收子任务唤醒的续写", async () => {
+  const f = fixture("grok");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background-child" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  const cards = () => snapshot().items.filter(i => i.type === "subagent");
+  expect(cards()).toMatchObject([{ task: "Check all lines", status: "running" }]);
+  expect(store.session(sessionId).background).toBe(true);
+  f.children.at(-1)!.send("done");
+  await vi.waitFor(() => expect(snapshot().entities.filter(i => i.type === "Turn")).toMatchObject([
+    { status: "completed" }, { status: "completed" },
+  ]));
+  expect(cards()).toMatchObject([{ status: "completed", result: "CHILD_OK" }]);
+  expect(store.snapshot(cards()[0]!.childSessionId).items).toMatchObject([{ text: "Check all lines" }, { text: "CHILD_OK" }]);
+  expect(store.session(sessionId).background).toBeUndefined();
+  expect(snapshot().items.filter(i => i.type === "agentMessage").map(i => i.text)).toEqual(["primary", "resumed"]);
+  expect(f.sent("session/prompt")).toHaveLength(1);
+});
+
+it("Grok 后台终端写回原命令，自发续写按原生 prompt ID 结算一次", async () => {
+  const f = fixture("grok");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(store.session(sessionId).background).toBe(true);
+  const tools = () => snapshot().items.filter(i => i.type === "tool");
+  expect(tools()).toMatchObject([{ status: "running" }]);
+  f.children.at(-1)!.send("done");
+  await vi.waitFor(() => expect(snapshot().entities.filter(i => i.type === "Turn")).toMatchObject([
+    { status: "completed" }, { status: "completed", text: expect.stringContaining("background_task") },
+  ]));
+  expect(store.session(sessionId).background).toBeUndefined();
+  expect(tools()).toMatchObject([{ status: "completed", output: "OK", exitCode: 0 }]);
+  expect(snapshot().items.filter(i => i.type === "agentMessage").map(i => i.text)).toEqual(["primary", "resumed"]);
+  expect(snapshot().items.filter(i => i.type === "userMessage")).toHaveLength(1);
+  expect(snapshot().usage).toMatchObject({ inputTokens: 13, outputTokens: 5 });
+  expect(f.sent("session/prompt")).toHaveLength(1);
+});
+
 it("Pi 只发一次 prompt，接收 agent_settled 后由扩展触发的独立回复", async () => {
   const f = fixture("pi");
   const { create, call, store } = testCore(f.driver, f.input.project);

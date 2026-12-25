@@ -10,6 +10,7 @@ import { agyQuota } from "../quota.js";
 import { localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AgyChildren } from "./children.js";
+import { GrokBackground } from "./grok.js";
 import { AcpPrompts } from "./prompts.js";
 import { agyLog, AgyReader } from "./agy-log.js";
 import { AcpConfig } from "./config.js";
@@ -66,6 +67,7 @@ const grokStatus = new Set([
 ]);
 const grokUpdates = new Set([
   "hook_execution", "hook_run_started", "response_completed", "tool_call_delta_chunk", "turn_completed",
+  "background_tasks", "subagent_progress", "last_turn_summary",
   "session_summary_generated", "pending_interaction", "interaction_resolved", "model_changed",
 ]);
 
@@ -139,6 +141,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const canFork = agyNative && !!sessions.fork;
     const method = catalog ? "session/options" : fork ? "session/fork" : resume ? load! : "session/new";
     const grok = harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 92);
+    const subagents = agyNative || harness === "grok" && atLeast(object(info._meta).agentVersion, 0, 116);
     const agy = harness === "agy" && atLeast(object(info.agentInfo).version, 5, 9);
     const servers = Object.entries(mcpServers ?? {}).map(([name, { command, args, env }]) => ({
       name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })),
@@ -173,7 +176,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     await settings.apply(config, signal);
     signal.throwIfAborted();
     return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, topic, close: Boolean(sessions.close),
-      capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents: agyNative, subSessions: agyNative } };
+      capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents, subSessions: subagents } };
   } catch (error) {
     await rpc.close();
     signal.throwIfAborted();
@@ -268,8 +271,16 @@ class AcpSession implements RuntimeSession {
   private readonly usage = new AcpUsage();
   private readonly title = Promise.withResolvers<string | undefined>();
   private closing?: Promise<void>;
+  private readonly grok?: GrokBackground;
+  onBackgroundChange?: () => void;
+  get background() { return !!this.grok?.running; }
+  continued?: RuntimeSession["continued"];
 
   constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string) {
+    if (options.harness === "grok" && connection.capabilities.subagents) {
+      const grok = this.grok = new GrokBackground(() => this.onBackgroundChange?.());
+      this.continued = () => grok.next.wait();
+    }
     this.listen();
   }
 
@@ -291,7 +302,10 @@ class AcpSession implements RuntimeSession {
 
   private listen() {
     const { rpc, settings, id } = this.connection;
-    rpc.disconnected = error => this.active?.push(error);
+    rpc.disconnected = error => {
+      this.grok?.close();
+      this.active?.push(error);
+    };
     rpc.incoming = frame => {
       const params = object(frame.params);
       if (frame.method === "$/cancel_request" && this.active) return this.active.push(frame);
@@ -315,6 +329,7 @@ class AcpSession implements RuntimeSession {
           settings.update(update);
           return;
         }
+        if (this.grok?.receive(frame, this.active)) return;
         if (this.active) return this.active.push(frame);
       }
       idle(frame, rpc);
@@ -340,12 +355,14 @@ class AcpSession implements RuntimeSession {
     const initial = this.connection.capabilities.steer ? await agyLog(sessionId) : undefined;
     const signal = AbortSignal.any([callbacks.signal, active.done.signal, active.interrupt.signal]);
     const pending = this.pending;
-    const children = this.connection.capabilities.subagents && new AgyChildren(sessionId, initial?.size ?? 0);
+    const children = this.options.harness === "agy" && this.connection.capabilities.subagents && new AgyChildren(sessionId, initial?.size ?? 0);
     let monitor: NodeJS.Timeout | undefined;
     let end: End = { type: "TurnEnded", status: "failed", reason: "ACP disconnected" };
     try {
       signal.throwIfAborted();
-      const prompts = this.prompts = new AcpPrompts(rpc, sessionId, active, turn,
+      const next = this.grok?.next.take(turn.continues);
+      for (const frame of next?.frames ?? []) active.push(frame);
+      const prompts = this.prompts = next ? undefined : new AcpPrompts(rpc, sessionId, active, turn,
         this.connection.capabilities.steer ? initial?.size ?? 0 : undefined);
       let terminal: End | undefined;
       for await (const frame of active.events) {
@@ -355,7 +372,7 @@ class AcpSession implements RuntimeSession {
           continue;
         }
         if (frame.checkDelivery) {
-          await prompts.checkDelivery();
+          await prompts?.checkDelivery();
           continue;
         }
         if (frame.result || frame.rejected) {
@@ -364,7 +381,7 @@ class AcpSession implements RuntimeSession {
             yield* this.usage.prompt(result);
             if (!terminal || terminal.status === "completed") terminal = endOfPrompt(result);
           }
-          if (!await prompts.settled(frame.rejected)) continue;
+          if (prompts && !await prompts.settled(frame.rejected)) continue;
           if (terminal) end = terminal;
           break;
         }
@@ -408,16 +425,18 @@ class AcpSession implements RuntimeSession {
           }
         } else if (method === "session/update") {
           if (update.sessionUpdate === "usage_update") yield* this.usage.window(update);
-          else if (update.sessionUpdate === "user_message_chunk") prompts.echoInput(update);
+          else if (update.sessionUpdate === "user_message_chunk") prompts?.echoInput(update);
           else {
             if (children && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
               children.observe(update);
               if (children.watching) monitor ??= setInterval(() => active.push({ checkChildren: true }), 250);
             }
+            this.grok?.rememberTask(update, items);
             yield* items.read(update);
           }
         } else if (method === "_x.ai/session_notification") {
-          if (!grokUpdates.has(String(update.sessionUpdate))) {
+          if (this.grok && update.sessionUpdate === "subagent_spawned") yield* this.grok.spawn(update);
+          else if (!grokUpdates.has(String(update.sessionUpdate))) {
             yield* items.unrecognized(`${method}/${update.sessionUpdate}`);
           }
         } else if (!grokStatus.has(String(method))) yield* items.unrecognized(String(method));
@@ -444,6 +463,7 @@ class AcpSession implements RuntimeSession {
       });
       yield* compactions;
     }
+    if (this.grok && end.status === "completed") yield* this.grok.watchCommands(items, callbacks);
     yield* items.finish(end.status);
     if (end.status === "completed" && this.connection.capabilities.fork) {
       const log = await agyLog(sessionId);
