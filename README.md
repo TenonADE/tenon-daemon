@@ -67,7 +67,7 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 `SearchMessages { query, limit, sessionId? }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和助手回复，包括归档、话题和委派的子对话。提问卡只搜已选标签和自填答案，命中定位到卡片，附言定位到用户消息。不搜密文问题、题面、未选选项、分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。
 
-`MessageMatches { matches, hasMore, moreSessionIds? }` 按消息时间从新到旧，每条消息只取首次命中，`snippet.slice(matchStart, matchEnd)` 为命中文字。总上限 `limit` 为 1 到 100，CLI 默认 20。全局搜索时每个对话最多 3 条，且不超过总上限的一半（向上取整）。任一限制省略了命中就返回 `hasMore: true`。归档对话附项目 ID 和已有的标题。
+`MessageMatches { matches, hasMore, moreSessionIds? }` 按消息先后从新到旧，每条消息只取首次命中，旧消息没有记录时间时省略 `startedAt`，`snippet.slice(matchStart, matchEnd)` 为命中文字。总上限 `limit` 为 1 到 100，CLI 默认 20。全局搜索时每个对话最多 3 条，且不超过总上限的一半（向上取整）。任一限制省略了命中就返回 `hasMore: true`。归档对话附项目 ID 和已有的标题。
 
 全局搜索用 `moreSessionIds` 列出本次已显示且还有更多命中的对话，没有时省略。传入 `sessionId` 只查该对话，最多返回最新的 `limit` 条，超出时只带 `hasMore: true`。
 

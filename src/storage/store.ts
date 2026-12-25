@@ -200,7 +200,8 @@ export class Store {
       } else {
         counts.set(sessionId, count + 1);
         result.matches.push({
-          sessionId, itemId: item.id, role: item.type === "agentMessage" ? "assistant" : "user", startedAt: item.startedAt!,
+          sessionId, itemId: item.id, role: item.type === "agentMessage" ? "assistant" : "user",
+          ...(item.startedAt !== undefined && { startedAt: item.startedAt }),
           ...messageSnippet(text, hit),
           ...(this.archived(session).length && { archived: true, projectId: session.projectId, title: session.title }),
         });

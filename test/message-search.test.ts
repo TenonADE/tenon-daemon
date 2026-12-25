@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSIONS, type BatchQuestion, type SearchMessages } from "@tenonade/protocol";
+import { decodeMessage, PROTOCOL_VERSIONS, type BatchQuestion, type SearchMessages } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { tenonEvent } from "../src/core/history.js";
@@ -63,6 +63,12 @@ it("跳过工具、思考、自动消息、附件和拼接问答，先脱敏再�
   store.remote.filterReceipt(turnId, text => text.replaceAll("隐藏密文", "[redacted]"));
   expect(await call(search("隐藏"))).toMatchObject({ matches: [], hasMore: false });
   expect(await call(search("原样粘贴"))).toMatchObject({ matches: [{ itemId: "example" }, { itemId: "tag" }] });
+  // 旧数据没有记录时间，不带这一项，仍符合协议。
+  store["db"].exec("UPDATE items SET payload = json_remove(payload, '$.startedAt') WHERE id IN ('example', 'tag')");
+  const old = await call(search("原样粘贴"));
+  expect(old).toMatchObject({ matches: [{}, {}] });
+  expect(old).not.toHaveProperty("matches.0.startedAt");
+  expect(decodeMessage({ type: "Response", requestId: "r", result: old })).toMatchObject({ result: old });
   expect(await call(search("正文"))).toMatchObject({ matches: [
     { itemId: "a", snippet: "[redacted] 正文", matchStart: 11, matchEnd: 13 },
     { itemId: "answer", snippet: "正文" },
