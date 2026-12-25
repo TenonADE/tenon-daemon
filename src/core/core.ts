@@ -587,6 +587,7 @@ export class Core {
       const drafts: NewEvent[] = [];
       if (batch) drafts.push({ type: "ItemUpdated", item: batch.item });
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
+        ...(sender && { origin: { kind: "session", ...sender } }),
         status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
@@ -1530,8 +1531,11 @@ export class Core {
             this.topicDelivered(id, message, active.turn.id);
             work.finishMessage(message);
           } else {
+            const origin: UserMessageItem["origin"] = review
+              ? { kind: "delegation", delegationId: review.delegationId }
+              : { kind: "plugin", pluginId: message!.pluginId! };
             this.store.commitBatch([{ sessionId: id, drafts: [{ type: "ItemAdded", item: { type: "userMessage", id: randomUUID(),
-              turnId: active.turn.id, status: "completed", text } }] }], undefined, () => message && work.finishMessage(message));
+              turnId: active.turn.id, status: "completed", text, origin } }] }], undefined, () => message && work.finishMessage(message));
           }
         }
       }

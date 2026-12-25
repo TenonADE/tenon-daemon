@@ -198,6 +198,8 @@ it("给执行中的子会话发消息插进当前轮，刚好结束就新开一�
   const steer = vi.spyOn(native, "steerTurn").mockResolvedValueOnce(undefined);
   expect(await message("joined")).toEqual({ type: "Ok" });
   expect(steer.mock.lastCall![1]).toContain("joined");
+  expect((await client.request({ type: "GetSnapshot", sessionId: child })).items.at(-1))
+    .toMatchObject({ type: "userMessage", text: "joined", origin: { kind: "session", sessionId } });
   steer.mockRejectedValueOnce(new Error("lost"));
   expect(await message("unknown", true)).toMatchObject({ code: "SteerUnconfirmed" });
   expect(steer).toHaveBeenCalledTimes(2);
@@ -688,6 +690,7 @@ it.each([true, false])("上级忙时审批直接插入，steer 可用 %s，不�
   if (steer) {
     await vi.waitFor(async () => expect((await snapshot()).items).toContainEqual(expect.objectContaining({
       type: "userMessage", turnId, text: expect.stringContaining('<tenon-event kind="approval">'),
+      origin: { kind: "delegation", delegationId: "busy" },
     })));
     await vi.waitFor(async () => expect((await snapshot()).entities.at(-1)).toMatchObject({ status: "completed" }));
   } else {

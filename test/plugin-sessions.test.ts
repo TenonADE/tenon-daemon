@@ -201,6 +201,9 @@ it.each([true, false])("忙时发信遵从 steer 能力 %s，排队消息在原�
   expect(await action("send:" + root + ":hello")).toMatchObject({ text: "allowed" });
   if (steer) {
     expect(await done(2)).not.toHaveProperty("origin");
+    const messages = (await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage");
+    expect(messages[0]).not.toHaveProperty("origin");
+    expect(messages.at(-1)).toMatchObject({ origin: { kind: "plugin", pluginId } });
     expect((await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage").at(-1)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin">\n.*\nhello\n<\/tenon-event>$/) });
   } else {
     expect(await turns()).toHaveLength(2);
