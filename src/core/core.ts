@@ -342,10 +342,21 @@ export class Core {
       }
       case "UpdateSession": {
         this.checkOrganize(this.store.session(command.sessionId), command);
+        let targets = command.archived && this.archiveTargets(command.sessionId, command.stopBackground);
+        if (targets && command.stopBackground) {
+          await Promise.all(targets.filter(id => this.runs.live.get(id)?.native.background).map(id =>
+            this.exclusive(id, signal, async () => {
+              const live = this.runs.live.get(id)!;
+              await live.native.close();
+              this.runs.live.delete(id);
+              this.store.commit(id, [{ type: "RunEnded", runId: live.run.id, status: "completed" }]);
+            }, "SessionBusy")));
+          // 等待关闭期间可能有其他下级开始工作。
+          targets = this.archiveTargets(command.sessionId);
+        }
         const result = this.store.updateSession(request, command);
         if (command.title !== undefined) this.titles.get(command.sessionId)?.cancel();
-        if (command.archived) await this.release([result.id, ...this.links.descendants(result.id).map(d => d.childSessionId),
-          ...this.store.listSessions(undefined, true).filter(s => s.topicOf === result.id).map(s => s.id)]);
+        if (targets) await this.release(targets);
         return result;
       }
       case "UpdateGroup": {
@@ -759,6 +770,15 @@ export class Core {
     return { type: "ProjectRemoved", superAgentIds };
   }
 
+  private archiveTargets(sessionId: string, stopBackground = false) {
+    const tree = this.store.sessionTree(sessionId);
+    if (tree.some(({ id, busy }) => busy || this.opening.has(id))) fail("SessionBusy", "Session or a descendant is still active");
+    const targets = tree.map(row => row.id);
+    const background = targets.find(id => this.runs.live.get(id)?.native.background);
+    if (background && !stopBackground) fail("BackgroundRunning", "Native background work is still running", background);
+    return targets;
+  }
+
   // 归档或移除项目后不再需要空闲的原生进程，下一条消息按原生 ID 续接。
   private async release(ids: (string | undefined)[]) {
     await Promise.all(ids.map(async id => {
@@ -1136,6 +1156,11 @@ export class Core {
     const { sessionId } = live.run;
     this.suggestions.clear(sessionId);
     this.runs.live.set(sessionId, live);
+    live.native.onBackgroundChange = () => {
+      if (this.runs.live.get(sessionId) !== live || (live.active && live.native.background)) return;
+      const session = this.store.session(sessionId);
+      this.store.commit(sessionId, [{ type: "SessionUpdated", session: { ...session, background: live.native.background || undefined } }]);
+    };
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
@@ -1331,14 +1356,22 @@ export class Core {
     const error = status === "failed" ? end.error ?? turnError(reason ?? "") : undefined;
     const events: NewEvent[] = [{ type: "TurnEnded", turnId, status, reason, error }];
     const session = this.store.session(run.sessionId);
+    const ended = closing || status === "failed" || native.alive === false;
+    let changed = false;
+    if (!ended && !!session.background !== !!native.background) {
+      session.background = native.background || undefined;
+      changed = true;
+    }
     if (!closing && session.workspace) {
       const next = workspace(session.workspace.path, session.projectId);
       if (next.branch !== session.workspace.branch || next.worktree !== session.workspace.worktree) {
-        events.push({ type: "SessionUpdated", session: { ...session, workspace: next } });
+        session.workspace = next;
+        changed = true;
         this.store.lists.emit("changed", "projects");
       }
     }
-    if (closing || status === "failed" || native.alive === false) {
+    if (changed) events.push({ type: "SessionUpdated", session });
+    if (ended) {
       events.push({ type: "RunEnded", runId: run.id, status: closing ? "completed" : status, reason });
     }
     if (reminder) {

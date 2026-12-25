@@ -180,7 +180,6 @@ export class Store {
 
   updateSession(request: Request, { sessionId, title, archived, pinned, pin, snoozedUntil, group }: UpdateSession) {
     const session = this.session(sessionId);
-    if (archived && !session.archived && this.busy(sessionId)) fail("SessionBusy", "Session or a descendant is still active");
     if (title !== undefined) {
       session.title = title.trim();
       session.titleSource = "user";
@@ -233,15 +232,20 @@ export class Store {
   }
 
   // 包含全部本机下级和话题。对方离线时委派停在 unknown，不能因此永远无法归档。
-  busy(sessionId: string) {
-    return !!this.db.prepare(`WITH RECURSIVE tree(id) AS (
+  sessionTree(sessionId: string) {
+    return this.db.prepare(`WITH RECURSIVE tree(id) AS (
         SELECT ? UNION SELECT s.id FROM sessions s JOIN tree ON tree.id = coalesce(json_extract(s.payload, '$.parentSessionId'), json_extract(s.payload, '$.topicOf'),
           CASE WHEN json_extract(s.payload, '$.delegatedFrom.peerId') IS NULL
             THEN json_extract(s.payload, '$.delegatedFrom.sessionId') END)
-      ) SELECT 1 FROM tree WHERE EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
+      ) SELECT id, EXISTS (SELECT 1 FROM runs r JOIN turns t ON t.run_id = r.id
           WHERE r.session_id = tree.id AND t.status IS NULL)
         OR EXISTS (SELECT 1 FROM items WHERE session_id = tree.id AND status IN ('pending', 'running')
-          AND json_extract(payload, '$.type') != 'questionBatch' AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') LIMIT 1`).get(sessionId);
+          AND json_extract(payload, '$.type') != 'questionBatch' AND json_extract(payload, '$.delegation.state') IS NOT 'unknown') AS busy FROM tree`).all(sessionId)
+      .map(row => ({ id: String(row.id), busy: !!row.busy }));
+  }
+
+  busy(sessionId: string) {
+    return this.sessionTree(sessionId).some(row => row.busy);
   }
 
   session(id: string): Session {
@@ -382,15 +386,21 @@ export class Store {
   }
 
   // 单写者，读取期间没有异步间隙。所有投影与 cursor 对应同一水位。
-  private emptySnapshot(sessionId: string): Snapshot {
+  private emptySnapshot(sessionId: string, before?: string): Snapshot {
     const session = this.session(sessionId);
     if (session.workspace) session.workspace = workspace(session.workspace.path, session.projectId);
-    return { type: "Snapshot", sessionId, cursor: this.highWater(sessionId), entities: [session], items: [] };
+    const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor: this.highWater(sessionId), entities: [session], items: [] };
+    if (before === undefined) {
+      const last = this.db.prepare(`SELECT seq FROM events WHERE session_id = ? AND json_extract(payload, '$.type') = 'TurnEnded'
+        ORDER BY seq DESC LIMIT 1`).get(sessionId);
+      if (last) snapshot.lastTurnEndedSeq = Number(last.seq);
+    }
+    return snapshot;
   }
 
   /** 最近一页，或 before 之前的一页。往前翻时会话和用量已经有了，不再带。 */
   snapshotPage(sessionId: string, limit: number, before?: string): Snapshot {
-    const base = this.emptySnapshot(sessionId);
+    const base = this.emptySnapshot(sessionId, before);
     if (before !== undefined) return snapshotPage(this.db, { ...base, entities: [] }, limit, before);
     const usage = this.db.prepare("SELECT payload FROM usage WHERE session_id = ?").get(sessionId);
     if (usage) base.usage = JSON.parse(String(usage.payload));
@@ -511,6 +521,11 @@ export class Store {
           if (draft.type === "SessionUpdated") this.keepTimes(sessionId, draft.session);
           if (draft.type === "SessionUpdated" && isDeepStrictEqual(this.session(sessionId), JSON.parse(JSON.stringify(draft.session)))) continue;
           if (draft.type === "TurnEnded") this.finishItems(sessionId, draft, append);
+          if (draft.type === "RunEnded") {
+            // 包括 daemon 重启后补写的终态，重连回放也要看到清除。
+            const session = this.session(sessionId);
+            if (session.background) append({ type: "SessionUpdated", session: { ...session, background: undefined } });
+          }
           append(draft);
         }
         if (attentionChanged) this.remote.syncAttention(sessionId);

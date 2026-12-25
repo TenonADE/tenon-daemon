@@ -69,6 +69,19 @@ it("归档顶层时三层一起隐藏，恢复后单独归档的下级仍隐藏�
   expect(await list()).toEqual([leaf, child, root]);
 });
 
+it("下级原生后台工作也要在归档上级时确认", async () => {
+  const { root, change, delegate, idle, core } = await setup();
+  const child = await delegate(root, "a");
+  await idle(child);
+  const native = core.runs.live.get(child)!.native;
+  Object.assign(native, { background: true });
+  const close = vi.spyOn(native, "close");
+  await expect(change(root, { archived: true })).rejects.toMatchObject({ detail: { code: "BackgroundRunning", sessionId: child } });
+  expect(close).not.toHaveBeenCalled();
+  expect(await change(root, { archived: true, stopBackground: true })).toMatchObject({ archived: true });
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("隐藏的下级开始新一轮或被恢复时，自己和已归档的上级回到列表", async () => {
   const { root, call, change, delegate, list, idle } = await setup();
   const child = await delegate(root, "a");
@@ -90,6 +103,7 @@ it("任一下级在运行或等授权时拒绝归档且不改动，结果未知�
   const child = await delegate(root, "a");
   const leaf = await delegate(child, "b", "wait");
   for (const id of [leaf, child, root]) await expect(change(id, { archived: true })).rejects.toMatchObject(busy);
+  await expect(change(root, { archived: true, stopBackground: true })).rejects.toMatchObject(busy);
   expect(await list()).toEqual([leaf, child, root]);
   await call({ type: "CancelSession", sessionId: leaf });
   await idle(leaf, child);
@@ -120,6 +134,18 @@ it("原生子会话只读，随父会话隐藏，运行中挡住归档", async (
   store.commit("native", [{ type: "TurnEnded", turnId: "turn", status: "completed" }]);
   await change(root, { archived: true });
   expect(await list()).toEqual([]);
+});
+
+it("换插件期间后台状态变化不会被旧值覆盖", async () => {
+  const { root, call, store, core } = await setup();
+  const { discover } = core.runs;
+  vi.spyOn(core.runs, "discover").mockImplementationOnce(async (...args) => {
+    Object.assign(core.runs.live.get(root)!.native, { background: true });
+    store.commit(root, [{ type: "SessionUpdated", session: { ...store.session(root), background: true } }]);
+    return discover.apply(core.runs, args);
+  });
+  await call({ type: "SetSessionPlugins", sessionId: root, plugins: [] });
+  expect(store.session(root).background).toBe(true);
 });
 
 it("换插件期间改的名字不会被旧值覆盖", async () => {

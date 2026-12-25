@@ -15,6 +15,24 @@ const receipt = {
   result: session,
 };
 
+it("重启清除后台状态，完整快照和首屏保留改名前的轮次结束序号", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  store.commit(session.id, [
+    { type: "SessionCreated", session: { ...session } }, { type: "RunStarted", run },
+    { type: "TurnStarted", turn: { ...turn } }, { type: "TurnEnded", turnId: turn.id, status: "completed" },
+    { type: "SessionUpdated", session: { ...session, background: true, title: "new" } },
+  ]);
+  expect(store.snapshot(session.id).lastTurnEndedSeq).toBe(4);
+  store.recover();
+  expect(store.session(session.id).background).toBeUndefined();
+  expect(store.events(session.id, 5, store.highWater(session.id))).toContainEqual(expect.objectContaining({ type: "SessionUpdated" }));
+  for (const snapshot of [store.snapshot(session.id), store.snapshotPage(session.id, 1)]) {
+    expect(snapshot.cursor).toBeGreaterThan(4);
+    expect(snapshot.lastTurnEndedSeq).toBe(4);
+  }
+});
+
 it("最后一步失败回滚事件和投影，不留回执或通知，重试不重复发布", () => {
   const store = new Store(":memory:");
   onTestFinished(() => store.close());

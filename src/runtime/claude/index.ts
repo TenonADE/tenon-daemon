@@ -298,6 +298,8 @@ class ClaudeSession implements RuntimeSession {
   private suggestion?: { turnId: string; text: Promise<string | undefined> };
   private idle?: { stop: AbortController; continued: Promise<string | undefined> };
   background = false;
+  onBackgroundChange?: () => void;
+
   private readonly usage = new ClaudeUsage();
   private active?: ActiveTurn;
   private config: SessionConfig = {};
@@ -326,10 +328,23 @@ class ClaudeSession implements RuntimeSession {
     return info.customTitle ?? (info.summary !== info.firstPrompt ? info.summary : undefined);
   }
 
+  private setBackground(value: boolean) {
+    if (value === this.background) return;
+    this.background = value;
+    this.onBackgroundChange?.();
+  }
+
   private async readFrame() {
-    const result = await this.sdk.next();
-    if (!result.done && result.value.type === "system" && result.value.subtype === "background_tasks_changed") {
-      this.background = result.value.tasks.some(task => !task.ambient);
+    const sdk = this.sdk;
+    const result = await sdk.next().catch(error => {
+      if (sdk === this.sdk) this.setBackground(false);
+      throw error;
+    });
+    if (sdk === this.sdk) {
+      if (result.done) this.setBackground(false);
+      else if (result.value.type === "system" && result.value.subtype === "background_tasks_changed") {
+        this.setBackground(this.alive && result.value.tasks.some(task => !task.ambient));
+      }
     }
     const frameId = !result.done ? logging.getStore()?.frame("claude", result.value, this.active?.id) : undefined;
     return { ...result, frameId };
@@ -469,11 +484,14 @@ class ClaudeSession implements RuntimeSession {
     const previous = this.sdk;
     this.idle?.stop.abort();
     this.suggestion = undefined;
-    this.background = false;
+    this.setBackground(false);
     this.pendingFrame = undefined;
     this.input?.end();
     this.input = input;
     this.child = child;
+    child?.once("exit", () => {
+      if (this.child === child) this.setBackground(false);
+    });
     this.sdk = sdk;
     this.config = config;
     await previous?.return();

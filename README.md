@@ -548,7 +548,7 @@ tenon instructions set --base off
 
 ## 会话分叉
 
-`tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。
+`tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。若只剩原生后台命令，返回 `BackgroundRunning`。客户端经用户确认后可用 `UpdateSession { archived: true, stopBackground: true }` 停掉这些命令再归档。
 
 本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，总管的摘要还带一句短文字，依次取要用户决定的事、正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
 
@@ -797,7 +797,7 @@ agy 1.6.1 结合 ACP 的 `invoke_subagent`、当前轮次内的原生创建记�
 
 Pi 1.10.0 在 `get_commands` 确认当前进程已加载 `npm:pi-subagents` 时声明子任务和只读子会话，实测扩展 0.90.0。扩展仅装在项目中时，以项目会话的确认结果为准，其他项目和全局目录不受影响。前台按 `runId` 和子任务序号关联，启动参数保留任务原文，结果取 `finalOutput` 或对应原生输出文件。管理命令和进度摘要不产生新卡片。
 
-Claude 一轮结束后，驱动继续读取原生输出。后台命令或任务有了结果，Claude 会自己接着回复，daemon 为它开新一轮，这一轮没有用户消息。续写刚开始时用户的消息已经发出，续写的内容并入用户那一轮，等到用户消息自己的结果才结束。远端 Run 暂不跟进续写，内容留到下一轮显示。
+Claude 一轮结束后，驱动继续读取原生输出。`Session.background` 表示原生后台命令仍在运行，变化时推送 `SessionUpdated`，进程退出或 daemon 重启时清除。后台命令或任务有了结果，Claude 会自己接着回复，daemon 为它开新一轮，这一轮没有用户消息。续写刚开始时用户的消息已经发出，续写的内容并入用户那一轮，等到用户消息自己的结果才结束。远端 Run 暂不跟进续写，内容留到下一轮显示。
 
 Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件、工具调用 ID 和运行 ID 核对 `status.json`，终态后读取原文文件。父会话可先继续对话。原生记录缺失、来源不符或 daemon 关停中断观察时，卡片和子轮次标为失败，不重发任务或宣称已停止原生进程。
 

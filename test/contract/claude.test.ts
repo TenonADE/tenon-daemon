@@ -1203,9 +1203,18 @@ it("后台命令结束后 Claude 自己继续，记为新一轮，运行期间�
   await vi.waitFor(() => expect(turns()).toMatchObject([{ status: "completed" }]));
   await vi.waitFor(() => expect(store.running).toBe(false));
   expect(core.busy).toBe(true);
+  onTestFinished(() => release.resolve());
+  expect(store.session(sessionId).background).toBe(true);
+  expect(store.snapshotPage(sessionId, 1).entities[0]).toMatchObject({ background: true });
+  expect(await call({ type: "ListSessions" })).toMatchObject({ sessions: [{ background: true }] });
+  const cursor = store.highWater(sessionId);
 
   release.resolve();
   await vi.waitFor(() => expect(turns()).toMatchObject([{ status: "completed" }, { status: "completed" }]));
+  expect(store.session(sessionId).background).toBeUndefined();
+  const changes = store.events(sessionId, cursor, store.highWater(sessionId));
+  expect(changes.find(event => event.type === "SessionUpdated")?.session.background).toBeUndefined();
+  expect(changes[0]?.type).toBe("SessionUpdated");
   const [first, second] = turns();
   const replies = () => store.snapshot(sessionId).items.flatMap(item => item.type === "agentMessage" ? [[item.turnId, item.text]] : []);
   expect(replies()).toEqual([[first!.id, "等测试跑完"], [second!.id, "测试通过"]]);
@@ -1216,6 +1225,62 @@ it("后台命令结束后 Claude 自己继续，记为新一轮，运行期间�
   await call({ type: "SendTurn", sessionId, text: "17+25" });
   await vi.waitFor(() => expect(turns()).toMatchObject([{}, {}, { status: "completed" }]));
   expect(replies().at(-1)).toEqual([turns()[2]!.id, "42"]);
+});
+
+it.each(["finished", "exit", "error"])("回复后才开始的后台命令实时通知，结束或原生进程退出时清除（%s）", async mode => {
+  const start = Promise.withResolvers<void>();
+  const stop = Promise.withResolvers<void>();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const { uuid } of prompts) {
+      yield { ...result, user_message_uuids: [uuid] };
+      await start.promise;
+      yield tasks("job");
+      await stop.promise;
+      if (mode === "error") throw new Error("Claude exited");
+      if (mode === "exit") return;
+      yield tasks();
+    }
+  });
+  const { core, store, create, call } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(store.running).toBe(false));
+  const cursor = store.highWater(sessionId);
+  const changed = vi.fn();
+  store.lists.on("changed", changed);
+  start.resolve();
+  try {
+    await vi.waitFor(() => expect(store.session(sessionId).background).toBe(true));
+  } finally {
+    stop.resolve();
+  }
+  await vi.waitFor(() => expect(store.session(sessionId).background).toBeUndefined());
+  expect(core.busy).toBe(false);
+  expect(store.events(sessionId, cursor, store.highWater(sessionId))).toMatchObject([
+    { type: "SessionUpdated", session: { background: true } }, { type: "SessionUpdated" },
+  ]);
+  expect(changed.mock.calls).toEqual([["sessions"], ["sessions"]]);
+});
+
+it("归档要确认，先关闭后台命令再写归档", async () => {
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const { uuid } of prompts) {
+      yield tasks("job");
+      yield { ...result, user_message_uuids: [uuid] };
+    }
+  });
+  const { store, create, call } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(store.running).toBe(false));
+  const command = { type: "UpdateSession", sessionId, archived: true } as const;
+  await expect(call(command)).rejects.toMatchObject({ detail: { code: "BackgroundRunning", sessionId } });
+  expect(sdk.closed).not.toHaveBeenCalled();
+  expect(store.session(sessionId).archived).toBeUndefined();
+  sdk.closed.mockImplementation(() => expect(store.session(sessionId).archived).toBeUndefined());
+  expect(await call({ ...command, stopBackground: true })).toMatchObject({ archived: true });
+  expect(sdk.closed).toHaveBeenCalledOnce();
+  expect(store.session(sessionId).background).toBeUndefined();
 });
 
 it("续写里的工具可以正常请求授权，也能停止", async () => {

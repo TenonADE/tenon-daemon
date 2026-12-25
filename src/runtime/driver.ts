@@ -136,6 +136,8 @@ export interface RuntimeSession {
   continued?(): Promise<string | undefined>;
   /** 轮次结束后仍有后台命令或任务在原生进程里运行。 */
   readonly background?: boolean;
+  /** 原生端在两轮之间也可能报告后台状态变化。 */
+  onBackgroundChange?(): void;
   readonly modelId?: string;
   /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
   readonly alive?: boolean;
