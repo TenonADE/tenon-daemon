@@ -252,7 +252,7 @@ tenon assist set --title auto --suggestion off
 
 | harness | 原生标题来源 | 首轮期间的额外调用（`auto`） |
 | --- | --- | --- |
-| Claude | Agent SDK `getSessionInfo` 的 `customTitle` 或与 `firstPrompt` 不同的 `summary` | 独立 `query`，安全模式、空工具、`persistSession: false`，自动选择 Haiku |
+| Claude | Agent SDK `getSessionInfo` 的 `customTitle`，排除附件标记、Tenon 事件和未命名分叉的占位标题 | 独立 `query`，安全模式、空工具、`persistSession: false`，自动选择 Haiku |
 | Codex | `thread.name` 和 `thread/name/updated.threadName` | 独立 app-server 确认 `ephemeral`、`isolatedDynamicTools` 后用低推理档发送一轮。优先按目录顺序选 Luna、mini 或 nano |
 | Pi | `get_state.sessionName`，包括扩展设置的名称 | 单独启动 RPC，使用 `--no-session --no-tools --no-extensions --no-mcp` 等隔离选项，复核模型和无存档状态 |
 | agy | ACP `session_info_update.title` | 无 |

@@ -123,11 +123,19 @@ it("Claude 只认原生标题，独立命名保留用户认证，禁用自定义
   const { session, input, driver } = await open(async function* () { yield result; });
   const base = { sessionId: session.nativeSessionId, firstPrompt: "first", lastModified: 0 };
   vi.mocked(getSessionInfo).mockResolvedValueOnce({ ...base, summary: "first" })
-    .mockResolvedValueOnce({ ...base, summary: "Native title" })
+    .mockResolvedValueOnce({ ...base, summary: "last prompt" })
+    .mockResolvedValueOnce({ ...base, summary: "file [Attached: a, saved at /tmp/a]" })
+    .mockResolvedValueOnce({ ...base, summary: "Native title", customTitle: "Native title" })
     .mockResolvedValueOnce({ ...base, customTitle: "Custom", summary: "first" });
+  expect(await session.readTitle!(input.signal)).toBeUndefined();
+  expect(await session.readTitle!(input.signal)).toBeUndefined();
   expect(await session.readTitle!(input.signal)).toBeUndefined();
   expect(await session.readTitle!(input.signal)).toBe("Native title");
   expect(await session.readTitle!(input.signal)).toBe("Custom");
+  for (const customTitle of ["File [Attached: a, saved at /tmp/a]", '<tenon-event kind="task">Do something']) {
+    vi.mocked(getSessionInfo).mockResolvedValueOnce({ ...base, summary: customTitle, customTitle });
+    expect(await session.readTitle!(input.signal)).toBeUndefined();
+  }
   vi.mocked(query).mockImplementationOnce(() => (async function* () { yield result; })() as unknown as Query);
   const cwd = testProject().path;
   expect(await driver.generateAssist!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
@@ -1020,7 +1028,11 @@ it("Claude 只在精确消息 UUID 仍可读时分叉，原生新 ID 用 resume 
   const sessionId = randomUUID();
   vi.mocked(getSessionInfo).mockResolvedValue({ sessionId } as SDKSessionInfo);
   vi.mocked(forkSession).mockResolvedValueOnce({ sessionId });
-  const copy = await f.driver.forkSession!(f.input, native);
+  const copy = await f.driver.forkSession!({ ...f.input, session: { ...f.input.session, id: randomUUID(),
+    forkedFrom: { sessionId: f.input.session.id, method: "native", at: { kind: "turn", id: "turn" }, throughSeq: 2, replayedTokens: 0 },
+  } }, native);
+  vi.mocked(getSessionInfo).mockResolvedValueOnce({ sessionId, lastModified: 0, summary: "first (fork)", customTitle: "first (fork)" });
+  expect(await copy!.readTitle!(f.input.signal)).toBeUndefined();
   expect(forkSession).toHaveBeenCalledWith(nativeSessionId, { dir: f.input.project.path, upToMessageId: boundaryId });
   expect(copy?.nativeSessionId).toBe(sessionId);
   expect(vi.mocked(query).mock.calls.at(-1)![0].options?.resume).toBe(sessionId);

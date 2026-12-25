@@ -109,7 +109,8 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
       session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), !!requested.topicOf || !!hostedTopic,
-        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories);
+        !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories,
+        requested.forkedFrom?.method === "native" && !requested.title);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -315,6 +316,7 @@ class ClaudeSession implements RuntimeSession {
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
     private readonly instructions?: string, private readonly additionalDirectories?: string[],
+    private readonly untitledFork = false,
   ) {}
 
   get alive() {
@@ -324,8 +326,12 @@ class ClaudeSession implements RuntimeSession {
   async readTitle() {
     const info = await this.api.getSessionInfo(this.nativeSessionId, { dir: this.cwd });
     if (info?.sessionId !== this.nativeSessionId) return;
-    // summary 会回退到首条输入，不能把这条回退当成生成的标题。
-    return info.customTitle ?? (info.summary !== info.firstPrompt ? info.summary : undefined);
+    // SDK 将明确的人工和 AI 标题都放进 customTitle，summary 还会回退到最近或首条输入。
+    const title = info.customTitle?.trim();
+    if (!title || /\[Attached:|<\/?tenon-event\b/i.test(title)) return;
+    // 未指定标题的分叉会被 SDK 写入「原会话首句 (fork)」占位。
+    if (this.untitledFork && title.endsWith(" (fork)")) return;
+    return title;
   }
 
   private setBackground(value: boolean) {
