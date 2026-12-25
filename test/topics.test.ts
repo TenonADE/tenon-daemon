@@ -61,7 +61,7 @@ class TopicRuntime extends FakeRuntime {
     const wake = () => this.wake;
     session.sendTurn = async function* (turn, callbacks) {
       const gate = wake();
-      if (gate && turn.text.includes('kind="topic_result"')) {
+      if (gate && /kind="topic(_result)?"/.test(turn.text)) {
         yield { type: "ItemAdded", item: { type: "notice", id: "retry", status: "completed", text: "Native retry" } };
         const result = await gate.promise;
         if (result === "lost") throw new Error("Disconnected");
@@ -433,6 +433,46 @@ it("打开提议的话题期间主对话调低档位，不创建话题，提议�
   expect(await items("topicProposal")).toEqual([item]);
   expect(driver.turns.some(turn => turn.text.includes(draft().message))).toBe(false);
   expect(await open({ proposal })).toMatchObject({ config: { permissionMode: "approval-required" } });
+});
+
+it("提议首句发送前失败，原卡可重发；重连和重复点击不重复创建或发送", async () => {
+  const { propose, open, items, driver, main, turns, restart } = await setup();
+  const item = await propose(draft(), draft("发布"));
+  const proposal = { itemId: item.id, topicId: item.topics[0].id };
+  const start = driver.startSession.bind(driver);
+  vi.spyOn(driver, "startSession").mockImplementationOnce(async input =>
+    Object.assign(await start(input), { configure: async () => { throw new Error("offline"); } }));
+  const topic = await open({ proposal });
+  expect(await items("error", topic.id)).toHaveLength(1);
+  expect((await items("topicProposal"))[0]!.topics).toMatchObject([
+    { topicSessionId: topic.id, firstMessageStatus: "failed" }, item.topics[1],
+  ]);
+  await open({ proposal });
+  expect(await turns(topic.id)).toEqual([]);
+  const after = await restart();
+  const retry = { proposal: { ...proposal, retryFirstMessage: true } };
+  const clicks = await Promise.all([after.open(retry), after.open(retry)]);
+  expect(clicks.map(s => s.id)).toEqual([topic.id, topic.id]);
+  await after.idle(topic.id);
+  await after.open(retry);
+  expect(await after.turns(topic.id)).toMatchObject([{ text: draft().message, replyFrom: main.id }]);
+  expect((await after.items("topicProposal"))[0]!.topics[0]).not.toHaveProperty("firstMessageStatus");
+});
+
+it.each(["lost", "rejected"] as const)("提议首句交给驱动后 %s，仅明确拒收时允许重发", async outcome => {
+  const { propose, open, items, driver, turns } = await setup();
+  const item = await propose(draft());
+  const proposal = { itemId: item.id, topicId: item.topics[0].id };
+  driver.wake = Promise.withResolvers();
+  const topic = await open({ proposal });
+  driver.wake.resolve(outcome);
+  await wait(async () => expect((await turns(topic.id))[0]?.status).toBe("failed"));
+  expect((await items("topicProposal"))[0]!.topics[0]).toMatchObject({
+    firstMessageStatus: outcome === "lost" ? "unconfirmed" : "failed",
+  });
+  driver.wake = undefined;
+  await open({ proposal: { ...proposal, retryFirstMessage: true } });
+  expect(await turns(topic.id)).toHaveLength(outcome === "lost" ? 1 : 2);
 });
 
 it("第一条消息发送失败时保留话题，原因写在日志里", async () => {

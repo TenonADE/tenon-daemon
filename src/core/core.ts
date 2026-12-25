@@ -59,7 +59,7 @@ type SendOptions = {
   /** 由其他会话的 agent 发来。 */
   sender?: Sender;
   /** 话题的第一句话由总管写下时，它的主对话。 */
-  opener?: string;
+  opener?: ActiveTurn["opener"];
   persist?: () => void;
 };
 type SteerOptions = Pick<SendOptions, "request" | "sender" | "persist" | "batch"> & {
@@ -1130,7 +1130,7 @@ export class Core {
         if (reply) {
           if (reply.live.active !== reply.active || reply.active.cancel) fail("TurnNotActive", "Reference expired");
           turn.replyFrom = reply.live.run.sessionId;
-        } else if (opener) turn.replyFrom = opener;
+        } else if (opener) turn.replyFrom = opener.sessionId;
         if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
           fail("NotPending", "Approval wake expired");
         }
@@ -1168,7 +1168,7 @@ export class Core {
           if (sender) this.store.work.markAgent(sessionId, itemId);
           persist?.();
         });
-        const input = opener ? agentEvent("topic", { sessionId: opener }, text)
+        const input = opener ? agentEvent("topic", { sessionId: opener.sessionId }, text)
           : turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
           : sender ? agentEvent("message", sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
@@ -1176,7 +1176,7 @@ export class Core {
         const prompt = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions)) : input;
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
-          !!reply || byUser, notice ?? message);
+          !!reply || byUser, notice ?? message, opener);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -1202,7 +1202,7 @@ export class Core {
   }
 
   private begin(live: LiveRun, turn: RuntimeTurn, plugins: PluginManifest[] = [], titleText?: string,
-    skipReminder = false, delivery?: ActiveTurn["delivery"]) {
+    skipReminder = false, delivery?: ActiveTurn["delivery"], opener?: ActiveTurn["opener"]) {
     const { sessionId } = live.run;
     this.suggestions.clear(sessionId);
     this.runs.live.set(sessionId, live);
@@ -1215,7 +1215,7 @@ export class Core {
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
     live.continued = undefined;
-    const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder, delivery };
+    const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder, delivery, opener };
     if (titleText !== undefined) {
       const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal, this.logger);
       this.titles.set(sessionId, title);
@@ -1242,6 +1242,7 @@ export class Core {
         this.store.work.markSent(turnId);
       }
     }
+    if (end) active.opener?.settled(false);
     let held = !!end && !!active.delivery;
     if (!end) {
       const known = [...live.instructions.known], replay = this.runs.replay(run.sessionId);
@@ -1249,9 +1250,10 @@ export class Core {
       if (live.active !== active) return;
       // 话题已交给驱动后，断线不能证明没收到。只有明确拒收才重新排队。
       const topic = active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
-      if (end.status === "failed" && (topic ? active.refused : active.broken || native.alive === false) &&
+      if (end.status === "failed" && (topic || active.opener ? active.refused : active.broken || native.alive === false) &&
           !active.answered && !active.cancel && !active.mute) {
         this.takeBack(live, active, known, replay);
+        active.opener?.settled(false);
         held = !!active.delivery;
       } else if (active.delivery && "messageId" in active.delivery) this.store.work.finishMessage(active.delivery);
     }
@@ -1335,7 +1337,7 @@ export class Core {
   }
 
   // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
-  private takeBack(live: LiveRun, { turn, delivery }: ActiveTurn, known: Instruction[], replay?: Replay) {
+  private takeBack(live: LiveRun, { turn, delivery, opener }: ActiveTurn, known: Instruction[], replay?: Replay) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;
     const notice = delivery && "receipt" in delivery ? delivery : undefined;
@@ -1343,7 +1345,7 @@ export class Core {
     this.store.commitBatch([{ sessionId, drafts: notice ? this.links.delivered(sessionId, notice) : [] }], undefined, () => {
       if (notice) work.reopen(sessionId, notice);
       else if (message) work.steeringMessage(message, false);
-      if (delivery || replay && !replay.sent || work.hasTurnQuestions(turn.id)) work.markUnsent(turn.id);
+      if (delivery || opener || replay && !replay.sent || work.hasTurnQuestions(turn.id)) work.markUnsent(turn.id);
       if (replay) work.saveReplay(sessionId, replay);
       instructions.known = known;
       work.saveInstructions(sessionId, nativeSessionId, instructions);
@@ -1375,6 +1377,7 @@ export class Core {
         }
         if (active.answered) return;
         active.answered = true;
+        active.opener?.settled(true);
         const { delivery } = active;
         if (delivery && "messageId" in delivery && delivery.topicItem) this.topicDelivered(live.run.sessionId, delivery, turn.id);
       };
@@ -1385,7 +1388,7 @@ export class Core {
           return event;
         }
         // 用量、重试提示和错误都可能先于输入接收，不能据此确认话题。
-        const topic = active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
+        const topic = active.opener || active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
         if (!topic || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
           dialogs.callbacks.inputAccepted(true);
         }

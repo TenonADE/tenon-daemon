@@ -13,7 +13,7 @@ import { delegatedTitle, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { capture, saveOpened, type Opened } from "./fork.js";
 import { tenonEvent } from "./history.js";
-import { redacted, type Runs } from "./runs.js";
+import { redacted, type ActiveTurn, type Runs } from "./runs.js";
 
 const maxTasks = 10;
 
@@ -21,8 +21,7 @@ interface Host {
   exclusive: <T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>, code: string) => Promise<T>;
   waiting: (id: string) => boolean;
   opened: (session: Session) => void;
-  /** opener 是写下这句话的主对话，省略表示用户自己发送。 */
-  send: (command: SendTurn, opener?: string) => Promise<unknown>;
+  send: (command: SendTurn, opener?: ActiveTurn["opener"]) => Promise<unknown>;
   release: (ids: string[]) => Promise<void>;
   notify: (id: string) => void;
 }
@@ -39,8 +38,16 @@ export class Topics {
     if (main.topicOf) fail("Forbidden", "Topics cannot open topics");
     if (!plugins.coordinates(main.plugins)) fail("Forbidden", "Only Domo sessions have topics");
     if (!command.proposal) return this.create(request, command, main, signal);
-    const { topicSessionId } = this.proposed(main.id, command.proposal).topic;
-    if (topicSessionId) return store.session(topicSessionId);
+    const { item, topic } = this.proposed(main.id, command.proposal);
+    if (topic.topicSessionId) {
+      const session = store.session(topic.topicSessionId);
+      if (!command.proposal.retryFirstMessage || topic.firstMessageStatus !== "failed") return session;
+      // 交给驱动之前先收起重发入口，重复点击、重连或崩溃恢复都不能再投递。
+      topic.firstMessageStatus = "unconfirmed";
+      store.commit(main.id, [{ type: "ItemUpdated", item }], { request, result: session });
+      return this.sendFirst(session, command);
+    }
+    if (command.proposal.retryFirstMessage) fail("InvalidArguments", "Topic has not started");
     // 同一项提议只创建一次，其余请求等它的结果。
     const key = JSON.stringify([main.id, command.proposal.itemId, command.proposal.topicId]);
     const pending = this.starting.get(key) ??
@@ -57,7 +64,7 @@ export class Topics {
   }
 
   private async create(request: Request, command: OpenTopic, main: Session, signal: AbortSignal) {
-    const { continueFrom, archivePrevious, proposal } = command;
+    const { continueFrom, archivePrevious } = command;
     let topic: Session;
     if (continueFrom) {
       const previous = this.runs.store.session(continueFrom);
@@ -69,9 +76,20 @@ export class Topics {
       if (archivePrevious) await this.host.release([previous.id]);
     } else topic = await this.start(request, command, main, signal);
     this.host.opened(topic);
-    const message = proposal ? { text: this.proposed(main.id, proposal).topic.message } : command.message;
+    return this.sendFirst(topic, command);
+  }
+
+  private async sendFirst(topic: Session, { sessionId, proposal, message }: OpenTopic) {
+    const opener = proposal && { sessionId, settled: (accepted: boolean) => {
+      const { item, topic } = this.proposed(sessionId, proposal);
+      if (accepted) delete topic.firstMessageStatus;
+      else topic.firstMessageStatus = "failed";
+      this.runs.store.commit(sessionId, [{ type: "ItemUpdated", item }]);
+    } };
+    if (proposal) message = { text: this.proposed(sessionId, proposal).topic.message };
     if (message) {
-      await this.host.send({ type: "SendTurn", sessionId: topic.id, ...message }, proposal && main.id).catch(error => {
+      await this.host.send({ type: "SendTurn", sessionId: topic.id, ...message }, opener).catch(error => {
+        opener?.settled(false);
         this.runs.store.commit(topic.id, [{ type: "ItemAdded", item: { type: "error", id: randomUUID(), status: "failed", retryable: true,
           message: "First message not sent: " + (error instanceof RequestError ? error.message : "Runtime unavailable") } }]);
       });
@@ -138,6 +156,7 @@ export class Topics {
         // 打开期间同一条提议里的其他项可能已经开始，写回前重新读取。
         const { item, topic } = this.proposed(main.id, proposal);
         topic.topicSessionId = session.id;
+        topic.firstMessageStatus = "unconfirmed";
         others.push({ sessionId: main.id, drafts: [{ type: "ItemUpdated", item }] });
       }
       saveOpened(runs, request, session, opened, drafts, others);
@@ -190,7 +209,7 @@ export class Topics {
       type: "questionBatch", id: randomUUID(), turnId: active.turn.id, status: "pending", questions,
     } }], { request, result });
     // 工具调用也能证明原生端已收到本轮输入，即使还没有输出消息。
-    active.answered = true;
+    active.dialogs.callbacks.inputAccepted?.(true);
     return result;
   }
 

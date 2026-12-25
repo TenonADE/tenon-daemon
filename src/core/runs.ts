@@ -42,6 +42,8 @@ export interface ActiveTurn {
   skipReminder: boolean;
   // 唤醒这一轮的回执或提醒，交给原生端时才算送出。
   delivery?: Notification | SessionMessage;
+  /** 提议话题的主对话和首句回执。只有明确接收或拒收才更新原卡。 */
+  opener?: { sessionId: string; settled: (accepted: boolean) => void };
   // 原生端已确认接收本轮输入，或已有回应。
   answered?: boolean;
   // 原生端明确拒收，或驱动没有给出终态就报错。
