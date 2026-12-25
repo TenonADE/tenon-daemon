@@ -75,6 +75,20 @@ async function setup(driver = new FakeRuntime()) {
     grant, connect, calls, data, peer, open, targetRuntimeId };
 }
 
+it("镜像普通对话只按来源电脑的开关启用提问，执行端不放行交回", async () => {
+  const { client, create, start, b, driver, send, done } = await setup();
+  await b.request({ type: "SetInstructionSettings", questionCards: true });
+  await create();
+  expect(start.mock.lastCall![0].questionTools).toBeUndefined();
+  await b.request({ type: "SetInstructionSettings", questionCards: false });
+  await client.request({ type: "SetInstructionSettings", questionCards: true });
+  const { id } = await create();
+  expect(start.mock.lastCall![0].questionTools).toEqual(["ask_questions"]);
+  await send(id, "hello");
+  await done(id);
+  expect(driver.turns.at(-1)?.text).toContain("Use ask_questions");
+});
+
 it("创建和修改会话均拒绝显式绑定工作区提供者", async () => {
   const { client, runtimeId, create } = await setup();
   const plugins = [{ pluginId }];

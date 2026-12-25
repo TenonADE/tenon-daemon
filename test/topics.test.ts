@@ -761,7 +761,73 @@ const questions: BatchQuestions = [
   { title: "期限", question: "保留多久？", options: [{ label: "一周", description: "省空间" }, { label: "一个月", description: "方便" }] },
 ];
 
-it("只给话题提问，参数错误说明全部限制，未处理时不能再问或交回，取消不撤卡", async () => {
+it("普通对话按轮次切换提问卡，不依赖委派。关闭后旧卡仍可直接发消息跳过", async () => {
+  const { client, driver, runtime, start, ask, idle, send, items, tool } = await setup();
+  const { id } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", delegationTools: false });
+  const list = () => client.request({ type: "GetSessionInjections", sessionId: id });
+  expect((await list()).totalEstimatedTokens).toBe(0);
+  await send(id, "hello");
+  await client.request({ type: "SetInstructionSettings", questionCards: true });
+  const turn = await start(id, "wait");
+  expect(await list()).toMatchObject({ totalEstimatedTokens: 260, items: [
+    { name: "ask_questions", kind: "mcpTool", estimatedTokens: 220 },
+    { name: "questionCards", kind: "prompt", estimatedTokens: 40 },
+  ] });
+  expect(driver.turns.at(-1)?.text).toContain("Use ask_questions");
+  await client.request({ type: "SetInstructionSettings", questionCards: false });
+  const card = await ask(id);
+  await driver.native.steerTurn(turn.id, "done");
+  await idle(id);
+  await send(id, "skip");
+  expect(await items("questionBatch", id)).toMatchObject([{ id: card.id, status: "skipped" }]);
+  expect(await list()).toMatchObject({ totalEstimatedTokens: 40, items: [{ name: "questionCards" }] });
+  await expect(tool(id, "ask_questions", { questions })).rejects.toMatchObject(error("PermissionDenied"));
+});
+
+it("主对话待答期间照收排队的任务回执和话题交回，仅用户作答结算卡片", async () => {
+  const { main, driver, client, start, items, ask, open, handBack, idle, runtime } = await setup();
+  await client.request({ type: "SetInstructionSettings", questionCards: true });
+  const turn = await start(main.id, "wait");
+  const native = driver.native;
+  const card = await ask(main.id);
+  const child = await client.request({ type: "Delegate", sessionId: main.id, delegationId: "child", projectId: "work",
+    targetRuntimeId: runtime.id, canDelegate: false, task: "report", notification: "after_turn" });
+  const { items: tools } = await client.request({ type: "GetSessionInjections", sessionId: child.childSessionId! });
+  expect(tools.some(i => i.name === "ask_questions" || i.name === "questionCards")).toBe(false);
+  const receipt = async () => (await items("delegation"))[0]?.receipt;
+  await wait(async () => expect(await receipt()).toBeDefined());
+  expect((await receipt())?.deliveredToTurnId).toBeUndefined();
+  await native.steerTurn(turn.id, "done");
+  await wait(async () => expect((await receipt())?.deliveredToTurnId).toBeTruthy());
+  await idle();
+  const topic = await open();
+  await handBack(topic.id);
+  await wait(async () => expect(delivered(await items("topicResult"))).toEqual([true]));
+  await idle();
+  expect(await items("questionBatch")).toEqual([card]);
+  await client.request({ type: "SendTurn", sessionId: main.id, text: "go", answers: { itemId: card.id, results: [{}, { option: 1 }] } });
+  await idle();
+  expect(await items("questionBatch")).toMatchObject([{ id: card.id, status: "answered" }]);
+  expect(driver.turns.at(-1)?.text).toContain("A: 一个月");
+});
+
+it("交回唤醒后第一个动作就是发卡，也确认交回送达", async () => {
+  const { main, driver, client, ask, open, handBack, turns, items, idle } = await setup();
+  await client.request({ type: "SetInstructionSettings", questionCards: true });
+  const topic = await open();
+  const gate = driver.wake = Promise.withResolvers<"accepted" | "rejected" | "lost">();
+  await handBack(topic.id);
+  await wait(async () => expect((await turns())[0]?.status).toBe("running"));
+  try {
+    const card = await ask(main.id);
+    expect((await items("topicResult"))[0]?.deliveredToTurnId).toBe(card.turnId);
+  } finally {
+    gate.resolve("accepted");
+  }
+  await idle();
+});
+
+it("默认只给话题提问，参数错误说明全部限制，未处理时不能再问或交回，取消不撤卡", async () => {
   const { client, tool, main, create, open, start, submit, items, files } = await setup();
   const { id: sessionId } = await open();
   for (const session of [main, await create()]) {

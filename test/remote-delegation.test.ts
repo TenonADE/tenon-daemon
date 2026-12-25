@@ -153,6 +153,7 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
     head, commit, clone, b, online, startB } = await setup();
   await connect();
   const calls = vi.spyOn(daemon.peers, "request");
+  await target.client.request({ type: "SetInstructionSettings", questionCards: true });
   const fields = { targetPeerId: undefined, targetDeviceId: deviceB,
     parentContext: { rootSessionId: "forged", unattended: true }, sourcePeerId: "forged" };
   const [first, retry] = await Promise.all([send(fields), send({ ...fields, fetch: false })]);
@@ -165,6 +166,7 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
     canSteer: true, path: [{ deviceId: source.deviceId, sessionId: command.sessionId }],
   } });
   const child = open.mock.calls[0]![0];
+  expect(child.questionTools).toBeUndefined();
   expect(child.session).toMatchObject({ id: first.childSessionId, kind: "main", readOnly: false, projectId: "b",
     workspaceId: expect.any(String), title: "首轮任务", titleSource: "delegation", config: { permissionMode: "auto" }, delegatedFrom: {
       sessionId: command.sessionId, delegationId: "d", deviceId: source.deviceId, peerId: source.peerId,
