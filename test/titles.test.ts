@@ -6,7 +6,7 @@ import type { AssistInput, AssistResult } from "../src/runtime/driver.js";
 import { assistSettings } from "../src/paths.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome, testCore } from "./helpers.js";
+import { bossPlugin, tempHome, testCore } from "./helpers.js";
 import { launch } from "./socket.js";
 
 function titles(answer = "Generated") {
@@ -293,6 +293,39 @@ it("用户指定、委派和关闭命名的会话不额外调用，后续改设�
   await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
   expect(store.session(sessionId)).toMatchObject({ title: "first", titleSource: "prompt" });
   expect(driver.generateAssist).not.toHaveBeenCalled();
+});
+
+it("Domo 不自动命名：没给名字时叫 Domo，说第一句话后也不变，用户可以改名；话题照常命名", async () => {
+  const driver = titles("小模型标题");
+  const { client, runtime, home } = await launch(driver);
+  const path = bossPlugin();
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  const cli = useCli(home);
+  const find = async (id: string) => (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === id)!;
+  const say = async (sessionId: string) => {
+    await client.request({ type: "SendTurn", sessionId, text: "盯着发布" });
+    await vi.waitFor(async () => {
+      const { entities } = await client.request({ type: "GetSnapshot", sessionId });
+      expect(entities.findLast(e => e.type === "Turn")?.status).toBe("completed");
+    });
+  };
+
+  const unnamed = await cli("session", "create", "--runtime", runtime.id, "--plugin", "boss") as { id: string };
+  expect(await find(unnamed.id)).toMatchObject({ title: "Domo" });
+  await say(unnamed.id);
+  const named = await cli("session", "create", "--runtime", runtime.id, "--plugin", "boss", "--title", "发布") as { id: string };
+  await say(named.id);
+  expect(await find(unnamed.id)).toMatchObject({ title: "Domo" });
+  expect(await find(named.id)).toMatchObject({ title: "发布", titleSource: "user" });
+  expect(driver.generateAssist).not.toHaveBeenCalled();
+  await client.request({ type: "UpdateSession", sessionId: unnamed.id, title: "上线" });
+  expect(await find(unnamed.id)).toMatchObject({ title: "上线", titleSource: "user" });
+
+  const topic = await client.request({ type: "OpenTopic", sessionId: named.id });
+  await say(topic.id);
+  await vi.waitFor(async () => expect(await find(topic.id)).toMatchObject({ titleSource: "generated" }));
 });
 
 it("CLI 设置归当前 daemon 持久化，指定另一 Runtime 时只调用它的指定模型", async () => {

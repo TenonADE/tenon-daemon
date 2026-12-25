@@ -592,7 +592,8 @@ export class Core {
     const projectId = command.projectId ?? scratch!.id;
     const plugins = bindings && this.plugins.withProjects(bindings, projectId);
     const session: Session = {
-      type: "Session", id, projectId, runtimeId, title, titleSource: title ? "user" : undefined,
+      // Domo 不自动命名，没给名字时叫“Domo”。
+      type: "Session", id, projectId, runtimeId, title: title ?? (superAgent ? "Domo" : undefined), titleSource: title ? "user" : undefined,
       remote: command.remote, ...(plugins && { plugins }),
       kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
