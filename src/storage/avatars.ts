@@ -46,17 +46,25 @@ export function decodeAvatar(data: string): AvatarFile {
   return { id: hash("sha256", bytes), mimeType: type, bytes };
 }
 
-/** 每个会话只存当前这一张。 */
-export class Avatars {
-  constructor(private readonly db: DatabaseSync) {}
+export function avatarText(value: string) {
+  const text = value.trim();
+  const { length } = [...new Intl.Segmenter().segment(text)];
+  if (!length || length > 2) fail("InvalidArguments", "Avatar text must be one or two characters");
+  return text;
+}
 
-  save(sessionId: string, file?: AvatarFile) {
-    this.db.prepare("DELETE FROM avatars WHERE session_id = ?").run(sessionId);
-    if (file) this.db.prepare("INSERT INTO avatars VALUES (?, ?, ?, ?)").run(sessionId, file.id, file.mimeType, file.bytes);
+/** 每个会话或项目只存当前这一张。 */
+export class Avatars {
+  constructor(private readonly db: DatabaseSync, private readonly table: "avatars" | "project_avatars",
+    private readonly owner: "session_id" | "project_id") {}
+
+  save(ownerId: string, file?: AvatarFile) {
+    this.db.prepare(`DELETE FROM ${this.table} WHERE ${this.owner} = ?`).run(ownerId);
+    if (file) this.db.prepare(`INSERT INTO ${this.table} VALUES (?, ?, ?, ?)`).run(ownerId, file.id, file.mimeType, file.bytes);
   }
 
-  read(sessionId: string): AvatarData {
-    const row = this.db.prepare("SELECT id, mime_type, bytes FROM avatars WHERE session_id = ?").get(sessionId) ??
+  read(ownerId: string): AvatarData {
+    const row = this.db.prepare(`SELECT id, mime_type, bytes FROM ${this.table} WHERE ${this.owner} = ?`).get(ownerId) ??
       fail("NotFound", "No uploaded avatar");
     return { type: "AvatarData", id: String(row.id), mimeType: row.mime_type as AvatarData["mimeType"],
       data: Buffer.from(row.bytes as Uint8Array).toString("base64") };

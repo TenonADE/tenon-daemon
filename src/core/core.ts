@@ -35,7 +35,7 @@ import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
-import { decodeAvatar } from "../storage/avatars.js";
+import { avatarText, decodeAvatar } from "../storage/avatars.js";
 import { Delegations, delegatedTitle, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
@@ -217,7 +217,12 @@ export class Core {
         command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
       case "UpdateProject": {
-        const project = updateProject(this.runs.config, this.deviceId, command);
+        const { projectId, icon, avatar } = command;
+        if (icon && avatar) fail("InvalidArguments", "Choose either an icon or an avatar");
+        const image = avatar?.type === "image" ? decodeAvatar(avatar.data) : undefined;
+        const project = updateProject(this.runs.config, this.deviceId, command,
+          avatar?.type === "text" ? { type: "text", text: avatarText(avatar.text) } : image ? { type: "image", id: image.id } : undefined);
+        if (icon || avatar !== undefined) this.store.projectAvatars.save(projectId, image);
         this.store.lists.emit("changed", "projects");
         return project;
       }
@@ -259,6 +264,7 @@ export class Core {
       case "ReadAvatar":
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
+      case "ReadProjectAvatar": return this.store.projectAvatars.read(command.projectId);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "SendRemoteMessage": return this.remote?.sendMessage(command) ?? fail("TargetOffline", "Peer is not connected");
       case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));
@@ -735,6 +741,7 @@ export class Core {
     const active = own.find(session => !session.parentSessionId && (this.opening.has(session.id) || this.store.busy(session.id)));
     if (active) fail("SessionBusy", "A task in this project is still active: " + (active.title ?? active.id), active.id);
     removeProject(this.runs.config, projectId, this.deviceId);
+    this.store.projectAvatars.save(projectId);
     const superAgentIds = [];
     for (const session of sessions) {
       if (!session.plugins?.some(p => p.projectIds?.includes(projectId))) continue;

@@ -69,6 +69,7 @@ export class Store {
   readonly remote: RemoteStore;
   readonly requests: UsageStore;
   readonly avatars: Avatars;
+  readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
   readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
@@ -80,7 +81,8 @@ export class Store {
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
     this.requests = new UsageStore(this.db);
-    this.avatars = new Avatars(this.db);
+    this.avatars = new Avatars(this.db, "avatars", "session_id");
+    this.projectAvatars = new Avatars(this.db, "project_avatars", "project_id");
   }
 
   close() {

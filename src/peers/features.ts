@@ -10,7 +10,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
-  directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true,
+  directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -18,7 +18,8 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true, sessionOrganization: true };
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true, sessionOrganization: true,
+  projectAvatars: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -117,6 +118,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (!features.sessionOrganization && (command.type === "ReadAvatar" ||
       command.type === "SetSuperAgentSettings" && command.avatar !== undefined)) {
     fail("PeerUnsupported", "Upgrade the daemon to use Domo avatars");
+  }
+  if (!features.projectAvatars && (command.type === "ReadProjectAvatar" ||
+      command.type === "UpdateProject" && (command.avatar !== undefined || command.color !== undefined))) {
+    fail("PeerUnsupported", "Upgrade the daemon to use project avatars");
   }
   if (!features.delegationGroups && (command.type === "ListPeerGroups" ||
       (command.type === "Delegate" || command.type === "AcceptRemoteDelegation") && command.group !== undefined)) {

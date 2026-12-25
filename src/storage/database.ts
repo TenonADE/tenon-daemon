@@ -111,6 +111,10 @@ const collaboration = `
   CREATE TABLE IF NOT EXISTS avatars (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id), id TEXT NOT NULL, mime_type TEXT NOT NULL, bytes BLOB NOT NULL
   ) STRICT;
+  -- 项目上传的头像，每个项目只存当前这一张。项目本身在 config.json 里。
+  CREATE TABLE IF NOT EXISTS project_avatars (
+    project_id TEXT PRIMARY KEY, id TEXT NOT NULL, mime_type TEXT NOT NULL, bytes BLOB NOT NULL
+  ) STRICT;
   -- 主会话和它的原生子 agent 记在同一个 session_id 下。
   CREATE TABLE IF NOT EXISTS usage_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),

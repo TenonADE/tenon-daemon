@@ -131,11 +131,14 @@ it("本机和配对用户修改显示设置，分别通知电脑和项目，重�
   expect(await list).toEqual(["projects"]);
   await expect(local.request({ ...project, projectId: "missing" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
   expect(await local.request({ type: "UpdateProject", projectId: home, icon: null })).not.toHaveProperty("icon");
+  const avatar = { type: "text", text: "登录" } as const;
+  expect(await user.call({ type: "UpdateProject", projectId: home, avatar, color: "teal" })).toMatchObject({ result: { avatar, color: "teal" } });
+  expect(await user.call({ type: "ReadProjectAvatar", projectId: home })).toMatchObject({ error: { code: "NotFound" } });
   expect(statSync(files.config).mode & 0o777).toBe(0o600);
   await daemon.close();
   const { local: again } = await start();
   expect(again.device).toEqual({ type: "Device", id: deviceId, name: "主机", icon });
-  expect((await again.request({ type: "ListProjects" })).projects).toMatchObject([{ id: home, path: home, name: "工作" }]);
+  expect((await again.request({ type: "ListProjects" })).projects).toMatchObject([{ id: home, path: home, name: "工作", avatar, color: "teal" }]);
   expect(await again.request({ type: "UpdateDevice", name: null, icon: null }))
     .toEqual({ type: "Device", id: deviceId, name: hostname() });
   expect(await again.request({ type: "UpdateProject", projectId: home, name: null }))
@@ -366,7 +369,7 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
   const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id, projectId: project!.id });
   const mcp = await Client.connect(files.socket, { sessionId });
   onTestFinished(() => mcp.close());
-  expect(mcp.features.displaySettings).toBe(false);
+  expect(mcp.features).toMatchObject({ displaySettings: false, projectAvatars: false });
   await expect(mcp.request({ type: "UpdateDevice", name: "禁止" })).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   await expect(mcp.request({ type: "SetPluginEnabled", pluginId: hand, enabled: false }))
     .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
@@ -545,6 +548,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "SuggestInput", sessionId: "s", turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
     { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
+    { type: "ReadProjectAvatar", projectId: "work" }, { type: "UpdateProject", projectId: "work", color: "teal" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
     { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" }, { type: "GetUpdateStatus" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });

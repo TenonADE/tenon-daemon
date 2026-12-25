@@ -9,7 +9,7 @@ import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
-  type ContextSettings, type Device, type ListDirectoryResult, type Project, type SetAssistSettings, type SetContextSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Project, type ProjectAvatar, type SetAssistSettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { checkRelayUrl } from "@tenonade/protocol/connection";
@@ -73,13 +73,21 @@ export function updateDevice(file: string, id: string, change: UpdateDevice) {
   return device;
 }
 
-export function updateProject(file: string, deviceId: string, change: UpdateProject) {
+export function updateProject(file: string, deviceId: string, change: UpdateProject, avatar?: ProjectAvatar) {
   const config = readConfig(file);
   const index = projectsFrom(config.projects, deviceId).findIndex(item => item.id === change.projectId);
   if (index < 0) fail("NotFound", "Unknown project");
   const entry = config.projects[index];
   if (typeof entry === "string") config.projects[index] = { path: entry };
   applyDisplay(config.projects[index], change);
+  // 图标和头像只留一个。
+  if (change.icon || change.avatar === null) delete config.projects[index].avatar;
+  if (avatar) {
+    delete config.projects[index].icon;
+    config.projects[index].avatar = avatar;
+  }
+  if (change.color === null) delete config.projects[index].color;
+  else if (change.color) config.projects[index].color = change.color;
   if (change.group === null) delete config.projects[index].group;
   else if (change.group) {
     const { id, name } = change.group;
@@ -153,7 +161,7 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | Display & Pick<Project, "group"> & { id?: string; path: string })[], deviceId: string): Project[] {
+function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "color" | "group"> & { id?: string; path: string })[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
@@ -162,7 +170,7 @@ function projectsFrom(entries: (string | Display & Pick<Project, "group"> & { id
     const project = decodeEntity({
       type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
-      ...(item.group && { group: item.group }),
+      ...(item.avatar && { avatar: item.avatar }), ...(item.color && { color: item.color }), ...(item.group && { group: item.group }),
     });
     if (project?.type !== "Project" || ids.has(project.id)) throw new Error("Invalid or duplicate project");
     ids.add(project.id);
@@ -361,7 +369,10 @@ export function removeProject(file: string, projectId: string, deviceId: string)
   const config = readConfig(file);
   const index = projectsFrom(config.projects, deviceId).findIndex(project => project.id === projectId);
   if (index < 0) fail("NotFound", "Unknown project");
-  config.removedProjects = [...config.removedProjects ?? [], ...config.projects.splice(index, 1)];
+  const [entry] = config.projects.splice(index, 1);
+  // 图片随移除删掉，不留指向它的标识。
+  if (entry.avatar?.type === "image") delete entry.avatar;
+  config.removedProjects = [...config.removedProjects ?? [], entry];
   writePrivateJson(file, config);
 }
 
