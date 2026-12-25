@@ -355,7 +355,7 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 - 总管默认在主对话里解决，只有要反复讨论、又会占用大量上下文的事才用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
 - 话题用 `ask_questions` 一次问 1 至 4 个互不依赖的决策问题，随后结束本轮。如果前一题的答案可能让另一题失去意义，后一题留到下一批。每题给 2 至 3 个选项，界面自动标明首项为推荐，选项名称和说明里无需重复。没有未决问题就直接交回，无需再确认。
 - `questions` 列出待答卡。用卡片的 `id` 调用 `answer`，按题目顺序给出 JSON 数组。选项从 0 起算，自己输入用 `{"text":"…"}`，留空用 `{}`。至少答一题，最后可附一段话。只点选也算发言，问答全文会写入 `quotes.md`。直接用 `tenon send` 发消息会跳过卡片，总管回复、插件唤醒不影响它。
-- 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
+- 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。发卡当轮立即回答或直接发消息跳过卡片时，daemon 等本轮结束后将消息作为下一轮首条输入。若卡片留到后台续写轮才作答，插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。只有话题的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
 - 本机和镜像话题仅为 `tenon` 的 `ask_questions` 和 `submit_topic` 声明免审批。Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前传两条 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。Pi 的 MCP 注册接口没有逐工具审批设置。其他工具沿用原有权限，daemon 不代批，不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。

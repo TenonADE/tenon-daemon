@@ -36,6 +36,8 @@ export interface ActiveTurn {
   cancel?: Promise<void>;
   mute?: boolean;
   replies?: Set<string>;
+  /** 发卡当轮收到的用户回答，轮末优先放行。 */
+  resumeReply?: () => void;
   // 由用户直接发起，或本身就是提醒轮，结束时不再提醒补交结果。
   skipReminder: boolean;
   // 唤醒这一轮的回执或提醒，交给原生端时才算送出。

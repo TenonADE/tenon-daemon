@@ -24,6 +24,8 @@ export class QuestionReplies {
       return deliver(command);
     }
     if (card.status !== "pending" || this.held.has(card.id)) {
+      // 第一条回答正在排队，后续普通消息也不能插回发卡轮，交给客户端队列。
+      if (!answers && command.type === "SteerTurn" && command.turnId === card.turnId) fail("TurnNotActive", "Waiting for the next turn");
       if (!answers) return deliver(command);
       fail("NotPending", "Questions already answered or skipped");
     }

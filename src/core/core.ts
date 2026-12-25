@@ -438,8 +438,24 @@ export class Core {
       }
       case "SendTurn":
       case "SteerTurn": {
-        const deliver = (input: SendTurn | SteerTurn, batch?: BatchReply) => input.type === "SendTurn"
-          ? this.send(input, signal, { request, sender, batch }) : this.steer(input, signal, { request, sender, batch });
+        const deliver = async (input: SendTurn | SteerTurn, batch?: BatchReply) => {
+          const active = batch && this.runs.live.get(input.sessionId)?.active;
+          if (active && batch.item.turnId === active.turn.id) {
+            if (input.type === "SteerTurn") this.activeTurn(input);
+            // 同一张卡由 QuestionReplies 占住。等发卡轮真正收尾，不能把回答插回去。
+            const ready = Promise.withResolvers<void>();
+            active.resumeReply = () => ready.resolve();
+            signal.addEventListener("abort", active.resumeReply, { once: true });
+            await ready.promise;
+            signal.removeEventListener("abort", active.resumeReply);
+            active.resumeReply = undefined;
+            checkCancelled(signal);
+            const turn = await this.send({ ...input, type: "SendTurn" }, signal, { request, batch });
+            return input.type === "SteerTurn" ? { type: "Ok" as const } : turn;
+          }
+          return input.type === "SendTurn" ? this.send(input, signal, { request, sender, batch })
+            : this.steer(input, signal, { request, sender, batch });
+        };
         if (sender || (!command.answers && !this.store.session(command.sessionId).topicOf)) return deliver(command);
         return this.questions.send(command, deliver);
       }
@@ -1111,7 +1127,9 @@ export class Core {
         const running = this.delegateRunning(session, permission(live.runtime, config, live.native));
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
-        this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result: turn }, () => {
+        // 从插话排到下一轮的回答，重试时仍按原命令返回 Ok。
+        const result = request?.command.type === "SteerTurn" ? { type: "Ok" as const } : turn;
+        this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
@@ -1232,6 +1250,7 @@ export class Core {
       this.runs.live.delete(run.sessionId);
       await native.close();
     }
+    active.resumeReply?.();
     if (native.continued && this.runs.live.get(run.sessionId) === live) void this.follow(live);
     // 没送到的内容等会话下次有动静再送。立刻重试多半再次失败，还会不停开新轮次。
     if (!held) this.notify(run.sessionId);

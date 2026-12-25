@@ -781,13 +781,85 @@ it("两端同时回答只发一次，同请求重发返回原结果，卡片更�
   expect(driver.turns.map(t => t.text)).toEqual(["wait", "Q: 导出什么格式？\nA: JSON\nQ: 保留多久？\nA: 永久\n\n补充"]);
 });
 
+// 发卡轮已经结束，后台续写轮仍能插话。待答卡属于上一轮。
+async function resumeInBackground(driver: TopicRuntime, turnId: string) {
+  const { native } = driver;
+  Object.assign(native, { continued: vi.fn().mockResolvedValueOnce("background done") });
+  const send = native.sendTurn.bind(native);
+  vi.spyOn(native, "sendTurn").mockImplementationOnce((turn, callbacks) => send({ ...turn, text: "wait" }, callbacks));
+  await native.steerTurn(turnId, "done");
+  await wait(() => expect(driver.turns.at(-1)).toMatchObject({ continues: true }));
+  return driver.turns.at(-1)!.id;
+}
+
+it.each(["SteerTurn", "SendTurn"] as const)("提问后立即 %s 回答，等发卡轮结束后才送达下一轮", async type => {
+  const { client, connect, driver, open, start, ask, items, turns, idle } = await setup();
+  const other = await connect();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, { option: 0 }] };
+  const command = type === "SteerTurn" ? { type, sessionId, turnId, answers, text: "" } : { type, sessionId, answers, text: "" };
+  const key = randomUUID();
+  const pending = Promise.allSettled([client.request(command, key)]);
+  // 同一连接后发的快照确认回答已进入 daemon。
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  expect(driver.steered).toEqual([]);
+  await expect(other.request(command)).rejects.toMatchObject(error("NotPending"));
+  await driver.native.steerTurn(turnId, "done");
+  expect(await pending).toMatchObject([{ status: "fulfilled", value: { type: type === "SteerTurn" ? "Ok" : "Turn" } }]);
+  expect(await pending).toEqual([{ status: "fulfilled", value: await other.request(command, key) }]);
+  await idle(sessionId);
+  const all = await turns(sessionId);
+  expect(all).toHaveLength(2);
+  const text = "Q: 导出什么格式？\nA: CSV\nQ: 保留多久？\nA: 一周";
+  expect(driver.turns.map(turn => turn.text)).toEqual(["wait", text]);
+  expect((await items("userMessage", sessionId)).at(-1)).toMatchObject({ turnId: all[1]!.id, text, answersTo: { itemId: card.id } });
+  expect(await items("questionBatch", sessionId)).toMatchObject([{ status: "answered" }]);
+});
+
+it("取消排队的回答会释放提问卡，原轮结束后不再发送", async () => {
+  const { client, driver, open, start, ask, idle, items } = await setup();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  const command = { type: "SendTurn", sessionId, text: "", answers: { itemId: card.id, results: [{ option: 0 }, {}] } } satisfies Command;
+  const pending = client.request(command, "cancel");
+  client.cancel("cancel");
+  await expect(pending).rejects.toMatchObject(error("Cancelled"));
+  await driver.native.steerTurn(turnId, "done");
+  await idle(sessionId);
+  expect(driver.turns).toHaveLength(1);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  await client.request(command);
+  await idle(sessionId);
+});
+
+it("待答时直接发消息也等到下一轮再跳过，后续插话不能抢先", async () => {
+  const { client, driver, open, start, ask, idle, items } = await setup();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  const command = { type: "SteerTurn", sessionId, turnId } as const;
+  const first = client.request({ ...command, text: "第一句" });
+  await expect(client.request({ ...command, text: "第二句" })).rejects.toMatchObject(error("TurnNotActive"));
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  expect(driver.steered).toEqual([]);
+  await driver.native.steerTurn(turnId, "done");
+  await first;
+  await idle(sessionId);
+  expect(driver.turns.map(turn => turn.text)).toEqual(["wait", "第一句"]);
+  expect(await items("questionBatch", sessionId)).toMatchObject([{ id: card.id, status: "skipped" }]);
+});
+
 it("插话确认前占住卡，拒收和送达不明不改卡。只选推荐也算用户发言并写进原话", async () => {
   const { client, connect, driver, propose, open, ask, items, submit } = await setup();
   const proposal = await propose({ ...draft(), message: "wait" });
   const { id: sessionId } = await open({ proposal: { itemId: proposal.id, topicId: proposal.topics[0].id } });
   const card = await ask(sessionId);
   const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, { option: 0 }] };
-  const command = { type: "SteerTurn", sessionId, turnId: card.turnId, answers, text: "" } as const;
+  const turnId = await resumeInBackground(driver, card.turnId);
+  const command = { type: "SteerTurn", sessionId, turnId, answers, text: "" } as const;
   driver.steerError = new RequestError({ type: "CommandError", code: "SessionBusy", message: "busy" });
   await expect(client.request(command)).rejects.toMatchObject(error("SessionBusy"));
   const attempts = vi.spyOn(driver.native, "steerTurn");
@@ -821,8 +893,9 @@ it("插话确认前占住卡，拒收和送达不明不改卡。只选推荐也�
 it.each([true, false])("插话占住卡时后续普通消息照常送达，只有第一句决定是否跳过，确认 %s", async confirmed => {
   const { client, driver, open, start, ask, idle, items } = await setup();
   const { id: sessionId } = await open();
-  const { id: turnId } = await start(sessionId, "wait");
+  await start(sessionId, "wait");
   const card = await ask(sessionId);
+  const turnId = await resumeInBackground(driver, card.turnId);
   const gate = Promise.withResolvers<void>();
   const steer = vi.spyOn(driver.native, "steerTurn").mockReturnValueOnce(gate.promise);
   const command = { type: "SteerTurn", sessionId, turnId } as const;
