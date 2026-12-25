@@ -53,7 +53,7 @@ pnpm test
 
 `TENON_HOME` 默认为 `~/.tenon`。用 `tenon project add <path>` 登记已有目录，`tenon project list` 列出项目。普通项目保存在 Tenon 的 `config.json`，可离线添加和列出。daemon 运行时经它登记并通知已打开的客户端。daemon 运行时列表另含数据库登记的临时工作区。相对路径会转为绝对路径，重复登记返回原项目。每次 `ListProjects`、新建或续接会话都会重新读取配置。
 
-本机和已配对用户协商 `displaySettings` 后，用 `UpdateDevice` 和 `UpdateProject` 修改名称和图标。委派连接与 MCP 不开放。设置写入所属电脑的 `config.json`，电脑用 `device`，项目用对应的 `projects` 条目。省略字段保留原值，`null` 恢复主机名、目录名或默认图标，同一字段后保存的生效。路径和 ID 保持不变。重连从 `Welcome.device` 取得最新电脑信息，在线时其他已协商的用户收到 `DeviceUpdated`。项目订阅者收到 `ListChanged` 后重读项目列表。委派目录在登记或连接时同步名称，经 `PeerUpdated` 通知订阅者。mDNS 的名称最多广播 250 个 UTF-8 字节，配对握手提供全名。
+本机和已配对用户协商 `displaySettings` 后，用 `UpdateDevice` 和 `UpdateProject` 修改名称和图标。委派连接与 MCP 不开放。设置写入所属电脑的 `config.json`，电脑用 `device`，项目用对应的 `projects` 条目。省略字段保留原值，`null` 恢复默认电脑名称、目录名或默认图标，同一字段后保存的生效。macOS 默认使用系统设置中的电脑名称，取不到时和其他系统一样使用主机名。路径和 ID 保持不变。重连从 `Welcome.device` 取得最新电脑信息，在线时其他已协商的用户收到 `DeviceUpdated`。项目订阅者收到 `ListChanged` 后重读项目列表。委派目录在登记或连接时同步名称，经 `PeerUpdated` 通知订阅者。mDNS 的名称最多广播 250 个 UTF-8 字节，配对握手提供全名。
 
 项目头像也用 `UpdateProject` 设置，另须协商 `projectAvatars`，CLI 不提供。`avatar` 是最多两个字，或与[总管头像](#super-agent-设置)要求相同的图片。`color` 是背景色名。两者写入 `config.json` 的项目条目，`avatar` 与 `icon` 只留后设置的一个。图片存在数据库的 `project_avatars` 表，每个项目只留当前一张，条目里只带内容标识，用 `ReadProjectAvatar` 读取。移除项目时删掉图片。规则见[协议说明](../protocol/docs/v4.md#项目头像)。
 

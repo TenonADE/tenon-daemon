@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { hostname, networkInterfaces } from "node:os";
+import { networkInterfaces } from "node:os";
 import { basename, join } from "node:path";
 import { PROTOCOL_VERSIONS, type Command, type PeerTarget } from "@tenonade/protocol";
 import { encodePairingLink, generateKeyPair, parsePairingLink, SecureChannel } from "@tenonade/protocol/connection";
@@ -112,7 +112,7 @@ it("本机和配对用户修改显示设置，分别通知电脑和项目，重�
   await user.hello(clientFeatures);
   const old = await dial(parsePairingLink(link).publicKey);
   await old.hello();
-  const deviceId = local.device!.id;
+  const { id: deviceId, name: defaultName } = local.device!;
   const icon = { type: "emoji", emoji: "👩🏽‍💻" } as const;
   const name = "电脑".repeat(100);
   const changed = once(local, "device");
@@ -140,7 +140,7 @@ it("本机和配对用户修改显示设置，分别通知电脑和项目，重�
   expect(again.device).toEqual({ type: "Device", id: deviceId, name: "主机", icon });
   expect((await again.request({ type: "ListProjects" })).projects).toMatchObject([{ id: home, path: home, name: "工作", avatar, color: "teal" }]);
   expect(await again.request({ type: "UpdateDevice", name: null, icon: null }))
-    .toEqual({ type: "Device", id: deviceId, name: hostname() });
+    .toEqual({ type: "Device", id: deviceId, name: defaultName });
   expect(await again.request({ type: "UpdateProject", projectId: home, name: null }))
     .toMatchObject({ id: home, name: basename(home), path: home });
 });
@@ -393,7 +393,7 @@ it("已配对用户可以打开面板、读取界面文件并收到输出，旧�
   expect(await current.call({ type: "GetPluginAsset", pluginId, path: "ui/index.html" })).toMatchObject({ result: { type: "PluginAsset" } });
   expect(await current.call({ type: "GetPluginAsset", pluginId, path: "main.mjs" })).toMatchObject({ error: { code: "Forbidden" } });
   const opened = await current.call(open);
-  expect(opened).toMatchObject({ result: { type: "PluginPanelOpened", context: { projectId: project.id, cwd: home, computer: { name: hostname(), local: false } } } });
+  expect(opened).toMatchObject({ result: { type: "PluginPanelOpened", context: { projectId: project.id, cwd: home, computer: { name: local.device!.name, local: false } } } });
   if (opened.type !== "Response" || opened.result.type !== "PluginPanelOpened") throw new Error("Expected panel");
   const { streamId } = opened.result;
   current.send({ type: "Credit", streamId, credit: 1 });

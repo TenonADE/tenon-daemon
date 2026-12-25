@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { hostname, homedir } from "node:os";
+import { hostname, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
@@ -52,8 +53,17 @@ export function loadDevice(home: string): Device {
 
 type Display = Partial<Pick<Device, "name" | "icon">>;
 
+function computerName() {
+  if (platform() === "darwin") {
+    const { status, stdout } = spawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], { encoding: "utf8", timeout: 1000 });
+    const name = status === 0 && stdout.trim();
+    if (name) return name;
+  }
+  return hostname();
+}
+
 function deviceFrom(id: string, display?: Display): Device {
-  const device = decodeEntity({ type: "Device", id, name: display?.name ?? hostname(), ...(display?.icon !== undefined && { icon: display.icon }) });
+  const device = decodeEntity({ type: "Device", id, name: display?.name ?? computerName(), ...(display?.icon !== undefined && { icon: display.icon }) });
   if (device?.type !== "Device") throw new Error("Invalid device configuration");
   return device;
 }
