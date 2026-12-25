@@ -2,6 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { logging } from "../logging/index.js";
 import { stateChange } from "../logging/state.js";
+import { setImmediate } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
@@ -9,9 +10,10 @@ import { hash, randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
+  type AgentMessageItem, type MessageMatches, type SearchMessages, type UserMessageItem,
   type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
-import { fail } from "../core/errors.js";
+import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { Attachments } from "./attachments.js";
 import { Avatars } from "./avatars.js";
@@ -28,6 +30,15 @@ type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
 type Receipt = { request: Request; result: CommandResult };
 type Listener = (seq: number) => void;
+
+function messageSnippet(text: string, hit: RegExpExecArray) {
+  let start = Math.max(0, hit.index - 48), end = hit.index + hit[0].length + 48;
+  // 匹配位置和客户端的 slice 都按 UTF-16 计数，截断时避开代理对中间。
+  if (text.codePointAt(start - 1)! > 0xffff) start++;
+  if (text.codePointAt(end - 1)! > 0xffff) end--;
+  const matchStart = hit.index - start;
+  return { snippet: text.slice(start, end), matchStart, matchEnd: matchStart + hit[0].length };
+}
 
 function entity(row: { payload?: unknown }) {
   return decodeEntity(JSON.parse(String(row.payload))) ?? fail("InvalidEntity", "Invalid stored entity");
@@ -129,6 +140,56 @@ export class Store {
     const hidden = (session?: Session): boolean =>
       !!session && (!!session.archived || hidden(byId.get(localParent(session) ?? "")));
     return sessions.filter(session => (!projectId || session.projectId === projectId) && (includeArchived || !hidden(session)));
+  }
+
+  async searchMessages({ query, limit }: SearchMessages, projects: Set<string>, signal: AbortSignal): Promise<MessageMatches> {
+    const result: MessageMatches = { type: "MessageMatches", matches: [], hasMore: false };
+    query = query.trim();
+    if (!query) return result;
+    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+    const perSession = Math.min(3, Math.ceil(limit / 2));
+    const counts = new Map<string, number>();
+    // 分叉前缀和回放提示在别的表。条目按首次写入顺序分配 rowid，同毫秒也有先后。
+    const rows = this.db.prepare(`SELECT session_id, CASE WHEN json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
+      THEN payload END AS message FROM items ORDER BY rowid DESC`);
+    // 插件唤醒标在轮次上。同一轮后续的用户插话仍可搜。
+    const wake = this.db.prepare(`SELECT 1 FROM turns WHERE id = ? AND json_extract(payload, '$.origin') IS NOT NULL
+      AND json_extract(payload, '$.text') = ?`);
+    let next = 0;
+    for (const row of rows.iterate()) {
+      // 连续的工具输出也要让出事件循环，不能只在命中时检查取消。
+      if (performance.now() >= next) {
+        await setImmediate();
+        checkCancelled(signal);
+        next = performance.now() + 4;
+      }
+      if (!row.message) continue;
+      const sessionId = String(row.session_id);
+      const count = counts.get(sessionId) ?? 0;
+      if (count >= perSession && result.hasMore) continue;
+      const item = JSON.parse(String(row.message)) as UserMessageItem | AgentMessageItem;
+      if (item.parentItemId || item.text.startsWith("<tenon-event ")) continue;
+      const user = item.type === "userMessage";
+      if (user && item.origin) continue;
+      const text = this.remote.redact(item.turnId, user && item.answersTo ? item.answersTo.text ?? "" : item.text);
+      const hit = pattern.exec(text);
+      if (!hit) continue;
+      const session = this.session(sessionId);
+      if (!projects.has(session.projectId)) continue;
+      if (user && (session.kind === "subagent" || this.work.byAgent(sessionId, item) || wake.get(item.turnId, item.text))) continue;
+      if (count >= perSession || result.matches.length === limit) {
+        result.hasMore = true;
+      } else {
+        counts.set(sessionId, count + 1);
+        result.matches.push({
+          sessionId, itemId: item.id, role: user ? "user" : "assistant", startedAt: item.startedAt!,
+          ...messageSnippet(text, hit),
+          ...(this.archived(session).length && { archived: true, projectId: session.projectId, title: session.title }),
+        });
+      }
+      if (result.hasMore && result.matches.length === limit) break;
+    }
+    return result;
   }
 
   activities(sessionIds: string[]): ActivitySummary[] {

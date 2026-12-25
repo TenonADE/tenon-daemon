@@ -272,7 +272,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   }
   expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false,
-    instructionSettings: false, superAgentSettings: false, steerReferences: false, inputCommands: false, fileSearch: false,
+    instructionSettings: false, superAgentSettings: false, steerReferences: false, inputCommands: false, fileSearch: false, messageSearch: false,
     projectRemoval: false, daemonControl: false, logManagement: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
@@ -280,6 +280,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     { type: "SuggestInput", sessionId, turnId: "t" }, { type: "SetAssistSettings", suggestion: { mode: "auto" } },
     { type: "SetSuperAgentSettings", sessionId, agentApproval: true },
     { type: "GetInstructionSettings" }, { type: "SetInstructionSettings", base: false },
+    { type: "SearchMessages", query: "hi", limit: 1 },
     { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
     { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" },

@@ -172,6 +172,9 @@ it("从零开话题：沿用主对话的助手和配置，共用目录和负责�
   expect(instructions).not.toContain("Earlier history");
 
   await send(topic.id, "聊聊登录");
+  expect(await client.request({ type: "SearchMessages", query: "聊聊登录", limit: 10 })).toMatchObject({
+    matches: [{ sessionId: topic.id, role: "assistant" }, { sessionId: topic.id, role: "user" }],
+  });
   expect((await client.request({ type: "ListSessions" })).sessions.find(s => s.id === topic.id)).toMatchObject({ title: "聊聊登录", titleSource: "prompt" });
   // 用户自己选的配置可以高于主对话，换助手时只带权限。
   expect(await open({ config: { permissionMode: "full-access" }, title: "高" })).toMatchObject({ config: { permissionMode: "full-access" }, title: "高", titleSource: "user" });

@@ -346,6 +346,7 @@ it("密文只从 stdin 进入回调，CLI、工具回显、事件、SQLite 与 W
   expect(answered).toMatchObject({ status: "answered" });
   expect(answered).not.toHaveProperty("answer");
   expect(JSON.stringify(state)).not.toContain(value);
+  expect(await client.request({ type: "SearchMessages", query: value, limit: 1 })).toMatchObject({ matches: [] });
   const stream = await subscribe(client, sessionId, 0);
   stream.credit(state.cursor);
   for (let i = 0; i < state.cursor; i++) expect(JSON.stringify(await stream.event())).not.toContain(value);

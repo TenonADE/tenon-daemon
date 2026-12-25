@@ -65,6 +65,10 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree，镜像会话是本机目录。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
+`SearchMessages { query, limit }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和助手回复，包括归档、话题和委派的子对话。只读原消息，不搜分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。
+
+`MessageMatches { matches, hasMore }` 按消息时间从新到旧，每条消息只取首次命中，`snippet.slice(matchStart, matchEnd)` 为命中文字。总上限 `limit` 为 1 到 100，CLI 默认 20。每个对话最多 3 条，且不超过总上限的一半（向上取整）。任一限制省略了命中就返回 `hasMore: true`。归档对话附项目 ID 和已有的标题。
+
 `Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
 
 省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
@@ -86,6 +90,7 @@ node dist/cli.js project add /Users/me/Developer/demo
 node dist/cli.js project list
 node dist/cli.js project search "$PROJECT_ID" client
 node dist/cli.js session files "$SESSION_ID" client
+node dist/cli.js session search "Tenon" --limit 20
 node dist/cli.js project remove "$PROJECT_ID"
 node dist/cli.js daemon start
 # 后台运行时改用下面的启动命令，等 socket 就绪才返回

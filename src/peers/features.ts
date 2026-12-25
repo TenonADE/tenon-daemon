@@ -8,7 +8,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
   remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
-  builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, projectRemoval: false,
+  builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
@@ -19,7 +19,7 @@ export const peerFeatures: Required<PeerFeatures> = {
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
-  resultSubmission: true, inputCommands: true, fileSearch: true, projectRemoval: true, daemonControl: true,
+  resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
   displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true, sessionOrganization: true,
   projectAvatars: true };
@@ -89,6 +89,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (command.type === "SubmitResult" && !features.resultSubmission) fail("PeerUnsupported", "Upgrade the daemon to submit results");
   if (command.type === "ListCommands" && !features.inputCommands || command.type === "SearchFiles" && !features.fileSearch ||
+      command.type === "SearchMessages" && !features.messageSearch ||
       (command.type === "UpdateDevice" || command.type === "UpdateProject") && !features.displaySettings ||
       command.type === "RemoveProject" && !features.projectRemoval ||
       (command.type === "GetDaemonStatus" || command.type === "StopDaemon") && !features.daemonControl) {

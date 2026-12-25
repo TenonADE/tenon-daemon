@@ -245,6 +245,7 @@ export class Core {
       case "SummarizeUsage": return this.store.requests.summary(command);
       case "SuggestInput": return this.suggestions.get(command.sessionId, command.turnId);
       case "ListCommands": return this.commands.list(command, signal);
+      case "SearchMessages": return this.store.searchMessages(command, new Set(this.runs.projects().map(p => p.id)), signal);
       case "SearchFiles": {
         const path = command.sessionId ? this.runs.projectRoot(this.store.session(command.sessionId))
           : this.runs.projects().find(p => p.id === command.projectId)?.path ?? fail("NotFound", "Unknown project");

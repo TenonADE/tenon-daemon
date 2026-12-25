@@ -141,6 +141,9 @@ it("手动更换：同一会话换新的原生会话，带上插件内容、用�
   await s.send("next");
   const { native, text } = s.driver.inputs.at(-1)!;
   expect(native).toBe(await s.native());
+  expect(await s.client.request({ type: "SearchMessages", query: "先别发布", limit: 10 })).toMatchObject({
+    matches: [{ role: "assistant" }, { role: "user" }], hasMore: false,
+  });
   expect(text).toMatch(/^<tenon-event kind="context">\n/);
   expect(text).toMatch(/## Open tasks\n- Ship v1[^]*## What the user said earlier[^]*先别发布[^]*## Latest messages[^]*<\/tenon-event>\nnext$/);
   expect((await s.snap()).items.filter(i => i.type === "userMessage").at(-1)).toMatchObject({ text: "next" });
