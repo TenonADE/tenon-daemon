@@ -12,6 +12,7 @@ export class FakeRuntime implements RuntimeDriver {
   readonly harness = "fake";
   readonly accountId = "test";
   systemInstructions = true;
+  holdApprovals = false;
   usageRequest?: UsageRequest;
   readonly capabilities: RuntimeCapabilities = {
     resume: true, steer: true, sessionMcp: true, disableBuiltinTools: false,
@@ -81,6 +82,7 @@ class FakeSession implements RuntimeSession {
       yield { type: "TurnEnded", status: "failed", reason: "Process exited" };
       return;
     }
+    if (driver.holdApprovals && text.startsWith('<tenon-event kind="approval">')) text = "wait";
     if (text === "wait" || ((turn.references || turn.remoteReferences) && text.startsWith("wait\n"))) {
       this.waiting = Promise.withResolvers<string | null>();
       driver.ready.resolve();
@@ -125,6 +127,7 @@ class FakeSession implements RuntimeSession {
   }
 
   async steerTurn(_turnId: string, text: string) {
+    if (this.driver.holdApprovals && text.startsWith('<tenon-event kind="approval">')) return;
     this.waiting?.resolve(taskText(text));
   }
 

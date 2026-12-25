@@ -568,13 +568,24 @@ it("审批工具和说明随实际委派注入，按 stdio 定义计量，关闭
   expect(await mcp.list()).toEqual([]);
 });
 
-it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "tools"])("直接上级审批 %s，静默委派也唤醒，作废后不可抢答", async op => {
-  const { client, files, runtime, driver } = await fixture();
+it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "tools", "completed", "cancelled", "failed"])("直接上级审批 %s，静默委派也唤醒，作废后不可抢答", async op => {
+  const { client, files, runtime, driver, start } = await fixture();
+  driver.holdApprovals = true;
   const config = { type: "SetAgentApproval", sessions: true, superAgent: true } as const;
   await client.request(config);
   const create = () => client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id });
   const { id: parent } = await create();
   const mcp = await stdio(files.socket, parent);
+  if (op === "failed") {
+    const native = await start.mock.results.at(-1)!.value;
+    const send = native.sendTurn.bind(native);
+    vi.spyOn(native, "sendTurn").mockImplementation(async function* (turn, callbacks) {
+      for await (const event of send(turn, callbacks)) {
+        if (event.type === "TurnEnded") throw new Error("disconnected");
+        yield event;
+      }
+    });
+  }
   const child = await mcp.call("delegate", { delegationId: "d", targetRuntimeId: runtime.id, task: "approve",
     notification: "none", canDelegate: false });
   const sessionId = child.childSessionId;
@@ -593,6 +604,15 @@ it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "too
   await expect(other.request(config)).rejects.toMatchObject(denied);
   expect(await mcp.call("approve", { approvalId, reason: "  " }, true)).toMatchObject({ code: "InvalidArguments" });
   switch (op) {
+    case "completed": case "failed": case "cancelled": {
+      const turnId = driver.turns.at(-1)!.id;
+      await client.request(op === "cancelled" ? { type: "CancelTurn", sessionId: parent, turnId }
+        : { type: "SteerTurn", sessionId: parent, turnId, text: "done" });
+      await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: parent })).entities)
+        .toContainEqual(expect.objectContaining({ id: turnId, status: op })));
+      expect(await approval()).toMatchObject({ status: "pending" });
+      break;
+    }
     case "approve":
       expect(await mcp.call("approve", { approvalId, reason })).toEqual({ type: "Ok" });
       expect(await approval()).toMatchObject({ status: "answered", decision: "allowOnce", decidedBy: "agent",
@@ -610,7 +630,7 @@ it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "too
   }
   expect(await approval()).not.toHaveProperty("reviewingSession");
   expect(await mcp.call("approve", { approvalId, reason }, true)).toMatchObject({
-    code: ["disable", "tools"].includes(op) ? "PermissionDenied" : "NotPending",
+    code: ["disable", "tools", "failed"].includes(op) ? "PermissionDenied" : "NotPending",
   });
   if (op === "escalate") await client.request({ type: "DecideApproval", sessionId, approvalId, decision: "deny" });
 });
@@ -618,7 +638,7 @@ it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "too
 it.each([true, false])("上级忙时审批直接插入，steer 可用 %s，不可用即交给人", async steer => {
   const driver = new FakeRuntime();
   driver.capabilities.steer = steer;
-  const { client, create, runtime, files } = await launch(driver);
+  const { client, create, runtime } = await launch(driver);
   await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
   const { id: sessionId } = await create();
   const snapshot = () => client.request({ type: "GetSnapshot", sessionId });
@@ -634,8 +654,7 @@ it.each([true, false])("上级忙时审批直接插入，steer 可用 %s，不�
     await vi.waitFor(async () => expect((await snapshot()).items).toContainEqual(expect.objectContaining({
       type: "userMessage", turnId, text: expect.stringContaining('<tenon-event kind="approval">'),
     })));
-    const mcp = await stdio(files.socket, sessionId);
-    expect(await mcp.call("escalate", { approvalId: (await approval())!.id })).toEqual({ type: "Ok" });
+    await vi.waitFor(async () => expect((await snapshot()).entities.at(-1)).toMatchObject({ status: "completed" }));
   } else {
     await client.request({ type: "CancelTurn", sessionId, turnId });
   }

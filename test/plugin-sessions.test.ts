@@ -22,6 +22,7 @@ const viaMessage = () => Object.assign(new FakeRuntime(), { systemInstructions: 
 const outside = { text: "Session outside plugin scope" };
 
 async function setup(driver = new FakeRuntime(), messages = true, ...others: FakeRuntime[]) {
+  driver.holdApprovals = true;
   const instance = await launch(driver, ...others);
   const { client, runtime, home } = instance;
   const path = sessionProbe(messages);

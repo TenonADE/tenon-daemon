@@ -145,7 +145,7 @@ export class Core {
     this.suggestions = new Suggestions(this.runs, logger);
     this.commands = new InputCommands(this.runs, this.shutdown.signal, logger);
     this.links = new Delegations(store);
-    this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session));
+    this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session), logger);
     this.plugins.on("plugin", () => this.approvals.recheck());
     this.questions = new QuestionReplies(store);
     this.groups = new TaskGroups(this.runs, peers);
@@ -1125,6 +1125,7 @@ export class Core {
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
         const prompt = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions)) : input;
+        if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
           !!reply || byUser, notice ?? message);
         if (current && live !== current) {
@@ -1220,6 +1221,7 @@ export class Core {
       parent = this.recordEnd(live, active, end);
     }
     live.active = undefined;
+    this.approvals.finish(turnId);
     dialogs.close();
     if (end.status === "completed") active.title?.complete();
     else active.title?.cancel();
@@ -1439,6 +1441,8 @@ export class Core {
           await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, { delivery });
         } else {
           requireCapability(live.runtime, "steer", live.native);
+          // 插话确认可能晚于轮次结束，必须先记下接收轮次。
+          if (review) review.turnId = active.turn.id;
           if (notice) this.store.remote.steering(id, notice, active.turn.id);
           if (message) work.steeringMessage(message, true);
           try {
@@ -1465,7 +1469,6 @@ export class Core {
               turnId: active.turn.id, status: "completed", text } }] }], undefined, () => message && work.finishMessage(message));
           }
         }
-        if (review) review.delivered = true;
       }
     } catch {
       if (review) this.approvals.dismiss(review);

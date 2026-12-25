@@ -909,8 +909,9 @@ it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期�
     .rejects.toMatchObject(error("NotPending"));
 }, 10000);
 
-it.each(["allowOnce", "escalate", "downgrade"] as const)("跨机审批 %s 使用直接上级的唯一引用并复核 B 的权限", async decision => {
+it.each(["allowOnce", "escalate", "downgrade", "ignored"] as const)("跨机审批 %s 使用直接上级的唯一引用并复核 B 的权限", async decision => {
   const { a, client, daemon, connect, send, card, sessionId, origin, peerId, key, target, grant } = await setup();
+  origin.holdApprovals = true;
   await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
   await connect();
   const { childSessionId: child } = await send({ task: "approve" });
@@ -929,7 +930,9 @@ it.each(["allowOnce", "escalate", "downgrade"] as const)("跨机审批 %s 使用
   await expect(daemon.peers.request(peerId, { ...direct, key: { ...key, parentSessionId: "other" } })).rejects.toMatchObject(denied);
   await expect(mcp.request({ ...allow, approvalId: ref.itemId })).rejects.toMatchObject(error("NotPending"));
   const item = async () => (await target.client.request({ type: "GetSnapshot", sessionId: child! })).items.find(i => i.type === "approval");
-  if (decision === "downgrade") {
+  if (decision === "ignored") {
+    await client.request({ type: "SteerTurn", sessionId, turnId: origin.turns.at(-1)!.id, text: "done" });
+  } else if (decision === "downgrade") {
     await grant("full", "read-only");
     await expect(daemon.peers.request(peerId, direct)).rejects.toMatchObject(denied);
   } else {
@@ -1005,6 +1008,7 @@ it.each(["fake", "pi"])("跨机派 %s 先在来源会话获准，目标不提前
 
 it("跨机子会话按本机总管单独开启审批，恢复跟随后丢弃迟到判断", async () => {
   const { a, client, sessionId, connect, send, origin, card } = await setup("full-access", true);
+  origin.holdApprovals = true;
   await client.request({ type: "SetAgentApproval", sessions: false, superAgent: false });
   const set = (agentApproval: boolean | null) => client.request({ type: "SetSuperAgentSettings", sessionId, agentApproval });
   await set(true);

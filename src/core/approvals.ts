@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { remoteApprovalFields, type AttentionRef, type RemoteDelegationKey, type ApprovalItem, type DecideAgentApproval, type RemoteApprovalPreview,
   type Session, type ToolItem } from "@tenonade/protocol";
+import type { Logger } from "pino";
 import { fail } from "./errors.js";
 import { tenonEvent } from "./history.js";
 import type { Runs } from "./runs.js";
@@ -30,7 +31,7 @@ export type Review = {
   delegationId: string;
   approvalId: string;
   text: string;
-  delivered: boolean;
+  turnId?: string;
   remote?: { peerId: string; itemId: string };
 };
 
@@ -38,7 +39,7 @@ export class Approvals {
   private readonly pending = new Map<string, Review>();
 
   constructor(private readonly runs: Runs, private readonly notify: (id: string) => void,
-    private readonly checkExecution: (session: Session) => void) {}
+    private readonly checkExecution: (session: Session) => void, private readonly logger: Logger) {}
 
   enabled(parent: Session) {
     const live = this.runs.live.get(parent.id);
@@ -58,7 +59,7 @@ export class Approvals {
     preview: RemoteApprovalPreview, remote?: Review["remote"]) {
     const data = JSON.stringify({ delegationId, approvalId, ...preview });
     const text = tenonEvent("approval", "Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n" + data);
-    this.pending.set(approvalId, { parentId, childId, delegationId, approvalId, text, remote, delivered: false });
+    this.pending.set(approvalId, { parentId, childId, delegationId, approvalId, text, remote });
     this.notify(parentId);
   }
 
@@ -81,12 +82,12 @@ export class Approvals {
   }
 
   next(id: string) {
-    for (const review of this.pending.values()) if (review.parentId === id && !review.delivered) return review;
+    for (const review of this.pending.values()) if (review.parentId === id && !review.turnId) return review;
   }
 
   /** 已经交给上级、还没有答复的审批。 */
   waiting(id: string) {
-    return [...this.pending.values()].some(review => review.parentId === id && review.delivered);
+    return [...this.pending.values()].some(review => review.parentId === id && review.turnId);
   }
 
   valid(review: Review) {
@@ -95,7 +96,15 @@ export class Approvals {
 
   dismiss(review: Review) {
     if (!this.pending.delete(review.approvalId)) return;
-    if (!review.remote) this.runs.live.get(review.childId)?.active?.dialogs.escalate(review.approvalId);
+    if (!review.remote) return this.runs.live.get(review.childId)?.active?.dialogs.escalate(review.approvalId);
+    const { peerId, itemId } = review.remote;
+    const key = { parentSessionId: review.parentId, delegationId: review.delegationId };
+    void this.runs.channels!.peers.request(peerId, { type: "DecideRemoteApproval", key, approvalId: itemId, decision: "escalate" })
+      .catch(err => this.logger.warn({ err, key }, "Remote approval escalation failed"));
+  }
+
+  finish(turnId: string) {
+    for (const review of this.pending.values()) if (review.turnId === turnId) this.dismiss(review);
   }
 
   recheck() {
