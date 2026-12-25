@@ -138,7 +138,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "SendRemoteMessage" && !features.remoteMessages) {
     fail("PeerUnsupported", "Upgrade the daemon to message tasks on other computers");
   }
-  if (["OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions"].includes(command.type) && !features.topics) {
+  if (["OpenTopic", "ProposeTopics", "SubmitTopic"].includes(command.type) && !features.topics) {
     fail("PeerUnsupported", "Upgrade the daemon to use topics");
   }
   if (!features.questionBatches && (command.type === "AskQuestions" ||

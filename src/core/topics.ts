@@ -188,7 +188,6 @@ export class Topics {
 
   ask(request: Request, { sessionId, questions: input }: AskQuestions) {
     const { store } = this.runs;
-    if (!store.session(sessionId).topicOf) fail("PermissionDenied", "Only a topic can ask questions");
     const active = this.active(sessionId);
     this.requireNoQuestions(sessionId);
     const safe = redacted(store, active);

@@ -108,8 +108,8 @@ async function catalog(client: Client, sessionId: string) {
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
     items.some(item => item.source === "tenon" && item.name === "session_reference"),
     client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"),
-    topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main)
-    .filter(tool => tool.name !== "ask_questions" || client.features.questionBatches);
+    topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main,
+    client.features.questionBatches && items.some(item => item.source === "tenon" && item.name === "ask_questions"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools, main };
 }

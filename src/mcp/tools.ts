@@ -75,13 +75,13 @@ const propose = tool("propose_topics", "Suggest topics the user can open to sett
 export const questionLimits = "Pass only questions (1 to 4). Each needs question (max 300 characters), title (30), " +
   "and 2 or 3 options, recommended first. Each option needs a label (80, unique within the question after trimming) " +
   "and a trade-off description (200). Use nonblank strings and no extra fields.";
-const topicTools = [
-  tool("ask_questions", "Put your recommendation first. It is marked automatically. Never repeat that marker in label or description. Explain each trade-off. Free text is built in. End your turn immediately.", {
+const ask = tool("ask_questions", "Put your recommendation first. It is marked automatically. Never repeat that marker in label or description. Explain each trade-off. Free text is built in. End your turn immediately.", {
     questions: { type: "array", minItems: 1, maxItems: 4, items: { type: "object", additionalProperties: false,
       required: ["question", "title", "options"], properties: { question: limited(300), title: limited(30),
         options: { type: "array", minItems: 2, maxItems: 3, items: { type: "object", additionalProperties: false,
           required: ["label", "description"], properties: { label: limited(80), description: limited(200) } } } } } },
-  }, ["questions"]),
+  }, ["questions"]);
+const topicTools = [
   tool("submit_topic", "Hand the settled conclusion to the main conversation. Submit again to replace it. Give evidence, or noEvidenceReason if there is none.", {
     conclusion: limited(4000), evidence: { type: "array", maxItems: 20, items: limited(1000) }, noEvidenceReason: limited(300),
     openIssues: { type: "array", maxItems: 5, items: limited(200) }, files: { type: "array", maxItems: 50, items: string },
@@ -93,16 +93,16 @@ const topicTools = [
 export const mainSource = "tenon.main:";
 
 export function definitions(enabled: boolean, readHistory: boolean, remote = false, mirror = false, approval = false,
-  coordinator = false, references = false, submits = false, proposes = false, topic = false) {
+  coordinator = false, references = false, submits = false, proposes = false, topic = false, questions = topic) {
   return [...(enabled ? delegation(remote || mirror, mirror, coordinator) : []),
     ...(enabled && approval ? approvalTools : []), ...(readHistory ? [history] : []),
     ...(coordinator ? [projects(remote || mirror)] : []), ...(references ? [reference] : []),
-    ...(submits ? [result] : []), ...(proposes ? [propose] : []), ...(topic ? topicTools : [])];
+    ...(submits ? [result] : []), ...(proposes ? [propose] : []), ...(questions ? [ask] : []), ...(topic ? topicTools : [])];
 }
 
 export function injections(sessionId: string, enabled: boolean, readHistory: boolean, prompt = "", remote = false, mirror = false, approval = false,
-  coordinator = false, references = false, submits = false, main?: string): SessionInjections {
-  const items = definitions(enabled, readHistory, remote, mirror, approval, coordinator, references, submits, coordinator, !!main).map(definition => ({
+  coordinator = false, references = false, submits = false, main?: string, questions = !!main): SessionInjections {
+  const items = definitions(enabled, readHistory, remote, mirror, approval, coordinator, references, submits, coordinator, !!main, questions).map(definition => ({
     // 门面从同一次清单识别工具版本，不用 token 数反推开关。
     source: mirror && definition.name === "delegate" ? mirrorSource : remote && (definition.name === "delegate" || definition.name === "list_runtimes") ? remoteSource
       : main && definition.name === "read_session" ? mainSource + main : "tenon",

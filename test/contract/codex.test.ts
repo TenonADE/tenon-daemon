@@ -829,10 +829,15 @@ it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普�
   const main = await f.driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } });
   await main.close();
   expect(f.requests("thread/start").at(-1)?.params?.config).toEqual(overrides.config);
-  const topic = { ...input, mcpServers: { tenon, other: tenon }, session: { ...input.session, topicOf: "main" } };
+  const topic = { ...input, mcpServers: { tenon, other: tenon }, questionTools: ["ask_questions", "submit_topic"] };
+  await (await f.driver.startSession({ ...topic, questionTools: ["ask_questions"] })).close();
+  expect(f.requests("thread/start").at(-1)?.params?.config).toEqual({
+    mcp_servers: { tenon: { ...tenon, tools: { ask_questions: { approval_mode: "approve" } } }, other: tenon },
+    "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false,
+  });
   const native = await f.driver.startSession(topic);
   await native.close();
-  await (await f.driver.resumeSession!({ ...input, mcpServers: topic.mcpServers, hostedTopic: true }, native.nativeSessionId)).close();
+  await (await f.driver.resumeSession!({ ...input, mcpServers: topic.mcpServers, questionTools: topic.questionTools }, native.nativeSessionId)).close();
   const tools = { ask_questions: { approval_mode: "approve" }, submit_topic: { approval_mode: "approve" } };
   for (const method of ["thread/start", "thread/resume"]) {
     expect(f.requests(method).at(-1)?.params?.config).toEqual({ mcp_servers: { tenon: { ...tenon, tools }, other: tenon },

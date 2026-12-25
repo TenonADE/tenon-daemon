@@ -116,8 +116,12 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return;
   }
   if ((command.type === "SendTurn" || command.type === "SteerTurn") && command.answers) deny();
+  if (command.type === "AskQuestions") {
+    if (command.sessionId !== sessionId || !live.questionCards) deny();
+    return;
+  }
   if (parent.topicOf) {
-    if (command.type === "SubmitTopic" || command.type === "AskQuestions" ? command.sessionId === sessionId
+    if (command.type === "SubmitTopic" ? command.sessionId === sessionId
       : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf) return;
     deny();
   }

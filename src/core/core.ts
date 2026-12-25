@@ -266,7 +266,7 @@ export class Core {
       case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));
     }
 
-    if (command.type === "AskQuestions" && caller !== command.sessionId) fail("PermissionDenied", "Only a topic can ask questions");
+    if (command.type === "AskQuestions" && caller !== command.sessionId) fail("PermissionDenied", "Only the current session can ask questions");
     // 异步打开原生会话时，跨连接重试也只能调用驱动一次。
     const existing = this.pending.get(requestId);
     const key = this.store.commandKey(command);
@@ -463,7 +463,7 @@ export class Core {
           return input.type === "SendTurn" ? this.send(input, signal, { request, sender, batch })
             : this.steer(input, signal, { request, sender, batch });
         };
-        if (sender || (!command.answers && !this.store.session(command.sessionId).topicOf)) return deliver(command);
+        if (sender) return deliver(command);
         return this.questions.send(command, deliver);
       }
       case "DecideDelegation": return this.decideDelegation(request, command);

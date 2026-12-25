@@ -949,12 +949,11 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   expect(options()).not.toHaveProperty("disallowedTools");
   expect(options().allowedTools).toEqual(["mcp__tenon__submit_result"]);
   await session.close();
-  for (const hostedTopic of [false, true]) {
+  for (const questionTools of [["ask_questions"], ["ask_questions", "submit_topic"]]) {
     init.mockResolvedValueOnce({ mcp_servers_applied: true });
-    const topic = await driver.startSession({ ...input, hostedTopic, mcpServers: { tenon: server, other: server },
-      session: { ...input.session, topicOf: hostedTopic ? undefined : "main" } });
+    const topic = await driver.startSession({ ...input, questionTools, mcpServers: { tenon: server, other: server } });
     expect(options().disallowedTools).toEqual(["AskUserQuestion"]);
-    expect(options().allowedTools).toEqual(["mcp__tenon__ask_questions", "mcp__tenon__submit_topic"]);
+    expect(options().allowedTools).toEqual(questionTools.map(name => "mcp__tenon__" + name));
     await topic.close();
   }
   init.mockResolvedValueOnce({ mcp_servers_applied: true });

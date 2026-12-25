@@ -219,12 +219,15 @@ it.each(["agy", "grok"])("%s 只有本机与镜像话题给两个 tenon 工具�
     : ["--allow", "MCPTool(tenon__ask_questions)", "--allow", "MCPTool(tenon__submit_topic)", "agent", "--no-leader", "stdio"];
   await (await f.driver.startSession(input)).close();
   await (await f.driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } })).close();
-  const local = await f.driver.startSession({ ...input, session: { ...input.session, topicOf: "main" } });
+  const local = await f.driver.startSession({ ...input, questionTools: ["ask_questions", "submit_topic"] });
   if (harness === "agy") await local.configure!({ permissionMode: "full-access" }, input.signal);
   await local.close();
-  await (await f.driver.resumeSession!({ ...input, hostedTopic: true }, "native")).close();
+  await (await f.driver.resumeSession!({ ...input, questionTools: ["ask_questions", "submit_topic"] }, "native")).close();
+  await (await f.driver.startSession({ ...input, questionTools: ["ask_questions"] })).close();
+  const cards = harness === "agy" ? ["--settings", JSON.stringify({ permissions: { allow: ["mcp(tenon/ask_questions)"] } }), "acp"]
+    : ["--allow", "MCPTool(tenon__ask_questions)", "agent", "--no-leader", "stdio"];
   expect(f.launches.map(l => l.args)).toEqual([plain, plain, topic,
-    ...(harness === "agy" ? [[...topic, "--dangerously-skip-permissions"]] : []), topic]);
+    ...(harness === "agy" ? [[...topic, "--dangerously-skip-permissions"]] : []), topic, cards]);
 });
 
 it("Pi 只在指定的进程加载会话扩展，续接时注册本次服务并保留原始参数", async () => {
@@ -1007,7 +1010,7 @@ it("Grok 新建时用 _meta.rules 送说明，与权限同传，续接沿用原�
   const access = { autoMode: false, yoloMode: true };
   expect(f.sent("session/new")[0]!.params).toMatchObject({ _meta: { ...access, rules: "Tenon rules" } });
   expect((f.sent("session/resume")[0]!.params as Fields)._meta).toEqual(access);
-  const topic = { ...input, session: { ...input.session, topicOf: "main" } };
+  const topic = { ...input, questionTools: ["ask_questions", "submit_topic"] };
   await (await f.driver.startSession(topic)).close();
   await (await f.driver.resumeSession!(topic, "native")).close();
   for (const method of ["session/new", "session/resume"]) {

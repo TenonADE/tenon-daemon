@@ -103,21 +103,20 @@ function readCommands(frame: Fields) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers, instructions, additionalDirectories, topic }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories">> &
-    { resume?: string; fork?: NativeFork; discover?: boolean; topic?: boolean } = {}) {
+  { resume, fork, discover, mcpServers, instructions, additionalDirectories, questionTools }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "questionTools">> &
+    { resume?: string; fork?: NativeFork; discover?: boolean } = {}) {
   signal.throwIfAborted();
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
   const argv = [...args];
   if (full) argv.push("--dangerously-skip-permissions");
-  if (topic && mcpServers?.tenon) {
-    const tools = ["ask_questions", "submit_topic"];
+  if (questionTools && mcpServers?.tenon) {
     if (harness === "grok") {
       // --allow 必须放在 agent 前。共享进程不接受本次启动的权限规则。
       argv.splice(1, 0, "--no-leader");
-      argv.unshift(...tools.flatMap(name => ["--allow", `MCPTool(tenon__${name})`]));
+      argv.unshift(...questionTools.flatMap(name => ["--allow", `MCPTool(tenon__${name})`]));
     } else if (harness === "agy") {
-      const allow = tools.map(name => `mcp(tenon/${name})`);
+      const allow = questionTools.map(name => `mcp(tenon/${name})`);
       argv.unshift("--settings", JSON.stringify({ permissions: { allow } }));
     }
   }
@@ -152,8 +151,8 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
       ...(sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
       // Grok 把 rules 随会话保存，续接时沿用。agent stdio 会忽略 --rules 参数。
-      ...(access || instructions && !resume || grok && topic ? { _meta: {
-        ...(grok && topic ? { askUserQuestion: false } : {}),
+      ...(access || instructions && !resume || grok && questionTools ? { _meta: {
+        ...(grok && questionTools ? { askUserQuestion: false } : {}),
         ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
         ...(instructions && !resume ? { rules: instructions } : {}),
       } } : {}),
@@ -175,7 +174,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", harness, result, grok, agy);
     await settings.apply(config, signal);
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, topic, close: Boolean(sessions.close),
+    return { rpc, id: id ?? "", settings, commands, full, version, mcpServers, additionalDirectories, questionTools, close: Boolean(sessions.close),
       capabilities: { imageInput: object(agent.promptCapabilities).image === true, fork: canFork, resume: Boolean(load), steer: agyNative, contextCompaction: agyNative, subagents, subSessions: subagents } };
   } catch (error) {
     await rpc.close();
@@ -208,9 +207,9 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: harness !== "agy" && harness !== "grok",
     imageInput: false, permissionModes: [],
   };
-  async function open({ project, session, hostedTopic, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
+  async function open({ project, session, questionTools, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
     const connection = await connect(options, project.path, session.runtimeId, session.config, signal, {
-      resume, mcpServers, fork, instructions, additionalDirectories, topic: !!session.topicOf || hostedTopic,
+      resume, mcpServers, fork, instructions, additionalDirectories, questionTools,
     });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
@@ -341,7 +340,7 @@ class AcpSession implements RuntimeSession {
     // agy 只在启动时读取完全访问标志。先核对续接结果，失败时保留原进程。
     const previous = this.connection;
     this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
-      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories, topic: previous.topic,
+      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories, questionTools: previous.questionTools,
     });
     this.listen();
     await disconnect(previous);

@@ -20,8 +20,8 @@ export interface OpenSession {
   /** 用户附件的保存目录，原生端应能直接读取，不另行审批。 */
   readonly attachments?: string;
   readonly session: Readonly<Session>;
-  /** 镜像端没有话题归属，通过本次 Run 的工具清单识别。 */
-  readonly hostedTopic?: boolean;
+  /** 采用提问卡时，本次 Run 免审批的提问和交回工具。 */
+  readonly questionTools?: string[];
   readonly reportQuota?: (windows: QuotaWindow[]) => void;
   readonly project: Readonly<Project>;
   /** 工作目录之外可写的目录。只在原生端按目录限制写入时有用，不改变权限档位。 */
