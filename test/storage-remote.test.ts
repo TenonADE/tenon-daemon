@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import type {
   AcceptRemoteDelegation, AttentionRef, CancelRemoteDelegation, Delegate, DelegationItem, RemoteReceipt,
-  Run, Session, Turn, WatchRemoteDelegation,
+  QuestionItem, Run, Session, Turn, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteBinding } from "../src/storage/remote.js";
@@ -157,6 +157,21 @@ it("A 按原请求查重，重开保留 unknown、取消键与待办全量，重
   expect(next.remote.requestCancel(cancel)).toBe(false);
   expect(next.remote.outbound(key)).toMatchObject({ pendingCancels: [], changeSeq: 4,
     item: { pending: [], delegation: { state: "running", cancelPending: false } } });
+});
+
+it("异步回答等待回执时不再提醒远端上级作答", () => {
+  const store = open();
+  start(store);
+  const question: QuestionItem = { type: "question", id: "q", parentItemId: "tool", turnId: turn.id, status: "pending",
+    prompt: "Which?", options: [], allowFreeText: true, multiSelect: false, secret: false };
+  store.commit(child.id, [
+    { type: "ItemAdded", item: { type: "tool", id: "tool", turnId: turn.id, kind: "other", title: "ask",
+      status: "running", rawInput: null, locations: [], content: [] } },
+    { type: "ItemAdded", item: question },
+  ]);
+  expect(store.remote.byChild(child.id)?.pending).toMatchObject([{ itemId: "q" }]);
+  store.commit(child.id, [{ type: "ItemUpdated", item: { ...question, submission: { answer: { selected: [], text: "yes" } } } }]);
+  expect(store.remote.byChild(child.id)?.pending).toEqual([]);
 });
 
 it("B 事务尾部失败时 TurnEnded、回执、变化和通知共同回滚，崩溃恢复只结算一次", () => {

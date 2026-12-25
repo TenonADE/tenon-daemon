@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
-import { fail } from "../../core/errors.js";
+import { fail, notDelivered } from "../../core/errors.js";
 import type { RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
@@ -36,7 +36,8 @@ function steerError(error: unknown): never {
 
 export class CodexTurn {
   private readonly started: Promise<string>;
-  private readonly receipts = new Map<string, PromiseWithResolvers<boolean>>();
+  private readonly receipts = new Map<string, PromiseWithResolvers<boolean> & { threadId: string }>();
+  private readonly answers = new Map<string, Promise<RuntimeEvent>>();
   private readonly root = new CodexItems();
   private readonly children: Children;
   private readonly requests = new Map<string | number, AbortController>();
@@ -83,15 +84,19 @@ export class CodexTurn {
 
   async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     const expectedTurnId = await untilAbort(this.started, signal);
+    return this.steerInput(this.threadId, expectedTurnId, text, signal, images);
+  }
+
+  private async steerInput(threadId: string, expectedTurnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     if (this.ended || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
     const receipt = Promise.withResolvers<boolean>();
-    this.receipts.set(clientUserMessageId, receipt);
+    this.receipts.set(clientUserMessageId, { ...receipt, threadId });
     try {
       // 轮次可能先结束。回显缺失只在 RPC 成功后才表示送达不明。
       const result = await untilAbort(this.server.request("turn/steer", {
-        threadId: this.threadId, expectedTurnId, clientUserMessageId, input: input(text, images),
+        threadId, expectedTurnId, clientUserMessageId, input: input(text, images),
       }).catch(steerError), signal);
       if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
       if (!await untilAbort(receipt.promise, signal)) throw new Error("Codex steer was not delivered");
@@ -162,14 +167,18 @@ export class CodexTurn {
     const call = tool(itemId, "other", "request_user_input_async", { questions: item.questions });
     yield lane.put(call);
     const signal = this.callbacks.signal;
-    void ask(item.questions, call, this.callbacks, signal, lane.route, true).then(async result => {
+    void ask(item.questions, call, this.callbacks, signal, lane.route, true).then(result => {
       if (this.ended || signal.aborted) return;
       const text = Object.values(result.answers).map(answer => answer.answers.join(", ")).join("\n");
-      if (lane.route) {
-        await this.server.request("turn/steer", { threadId: params.threadId,
-          expectedTurnId: params.turnId, clientUserMessageId: randomUUID(), input: input(text) });
-      } else await this.steer(text, signal);
-      this.answered({ ...params, itemId });
+      const send = () => this.steerInput(idOf(params.threadId), idOf(params.turnId), text, signal);
+      // 明确拒绝才补发一次。主线程和子线程都要等对应的用户消息回显。
+      const delivery = send().catch(error => {
+        if (!notDelivered(error) || this.ended || signal.aborted) throw error;
+        return send();
+      }).then(() => lane.put({ ...call, status: "completed" }), () => lane.put({ ...call, status: "failed" }));
+      const key = JSON.stringify([params.threadId, itemId]);
+      this.answers.set(key, delivery);
+      void delivery.then(() => this.answered({ ...params, itemId }));
     }).catch(() => this.answered({ ...params, itemId }, true));
   }
 
@@ -230,13 +239,23 @@ export class CodexTurn {
           continue;
         }
         if (method === "tenon/questionEnded") {
+          const key = JSON.stringify([thread, params.itemId]);
+          const delivery = this.answers.get(key);
+          if (delivery) {
+            this.answers.delete(key);
+            yield await delivery;
+            continue;
+          }
           const question = lane.items.get(idOf(params.itemId));
           if (question?.type === "tool") yield lane.put({ ...question, status: params.failed ? "failed" : "completed" });
           continue;
         }
         if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
-          if (item.type === "userMessage" && !child && typeof item.clientId === "string") this.receipts.get(item.clientId)?.resolve(true);
+          if (item.type === "userMessage" && typeof item.clientId === "string") {
+            const receipt = this.receipts.get(item.clientId);
+            if (receipt?.threadId === thread) receipt.resolve(true);
+          }
           if (item.type === "subAgentActivity" || item.type === "collabAgentToolCall") {
             yield* this.children.activity(item, lane.route);
             continue;
@@ -267,6 +286,8 @@ export class CodexTurn {
       for (const pending of this.requests.values()) pending.abort();
       for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
+    // 回显后可能紧接 turn/completed，先结算已经提交的答案，再关闭提问工具。
+    for (const delivery of this.answers.values()) yield await delivery;
     if (this.cancelling) {
       await this.commands.drain();
       end = { type: "TurnEnded", status: "cancelled" };

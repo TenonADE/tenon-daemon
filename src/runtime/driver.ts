@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
   ApprovalDecision, ApprovalItem, EndStatus, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
-  Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
+  RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
 
@@ -108,6 +108,8 @@ export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options" | "mcpSe
   plan?: Extract<RuntimeItem, { type: "plan" }>;
 };
 export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret" | "elicitation"> & {
+  /** 同批异步回答由最后一题发出，以父工具的交付结果统一确认。 */
+  answerDelivery?: RemoteCallback["answerDelivery"];
   validate?: (answer: QuestionAnswer) => boolean;
   /** 只供密文回显过滤器匹配原生值。映射与答案都不持久化。 */
   decodeContent?: (content: NonNullable<QuestionAnswer["mcpContent"]>) => NonNullable<QuestionAnswer["mcpContent"]>;

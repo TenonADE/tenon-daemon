@@ -6,6 +6,12 @@ export class RequestError extends Error {
   }
 }
 
+/** 原生端明确拒绝了插话。其他错误都不能确定是否送达。 */
+export function notDelivered(error: unknown) {
+  return error instanceof RequestError && (error.detail.type === "UnsupportedCapability" ||
+    error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code));
+}
+
 export function isFrameTooLarge(error: unknown) {
   return error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "FrameTooLarge";
 }

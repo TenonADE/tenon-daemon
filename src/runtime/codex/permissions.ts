@@ -107,6 +107,7 @@ export async function ask(
     if (answers[id]) throw new Error("Duplicate Codex question");
     const options = choices(q.options);
     const reply = await callbacks.askQuestion({
+      answerDelivery: nonBlocking ? index === questions.length - 1 ? "steer" : "collect" : undefined,
       route, signal, tool, prompt: idOf(nonBlocking ? q.title : q.question), options,
       multiSelect: q.multiSelect === true, allowFreeText: nonBlocking || q.isOther === true || !options.length, secret: q.isSecret === true,
     });

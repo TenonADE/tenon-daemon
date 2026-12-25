@@ -437,6 +437,7 @@ export class RemoteStore {
       FROM runs r JOIN turns t ON t.run_id = r.id JOIN items i ON i.turn_id = t.id AND i.session_id = r.session_id
       WHERE r.session_id = ? AND r.status IS NULL AND t.status IS NULL
         AND i.status IN ('pending','running') AND i.status = 'pending'
+        AND json_extract(i.payload, '$.submission') IS NULL
         AND (kind IN ('approval','question') OR (kind = 'tool' AND NOT EXISTS (
           SELECT 1 FROM items d WHERE d.session_id = i.session_id AND d.turn_id = i.turn_id
             AND json_extract(d.payload, '$.type') IN ('approval','question')

@@ -159,6 +159,13 @@ function turn(threadId, text, id) {
       finish("parent");
       break;
     }
+    case "async-question":
+    case "async-batch":
+      item("completed", { type: "agentMessage", id: "async", delivery: "async", questions: [
+        ...(text === "async-batch" ? [{ title: "First?", options: [] }] : []),
+        { title: "Last?", options: [] },
+      ] });
+      break;
     case "question":
       ask("item/tool/requestUserInput", { questions: [
         { id: "file", question: "Which file?", options: [{ label: "a" }, { label: "b" }] },
@@ -269,6 +276,17 @@ function receive(frame) {
         return process.once("message", error => error ? send({ id, error }) : reply({ turnId: active.turnId }));
       }
       const message = { type: "userMessage", id: randomUUID(), clientId: p.clientUserMessageId };
+      if (text === "hold" || text === "first\nhold") {
+        reply({ turnId: active.turnId });
+        return process.once("message", () => {
+          active.item("completed", message);
+          active.end();
+        });
+      }
+      if (text === "retry" && !active.retried) {
+        active.retried = true;
+        return send({ id, error: { code: -32600, message: "Server is draining", data: { reason: "serverShuttingDown" } } });
+      }
       if (text === "early") active.item("started", message);
       reply({ turnId: active.turnId });
       active.item("completed", { ...message, clientId: "unrelated" });

@@ -69,7 +69,7 @@ export class HostedTurn {
     const { route, tool, synthetic, prompt, signal } = input;
     const turnId = this.turn.id;
     const base = { id: randomUUID(), turnId, parentItemId: tool.id, status: "pending" as const, prompt };
-    const data: RemoteCallback = { type: "Callback", synthetic, tool: { ...tool, turnId },
+    const data: RemoteCallback = { type: "Callback", synthetic, answerDelivery: "secret" in input ? input.answerDelivery : undefined, tool: { ...tool, turnId },
       plan: "plan" in input && input.plan ? { ...input.plan, turnId } : undefined,
       request: "secret" in input
         ? { ...base, type: "question", secret: input.secret, options: input.options, allowFreeText: input.allowFreeText,

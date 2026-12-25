@@ -164,14 +164,14 @@ class RemoteSession implements RuntimeSession {
   }
 
   // 回到 A 的本机门面，Hello 固定本会话与本轮 Run，参数和权限由 authorizeMcp 再核验。
-  private async answer({ request, tool, plan, synthetic }: RemoteCallback, route: string | undefined,
+  private async answer({ request, tool, plan, synthetic, answerDelivery }: RemoteCallback, route: string | undefined,
     callbacks: TurnCallbacks, signal: AbortSignal): Promise<ResolveRemoteCallback["result"]> {
     if (request.type === "approval") {
       const decision = await callbacks.requestPermission({ ...request, route, signal, tool: tool!, plan, synthetic });
       return { type: "approval", decision };
     }
     if (request.type === "question") {
-      const answer = await callbacks.askQuestion({ ...request, route, signal, tool: tool!, synthetic });
+      const answer = await callbacks.askQuestion({ ...request, route, signal, tool: tool!, synthetic, answerDelivery });
       return { type: "question", answer };
     }
     const { sessionId, runId, tools } = this.command;

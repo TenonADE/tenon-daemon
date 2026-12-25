@@ -41,7 +41,8 @@ function storedEvent(row: { payload?: unknown }) {
 function awaitsUser(item?: SessionItem) {
   switch (item?.type) {
     case "approval": return item.status === "pending" && !item.reviewingSession;
-    case "question": case "questionBatch": return item.status === "pending";
+    case "question": return item.status === "pending" && !item.submission;
+    case "questionBatch": return item.status === "pending";
     case "delegation": {
       const { state, permissionRequest } = item.delegation;
       return state === "queued" && !!permissionRequest && !permissionRequest.decision;
@@ -760,8 +761,9 @@ export class Store {
         }
         db.prepare("UPDATE items SET status = ?, payload = ? WHERE session_id = ? AND id = ?")
           .run(item.status, JSON.stringify(item), sessionId, id);
+        if (item.type === "question") return awaitsUser(before) !== awaitsUser(item);
         return (before.status === "pending") !== (item.status === "pending") &&
-          ["approval", "question", "tool"].includes(item.type);
+          ["approval", "tool"].includes(item.type);
       }
       case "UsageUpdated":
         db.prepare("INSERT OR REPLACE INTO usage(session_id, payload) VALUES (?, ?)").run(sessionId, JSON.stringify(event));

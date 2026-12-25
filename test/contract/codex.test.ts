@@ -391,6 +391,57 @@ it("中断等待审批的轮次无需等待回调，也不会自动作决定", a
   expect(f.replies()).toEqual([]);
 });
 
+it("Codex 异步回答等待确认时关闭 daemon，保留未确认的回答", async () => {
+  const f = fixture();
+  const { create, call, store, core } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const question = () => store.snapshot(sessionId).items.find(i => i.type === "question");
+  await call({ type: "SendTurn", text: "async-question", sessionId });
+  await vi.waitFor(() => expect(question()).toBeDefined());
+  const result = call({ type: "AnswerQuestion", sessionId, questionId: question()!.id,
+    answer: { selected: [], text: "hold" } }).catch(error => error);
+  await vi.waitFor(() => expect(f.requests("turn/steer")).toHaveLength(1));
+  const closed = core.close().then(() => true);
+  const done = await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 500, false))]);
+  if (!done) f.children[0]!.send(true);
+  await closed;
+  expect(done).toBe(true);
+  expect(await result).toMatchObject({ detail: { code: "Cancelled" } });
+  expect(question()).toMatchObject({ status: "expired", submission: { answer: { text: "hold" } } });
+});
+
+it.each(["hold", "dropped", "retry"])("Codex 异步提问等插话回执，拒收才重试，送达不明保留回答 %s", async text => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const questions = () => store.snapshot(sessionId).items.filter(i => i.type === "question");
+  const submit = (index: number, text: string) => call({ type: "AnswerQuestion", sessionId,
+    questionId: questions()[index]!.id, answer: { selected: [], text } });
+  await call({ type: "SendTurn", text: text === "hold" ? "async-batch" : "async-question", sessionId });
+  await vi.waitFor(() => expect(questions()).toHaveLength(1));
+  if (text === "hold") {
+    await submit(0, "first");
+    await vi.waitFor(() => expect(questions()).toHaveLength(2));
+    expect(questions()[0]).toMatchObject({ status: "pending", submission: { answer: { text: "first" } } });
+  }
+  const result = submit(questions().length - 1, text).catch(error => error);
+  await vi.waitFor(() => expect(f.requests("turn/steer").length).toBeGreaterThan(0));
+  if (text === "hold") {
+    expect(questions().map(q => q.status)).toEqual(["pending", "pending"]);
+    await expect(submit(1, text)).rejects.toMatchObject({ detail: { code: "NotPending" } });
+    f.children[0]!.send(true);
+  }
+  if (text === "dropped") {
+    expect(await result).toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+    expect(questions()[0]).toMatchObject({ status: "expired", submission: { answer: { text } } });
+  } else {
+    expect(await result).toEqual({ type: "Ok" });
+    expect(questions().map(q => q.answer?.text)).toEqual(text === "hold" ? ["first", text] : [text]);
+    expect(questions().every(q => q.status === "answered" && !q.submission)).toBe(true);
+  }
+  expect(f.requests("turn/steer")).toHaveLength(text === "retry" ? 2 : 1);
+});
+
 it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时拒绝", async () => {
   const f = fixture();
   const session = await f.driver.startSession(f.input);

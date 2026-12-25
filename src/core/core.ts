@@ -33,8 +33,9 @@ import { Suggestions } from "./suggestions.js";
 import { InputCommands } from "./commands.js";
 import { Approvals, type Review } from "./approvals.js";
 import { collectContext, contextStatus, type NewContext } from "./context.js";
+import { untilAbort } from "../runtime/stdio.js";
 import { Dialogs } from "./dialogs.js";
-import { checkCancelled, fail, RequestError } from "./errors.js";
+import { checkCancelled, fail, notDelivered, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
@@ -66,11 +67,6 @@ type SteerOptions = Pick<SendOptions, "request" | "sender" | "persist" | "batch"
   handing?: () => void;
   refused?: () => void;
 };
-/** 原生端明确拒绝了插话。其他错误都不能确定是否送达。 */
-function notDelivered(error: unknown) {
-  return error instanceof RequestError && (error.detail.type === "UnsupportedCapability" ||
-    error.detail.type === "CommandError" && ["TurnNotActive", "SessionBusy"].includes(error.detail.code));
-}
 
 type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
 
@@ -495,7 +491,9 @@ export class Core {
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
         if (!live?.active) fail("NotPending", "No pending request");
         this.checkExecution(session);
-        return live.active.dialogs.answer(command, request, undefined, device);
+        const reply = live.active.dialogs.answer(command, request, undefined, device);
+        // 关闭 daemon 时不能先等异步回答的回执，再关闭负责结算它的轮次。
+        return reply instanceof Promise ? untilAbort(reply, this.shutdown.signal) : reply;
       }
       case "CancelTurn": {
         const { native, active } = this.activeTurn(command);
@@ -1398,7 +1396,7 @@ export class Core {
         if (event.type === "ChildStarted" && native.capabilities?.subagents !== true) {
           requireCapability(runtime, "subagents", native);
         }
-        timeline.accept(event, id => dialogs.closeTool(id));
+        timeline.accept(event, (id, completed) => dialogs.closeTool(id, completed));
         if ((event.type === "ItemAdded" || event.type === "ItemUpdated") && !event.route &&
             event.item.type === "compaction" && event.item.status === "completed") this.runs.compacted(live);
         dialogs.observe(event);

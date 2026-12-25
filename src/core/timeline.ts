@@ -88,7 +88,7 @@ export class Timeline {
     }));
   }
 
-  accept(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>, closeTool: (id: string) => void) {
+  accept(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>, closeTool: (id: string, completed: boolean) => void) {
     const { route } = event;
     const { sessionId, turnId, run } = this.target(route);
     switch (event.type) {
@@ -108,7 +108,7 @@ export class Timeline {
         }
         const id = this.itemId(route, item.id);
         const before = this.store.item(sessionId, id);
-        if (item.type === "tool" && !["pending", "running"].includes(item.status)) closeTool(id);
+        if (item.type === "tool" && !["pending", "running"].includes(item.status)) closeTool(id, item.status === "completed");
         // canUseTool / requestApproval 先到时，工具可能已随请求写入。
         const type = before ? "ItemUpdated" : "ItemAdded";
         const next = { ...item, id, turnId,

@@ -18,6 +18,7 @@ type Pending = {
   item: ApprovalItem | QuestionItem;
   review?: () => void;
   remote?: ReturnType<typeof approvalFields>;
+  answerDelivery?: Question["answerDelivery"];
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
@@ -29,6 +30,10 @@ type Pending = {
 export class Dialogs {
   private readonly controller = new AbortController();
   private readonly pending = new Map<string, Pending>();
+  private readonly submitted = new Map<string, {
+    sessionId: string; item: QuestionItem; answeredOn?: AnswerDevice; request?: Request;
+    receipt?: PromiseWithResolvers<void>;
+  }>();
   readonly callbacks: TurnCallbacks;
   private readonly filter?: ReceiptFilter;
 
@@ -99,6 +104,7 @@ export class Dialogs {
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
     this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic,
+      answerDelivery: "secret" in input ? input.answerDelivery : undefined,
       validate: "secret" in input ? input.validate : undefined, decodeContent: "secret" in input ? input.decodeContent : undefined,
       dispose: () => signal?.removeEventListener("abort", expire) });
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
@@ -198,11 +204,15 @@ export class Dialogs {
     }
     const result = { type: "Ok" } as const;
     const drafts: NewEvent[] = [];
+    let staged: QuestionItem | undefined;
     if (command.type === "DecideApproval" && item.type === "approval") {
       drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", decision: command.decision,
         decidedBy: decidedByAgent ? "agent" : request ? "user" : "unattended", decidedByAgent, answeredOn } });
     } else if (command.type === "AnswerQuestion" && item.type === "question") {
-      drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", answeredOn,
+      if (pending.answerDelivery) {
+        staged = { ...item, submission: item.secret ? {} : { answer: command.answer } };
+        drafts.push({ type: "ItemUpdated", item: staged });
+      } else drafts.push({ type: "ItemUpdated", item: { ...item, status: "answered", answeredOn,
         ...(item.secret ? {} : { answer: command.answer }) } });
     }
     const tool = this.store.item(sessionId, item.parentItemId);
@@ -213,7 +223,9 @@ export class Dialogs {
         (command.type === "AnswerQuestion" || command.decision.startsWith("allow"))) {
       drafts.push({ type: "ItemUpdated", item: { ...tool, status: "running" } });
     }
-    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), request && { request, result });
+    const receipt = pending.answerDelivery === "steer" ? Promise.withResolvers<void>() : undefined;
+    this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), !receipt && request ? { request, result } : undefined);
+    if (staged) this.submitted.set(id, { sessionId, item: staged, answeredOn, receipt, request: receipt ? request : undefined });
     if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
       const { mcpContent } = command.answer;
       const native = mcpContent && pending.decodeContent?.(mcpContent);
@@ -225,6 +237,7 @@ export class Dialogs {
     this.pending.delete(id);
     this.changed();
     pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
+    if (receipt) return receipt.promise.then(() => result, () => fail("SteerUnconfirmed", "Answer delivery not confirmed"));
     return result;
   }
 
@@ -242,12 +255,26 @@ export class Dialogs {
     pending.reject(new Error("Request expired"));
   }
 
-  closeTool(parentItemId: string) {
+  closeTool(parentItemId: string, completed: boolean) {
+    // 同批题目只发一次插话。断线或取消保留提交内容，不把它算作已回答。
+    const batch = [...this.submitted.values()].filter(entry => entry.item.parentItemId === parentItemId);
+    const last = batch.at(-1);
+    if (last) {
+      const confirmed = completed && !!last.receipt;
+      const drafts = batch.map(({ item, answeredOn }): NewEvent => this.timeline.redact({ type: "ItemUpdated", item: confirmed
+        ? { ...item, submission: undefined, status: "answered", answeredOn, answer: item.submission?.answer }
+        : { ...item, status: "expired" } }));
+      this.store.commit(last.sessionId, drafts, confirmed && last.request ? { request: last.request, result: { type: "Ok" } } : undefined);
+      for (const { item } of batch) this.submitted.delete(item.id);
+      if (confirmed) last.receipt!.resolve();
+      else last.receipt?.reject();
+    }
     for (const [id, { item }] of this.pending) if (item.parentItemId === parentItemId) this.expire(id);
   }
 
   close() {
     this.controller.abort();
+    for (const { receipt } of this.submitted.values()) receipt?.reject();
     for (const id of this.pending.keys()) this.expire(id);
   }
 }
