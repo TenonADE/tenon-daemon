@@ -96,16 +96,20 @@ export class RemoteStore {
       .run(turnId, parent, id, receipt.revision);
   }
 
+  unconfirmedReceipt(parent: string, id: string, revision: number, turnId: string) {
+    const item = this.store.work.get(parent, id);
+    item.reason = `Delivery unconfirmed for revision ${revision} to turn ${turnId}`;
+    this.saveCard(item, () => {
+      this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND revision = ?")
+        .run(parent, id, revision);
+    });
+  }
+
   recover() {
     const uncertain = this.db.prepare(`SELECT session_id, id, revision, json_extract(pending,'$.steeringTo') AS target
       FROM reports WHERE pending IS NOT NULL AND json_extract(pending,'$.steeringTo') IS NOT NULL`).all();
     for (const row of uncertain) {
-      const item = this.store.work.get(String(row.session_id), String(row.id));
-      item.reason = `Check delivery of revision ${row.revision} to turn ${row.target}`;
-      this.saveCard(item, () => {
-        this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND revision = ?")
-          .run(String(row.session_id), String(row.id), Number(row.revision));
-      });
+      this.unconfirmedReceipt(String(row.session_id), String(row.id), Number(row.revision), String(row.target));
     }
     // 旧版本可能先改 running 再创建会话。只有已提交的 TurnStarted 才证明首轮启动过。
     const interrupted = this.db.prepare(`SELECT child_id FROM remote_delegations d

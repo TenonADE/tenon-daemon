@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { applyItemDelta, type Delegate, type DelegationItem, type SessionItem } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
+import { RequestError } from "../src/core/errors.js";
 import { encodeFrame } from "../src/wire.js";
 import { Store } from "../src/storage/store.js";
 import { taskText } from "./fixtures/task.js";
@@ -96,6 +97,29 @@ it("steer 仅凭原生确认标记目标轮次，能力不足在登记前拒绝"
     detail: { type: "UnsupportedCapability", capability: "steer" },
   });
   expect(blocked.cards()).toEqual([]);
+});
+
+it.each([true, false])("回执插话失败，只有明确拒绝才重发，明确拒绝 %s", async refused => {
+  const driver = new FakeRuntime();
+  const open = vi.spyOn(driver, "startSession");
+  const { call, delegate, sessionId, card, store } = await setup(driver);
+  const parent = await open.mock.results[0]!.value;
+  const error = refused ? new RequestError({ type: "CommandError", code: "SessionBusy", message: "busy" }) : new Error("lost ack");
+  const steer = vi.spyOn(parent, "steerTurn").mockRejectedValueOnce(error);
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await delegate({ task: "ack", notification: "steer" });
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+  const turnId = driver.turns[0]!.id;
+  await call({ type: "SteerTurn", sessionId, text: "done", turnId });
+  await vi.waitFor(() => expect(store.work.next(sessionId, false)).toBeUndefined());
+  if (refused) {
+    expect(card().receipt?.deliveredToTurnId).toBe(driver.turns[2]!.id);
+  } else {
+    expect(driver.turns).toHaveLength(2);
+    expect(card().reason).toContain("Delivery unconfirmed");
+    expect(card().reason).toContain(turnId);
+    expect(card().receipt?.deliveredToTurnId).toBeUndefined();
+  }
 });
 
 it("none 仅记录状态和 revision，审批等待不产生回执", async () => {

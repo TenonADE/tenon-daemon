@@ -1444,8 +1444,11 @@ export class Core {
           try {
             await live.native.steerTurn!(active.turn.id, text, this.shutdown.signal);
           } catch (error) {
-            if (notice) this.store.remote.steering(id, notice, null);
-            // 话题交回只在明确没送达时重发，送达不明的不再投递。
+            // 回执和话题交回只在明确没送达时重发。
+            if (notice) {
+              if (notDelivered(error)) this.store.remote.steering(id, notice, null);
+              else this.store.remote.unconfirmedReceipt(id, notice.id, notice.receipt.revision, active.turn.id);
+            }
             if (message && (!message.topicItem || notDelivered(error))) work.steeringMessage(message, false);
             if (live.active !== active) continue;
             throw error;
