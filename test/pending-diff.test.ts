@@ -71,7 +71,7 @@ it("有 diff 时题面不再附带原始输入，没有时保持原样", async (
       ["Write", { file_path: path, content: "x" }, { signal, requestId: "r", toolUseID: "t" }], cwd);
     return requestPermission.mock.calls.at(-1)![0];
   };
-  expect(await ask(file)).toMatchObject({ prompt: "Write " + file, diffs: [{ path: file }] });
+  expect(await ask(file)).toMatchObject({ prompt: "Write", diffs: [{ path: file }] });
   const outside = await ask(join(root, "outside.txt"));
   expect(outside.prompt).toContain('"content":"x"');
   expect(outside.diffs).toBeUndefined();

@@ -18,7 +18,8 @@ export function approvalFields(item: ApprovalItem, tool: ToolItem, secret: boole
     if (key === "command" && Array.isArray(value) && value.every(x => typeof x === "string")) return [value.join(" ")];
     return [];
   });
-  const inputSummary = tool.command || params.join(" ") || tool.locations.map(l => l.path).join(", ") || tool.title;
+  const inputSummary = tool.command ? tool.command + (tool.cwd ? "\ncwd: " + tool.cwd : "")
+    : params.join(" ") || tool.locations.map(l => l.path).join(", ") || tool.title;
   // Claude 的本地题面可能附带整行 JSON 输入。
   const prompt = item.prompt.split("\n").filter(line => !/^\s*[[{]/.test(line)).join("\n") || tool.title;
   if (/https?:\/\//i.test([prompt, inputSummary, tool.title].join("\n"))) return {};

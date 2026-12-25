@@ -69,11 +69,11 @@ export async function approve(
   if (!first) throw new Error("No supported approval decisions");
   const diffs = patch ? toolDiffs(tool) : undefined;
   const prompt = [
-    patch ? ["apply_patch", ...diffs?.map(diff => diff.path) ?? []].join(" ") : params.kind ?? "command",
-    typeof params.command === "string" && params.command.replaceAll("\n", "\\n"),
-    params.cwd && `cwd: ${params.cwd}`, patch && !diffs && JSON.stringify(tool.rawInput),
+    params.reason || (patch ? "Apply changes" : params.kind ?? "Run command"),
+    params.command !== tool.command && params.command,
+    params.cwd !== tool.cwd && params.cwd && `cwd: ${params.cwd}`, patch && !diffs && JSON.stringify(tool.rawInput),
     params.grantRoot && `grantRoot: ${params.grantRoot}`, params.networkApprovalContext && JSON.stringify(params.networkApprovalContext),
-    params.additionalPermissions && JSON.stringify(params.additionalPermissions), params.reason,
+    params.additionalPermissions && JSON.stringify(params.additionalPermissions),
     proposals.has("allowSession") && "allowSession applies only to this native session",
   ].filter(Boolean).join("\n");
   const choice = await callbacks.requestPermission({ route, signal, tool, prompt, options: [first, ...rest],

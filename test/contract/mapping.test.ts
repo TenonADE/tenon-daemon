@@ -1,5 +1,7 @@
 import type { CanUseTool, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { expect, it, vi } from "vitest";
+import { approve as approveAcp } from "../../src/runtime/acp/dialogs.js";
+import { acpTool } from "../../src/runtime/acp/tools.js";
 import { requestTool } from "../../src/runtime/claude/permissions.js";
 import { claudeTool } from "../../src/runtime/claude/tools.js";
 import { CodexItems } from "../../src/runtime/codex/events.js";
@@ -21,6 +23,31 @@ it.each([
   });
 });
 
+it("Claude 审批只显示操作说明，非结构化参数和关闭沙盒的风险仍可见", async () => {
+  const { signal } = new AbortController();
+  const ask = vi.fn<TurnCallbacks["requestPermission"]>().mockResolvedValue("deny");
+  const run = async (name: string, input: Record<string, unknown>) => {
+    await requestTool({ signal, requestPermission: ask, askQuestion: vi.fn() }, signal,
+      [name, input, { signal, requestId: "r", toolUseID: "t", title: "Run pwd" }], "/work");
+    return ask.mock.calls.at(-1)![0];
+  };
+  expect(await run("Bash", { command: "pwd", description: "Show working directory" })).toMatchObject({
+    prompt: "Show working directory", tool: { command: "pwd", cwd: "/work" },
+  });
+  expect((await run("Bash", { command: "pwd", dangerouslyDisableSandbox: true })).prompt).toContain("outside the sandbox");
+  expect((await run("Read", { file_path: "/file", limit: 12 })).prompt).toBe('Read\n{"limit":12}');
+  expect((await run("mcp__docs__get", { id: "abc" })).prompt).toContain('{"id":"abc"}');
+});
+
+it("ACP 审批保留选项范围，不重复命令", async () => {
+  const { signal } = new AbortController();
+  const ask = vi.fn<TurnCallbacks["requestPermission"]>().mockResolvedValue("allowOnce");
+  const tool = acpTool("t", { kind: "execute", title: "Check files", rawInput: { command: "ls -a" } });
+  await approveAcp({ options: [{ optionId: "yes", kind: "allow_once", name: "Allow once" }] }, tool,
+    { signal, requestPermission: ask, askQuestion: vi.fn() }, signal);
+  expect(ask.mock.calls[0]![0]).toMatchObject({ prompt: "Check files\nallowOnce  Allow once", tool: { command: "ls -a" } });
+});
+
 it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选择", async () => {
   const signal = new AbortController().signal;
   const rule: PermissionUpdate = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "pwd" }],
@@ -32,7 +59,7 @@ it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选
       ["Bash", { command: "pwd" }, { signal, requestId: "r", toolUseID: "t", suggestions, ...extra }], "/work");
   ask.mockResolvedValueOnce("allowAlways");
   expect(await callback([rule])).toMatchObject({ behavior: "allow", updatedPermissions: [rule] });
-  expect(ask.mock.calls[0]![0]).toMatchObject({ prompt: 'Bash\n{"command":"pwd"}',
+  expect(ask.mock.calls[0]![0]).toMatchObject({ prompt: "Run command",
     grant: { decision: "allowAlways", scope: "project", rules: [{ type: "command", value: "pwd" }] } });
   ask.mockResolvedValueOnce("allowSession");
   expect(await callback([session])).toMatchObject({ behavior: "allow", updatedPermissions: [session] });
@@ -87,7 +114,9 @@ it("Codex 持久授权写明规则，没有给出的保存位置留空；补丁�
   expect((await run(command, { command: "x" })).grant).toBeUndefined();
   const patch = await run("item/fileChange/requestApproval", { changes: [{ path: "a.txt", kind: { type: "add" }, diff: "secret-body" }] });
   expect(patch.tool.content).toMatchObject([{ type: "diff", path: "a.txt", additions: 1 }]);
-  expect(patch.prompt).toMatch(/^apply_patch a\.txt/);
+  expect(patch.prompt).not.toContain("a.txt");
+  expect(await run(command, { reason: "View files", command: "ls -a", availableDecisions: ["accept", "decline"] }))
+    .toMatchObject({ prompt: "View files", tool: { command: "ls -a" } });
   expect(patch.prompt).not.toContain("secret-body");
 });
 

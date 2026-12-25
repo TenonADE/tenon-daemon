@@ -88,10 +88,18 @@ export async function requestTool(
   if (updates) decisions.push(extended);
   decisions.push("deny", "cancel");
   const diff = await withSignal(signal, () => pendingDiff(name, input, cwd));
-  const prompt = [options.title, options.description, diff ? `${name} ${diff.path}` : name, !diff && JSON.stringify(input)]
-    .filter(Boolean).join("\n");
+  const plan = exitPlan(tool);
+  const description = typeof input.description === "string" && input.description.trim().split("\n")[0];
+  const summary = description || options.description?.trim() || options.displayName || (tool.command ? "Run command" : name);
+  // 命令、文件位置、改动和计划单独展示。没有对应展示的参数仍须让用户看到。
+  const details = { ...input };
+  for (const key of ["file_path", "path", "notebook_path"]) {
+    if (details[key] === tool.locations[0]?.path) delete details[key];
+  }
+  const prompt = [summary, tool.command && input.dangerouslyDisableSandbox && "Run outside the sandbox",
+    !tool.command && !diff && !plan && Object.keys(details).length && JSON.stringify(details)].filter(Boolean).join("\n");
   const decision = await withSignal(signal, () => callbacks.requestPermission({
-    tool, route, signal, prompt, mcpServerName: /^mcp__([^/]+?)__/.exec(name)?.[1], options: decisions, plan: exitPlan(tool),
+    tool, route, signal, prompt, mcpServerName: /^mcp__([^/]+?)__/.exec(name)?.[1], options: decisions, plan,
     diffs: diff && [diff], grant: updates && describeGrant(updates, extended),
   }));
   if (decision === "allowOnce") return { behavior: "allow", toolUseID, updatedInput: input };

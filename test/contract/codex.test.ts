@@ -339,7 +339,8 @@ it.each(["allowOnce", "deny"] as const)("补丁审批仅按用户的 %s 决定�
   const requestPermission = vi.fn(() => decision.promise);
   const { events } = run(session, "patch", { requestPermission });
   await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledWith(expect.objectContaining({
-    prompt: expect.stringContaining("a.txt"), tool: expect.objectContaining({ id: "tool" }),
+    prompt: expect.not.stringContaining("a.txt"), tool: expect.objectContaining({ id: "tool",
+      content: [expect.objectContaining({ type: "diff", path: "a.txt" })] }),
   })));
   expect(f.replies()).toEqual([]);
   decision.resolve(choice);

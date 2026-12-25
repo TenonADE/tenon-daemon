@@ -35,7 +35,7 @@ export async function approve(params: Fields, tool: RuntimeTool, callbacks: Turn
   const decisions = offered(params.options);
   const [first, ...rest] = decisions.keys();
   if (!first) return cancelled;
-  const prompt = [tool.title, tool.command, tool.cwd,
+  const prompt = [tool.title === tool.command ? "Run command" : tool.title,
     ...Array.from(decisions, ([decision, option]) =>
       `${decision}  ${option.name}${option.kind === "reject_always" ? " (remember denial)" : ""}`),
   ].filter(Boolean).join("\n");
