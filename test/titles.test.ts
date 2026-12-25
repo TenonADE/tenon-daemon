@@ -21,6 +21,21 @@ function titles(answer = "Generated") {
   return driver;
 }
 
+it("分叉标题保留到自动命名完成", async () => {
+  const driver = titles("独立标题");
+  const { call, store, create, core } = testCore(driver);
+  const { id: sessionId } = await create();
+  await call({ type: "UpdateSession", sessionId, title: "原对话" });
+  const turn = await call({ type: "SendTurn", sessionId, text: "开场" });
+  if (turn.type !== "Turn") throw new Error();
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  const copy = await call({ type: "ForkSession", sessionId, at: { kind: "turn", id: turn.id } });
+  if (copy.type !== "Session") throw new Error();
+  expect(copy.title).toBe("原对话（分叉）");
+  await call({ type: "SendTurn", sessionId: copy.id, text: "继续" });
+  await vi.waitFor(() => expect(store.session(copy.id)).toMatchObject({ title: "独立标题", titleSource: "generated" }));
+});
+
 it("首条输入立即取首行的 40 个码点，生成只收 2000 个码点，原会话和缓存不变", async () => {
   const driver = titles();
   const done = Promise.withResolvers<string>();

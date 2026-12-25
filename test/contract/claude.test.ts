@@ -1092,7 +1092,7 @@ it("Claude 只在精确消息 UUID 仍可读时分叉，原生新 ID 用 resume 
   const sessionId = randomUUID();
   vi.mocked(getSessionInfo).mockResolvedValue({ sessionId } as SDKSessionInfo);
   vi.mocked(forkSession).mockResolvedValueOnce({ sessionId });
-  const copy = await f.driver.forkSession!({ ...f.input, session: { ...f.input.session, id: randomUUID(),
+  const copy = await f.driver.forkSession!({ ...f.input, session: { ...f.input.session, id: randomUUID(), title: "原对话（分叉）",
     forkedFrom: { sessionId: f.input.session.id, method: "native", at: { kind: "turn", id: "turn" }, throughSeq: 2, replayedTokens: 0 },
   } }, native);
   vi.mocked(getSessionInfo).mockResolvedValueOnce({ sessionId, lastModified: 0, summary: "first (fork)", customTitle: "first (fork)" });

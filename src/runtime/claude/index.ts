@@ -110,7 +110,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       }
       session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), !!requested.topicOf || !!hostedTopic,
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories,
-        requested.forkedFrom?.method === "native" && !requested.title);
+        requested.forkedFrom?.method === "native" && requested.titleSource !== "user");
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -221,7 +221,8 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       signal.throwIfAborted();
       if (!messages.some(m => m.uuid === boundaryId && m.session_id === nativeSessionId)) return;
       const fork = await withSignal(signal, () => forkSession(nativeSessionId, {
-        dir, upToMessageId: boundaryId, title: input.session.title,
+        // SDK 会把传入的标题存为 customTitle，只有用户指定的名字才传。
+        dir, upToMessageId: boundaryId, title: input.session.titleSource === "user" ? input.session.title : undefined,
       }));
       if (!fork.sessionId || fork.sessionId === nativeSessionId) throw new Error("Invalid Claude fork ID");
       return open(input, fork.sessionId);

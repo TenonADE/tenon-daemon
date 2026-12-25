@@ -32,6 +32,23 @@ async function fixture() {
   return { ...f, dir, file, project, driver, source, sessionId, fork, send };
 }
 
+it.each([["发布计划", "发布计划（分叉）"], ["Release plan", "Release plan (fork)"]])(
+  "分叉立即沿用原对话的当前标题 %s，首句不覆盖，再次分叉不叠后缀", async (title, expected) => {
+    const { store, sessionId, fork, send, call } = await fixture();
+    const first = await send(sessionId, "原来的第一句");
+    await call({ type: "UpdateSession", sessionId, title });
+    const copy = await fork({ kind: "turn", id: first.id });
+    expect(copy.title).toBe(expected);
+    const next = await send(copy.id, "另一条路线");
+    expect(store.session(copy.id).title).toBe(expected);
+    const again = await fork({ kind: "turn", id: next.id }, { sessionId: copy.id });
+    expect(again.title).toBe(expected);
+    await call({ type: "UpdateSession", sessionId: again.id, title: "手动命名" });
+    await send(again.id, "再来");
+    expect(store.session(again.id)).toMatchObject({ title: "手动命名", titleSource: "user" });
+  },
+);
+
 it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算内前缀只随一次显式输入发送", async () => {
   const { store, driver, sessionId, fork, send, call, source } = await fixture();
   const first = await send(sessionId, "earlier");
@@ -187,6 +204,7 @@ it("精确标识绑定原 Run，重启后优先原生，不带回放预算", asy
   expect(forkSession).toHaveBeenCalledWith(expect.anything(), {
     nativeSessionId: previous.nativeSessionId, boundaryId: "native-turn", latest: false,
   });
+  expect(copy.title).toBe("first (fork)");
   expect(copy.forkedFrom).toMatchObject({ method: "native", replayedTokens: 0 });
   expect(copy.forkedFrom).not.toHaveProperty("replayBudgetTokens");
   expect(next.store.work.replay(copy.id)).toBeUndefined();

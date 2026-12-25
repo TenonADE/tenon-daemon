@@ -1140,9 +1140,10 @@ export class Core {
           turn.origin = { kind: "plugin", pluginId };
         }
         const latest = this.store.session(sessionId);
-        const first = byUser && !latest.titleSource && !latest.title && !latest.delegatedFrom;
+        // 分叉的默认标题保留到自动命名完成，首句只触发一次命名。
+        const first = byUser && !latest.titleSource && (!latest.title || !!latest.forkedFrom) && !latest.delegatedFrom;
         if (first) {
-          latest.title = promptTitle(text) ?? attachments?.[0].name;
+          latest.title ??= promptTitle(text) ?? attachments?.[0].name;
           latest.titleSource = "prompt";
         }
         const snoozed = byUser && latest.snoozedUntil !== undefined;

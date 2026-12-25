@@ -100,13 +100,18 @@ export function saveOpened(runs: Runs, request: Request, session: Session, { liv
   runs.live.set(session.id, live);
 }
 
+function forkTitle(title = "Untitled") {
+  const base = title.replace(/(?:（分叉）| \(fork\))+$/u, "");
+  return base + (/\p{Script=Han}/u.test(base) ? "（分叉）" : " (fork)");
+}
+
 export async function forkSession(runs: Runs, request: Request, command: ForkSession, signal: AbortSignal) {
   const { sessionId, at, title, replayBudgetTokens } = command;
   const source = runs.store.session(sessionId);
   const preference = runs.preference(sessionId);
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
-    remote: source.remote, config: source.config, title, titleSource: title ? "user" : undefined,
+    remote: source.remote, config: source.config, title: title ?? forkTitle(source.title), titleSource: title ? "user" : undefined,
     canDelegate: source.canDelegate, unattended: false,
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
   };
