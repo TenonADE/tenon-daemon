@@ -10,7 +10,7 @@ import { hash, randomUUID } from "node:crypto";
 import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
-  type AgentMessageItem, type MessageMatches, type SearchMessages, type UserMessageItem,
+  type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
   type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
@@ -30,6 +30,20 @@ type Draft<T> = T extends SessionEvent ? Omit<T, "seq" | "sessionId"> : never;
 export type NewEvent = Draft<SessionEvent>;
 type Receipt = { request: Request; result: CommandResult };
 type Listener = (seq: number) => void;
+
+function messageText(item: UserMessageItem | AgentMessageItem | QuestionBatchItem) {
+  if (item.type === "questionBatch") {
+    return item.results?.map(({ option, text }, index) =>
+      option === undefined ? text : item.questions[index]!.options[option]!.label).filter(Boolean).join("\n");
+  }
+  if (item.type === "userMessage") {
+    if (item.origin) return;
+    // 早期审批唤醒没标 origin，只识别当时的完整通知格式。
+    if (/^<tenon-event kind="approval">\n[^\n]+\nUse approve or escalate\.[^\n]*\n\{"delegationId":.*\n<\/tenon-event>$/u.test(item.text)) return;
+    if (item.answersTo) return item.answersTo.text;
+  }
+  return item.text;
+}
 
 function messageSnippet(text: string, hit: RegExpExecArray) {
   let start = Math.max(0, hit.index - 48), end = hit.index + hit[0].length + 48;
@@ -142,21 +156,22 @@ export class Store {
     return sessions.filter(session => (!projectId || session.projectId === projectId) && (includeArchived || !hidden(session)));
   }
 
-  async searchMessages({ query, limit }: SearchMessages, projects: Set<string>, signal: AbortSignal): Promise<MessageMatches> {
+  async searchMessages({ query, limit, sessionId: target }: SearchMessages, projects: Set<string>, signal: AbortSignal): Promise<MessageMatches> {
     const result: MessageMatches = { type: "MessageMatches", matches: [], hasMore: false };
     query = query.trim();
     if (!query) return result;
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
-    const perSession = Math.min(3, Math.ceil(limit / 2));
+    const perSession = target ? limit : Math.min(3, Math.ceil(limit / 2));
     const counts = new Map<string, number>();
+    const more = new Set<string>();
     // 分叉前缀和回放提示在别的表。条目按首次写入顺序分配 rowid，同毫秒也有先后。
-    const rows = this.db.prepare(`SELECT session_id, CASE WHEN json_extract(payload, '$.type') IN ('userMessage', 'agentMessage')
-      THEN payload END AS message FROM items ORDER BY rowid DESC`);
+    const rows = this.db.prepare(`SELECT session_id, CASE WHEN json_extract(payload, '$.type') IN ('userMessage', 'agentMessage', 'questionBatch')
+      THEN payload END AS message FROM items ${target ? "WHERE session_id = ?" : ""} ORDER BY rowid DESC`);
     // 插件唤醒标在轮次上。同一轮后续的用户插话仍可搜。
     const wake = this.db.prepare(`SELECT 1 FROM turns WHERE id = ? AND json_extract(payload, '$.origin') IS NOT NULL
       AND json_extract(payload, '$.text') = ?`);
     let next = 0;
-    for (const row of rows.iterate()) {
+    for (const row of rows.iterate(...(target ? [target] : []))) {
       // 连续的工具输出也要让出事件循环，不能只在命中时检查取消。
       if (performance.now() >= next) {
         await setImmediate();
@@ -166,29 +181,34 @@ export class Store {
       if (!row.message) continue;
       const sessionId = String(row.session_id);
       const count = counts.get(sessionId) ?? 0;
-      if (count >= perSession && result.hasMore) continue;
-      const item = JSON.parse(String(row.message)) as UserMessageItem | AgentMessageItem;
-      if (item.parentItemId || item.text.startsWith("<tenon-event ")) continue;
-      const user = item.type === "userMessage";
-      if (user && item.origin) continue;
-      const text = this.remote.redact(item.turnId, user && item.answersTo ? item.answersTo.text ?? "" : item.text);
+      if (more.has(sessionId) || (!count && result.hasMore && result.matches.length === limit)) continue;
+      const item = JSON.parse(String(row.message)) as UserMessageItem | AgentMessageItem | QuestionBatchItem;
+      if (item.parentItemId) continue;
+      const body = messageText(item);
+      if (!body) continue;
+      const text = this.remote.redact(item.turnId, body);
       const hit = pattern.exec(text);
       if (!hit) continue;
       const session = this.session(sessionId);
       if (!projects.has(session.projectId)) continue;
-      if (user && (session.kind === "subagent" || this.work.byAgent(sessionId, item) || wake.get(item.turnId, item.text))) continue;
+      if (item.type === "userMessage" && (session.kind === "subagent" ||
+          this.work.byAgent(sessionId, item) || wake.get(item.turnId, item.text))) continue;
       if (count >= perSession || result.matches.length === limit) {
         result.hasMore = true;
+        if (target) break;
+        if (count) more.add(sessionId);
       } else {
         counts.set(sessionId, count + 1);
         result.matches.push({
-          sessionId, itemId: item.id, role: user ? "user" : "assistant", startedAt: item.startedAt!,
+          sessionId, itemId: item.id, role: item.type === "agentMessage" ? "assistant" : "user", startedAt: item.startedAt!,
           ...messageSnippet(text, hit),
           ...(this.archived(session).length && { archived: true, projectId: session.projectId, title: session.title }),
         });
       }
-      if (result.hasMore && result.matches.length === limit) break;
+      // 总数已满时，仍需确认已展示的哪些对话还有更早的命中。
+      if (result.matches.length === limit && more.size === counts.size) break;
     }
+    if (more.size) result.moreSessionIds = [...more];
     return result;
   }
 

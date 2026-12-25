@@ -1,6 +1,7 @@
-import { PROTOCOL_VERSIONS, type SearchMessages } from "@tenonade/protocol";
+import { PROTOCOL_VERSIONS, type BatchQuestion, type SearchMessages } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
 import { Client } from "../src/api/client.js";
+import { tenonEvent } from "../src/core/history.js";
 import { clientFeatures } from "../src/peers/features.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -47,7 +48,10 @@ it("跳过工具、思考、自动消息、附件和拼接问答，先脱敏再�
     { type: "ItemAdded", item: { ...user, id: "wake" } },
     { type: "ItemAdded", item: { ...user, id: "steer", text: "隐藏插话", origin: { kind: "session", sessionId: "s" } } },
     { type: "ItemAdded", item: { ...user, id: "reply", text: "隐藏回复", replyFrom: "s" } },
-    { type: "ItemAdded", item: { ...user, id: "review", text: '<tenon-event kind="approval">隐藏</tenon-event>' } },
+    { type: "ItemAdded", item: { ...user, id: "review", text: tenonEvent("approval",
+      'Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n{"delegationId":"d","approvalId":"隐藏"}') } },
+    { type: "ItemAdded", item: { ...user, id: "tag", text: '<tenon-event kind="approval">原样粘贴</tenon-event>' } },
+    { type: "ItemAdded", item: { ...base, type: "agentMessage", id: "example", text: '<tenon-event kind="plugin">原样粘贴</tenon-event>' } },
     { type: "ItemAdded", item: { ...base, type: "reasoning", id: "reason" } },
     { type: "ItemAdded", item: { type: "tool", id: "cmd", turnId, kind: "execute", status: "completed",
       title: "command", command: "echo", output: "隐藏", locations: [], content: [], rawInput: null } },
@@ -58,10 +62,39 @@ it("跳过工具、思考、自动消息、附件和拼接问答，先脱敏再�
   ]);
   store.remote.filterReceipt(turnId, text => text.replaceAll("隐藏密文", "[redacted]"));
   expect(await call(search("隐藏"))).toMatchObject({ matches: [], hasMore: false });
+  expect(await call(search("原样粘贴"))).toMatchObject({ matches: [{ itemId: "example" }, { itemId: "tag" }] });
   expect(await call(search("正文"))).toMatchObject({ matches: [
     { itemId: "a", snippet: "[redacted] 正文", matchStart: 11, matchEnd: 13 },
     { itemId: "answer", snippet: "正文" },
   ] });
+});
+
+it("只搜提问卡上选中的标签和自填答案，附言单独定位", async () => {
+  const { create, store, call } = testCore(new FakeRuntime());
+  const { id: sessionId } = await create();
+  const turnId = "t";
+  const question = (title: string): BatchQuestion => ({ title, question: title + "怎么选",
+    options: [{ label: "导出 CSV", description: "简单" }, { label: "导出 JSON", description: "灵活" }] });
+  store.commit(sessionId, [
+    { type: "TurnStarted", turn: { type: "Turn", id: turnId, runId: store.lastRun(sessionId).id, status: "running",
+      config: {}, text: "答题" } },
+    { type: "ItemAdded", item: { type: "questionBatch", id: "card", turnId, status: "answered",
+      questions: [question("格式"), question("时间"), question("范围")],
+      results: [{ option: 1 }, { text: "下周三发布" }, {}] } },
+    { type: "ItemAdded", item: { type: "userMessage", id: "note", turnId, status: "completed",
+      text: "Q: 格式怎么选\nA: 导出 JSON\nQ: 时间怎么选\nA: 下周三发布\nQ: 范围怎么选\nA: (no answer)\n\n另附", answersTo: { itemId: "card", text: "另附" } } },
+  ]);
+  for (const query of ["JSON", "周三"]) {
+    const result = await call(search(query));
+    expect(result).toMatchObject({ matches: [{ itemId: "card", role: "user", snippet: "导出 JSON\n下周三发布" }], hasMore: false });
+    if (result.type !== "MessageMatches") throw new Error("Expected message matches");
+    const { snippet, matchStart, matchEnd } = result.matches[0]!;
+    expect(snippet.slice(matchStart, matchEnd)).toBe(query);
+  }
+  expect(await call(search("另附"))).toMatchObject({ matches: [{ itemId: "note", snippet: "另附" }] });
+  for (const query of ["格式", "怎么选", "CSV", "灵活", "no answer"]) {
+    expect(await call(search(query))).toMatchObject({ matches: [], hasMore: false });
+  }
 });
 
 it("委派任务不算用户输入，归档上级后仍能查子对话回复", async () => {
@@ -84,10 +117,35 @@ it("新对话不挤掉较早的命中，单个对话和总条数截断都返回 
     await call({ type: "SendTurn", sessionId: id, text: "相同" + n });
   }
   await vi.waitFor(async () => expect(await call(search("相同", 2))).toMatchObject({
-    matches: sessions.slice(0, 2).map(sessionId => ({ sessionId })), hasMore: true,
+    matches: sessions.slice(0, 2).map(sessionId => ({ sessionId })), hasMore: true, moreSessionIds: sessions.slice(0, 2),
   }));
   expect(await call(search("相同3", 2))).toMatchObject({ matches: [{ role: "assistant" }], hasMore: true });
   expect(await call(search("相同3", 4))).toMatchObject({ matches: [{ role: "assistant" }, { role: "user" }], hasMore: false });
+});
+
+it("全局搜索只标出还有命中的对话，指定对话时可继续查到第 4 条及更早消息", async () => {
+  const { client, create, home } = await launch();
+  const { id: sessionId } = await create();
+  const other = await create();
+  for (const [id, text] of [[sessionId, "共同 1"], [sessionId, "共同 2"], [sessionId, "共同 3"], [other.id, "共同 4"]] as const) {
+    await client.request({ type: "SendTurn", sessionId: id, text });
+    await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: id })).entities.at(-1))
+      .toMatchObject({ status: "completed" }));
+  }
+  const all = await client.request(search("共同"));
+  expect(all.matches.map(m => m.sessionId)).toEqual([other.id, other.id, sessionId, sessionId, sessionId]);
+  expect(all.moreSessionIds).toEqual([sessionId]);
+  expect(all.hasMore).toBe(true);
+  expect(await client.request(search("共同", 3))).toMatchObject({ moreSessionIds: [sessionId], hasMore: true });
+  const limited = await client.request({ ...search("共同", 4), sessionId });
+  expect(limited.matches.map(m => m.snippet)).toEqual(["共同 3", "共同 3", "共同 2", "共同 2"]);
+  expect(limited.hasMore).toBe(true);
+  expect(limited).not.toHaveProperty("moreSessionIds");
+  const full = await useCli(home)("session", "search", "共同", "--session", sessionId, "--limit", "6");
+  expect(full.matches).toHaveLength(6);
+  expect(full.matches.at(-1)).toMatchObject({ sessionId, snippet: "共同 1" });
+  expect(full.hasMore).toBe(false);
+  expect(await client.request(search("共同", 1))).toMatchObject({ moreSessionIds: [other.id] });
 });
 
 it("Cancel 中止服务端扫描，同连接仍可发请求", async () => {

@@ -1155,7 +1155,10 @@ export class Core {
           events.push({ type: "TurnStarted", turn });
         } else {
           if (batch) events.push({ type: "ItemUpdated", item: batch.item });
-          events.push(...startTurn(turn, attachments, itemId, batch?.answersTo, sender && { kind: "session", ...sender }));
+          const origin: UserMessageItem["origin"] = delivery && "approvalId" in delivery
+            ? { kind: "delegation", delegationId: delivery.delegationId }
+            : sender && { kind: "session", ...sender };
+          events.push(...startTurn(turn, attachments, itemId, batch?.answersTo, origin));
         }
         const running = this.delegateRunning(session, permission(live.runtime, config, live.native));
         const plugins = this.plugins.enabled(session).map(p => p.manifest);

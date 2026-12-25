@@ -634,6 +634,9 @@ it.each(["approve", "escalate", "human", "cancel", "unattended", "disable", "too
   const { id: approvalId, turnId } = (await approval())!;
   await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
   expect(driver.turns.at(-1)?.text).toContain(approvalId);
+  expect((await client.request({ type: "GetSnapshot", sessionId: parent })).items).toContainEqual(expect.objectContaining({
+    type: "userMessage", origin: { kind: "delegation", delegationId: "d" },
+  }));
   const reason = "Read is in scope.";
   const decision = { type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason } as const;
   const denied = { detail: { code: "PermissionDenied" } };

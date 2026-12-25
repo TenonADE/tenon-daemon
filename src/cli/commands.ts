@@ -288,8 +288,9 @@ export function program() {
 
   const session = cli.command("session");
   session.command("search <query>").description("Search user messages and assistant replies, including archived sessions")
-    .option("--limit <count>", "Maximum number of messages", "20").action((query, { limit }) =>
-      withClient(client => client.request({ type: "SearchMessages", query, limit: Number(limit) })));
+    .option("--session <id>", "Search only this session")
+    .option("--limit <count>", "Maximum number of messages", "20").action((query, { limit, session }) =>
+      withClient(client => client.request({ type: "SearchMessages", sessionId: session, query, limit: Number(limit) })));
   session.command("files <sessionId> [query]").description("Find files in the directory a session works in, skipping ignored ones")
     .option("--limit <count>", "Maximum number of files", "20").action((sessionId, query = "", { limit }) =>
       withClient(client => client.request({ type: "SearchFiles", sessionId, query, limit: Number(limit) })));
