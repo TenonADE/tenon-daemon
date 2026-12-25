@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AcceptRemoteDelegation, Delegate, PeerAccess, PermissionMode } from "@tenonade/protocol";
@@ -123,6 +123,29 @@ it("双端独立关闭，拒绝离线、设备不符和缺提交，不落本机�
   expect((await client.request({ type: "GetSnapshot", sessionId: command.sessionId })).items).toEqual([]);
   expect(driver.turns).toHaveLength(0);
   expect(origin.turns).toHaveLength(0);
+});
+
+it("跨机工作区由执行端归档，保留未跟踪文件，清理后恢复只可查记录", async () => {
+  const { connect, send, target, card, driver, clone } = await setup();
+  await connect();
+  const first = await send();
+  const path = first.workspace!.path;
+  expect(first.workspace).toMatchObject({ repositories: ["."], notice: expect.stringContaining("Uncommitted") });
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  expect(driver.turns[0]!.text).toContain(path);
+  const sessionId = first.childSessionId!;
+  const archive = (archived: boolean) => target.client.request({ type: "UpdateSession", sessionId, archived });
+  const file = join(path, "keep");
+  writeFileSync(file, "work");
+  expect(await archive(true)).toMatchObject({ archived: true, workspaceNotices: [{ path, reason: "changes" }] });
+  expect(existsSync(file)).toBe(true);
+  await archive(false);
+  unlinkSync(file);
+  await archive(true);
+  expect(existsSync(path)).toBe(false);
+  expect(existsSync(clone)).toBe(true);
+  expect(await archive(false)).toMatchObject({ workspaceNotices: [{ path, reason: "missing" }] });
+  await expect(target.client.request({ type: "SendTurn", sessionId, text: "again" })).rejects.toMatchObject(error("WorkspaceUnavailable"));
 });
 
 it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会话，重试和重启不再发送", async () => {

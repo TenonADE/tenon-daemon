@@ -46,12 +46,13 @@ export type Outbound = {
   pendingCancels: string[];
 };
 export type RemoteUpdate = Partial<Pick<RemoteDelegationChanged, "state" | "permissionMode" | "reason" | "pending">
-  & Pick<Delegation, "runtimeId" | "effectiveAccess">>;
+  & Pick<Delegation, "runtimeId" | "effectiveAccess" | "workspace">>;
 
 function applyUpdate(record: Inbound | DelegationItem, patch: RemoteUpdate) {
   const { state, permissionMode, runtimeId, effectiveAccess, pending, reason } = patch;
   const d = record.delegation;
   if (state) d.state = state;
+  if (patch.workspace) d.workspace = patch.workspace;
   if (permissionMode) d.permissionMode = permissionMode;
   if (runtimeId) d.runtimeId = runtimeId;
   if (effectiveAccess) d.effectiveAccess = effectiveAccess;

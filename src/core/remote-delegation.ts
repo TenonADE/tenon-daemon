@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { workspaceRoot } from "../workspaces/archive.js";
+import { removeWorkspace } from "../workspaces/remove.js";
+import type { WorkspaceRecord } from "../workspaces/index.js";
 import {
   checkDelegationTree, type DelegationTree, type CancelRemoteDelegation, type AckRemoteReceipt, type PeerEvent, type RemoteDelegationKey, type Delegation,
   remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
@@ -159,9 +161,9 @@ export class RemoteDelegations {
     const previous = link.item.delegation;
     if (previous.childSessionId === delegation.childSessionId && previous.state === delegation.state &&
         previous.runtimeId === delegation.runtimeId && previous.permissionMode === delegation.permissionMode &&
-        previous.effectiveAccess === delegation.effectiveAccess && link.item.reason === reason) return;
+        previous.effectiveAccess === delegation.effectiveAccess && previous.workspace?.path === delegation.workspace?.path && link.item.reason === reason) return;
     const patch = delegation.revision === link.revision ? { ...delegation, reason }
-      : { childSessionId: delegation.childSessionId, runtimeId: delegation.runtimeId };
+      : { childSessionId: delegation.childSessionId, runtimeId: delegation.runtimeId, workspace: delegation.workspace };
     this.runs.store.remote.updateOutbound(link.request.key, patch);
   }
 
@@ -679,9 +681,10 @@ export class RemoteDelegations {
     this.starting.set(id, starting);
     const operation = AbortSignal.any([starting.signal, this.shutdown]);
     let live: LiveRun | undefined;
+    const root = workspaceRoot(this.runs.config);
+    let workspace: WorkspaceRecord | undefined;
     try {
-      const root = join(dirname(this.runs.config), "data", "workspaces");
-      const workspace = await createWorkspace(store, project, resolvedCommit, root);
+      workspace = await createWorkspace(store, project, resolvedCommit, root);
       checkCancelled(operation);
       store.remote.bindWorkspace(id, workspace.id);
       const child: Session = {
@@ -700,13 +703,13 @@ export class RemoteDelegations {
       this.start(child, live, task);
       return status(store.remote.byChild(id)!);
     } catch (error) {
+      await live?.native.close();
+      if (workspace) await removeWorkspace(workspace, root);
       if (starting.signal.aborted) {
-        await live?.native.close();
         return status(store.remote.byChild(id)!);
       }
       const reason = error instanceof RequestError ? error.message.slice(0, 256) : "Runtime start failed";
       store.remote.change(id, { state: "failed", reason });
-      await live?.native.close();
       throw error;
     } finally {
       this.starting.delete(id);

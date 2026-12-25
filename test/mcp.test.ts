@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -100,6 +101,38 @@ it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => 
   await client.request({ type: "SetDelegationTools", sessionId, enabled: false });
   expect((await get()).totalEstimatedTokens).toBe(0);
   expect(await mcp.call("list_runtimes", {}, true)).toMatchObject({ code: "PermissionDenied" });
+});
+
+it("本机 MCP 委派默认沿用目录，显式独立工作区时双方收到说明，归档后清理", async () => {
+  const path = tempHome();
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: path, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
+    "commit", "--allow-empty", "-m", "initial");
+  const { client, files, runtime, start, driver } = await fixture();
+  const project = await client.request({ type: "AddProject", path });
+  const { id } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id });
+  const mcp = await stdio(files.socket, id);
+  const args = { targetRuntimeId: runtime.id, task: "test", canDelegate: false, notification: "none" };
+  expect(await mcp.call("delegate", { ...args, delegationId: "normal" })).not.toHaveProperty("workspace");
+  expect(start.mock.calls.at(-1)![0].project.path).toBe(path);
+  const job = { ...args, delegationId: "isolated", worktree: true, canDelegate: true };
+  const { workspace, childSessionId } = await mcp.call("delegate", job);
+  expect(workspace).toMatchObject({ repositories: ["."], notice: expect.stringContaining("Uncommitted") });
+  expect(workspace.path).toMatch(new RegExp("^" + files.data + "/workspaces/"));
+  expect(start.mock.calls.at(-1)![0].project.path).toBe(workspace.path);
+  await vi.waitFor(async () => expect(await mcp.call("delegate", job)).toMatchObject({ state: "completed" }));
+  expect(driver.turns.at(-1)!.text).toContain(workspace.notice);
+  const sub = await stdio(files.socket, childSessionId);
+  const shared = await sub.call("delegate", { ...args, delegationId: "shared" });
+  expect(shared.workspace.path).toBe(workspace.path);
+  await vi.waitFor(async () => expect(await client.request({
+    type: "UpdateSession", sessionId: shared.childSessionId, archived: true,
+  })).toMatchObject({ workspaceNotices: [{ reason: "shared" }] }));
+  expect(existsSync(workspace.path)).toBe(true);
+  await client.request({ type: "UpdateSession", sessionId: childSessionId, archived: true });
+  expect(existsSync(workspace.path)).toBe(false);
+  expect(existsSync(path)).toBe(true);
 });
 
 it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开关", async () => {
@@ -408,19 +441,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(711);
+  const original = await measure(748);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("86b232f74d54228c21e76827c5161a67e197fd7d9e794d8994ab0feef026b763");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("a1c6f78d2981c91b7c42dcdc33940411706ee0cbb75bd1d2bb9c4414ba57a216");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(827);
+  await measure(864);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(827);
+  await measure(864);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(711)).toBe(original);
+  expect(await measure(748)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {

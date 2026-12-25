@@ -15,7 +15,9 @@ import { bound, readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerPlugins } from "../peers/plugins.js";
 import { PluginHost } from "../plugins/host.js";
-import { workspaceResolver } from "../workspaces/index.js";
+import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
+import { removeWorkspace } from "../workspaces/remove.js";
+import { createWorkspace, workspaceInfo, workspaceResolver, type WorkspaceRecord } from "../workspaces/index.js";
 import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
 import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
@@ -36,7 +38,7 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
-import { Delegations, delegatedTitle, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
+import { Delegations, checkCard, delegatedTitle, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
@@ -356,7 +358,22 @@ export class Core {
         }
         const result = this.store.updateSession(request, command);
         if (command.title !== undefined) this.titles.get(command.sessionId)?.cancel();
-        if (targets) await this.release(targets);
+        if (command.archived !== undefined) {
+          const ids = targets || this.store.sessionTree(command.sessionId).map(row => row.id);
+          // release 在第一次 await 前取走空闲 Run。清理期间阻止续聊或分叉重新占用目录。
+          const closed = targets && this.release(targets);
+          if (targets) for (const id of targets) this.opening.set(id, new AbortController());
+          try {
+            await closed;
+            const notices = await archiveWorkspaces(this.store, ids, this.runs.config, command.archived);
+            if (notices.length) return { ...result, workspaceNotices: notices };
+          } finally {
+            if (targets) for (const id of targets) {
+              this.opening.delete(id);
+              this.notify(id);
+            }
+          }
+        }
         return result;
       }
       case "UpdateGroup": {
@@ -895,7 +912,9 @@ export class Core {
       if (!this.remote) fail("TargetOffline", "Peer is not connected");
       return this.remote.launch(parent, command, path, signal, turnId, prior);
     }
-    if (!this.runs.projects().some(p => p.id === (command.projectId ?? parent.projectId))) {
+    if (command.worktree && command.workspaceProvider) fail("InvalidArguments", "worktree is unavailable with remote hand");
+    const project = this.runs.projects().find(p => p.id === (command.projectId ?? parent.projectId));
+    if (!project) {
       fail("NotFound", "Unknown target project");
     }
     const mirror = command.workspaceProvider && command.targetPeerId ?
@@ -936,7 +955,21 @@ export class Core {
       this.store.commit(parent.id, [update(pending)]);
     }
     let live: LiveRun | undefined;
+    let created: WorkspaceRecord | undefined;
+    const root = workspaceRoot(this.runs.config);
     try {
+      if (command.worktree) {
+        const inherited = child.workspaceId ? this.store.getWorkspace(child.workspaceId) : undefined;
+        if (child.workspaceId && !inherited) fail("WorkspaceUnavailable", "Parent workspace is unavailable");
+        created = await createWorkspace(this.store, project, undefined, root, inherited);
+        child.workspaceId = created.id;
+        checkCancelled(signal);
+      }
+      const workspace = child.workspaceId && this.store.getWorkspace(child.workspaceId);
+      if (workspace) {
+        pending = transition(pending, pending.delegation.state, { workspace: workspaceInfo(workspace) });
+        checkCard(pending);
+      }
       live = await openDelegated(this.runs, child, target, command, signal);
       checkCancelled(signal);
       checkChild(child.config, live);
@@ -957,6 +990,7 @@ export class Core {
       this.store.commit(parent.id, [update(failed)]);
       this.links.treeChanged(parent.id);
       await live?.native.close();
+      if (created) await removeWorkspace(created, root);
       if (stopped) return failed.delegation;
       throw error;
     }
@@ -966,6 +1000,8 @@ export class Core {
     const turn = this.turn(live.run, task, child.config);
     const itemId = randomUUID();
     const { sessionId, peerId } = child.delegatedFrom!;
+    const record = child.workspaceId && this.store.getWorkspace(child.workspaceId);
+    const workspace = record ? workspaceInfo(record) : undefined;
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
     this.store.keepListFields(child);
     this.store.commitBatch([
@@ -977,11 +1013,11 @@ export class Core {
       if (plugins.some(p => p.contributes.turnHooks?.includes("starting"))) this.store.work.markUnsent(turn.id);
       if (parent) this.links.treeChanged(parent.sessionId, child.id);
       if (child.delegatedFrom?.peerId) this.store.remote.change(child.id, {
-        state: "running", permissionMode: permission(live.runtime, child.config, live.native),
+        state: "running", permissionMode: permission(live.runtime, child.config, live.native), workspace,
       });
     });
     if (child.remote) this.sessionBound(child);
-    this.begin(live, { ...turn, text: agentEvent("task", { sessionId, remote: !!peerId }, task) }, plugins);
+    this.begin(live, { ...turn, text: agentEvent("task", { sessionId, remote: !!peerId, workspace }, task) }, plugins);
   }
 
   private turn(run: Run, text: string, config: Session["config"]): Turn {

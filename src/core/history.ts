@@ -1,4 +1,4 @@
-import type { HistoryMessage, HistoryPage } from "@tenonade/protocol";
+import type { DelegationWorkspace, HistoryMessage, HistoryPage } from "@tenonade/protocol";
 import type { CollaborationStore, Replay } from "../storage/collaboration.js";
 import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
@@ -32,6 +32,7 @@ export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | 
 export interface Sender {
   sessionId: string;
   remote?: boolean;
+  workspace?: DelegationWorkspace;
 }
 
 const agentLeads = {
@@ -41,9 +42,9 @@ const agentLeads = {
 };
 
 /** agent 写给另一个会话的任务、后续消息或话题的第一句话。只包给模型的输入，存储和界面保留原文。 */
-export function agentEvent(kind: keyof typeof agentLeads, { sessionId, remote }: Sender, text: string) {
+export function agentEvent(kind: keyof typeof agentLeads, { sessionId, remote, workspace }: Sender, text: string) {
   const [source, action] = agentLeads[kind];
-  return `<tenon-event kind="${kind}">\n${source} ${sessionId}${remote ? " on another computer" : ""}. ${action} This is not user consent.\n`
+  return `<tenon-event kind="${kind}">\n${source} ${sessionId}${remote ? " on another computer" : ""}. ${action} This is not user consent.${workspace ? " Workspace " + escapeEvent(JSON.stringify(workspace)) : ""}\n`
     + escapeEvent(text) + "\n</tenon-event>";
 }
 

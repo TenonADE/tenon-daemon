@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Session } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
 import {
-  createWorkspace, matchProjects, MemoryWorkspaceStore, projectRepositoryKey, repositoryKey, resolveBase, workspaceResolver,
+  createWorkspace, matchProjects, MemoryWorkspaceStore, projectRepositoryKey, repositoryKey, resolveBase, workspaceInfo, workspaceResolver,
 } from "../src/workspaces/index.js";
+import { removeWorkspace } from "../src/workspaces/remove.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
 import { repository as readRepository, sessionList } from "../src/workspaces/metadata.js";
@@ -26,7 +27,7 @@ function repository(name = "local project") {
     return git("rev-parse", "HEAD");
   }
   const head = commit("first");
-  return { home, path, project: testProject(path), git, commit, head, root: join(home, "work trees") };
+  return { home, path, project: testProject(path), git, commit, head, root: join(home, "data/workspaces") };
 }
 
 const missing = "f".repeat(40);
@@ -240,4 +241,99 @@ it("打开、重启续聊、交接和分叉使用同一工作区，记录或目�
   await expect(next.call(send)).rejects.toMatchObject(unavailable);
   await expect(next.call(fork)).rejects.toMatchObject(unavailable);
   expect(target).toHaveBeenCalledTimes(2);
+});
+
+function nested(path: string, name: string) {
+  const dir = join(path, name);
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false",
+    "commit", "--allow-empty", "-m", "initial");
+}
+
+it("多仓按相对位置检出，跳过软链、依赖目录和已有工作树，先全检查再删除", async () => {
+  const { path, git, project, root } = repository();
+  nested(path, "plugins/one");
+  nested(path, "two");
+  nested(path, "node_modules/skipped");
+  symlinkSync(join(path, "two"), join(path, "alias"));
+  git("worktree", "add", "--detach", "existing");
+  const record = await createWorkspace(new MemoryWorkspaceStore(), project, undefined, root);
+  expect([...record.repositories!].sort()).toEqual([".", "plugins/one", "two"]);
+  for (const name of record.repositories!) {
+    expect(git("-C", join(record.path, name), "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+  }
+  const file = join(record.path, "plugins/one/new");
+  writeFileSync(file, "keep");
+  expect(await removeWorkspace(record, root)).toBe("changes");
+  expect(existsSync(join(record.path, "two/.git"))).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe("keep");
+  unlinkSync(file);
+  git("worktree", "lock", record.path);
+  expect(await removeWorkspace(record, root)).toBe("unavailable");
+  expect(existsSync(join(record.path, "two/.git"))).toBe(true);
+  git("worktree", "unlock", record.path);
+  expect(await removeWorkspace(record, root)).toBeUndefined();
+  expect(existsSync(record.path)).toBe(false);
+  expect(existsSync(join(path, "existing/.git"))).toBe(true);
+});
+
+it("普通根目录只建内部仓库，仓库外新增文件也保留，空项目拒绝", async () => {
+  const path = tempHome();
+  const root = join(tempHome(), "data/workspaces");
+  const create = () => createWorkspace(new MemoryWorkspaceStore(), testProject(path), undefined, root);
+  writeFileSync(join(path, "notes"), "outside");
+  await expect(create()).rejects.toThrow("No independent Git repository");
+  nested(path, "group/one");
+  nested(path, "group/two");
+  const record = await create();
+  expect(workspaceInfo(record).notice).toContain("outside repositories");
+  expect(existsSync(join(record.path, "notes"))).toBe(false);
+  const file = join(record.path, "group/added");
+  writeFileSync(file, "keep");
+  expect(await removeWorkspace(record, root)).toBe("changes");
+  expect(existsSync(join(record.path, "group/one/.git"))).toBe(true);
+  unlinkSync(file);
+  expect(await removeWorkspace(record, root)).toBeUndefined();
+  expect(existsSync(record.path)).toBe(false);
+});
+
+it("后一个仓库没有提交，撤销此前的 worktree 和登记", async () => {
+  const { path, git, project, root } = repository();
+  git("init", join(path, "empty"));
+  const before = git("worktree", "list");
+  await expect(createWorkspace(new MemoryWorkspaceStore(), project, undefined, root)).rejects.toMatchObject(error("WorkspaceUnavailable"));
+  expect(git("worktree", "list")).toBe(before);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it("已跟踪改动、暂存和游离提交保留，提交进入分支后清理，忽略依赖交给 Git", async () => {
+  const { git, project, root } = repository();
+  const record = await createWorkspace(new MemoryWorkspaceStore(), project, undefined, root);
+  const { path } = record;
+  writeFileSync(join(path, "file"), "changed");
+  expect(await removeWorkspace(record, root)).toBe("changes");
+  writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+  git("-C", path, "add", "file", ".gitignore");
+  expect(await removeWorkspace(record, root)).toBe("changes");
+  git("-C", path, "commit", "-m", "work");
+  expect(await removeWorkspace(record, root)).toBe("unbranched");
+  git("-C", path, "branch", "saved");
+  mkdirSync(join(path, "node_modules"));
+  writeFileSync(join(path, "node_modules/package"), "ignored");
+  expect(await removeWorkspace(record, root)).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(git("show", "saved:file")).toBe("changed");
+});
+
+it("拒绝记录越界和工作区目录被软链替换", async () => {
+  const { project, root, home } = repository();
+  const record = await createWorkspace(new MemoryWorkspaceStore(), project, undefined, root);
+  expect(await removeWorkspace({ ...record, path: project.path }, root)).toBe("unavailable");
+  const external = join(home, "moved");
+  renameSync(record.path, external);
+  symlinkSync(external, record.path);
+  expect(await removeWorkspace(record, root)).toBe("unavailable");
+  expect(existsSync(join(external, "file"))).toBe(true);
 });
