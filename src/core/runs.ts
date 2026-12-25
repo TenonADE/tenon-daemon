@@ -59,6 +59,8 @@ export interface LiveRun {
   instructions: Instructions;
   submits: boolean;
   active?: ActiveTurn;
+  /** 原生端已自己开始续写，还没为它开新一轮。 */
+  continued?: string;
   remoteDelegations: Set<string>;
 }
 

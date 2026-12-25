@@ -587,7 +587,7 @@ tenon service uninstall
 - 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志目录）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
 - 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
 - macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
-- `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，以及插件用 `keepAlive` 报告的后台工作，例如 remote hand 还在跑的命令。旧版 daemon 答不上来时按忙处理。
+- `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，Claude 还在后台跑的命令和任务，以及插件用 `keepAlive` 报告的后台工作，例如 remote hand 还在跑的命令。旧版 daemon 答不上来时按忙处理。
 - `tenon daemon stop --if-idle` 由 daemon 在同一步里判断并停止。忙时不停，输出当前状态，装成服务时也能用。桌面端更换或退出时先用它，用户确认后才用 `--force`。
 
 daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`），桌面端安装包就是这样做的。daemon 启动后从自己的环境里去掉这个变量，只在再次启动自己和插件时带上，助手和用户命令看不到它。
@@ -796,6 +796,8 @@ Pi 1.11.0 在入队前明确拒绝扩展斜杠命令时，Tenon 返回 `SessionB
 agy 1.6.1 结合 ACP 的 `invoke_subagent`、当前轮次内的原生创建记录及子任务记录里的父 ID 关联任务。只读本地 `ANTIGRAVITY_HOME`（默认 `~/.gemini/antigravity-cli`）下对应会话的记录，不按工具输出的 URI 读文件。创建回执和管理消息不能当作子任务终稿。
 
 Pi 1.10.0 在 `get_commands` 确认当前进程已加载 `npm:pi-subagents` 时声明子任务和只读子会话，实测扩展 0.90.0。扩展仅装在项目中时，以项目会话的确认结果为准，其他项目和全局目录不受影响。前台按 `runId` 和子任务序号关联，启动参数保留任务原文，结果取 `finalOutput` 或对应原生输出文件。管理命令和进度摘要不产生新卡片。
+
+Claude 一轮结束后，驱动继续读取原生输出。后台命令或任务有了结果，Claude 会自己接着回复，daemon 为它开新一轮，这一轮没有用户消息。续写刚开始时用户的消息已经发出，续写的内容并入用户那一轮，等到用户消息自己的结果才结束。远端 Run 暂不跟进续写，内容留到下一轮显示。
 
 Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件、工具调用 ID 和运行 ID 核对 `status.json`，终态后读取原文文件。父会话可先继续对话。原生记录缺失、来源不符或 daemon 关停中断观察时，卡片和子轮次标为失败，不重发任务或宣称已停止原生进程。
 

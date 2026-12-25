@@ -1167,3 +1167,96 @@ it("列出用户命令和可用的内置命令，去掉来源后缀，不发送�
     settingSources: ["user", "project", "local"] });
   expect(sent).not.toHaveBeenCalled();
 });
+
+// 帧的顺序和字段取自 Claude 2.1.354 的真实记录。
+const taskResult = { ...result, origin: { kind: "task-notification" } };
+const tasks = (...ids: string[]) => ({ type: "system", subtype: "background_tasks_changed", tasks: ids.map(task_id => ({ task_id })) });
+const reply = (id: string, text: string) => ({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+function* finished() {
+  yield { type: "system", subtype: "task_notification", status: "completed", task_id: "job", summary: "Tests completed" };
+  yield tasks();
+  yield { type: "system", subtype: "init" };
+}
+
+it("后台命令结束后 Claude 自己继续，记为新一轮，运行期间算作还有工作", async () => {
+  const release = Promise.withResolvers<void>();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const { uuid, message } of prompts) {
+      if (message.content !== "launch") {
+        yield reply("next", "42");
+        yield { ...result, user_message_uuids: [uuid], result: "42" };
+        continue;
+      }
+      yield tasks("job");
+      yield reply("first", "等测试跑完");
+      yield { ...result, user_message_uuids: [uuid] };
+      await release.promise;
+      yield* finished();
+      yield reply("later", "测试通过");
+      yield taskResult;
+    }
+  });
+  const { core, store, create, call } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  const turns = () => store.snapshot(sessionId).entities.filter(entity => entity.type === "Turn");
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(turns()).toMatchObject([{ status: "completed" }]));
+  await vi.waitFor(() => expect(store.running).toBe(false));
+  expect(core.busy).toBe(true);
+
+  release.resolve();
+  await vi.waitFor(() => expect(turns()).toMatchObject([{ status: "completed" }, { status: "completed" }]));
+  const [first, second] = turns();
+  const replies = () => store.snapshot(sessionId).items.flatMap(item => item.type === "agentMessage" ? [[item.turnId, item.text]] : []);
+  expect(replies()).toEqual([[first!.id, "等测试跑完"], [second!.id, "测试通过"]]);
+  expect(second!.text).toContain("Tests completed");
+  expect(store.snapshot(sessionId).items.filter(item => item.type === "userMessage")).toHaveLength(1);
+  await vi.waitFor(() => expect(core.busy).toBe(false));
+
+  await call({ type: "SendTurn", sessionId, text: "17+25" });
+  await vi.waitFor(() => expect(turns()).toMatchObject([{}, {}, { status: "completed" }]));
+  expect(replies().at(-1)).toEqual([turns()[2]!.id, "42"]);
+});
+
+it("续写里的工具可以正常请求授权，也能停止", async () => {
+  const stop = Promise.withResolvers<void>();
+  const asked = vi.fn();
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const { uuid } of prompts) {
+      yield tasks("job");
+      yield { ...result, user_message_uuids: [uuid] };
+      yield* finished();
+      options.canUseTool!("Write", file, tool).then(asked, asked);
+      await stop.promise;
+      yield { ...taskResult, subtype: "error_during_execution", is_error: true };
+    }
+  });
+  sdk.interrupt.mockImplementation(async () => stop.resolve());
+  const { store, create, call } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "launch" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items.find(item => item.type === "approval")).toMatchObject({ status: "pending" }));
+  const turn = store.snapshot(sessionId).entities.filter(entity => entity.type === "Turn").at(-1)!;
+  await call({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).entities.findLast(entity => entity.type === "Turn")).toMatchObject({ status: "cancelled" }));
+  expect(asked).toHaveBeenCalled();
+});
+
+it("续写已经开始时发出的消息，等到它自己的结果才结束", async () => {
+  const { session } = await open(async function* (prompts) {
+    let round = 0;
+    for await (const { uuid } of prompts) {
+      if (round++) {
+        yield* finished();
+        yield reply("later", "测试通过");
+        yield taskResult;
+        yield reply("next", "42");
+      }
+      yield { ...result, user_message_uuids: [uuid], result: "reply " + round };
+    }
+  });
+  await run(session);
+  const events = await run(session);
+  expect(events.at(-1)).toMatchObject({ type: "TurnEnded", status: "completed", finalText: "reply 2" });
+  expect(JSON.stringify(events)).toContain("42");
+});

@@ -295,7 +295,9 @@ class ClaudeSession implements RuntimeSession {
   private sdk!: ClaudeQuery;
   private pendingFrame?: ReturnType<ClaudeSession["readFrame"]>;
 
-  private suggestion?: { turnId: string; text?: string };
+  private suggestion?: { turnId: string; text: Promise<string | undefined> };
+  private idle?: { stop: AbortController; continued: Promise<string | undefined> };
+  background = false;
   private readonly usage = new ClaudeUsage();
   private active?: ActiveTurn;
   private config: SessionConfig = {};
@@ -326,34 +328,49 @@ class ClaudeSession implements RuntimeSession {
 
   private async readFrame() {
     const result = await this.sdk.next();
+    if (!result.done && result.value.type === "system" && result.value.subtype === "background_tasks_changed") {
+      this.background = result.value.tasks.some(task => !task.ambient);
+    }
     const frameId = !result.done ? logging.getStore()?.frame("claude", result.value, this.active?.id) : undefined;
     return { ...result, frameId };
   }
 
-  // SDK 的 next 没有单次取消。建议超时后保留同一次读取，由下一轮接手，不能吞掉它的首帧。
+  // SDK 的 next 没有单次取消。空闲读取停下后保留同一次读取，由下一轮接手，不能吞掉它的首帧。
   private peek() {
     return this.pendingFrame ??= this.readFrame();
   }
 
   async readSuggestion(turnId: string, signal: AbortSignal) {
     const current = this.suggestion;
-    if (current?.turnId !== turnId) return;
-    while (current.text === undefined) {
-      const { done, value: frame } = await withSignal(signal, () => this.peek());
-      if (this.suggestion !== current || done) return;
-      if (frame.type === "prompt_suggestion") {
+    if (current?.turnId === turnId) return withSignal(signal, () => current.text);
+  }
+
+  async continued() {
+    return this.idle?.continued;
+  }
+
+  // 两轮之间只由这里读取。遇到续写的首帧就停下，留给下一轮。
+  private watch(turnId?: string) {
+    const stop = new AbortController();
+    const suggestion = Promise.withResolvers<string | undefined>();
+    const read = async () => {
+      const finished: string[] = [];
+      for (;;) {
+        const { done, value: frame } = await withSignal(stop.signal, () => this.peek());
+        if (done || frame.type === "result") return;
+        if (frame.type === "assistant" || frame.type === "stream_event" || frame.type === "user" ||
+            (frame.type === "system" && frame.subtype === "init")) return finished.join("\n");
+        if (frame.type === "prompt_suggestion") {
+          suggestion.resolve(frame.session_id === this.nativeSessionId ? frame.suggestion : undefined);
+        } else if (frame.type === "rate_limit_event") this.reportQuota?.(claudeQuota(frame.rate_limit_info));
+        else if (frame.type === "system" && frame.subtype === "task_notification") finished.push(frame.summary);
         this.pendingFrame = undefined;
-        if (frame.session_id !== this.nativeSessionId) return;
-        current.text = frame.suggestion;
-        break;
       }
-      // 只跳过轮后状态，正文、工具与子任务交回正常读取流程。
-      if (frame.type === "rate_limit_event") this.reportQuota?.(claudeQuota(frame.rate_limit_info));
-      else if ((frame as SDKMessage | CommandLifecycle).type !== "command_lifecycle" &&
-        !(frame.type === "system" && ["status", "session_state_changed", "hook_response"].includes(frame.subtype))) return;
-      this.pendingFrame = undefined;
-    }
-    return current.text;
+    };
+    // 读取出错时同样留给下一轮报告。
+    const continued = read().catch(() => undefined).finally(() => suggestion.resolve(undefined));
+    this.idle = { stop, continued };
+    this.suggestion = turnId === undefined ? undefined : { turnId, text: suggestion.promise };
   }
 
   get permissionMode() {
@@ -450,7 +467,9 @@ class ClaudeSession implements RuntimeSession {
       throw error;
     }
     const previous = this.sdk;
+    this.idle?.stop.abort();
     this.suggestion = undefined;
+    this.background = false;
     this.pendingFrame = undefined;
     this.input?.end();
     this.input = input;
@@ -533,6 +552,7 @@ class ClaudeSession implements RuntimeSession {
 
   async *sendTurn(turn: RuntimeTurn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive || this.active) throw new Error("Claude session unavailable");
+    this.idle?.stop.abort();
     this.suggestion = undefined;
     const output = new TurnOutput(this.api, this.nativeSessionId, this.cwd, callbacks.forkPoint);
     const active: ActiveTurn = {
@@ -546,8 +566,10 @@ class ClaudeSession implements RuntimeSession {
     let code: string | undefined;
     let reset: number | undefined;
     try {
-      this.send(turn.text, active.promptId, turn.images);
-      callbacks.forkPoint?.(active.promptId, "input");
+      if (!turn.continues) {
+        this.send(turn.text, active.promptId, turn.images);
+        callbacks.forkPoint?.(active.promptId, "input");
+      }
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
       for (;;) {
         const { done, value: frame, frameId } = await withSignal(active.steerWait ?? active.deadline.signal, () => this.peek());
@@ -589,6 +611,14 @@ class ClaudeSession implements RuntimeSession {
           if (end && !active.steers.size && !output.waiting) break;
           continue;
         }
+        // 输入送达时续写可能已经开始，Claude 先结束续写再处理输入。续写的内容并入本轮，但它的结果不是本轮的结果。
+        if (!turn.continues && !end && frame.origin?.kind === "task-notification" && !frame.user_message_uuids?.includes(active.promptId)) {
+          code = undefined;
+          yield* converted(frameId, output.read(frame));
+          const usage = await withSignal(active.deadline.signal, () => this.usage.read(frame, this.sdk));
+          if (usage) yield usage;
+          continue;
+        }
         end = endOfTurn(frame, code, reset);
         if (frame.subtype === "success" && !frame.is_error) end.finalText = frame.result;
         // Claude 2.1.354 可能先报队列为 0，再发插话的 started。只给未确认的插话限时等回显。
@@ -620,7 +650,7 @@ class ClaudeSession implements RuntimeSession {
     if (end.status === "failed") end.error ??= turnError(end.reason ?? "");
     yield* output.finish(end);
     if (end.status === "completed" && lastMessage) callbacks.forkPoint?.(lastMessage);
-    if (end.status === "completed") this.suggestion = { turnId: turn.id };
+    this.watch(end.status === "completed" ? turn.id : undefined);
     yield end;
   }
 
@@ -661,6 +691,7 @@ class ClaudeSession implements RuntimeSession {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.idle?.stop.abort();
     this.suggestion = undefined;
     this.active?.done.abort(new Error("Claude session closed"));
     this.input?.end();

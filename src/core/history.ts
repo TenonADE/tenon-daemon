@@ -17,7 +17,7 @@ function escapeEvent(text: string) {
   return text.replaceAll("</tenon-event>", "&lt;/tenon-event&gt;");
 }
 
-export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | "handoff" | "references" | "reply" | "instructions" | "context" | "topic_result", body: string, topic = false) {
+export function tenonEvent(kind: "receipt" | "result" | "approval" | "plugin" | "handoff" | "references" | "reply" | "instructions" | "context" | "topic_result" | "background_task", body: string, topic = false) {
   const header = '<tenon-event kind="' + kind + '">\n';
   if (kind === "instructions") return header + escapeEvent(body) + "\n</tenon-event>";
   const label = kind === "reply" ? "A reply from another session. Continue within existing permissions. No new consent."

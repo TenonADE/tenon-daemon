@@ -12,7 +12,9 @@ export interface RuntimeImage {
 }
 
 /** images 只在会话支持图片输入时提供。正文已写明每个附件的保存路径。 */
-export type RuntimeTurn = Turn & { images?: RuntimeImage[] };
+export type RuntimeTurn = Turn & { images?: RuntimeImage[];
+  /** 接着读原生端自己开始的续写，不发送输入。 */
+  continues?: true };
 
 export interface OpenSession {
   /** 用户附件的保存目录，原生端应能直接读取，不另行审批。 */
@@ -130,6 +132,10 @@ export interface RuntimeSession {
   readTitle?(signal: AbortSignal, duringTurn?: boolean): Promise<string | undefined>;
   /** 仅读取该轮原生建议，不能占用下一轮的消息。 */
   readSuggestion?(turnId: string, signal: AbortSignal): Promise<string | undefined>;
+  /** 一轮结束后，等原生端因后台任务有结果而自己继续。返回触发它的说明，下一轮先开始或会话关闭时返回 undefined。 */
+  continued?(): Promise<string | undefined>;
+  /** 轮次结束后仍有后台命令或任务在原生进程里运行。 */
+  readonly background?: boolean;
   readonly modelId?: string;
   /** false 表示连接已断开或原生状态不再可信，下一轮提交前必须重开。 */
   readonly alive?: boolean;

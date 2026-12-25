@@ -641,7 +641,7 @@ export class Core {
   }
 
   private waiting(sessionId: string) {
-    return this.approvals.waiting(sessionId) || this.store.work.hasPendingWork(sessionId);
+    return this.approvals.waiting(sessionId) || this.store.work.hasPendingWork(sessionId) || !!this.runs.live.get(sessionId)?.native.background;
   }
 
   private contextStatus(session: Session) {
@@ -1087,18 +1087,11 @@ export class Core {
           if (batch) events.push({ type: "ItemUpdated", item: batch.item });
           events.push(...startTurn(turn, attachments, itemId, batch?.answersTo));
         }
-        const groups = [{ sessionId, drafts: events }];
-        const link = this.links.incoming(sessionId);
-        const mode = permission(live.runtime, config, live.native);
-        if (link) {
-          const running = transition(link, "running", { permissionMode: mode });
-          groups.push({ sessionId: link.delegation.parentSessionId, drafts: [update({ ...running, reason: undefined })] });
-        }
+        const running = this.delegateRunning(session, permission(live.runtime, config, live.native));
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
-        this.store.commitBatch(groups, request && { request, result: turn }, () => {
-          if (link) this.links.treeChanged(link.delegation.parentSessionId, sessionId);
-          if (session.delegatedFrom?.peerId) this.store.remote.change(sessionId, { state: "running", permissionMode: mode });
+        this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result: turn }, () => {
+          running.persist();
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
           if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
@@ -1145,6 +1138,7 @@ export class Core {
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
+    live.continued = undefined;
     const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder, delivery };
     if (titleText !== undefined) {
       const title = active.title = startTitle(this.runs, live, titleText, this.shutdown.signal, this.logger);
@@ -1210,8 +1204,43 @@ export class Core {
       this.runs.live.delete(run.sessionId);
       await native.close();
     }
+    if (native.continued && this.runs.live.get(run.sessionId) === live) void this.follow(live);
     // 没送到的内容等会话下次有动静再送。立刻重试多半再次失败，还会不停开新轮次。
     if (!held) this.notify(run.sessionId);
+  }
+
+  // 轮次结束后后台任务有了结果，原生端会自己继续，记为新一轮。
+  private async follow(live: LiveRun) {
+    const continued = await live.native.continued!();
+    if (continued === undefined || live.active) return;
+    live.continued = continued;
+    this.notify(live.run.sessionId);
+  }
+
+  private continueTurn(live: LiveRun, text: string) {
+    const { sessionId } = live.run;
+    return this.exclusive(sessionId, this.shutdown.signal, async () => {
+      const session = this.store.session(sessionId);
+      const turn = this.turn(live.run, tenonEvent("background_task", text), session.config);
+      const plugins = this.plugins.enabled(session).map(p => p.manifest);
+      const { groups, persist } = this.delegateRunning(session, permission(live.runtime, session.config, live.native));
+      this.store.commitBatch([{ sessionId, drafts: [{ type: "TurnStarted", turn }] }, ...groups], undefined, persist);
+      this.begin(live, { ...turn, continues: true }, plugins);
+    });
+  }
+
+  // 受托会话又开始一轮时，上级看到的状态也要回到运行中。
+  private delegateRunning(session: Session, permissionMode?: ReturnType<typeof permission>) {
+    const link = this.links.incoming(session.id);
+    return {
+      groups: link ? [{ sessionId: link.delegation.parentSessionId, drafts: [
+        update({ ...transition(link, "running", { permissionMode }), reason: undefined }),
+      ] }] : [],
+      persist: () => {
+        if (link) this.links.treeChanged(link.delegation.parentSessionId, session.id);
+        if (session.delegatedFrom?.peerId) this.store.remote.change(session.id, { state: "running", permissionMode });
+      },
+    };
   }
 
   // 输入即将交给原生端。轮前插件失败或重启时走不到这里，回执和提醒仍是待送状态。
@@ -1256,7 +1285,7 @@ export class Core {
     try {
       if (native.alive === false) throw new Error("Runtime disconnected");
       this.handOver(live, active);
-      const input = { ...turn, text: this.runs.withContext(live, turn.text) };
+      const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
       dialogs.callbacks.inputAccepted = accepted => {
         if (accepted) active.answered = true;
         else active.broken = true;
@@ -1290,7 +1319,7 @@ export class Core {
     const { work } = this.store;
     if (!submits || status !== "completed" || active.skipReminder || active.mute || active.cancel || native.alive === false ||
         this.cancelling.has(sessionId) || this.shutdown.signal.aborted ||
-        work.submitted(active.turn.id) || work.hasBackground(sessionId)) return;
+        work.submitted(active.turn.id) || native.background || work.hasBackground(sessionId)) return;
     return this.turn(run, tenonEvent("result", resultReminder), this.store.session(sessionId).config);
   }
 
@@ -1340,6 +1369,10 @@ export class Core {
       while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
         const live = this.runs.live.get(id);
         const active = live?.active;
+        if (live && !active && live.continued !== undefined) {
+          await this.continueTurn(live, live.continued);
+          continue;
+        }
         const steerable = live?.runtime.capabilities.steer && live.native.capabilities?.steer !== false && !!live.native.steerTurn;
         review = this.approvals.next(id);
         if (review && (!this.approvals.valid(review) || active && (active.hook || active.cancel || !steerable))) {
@@ -1478,7 +1511,7 @@ export class Core {
 
   /** 现在停止会打断工作。正在启动的轮次还没写入数据库，要看在途的操作。 */
   get busy() {
-    return this.store.running || !!this.opening.size || !!this.launching.size || !!this.notifying.size || !!this.pending.size ||
+    return this.store.running || [...this.runs.live.values()].some(live => live.native.background) || !!this.opening.size || !!this.launching.size || !!this.notifying.size || !!this.pending.size ||
       !!this.remote?.accepting.size || !!this.hosted?.busy || this.plugins.busy;
   }
 
