@@ -259,7 +259,11 @@ function acknowledge(active: ActiveTurn, frame: SDKMessage | CommandLifecycle) {
     // 保留到结果帧，以便判断是否还有下一段回复。
     if (frame.type === "result") active.steers.delete(id);
   };
-  // 回显和 started 都可能早于撤销，只认回复帧列出的已消费 UUID。
+  // 回显和 started 都可能早于撤销，只认已消费列表。
+  // 中途并入的插话，回复帧不列，结果帧要等整轮结束。Claude 2.1.354 在并入后的 status 帧就会列出，SDK 尚未声明这个字段。
+  if (frame.type === "system" && frame.subtype === "status") {
+    for (const uuid of (frame as { user_message_uuids?: string[] }).user_message_uuids ?? []) confirm(uuid);
+  }
   if (frame.type === "assistant" || frame.type === "stream_event" || frame.type === "result") {
     for (const uuid of frame.user_message_uuids ?? []) confirm(uuid);
     // 失败结果的单个 UUID 也可能只是投递失败的队列键。

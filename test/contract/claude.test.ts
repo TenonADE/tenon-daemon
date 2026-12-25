@@ -358,6 +358,31 @@ it.each(["cancelled", "discarded", "refused"])("Claude 回显和 started 后仍�
   expect((await finished).at(-1)).toMatchObject({ status: "completed" });
 });
 
+it("Claude 把插话并入正在跑的轮次后，不等整轮结束就确认", async () => {
+  const running = Promise.withResolvers<void>(), confirmed = Promise.withResolvers<void>();
+  const { session, input } = await open(async function* (prompts) {
+    let first = "";
+    for await (const prompt of prompts) {
+      if (prompt.message.content === "one") {
+        first = prompt.uuid!;
+        running.resolve();
+        continue;
+      }
+      yield { ...prompt, isReplay: true };
+      yield { type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" };
+      yield { type: "system", subtype: "status", status: "requesting", user_message_uuids: [first, prompt.uuid] };
+      await confirmed.promise;
+      yield answer;
+      yield { ...result, user_message_uuid: first, user_message_uuids: [first, prompt.uuid] };
+    }
+  });
+  const finished = run(session);
+  await running.promise;
+  await session.steerTurn!("turn", "two", input.signal);
+  confirmed.resolve();
+  expect((await finished).at(-1)).toMatchObject({ status: "completed" });
+});
+
 it("Claude 失败结果只回显队列键、不带已消费列表时不确认插话", async () => {
   const running = Promise.withResolvers<void>();
   const { session, input } = await open(async function* (prompts) {
