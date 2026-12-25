@@ -108,6 +108,31 @@ function turn(threadId, text, id) {
       send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 0 } } } });
       finish("ok");
       break;
+    case "background": {
+      const cmd = { type: "commandExecution", id: "bg", processId: "391", command: "sleep 3", source: "unifiedExecStartup" };
+      item("started", { ...cmd, status: "inProgress" });
+      item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent",
+        receiverThreadIds: ["child"], prompt: "Check" });
+      const child = (method, extra) => notify(method, { threadId: "child", turnId: "sub", ...extra });
+      child("turn/started", { turn: { id: "sub" } });
+      finish("primary");
+      process.once("message", () => {
+        item("completed", { ...cmd, status: "completed", aggregatedOutput: "late", exitCode: 0 });
+        process.once("message", () => {
+          child("item/completed", { item: { type: "agentMessage", id: "report", text: "child result" } });
+          child("turn/completed", { turn: { id: "sub", status: "completed" } });
+        });
+      });
+      break;
+    }
+    case "wake":
+      notify("turn/started", { turn: { id: turnId } });
+      finish("primary");
+      // 0.179.0 的 wake_on_agent_messages 直接推送下一轮，不再等待 turn/start。
+      notify("turn/started", { turn: { id: "wake" } });
+      notify("item/completed", { turnId: "wake", item: { type: "agentMessage", id: "msg", text: "resumed" } });
+      notify("turn/completed", { turn: { id: "wake", status: "completed" } });
+      break;
     case "commands": {
       const command = { type: "commandExecution", status: "inProgress", command: "sleep 60" };
       for (const id of ["live", "exited", "unknown"]) item("started", { ...command, id, processId: id });

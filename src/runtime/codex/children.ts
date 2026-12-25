@@ -1,7 +1,8 @@
 import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
-import { CodexItems } from "./events.js";
-import { fields, type AppServer, type Fields } from "./rpc.js";
+import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { CodexItems, turnEnded } from "./events.js";
+import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
 interface Child {
   lane: CodexItems;
@@ -10,6 +11,8 @@ interface Child {
   status?: EndStatus;
   result?: string;
   turnId?: string;
+  stream?: ReadableStreamDefaultController<RuntimeEvent>;
+  close?: () => void;
 }
 
 // 进程在 RPC 应答之前就可能推送子线程通知。接收时先建立线程归属，消费时再创建卡片。
@@ -19,6 +22,45 @@ export function receivers(item: Fields) {
     return item.receiverThreadIds.filter(id => typeof id === "string");
   }
   return [];
+}
+
+// 父轮已经结束的子线程继续向原来的只读子会话交付，不能串到下一轮。
+export class BackgroundChildren {
+  private readonly pending = new Map<string, Child>();
+
+  constructor(private changed: () => void) {}
+
+  get running() { return this.pending.size > 0; }
+
+  add(id: string, child: Child) {
+    this.pending.set(id, child);
+  }
+
+  receive({ method, params, id: request }: Incoming) {
+    const id = String(params.threadId);
+    const child = this.pending.get(id);
+    if (!child || request !== undefined) return false;
+    const { lane, stream } = child;
+    if (method === "turn/completed" || method === "thread/closed") {
+      const turn = method === "turn/completed" && fields(params.turn);
+      if (turn && turn.id !== child.turnId) return false;
+      const status = turn ? turnEnded(turn).status : "failed";
+      const result = lane.final ?? child.result;
+      this.pending.delete(id);
+      for (const event of lane.finish(status)) stream?.enqueue(event);
+      stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent });
+      child.close?.();
+      this.changed();
+    } else if (params.turnId === child.turnId) {
+      for (const event of lane.read({ method, params })) stream?.enqueue(event);
+    }
+    return true;
+  }
+
+  close() {
+    for (const child of this.pending.values()) child.close?.();
+    this.pending.clear();
+  }
 }
 
 export class Children {
@@ -40,8 +82,20 @@ export class Children {
         if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
       }
     }
-    this.threads.set(id, { lane: new CodexItems(id), task, parent });
-    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id };
+    const child: Child = { lane: new CodexItems(id), task, parent };
+    this.threads.set(id, child);
+    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id,
+      watch: signal => new ReadableStream<RuntimeEvent>({
+        start(controller) {
+          child.stream = controller;
+          const close = child.close = () => {
+            signal.removeEventListener("abort", close);
+            child.stream?.close();
+            child.stream = undefined;
+          };
+          signal.addEventListener("abort", close, { once: true });
+        },
+      }) };
   }
 
   async *activity(item: Fields, parent?: string): AsyncGenerator<RuntimeEvent> {
@@ -107,10 +161,14 @@ export class Children {
     }
   }
 
-  async *finish(end: EndStatus): AsyncGenerator<RuntimeEvent> {
+  async *finish(end: EndStatus, background: BackgroundChildren): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
       child.task ||= child.lane.task;
       child.result = child.lane.final ?? child.result;
+      if (end === "completed" && child.turnId && !child.status) {
+        background.add(id, child);
+        continue;
+      }
       if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
         try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
       }
@@ -119,8 +177,12 @@ export class Children {
         yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
       }
       yield* child.lane.finish(status);
-      yield { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
+      const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
         ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
+      if (child.stream) {
+        child.stream.enqueue(event);
+        child.close?.();
+      } else yield event;
     }
   }
 }

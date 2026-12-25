@@ -63,6 +63,7 @@ const restored = (session: Session): { sessionId: string; drafts: NewEvent[] } =
 });
 
 export class Store {
+  readonly backgroundTools = new Set<string>();
   private readonly logs = logging.getStore();
   private readonly db;
   readonly attachments: Attachments;
@@ -627,6 +628,7 @@ export class Store {
     `).all(sessionId, turnId);
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
+      if (status === "completed" && item.type === "tool" && this.backgroundTools.has(item.id)) continue;
       if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh" ||
           item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
@@ -695,7 +697,7 @@ export class Store {
       this.commit(String(row.session_id), events);
     }
     for (const row of this.db.prepare(`SELECT session_id, payload FROM items WHERE status = 'running'
-      AND json_extract(payload, '$.type') = 'pluginActivity'`).all()) {
+      AND json_extract(payload, '$.type') IN ('pluginActivity', 'tool')`).all()) {
       this.commit(String(row.session_id), [{ type: "ItemUpdated", item: { ...JSON.parse(String(row.payload)), status: "failed" } }]);
     }
     this.remote.rebuildAttention();

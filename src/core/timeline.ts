@@ -3,7 +3,7 @@ import type {
   EndStatus, QuestionAnswer, QuestionItem, Run, Session, SubagentItem, Turn, UserMessageItem,
 } from "@tenonade/protocol";
 import { turnError } from "../runtime/failure.js";
-import type { RuntimeEvent } from "../runtime/driver.js";
+import type { RuntimeEvent, RuntimeTool } from "../runtime/driver.js";
 import { fits } from "../storage/segments.js";
 import type { NewEvent, Store } from "../storage/store.js";
 
@@ -132,6 +132,15 @@ export class Timeline {
     const lastRequestAt = event.request && !event.request.subagent ? event.request.at : last?.lastRequestAt;
     this.store.commit(sessionId, [{ ...event, runId, ...(cacheTtlSeconds !== undefined && { cacheTtlSeconds }),
       ...(lastRequestAt !== undefined && { lastRequestAt }) }]);
+  }
+
+  backgroundTool(key: string) {
+    const id = this.itemId(undefined, key);
+    this.store.backgroundTools.add(id);
+    return (item: RuntimeTool) => {
+      this.store.backgroundTools.delete(id);
+      this.accept({ type: "ItemUpdated", item }, () => {});
+    };
   }
 
   private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>) {

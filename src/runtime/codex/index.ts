@@ -10,7 +10,8 @@ import { object, Stdio, string } from "../stdio.js";
 import { generateAssist } from "./assist.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
 import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
-import { receivers } from "./children.js";
+import { Continuations } from "../continuations.js";
+import { BackgroundChildren, receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
 import { Commands } from "./commands.js";
 
@@ -280,9 +281,29 @@ class CodexSession implements RuntimeSession {
   closed?: () => void;
   private readonly renamed = Promise.withResolvers<string>();
   private readonly commands: Commands;
+  private readonly next = new Continuations<Incoming>();
+  private readonly children = new BackgroundChildren(() => this.changed());
   private retired = false;
   private active?: CodexTurn;
   private closing?: Promise<void>;
+  background = false;
+  onBackgroundChange?: () => void;
+
+  private changed() {
+    const running = this.commands.running || this.children.running;
+    if (running === this.background) return;
+    this.background = running;
+    this.onBackgroundChange?.();
+  }
+
+  continued() { return this.next.wait(); }
+
+  private clear() {
+    this.next.close();
+    this.commands.close();
+    this.children.close();
+    this.changed();
+  }
 
   constructor(
     private server: AppServer,
@@ -290,7 +311,7 @@ class CodexSession implements RuntimeSession {
     private settings: ThreadConfig,
     readonly reportQuota: OpenSession["reportQuota"],
   ) {
-    this.commands = new Commands(server, nativeSessionId);
+    this.commands = new Commands(server, nativeSessionId, () => this.changed());
   }
 
   get alive() { return !this.closing && !this.retired && this.server.alive && this.settings.valid; }
@@ -326,20 +347,38 @@ class CodexSession implements RuntimeSession {
         return;
       }
       if (message.method === "thread/closed" && message.params.threadId === this.nativeSessionId) this.retired = true;
+      if (this.children.receive(message)) return;
       this.commands.receive(message);
+      if (!this.active && this.alive) {
+        if (message.method === "turn/started" && message.params.threadId === this.nativeSessionId) {
+          this.next.start(idOf(fields(message.params.turn).id));
+        }
+        if (this.next.pending) {
+          this.next.pending.frames.push(message);
+          return;
+        }
+      }
     }
+    if (!this.alive || message instanceof Error) this.clear();
     if (this.active && !this.closing) this.active.receive(message);
     else if (!(message instanceof Error) && message.id !== undefined) this.server.reject(message.id, "No active turn");
   }
 
   async *sendTurn(turn: Readonly<RuntimeTurn>, callbacks: TurnCallbacks) {
     if (!this.alive || this.active) throw new Error("Codex session closed or busy");
-    this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnOptions,
-      this.commands, () => { this.retired = true; });
+    const next = this.next.take(turn.continues);
+    const active = this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnOptions,
+      this.commands, () => { this.retired = true; }, this.children, next?.id);
+    for (const message of next?.frames ?? []) active.receive(message);
     try {
-      yield* this.active.events();
+      yield* active.events();
     } finally {
       this.active = undefined;
+      // 收到 turn/completed 时，后续帧可能已经在同一批 stdout 里排队。
+      if (this.alive) {
+        for (const message of active.late) this.receive(message);
+        this.changed();
+      } else this.clear();
     }
   }
 
@@ -366,6 +405,7 @@ class CodexSession implements RuntimeSession {
       await active.interrupt(AbortSignal.timeout(2000)).catch(() => {});
       active.receive(new Error("Codex session closed"));
     }
+    this.clear();
     await this.server.close();
     this.closed?.();
   }

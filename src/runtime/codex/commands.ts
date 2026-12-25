@@ -1,4 +1,6 @@
 import { fields, untilAbort, type AppServer, type Incoming } from "./rpc.js";
+import type { RuntimeTool, TurnCallbacks } from "../driver.js";
+import { command, status } from "./events.js";
 import { string } from "../stdio.js";
 
 // processId 是 app-server 的终端标识，不能当成本机 PID。按原生轮次隔离迟到的启动通知。
@@ -6,7 +8,20 @@ export class Commands {
   private readonly turns = new Map<string, { ids: Set<string>; interrupted: boolean }>();
   private readonly pending = new Set<Promise<void>>();
 
-  constructor(private server: AppServer, private threadId: string) {}
+  private readonly background = new Map<string, { item: RuntimeTool; finish?: (item: RuntimeTool) => void }>();
+
+  constructor(private server: AppServer, private threadId: string, private changed: () => void) {}
+
+  get running() { return this.background.size > 0; }
+
+  watch(turnId: string, item: RuntimeTool, callbacks: TurnCallbacks) {
+    this.background.set(turnId + ":" + item.id, { item, finish: callbacks.backgroundTool?.(item.id) });
+  }
+
+  close() {
+    for (const { item, finish } of this.background.values()) finish?.({ ...item, status: "cancelled" });
+    this.background.clear();
+  }
 
   private get(id: string) {
     let turn = this.turns.get(id);
@@ -26,6 +41,13 @@ export class Commands {
     if (!turnId || !processId || item.type !== "commandExecution" || item.source === "unifiedExecInteraction") return;
     const turn = this.get(turnId);
     if (method === "item/completed") {
+      const key = turnId + ":" + item.id;
+      const job = this.background.get(key);
+      if (job) {
+        this.background.delete(key);
+        job.finish?.(command(job.item.id, item, status(item, true), job.item));
+        this.changed();
+      }
       if (!turn.interrupted && (item.status === "completed" || typeof item.exitCode === "number")) turn.ids.delete(processId);
     } else if (!turn.ids.has(processId)) {
       turn.ids.add(processId);

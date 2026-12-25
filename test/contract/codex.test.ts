@@ -691,6 +691,54 @@ it("完全放开已生效但更新回执丢失，下一轮先续接受限线程�
   expect(store.lastRun(sessionId).id).not.toBe(previous.id);
 });
 
+it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开轮", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(store.session(sessionId).background).toBe(true);
+  expect(snapshot().items.filter(i => i.type === "subagent")).toMatchObject([{ status: "running" }]);
+  const command = () => snapshot().items.find(i => i.type === "tool");
+  expect(command()?.status).toBe("running");
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await vi.waitFor(() => expect(f.requests("turn/start")).toHaveLength(2));
+  f.children[0]!.send("command");
+  await vi.waitFor(() => expect(command()).toMatchObject({ status: "completed", output: "late", exitCode: 0 }));
+  expect(store.session(sessionId).background).toBe(true);
+  f.children[0]!.send("child");
+  await vi.waitFor(() => expect(snapshot().items.filter(i => i.type === "subagent")).toMatchObject([
+    { status: "completed", result: "child result" },
+  ]));
+  expect(store.session(sessionId).background).toBeUndefined();
+  expect(snapshot().entities.at(-1)).toMatchObject({ status: "running" });
+});
+
+it("Codex 空闲时进程断开，收起后台标记并结束未交回的命令和子任务", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  await vi.waitFor(() => expect(store.session(sessionId).background).toBe(true));
+  f.children[0]!.kill("SIGKILL");
+  await vi.waitFor(() => expect(store.session(sessionId).background).toBeUndefined());
+  expect(store.snapshot(sessionId).items.map(item => item.status)).not.toContain("running");
+});
+
+it("Codex 紧接主回复的原生续写记为新一轮，不发第二次输入", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "wake" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().items.filter(i => i.type === "agentMessage").map(i => i.text))
+    .toEqual(["primary", "resumed"]));
+  expect(snapshot().entities.filter(i => i.type === "Turn")).toMatchObject([{ status: "completed" }, { status: "completed" }]);
+  expect(snapshot().items.filter(i => i.type === "userMessage")).toHaveLength(1);
+  expect(f.requests("turn/start")).toHaveLength(1);
+});
+
 it("两个原生子线程独立消费同名事件，wait 不重复建卡，回读缺失的终稿", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);

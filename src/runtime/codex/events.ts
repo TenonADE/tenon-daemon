@@ -15,7 +15,7 @@ export function turnEnded(turn: Fields): End {
   return { type: "TurnEnded", status: "failed", reason, error: turnError(reason, turn.error) };
 }
 
-function status(item: Fields, done: boolean): ItemStatus {
+export function status(item: Fields, done: boolean): ItemStatus {
   if (!done) return "running";
   if (item.status === "interrupted" || item.status === "cancelled") return "cancelled";
   if (item.error || item.success === false || item.status === "failed" || item.status === "declined" ||
@@ -23,7 +23,7 @@ function status(item: Fields, done: boolean): ItemStatus {
   return "completed";
 }
 
-function command(id: string, item: Fields, state: ItemStatus, previous?: RuntimeTool): RuntimeTool {
+export function command(id: string, item: Fields, state: ItemStatus, previous?: RuntimeTool): RuntimeTool {
   const text = String(item.command || previous?.command || "");
   const command = tool(id, text ? "execute" : "other", "exec_command", text || null, state);
   if (text) {

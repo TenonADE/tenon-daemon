@@ -9,7 +9,7 @@ import { elicit } from "../elicitation.js";
 import { turnError } from "../failure.js";
 import { tool } from "../items.js";
 import { object } from "../stdio.js";
-import { Children } from "./children.js";
+import { Children, type BackgroundChildren } from "./children.js";
 import type { Commands } from "./commands.js";
 import { CodexItems, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
@@ -44,8 +44,9 @@ export class CodexTurn {
   private controller!: ReadableStreamDefaultController<Incoming | Error>;
   private readonly inbox = new ReadableStream<Incoming | Error>({
     start: controller => { this.controller = controller; },
-    cancel: () => { this.ended = true; },
   });
+  readonly late: (Incoming | Error)[] = [];
+  private readonly terminals = new Set<string>();
   private ended = false;
   private readonly deadline = new CancelDeadline();
   private cancelling?: Promise<void>;
@@ -58,9 +59,11 @@ export class CodexTurn {
     options: Fields,
     private commands: Commands,
     private retire: () => void,
+    private background: BackgroundChildren,
+    continuation?: string,
   ) {
     this.children = new Children(server, threadId);
-    this.started = untilAbort(this.start(options), this.deadline.signal);
+    this.started = continuation ? Promise.resolve(continuation) : untilAbort(this.start(options), this.deadline.signal);
   }
 
   private async start(options: Fields) {
@@ -79,7 +82,8 @@ export class CodexTurn {
   }
 
   receive(message: Incoming | Error) {
-    if (!this.ended) this.controller.enqueue(message);
+    if (this.ended) this.late.push(message);
+    else this.controller.enqueue(message);
   }
 
   async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
@@ -188,7 +192,7 @@ export class CodexTurn {
     };
     try {
       const turnId = await this.started;
-      for await (const message of this.inbox) {
+      for await (const message of this.inbox.values({ preventCancel: true })) {
         if (message instanceof Error) throw message;
         const { id, method, params } = message;
         if (method === "serverRequest/resolved") {
@@ -252,6 +256,10 @@ export class CodexTurn {
         }
         if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
+          if (!child && item.type === "commandExecution" && item.source === "unifiedExecStartup" && item.processId) {
+            if (method === "item/started") this.terminals.add(idOf(item.id));
+            else this.terminals.delete(idOf(item.id));
+          }
           if (item.type === "userMessage" && typeof item.clientId === "string") {
             const receipt = this.receipts.get(item.clientId);
             if (receipt?.threadId === thread) receipt.resolve(true);
@@ -283,6 +291,8 @@ export class CodexTurn {
     } finally {
       this.deadline.stop();
       this.ended = true;
+      this.controller.close();
+      for await (const message of this.inbox) this.late.push(message);
       for (const pending of this.requests.values()) pending.abort();
       for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
@@ -292,7 +302,16 @@ export class CodexTurn {
       await this.commands.drain();
       end = { type: "TurnEnded", status: "cancelled" };
     }
-    yield* this.children.finish(end.status);
+    if (end.status === "completed" && this.terminals.size) {
+      const turnId = await this.started;
+      for (const id of this.terminals) {
+        const item = this.root.items.get(id);
+        if (item?.type !== "tool") continue;
+        this.commands.watch(turnId, item, this.callbacks);
+        this.root.items.delete(id);
+      }
+    }
+    yield* this.children.finish(end.status, this.background);
     yield* this.root.finish(end.status);
     yield { ...end, finalText: this.root.final ?? "" };
   }
