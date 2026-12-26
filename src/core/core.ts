@@ -670,7 +670,7 @@ export class Core {
       checkCancelled(signal);
       this.store.keepListFields(session);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
-        { type: session.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
+        { type: this.store.highWater(session.id) ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ] }], { request, result: session }, () => {
         if (scratch) this.store.saveScratch(scratch);
         this.store.work.setTools(session.id, delegationTools);
@@ -1026,7 +1026,7 @@ export class Core {
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
     this.store.keepListFields(child);
     this.store.commitBatch([
-      { sessionId: child.id, drafts: [{ type: child.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+      { sessionId: child.id, drafts: [{ type: this.store.highWater(child.id) ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn, undefined, itemId)] },
       ...(parent ? [parent] : []),
     ], undefined, () => {

@@ -104,13 +104,14 @@ function bindings(args: BindingArgs, current?: SessionPlugin): SessionPlugin[] {
 }
 
 function remoteOptions(command: Command) {
-  return command.option("--peer <peerId>", "Peer ID (requires --workspace-provider)")
+  return command.option("--peer <peerId>", command.name() === "handoff"
+    ? "Remote execution peer, or mirror with --workspace-provider" : "Peer ID (requires --workspace-provider)")
     .option("--workspace-provider <pluginId>", "Workspace provider plugin ID (requires --peer)");
 }
 
-function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspaceProvider?: string }) {
+function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspaceProvider?: string }, allowExecution = false) {
   if (peer === undefined && workspaceProvider === undefined) return;
-  if (!peer || !workspaceProvider) throw new Error("Specify --peer and --workspace-provider together");
+  if (!peer || (!workspaceProvider && !allowExecution)) throw new Error("Specify --peer and --workspace-provider together");
   return { peerId: peer, workspaceProvider };
 }
 
@@ -507,7 +508,7 @@ export function program() {
     .action((sessionId, args) => {
       if (args.preview) return withClient(client => client.request({ type: "PreviewHandoff", sessionId }));
       if (!args.runtime) throw new Error("Expected --runtime or --preview");
-      const remote = remoteTarget(args);
+      const remote = remoteTarget(args, true);
       return withClient(client => client.request({
         type: "Handoff", sessionId, toRuntimeId: args.runtime, remote, config: selection(args),
       }));

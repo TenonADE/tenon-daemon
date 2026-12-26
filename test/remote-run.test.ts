@@ -173,6 +173,23 @@ it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端
   expect((await client.request(list)).runtimes).toEqual([]);
 });
 
+it("同一台电脑同一 Runtime 可在镜像和远程执行之间双向交接", async () => {
+  const driver = new FakeRuntime();
+  const openRemote = vi.fn(driver.startSession.bind(driver));
+  const { client, remote, targetRuntimeId, create, snap } = await setup(Object.assign(driver, { openRemote }));
+  const { peerId } = remote;
+  const mirror = await create();
+  await client.request({ type: "SetRemoteExecution", peerId, runtimeId: targetRuntimeId, enabled: true });
+  const exec = await client.request({ type: "Handoff", sessionId: mirror.id, toRuntimeId: targetRuntimeId, remote: { peerId } });
+  expect(exec.remote).toEqual({ peerId });
+  const back = await client.request({ type: "Handoff", sessionId: exec.id, toRuntimeId: targetRuntimeId, remote });
+  expect(back.remote).toEqual(remote);
+  expect(openRemote).toHaveBeenCalledOnce();
+  expect((await snap(exec.id)).items).toMatchObject([
+    { type: "handoff", fromSessionId: mirror.id }, { type: "handoffTo", toSessionId: back.id },
+  ]);
+});
+
 it("远端准备失败不留下新会话和交接记录", async () => {
   const { a, client, runtimeId, targetRuntimeId, settings, remote, snap } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId });

@@ -10,6 +10,7 @@ import { startDaemon } from "../src/api/server.js";
 import { paths, setLan } from "../src/paths.js";
 import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../src/runtime/driver.js";
 import { tool } from "../src/runtime/items.js";
+import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -40,9 +41,10 @@ async function collect<T>(stream: AsyncIterable<T>) {
 }
 
 const denied = { detail: { code: "PermissionDenied" } };
-async function setup() {
-  const { client, daemon, home } = await launch();
+async function setup(sessionMcp = true) {
+  const { client, daemon, home, runtime } = await launch();
   const driver = new Driver();
+  driver.capabilities.sessionMcp = sessionMcp;
   const targetHome = tempHome();
   const files = paths(targetHome);
   setLan(files.config, true);
@@ -67,7 +69,7 @@ async function setup() {
   const enable = (enabled = true) => client.request({ type: "SetRemoteExecution", ...key, enabled });
   const create = () => client.request({ type: "CreateSession", runtimeId, projectId: "work", remote: { peerId } });
   const snap = (sessionId: string) => client.request({ type: "GetSnapshot", sessionId });
-  return { home, client, grant, connect, key, driver, peer, enable, create, snap, files };
+  return { home, client, grant, connect, key, driver, peer, enable, create, snap, files, localId: runtime.id };
 }
 
 it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已有 Run", async () => {
@@ -97,6 +99,41 @@ it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已�
   await list();
   expect(listener.mock.calls.some(([cmd]) => cmd.type === "RemoteHostReply")).toBe(false);
   expect(existsSync(join(home, "closed"))).toBe(false);
+});
+
+it("交接到未启用的远程执行目标被拒绝，启用后打开失败也不留新会话", async () => {
+  const { client, driver, key, localId, enable, snap } = await setup();
+  const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId: localId, projectId: "work" });
+  const handoff = { type: "Handoff", sessionId, toRuntimeId: key.runtimeId, remote: { peerId: key.peerId } } as const;
+  const before = await snap(sessionId);
+  const open = vi.spyOn(driver, "openRemote");
+  await expect(client.request(handoff)).rejects.toMatchObject(denied);
+  expect(open).not.toHaveBeenCalled();
+  expect(await snap(sessionId)).toEqual(before);
+  await enable();
+  open.mockRejectedValueOnce(new Error("open failed"));
+  await expect(client.request(handoff)).rejects.toThrow();
+  expect(open).toHaveBeenCalledOnce();
+  expect(await snap(sessionId)).toEqual(before);
+  expect((await client.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
+});
+
+it("CLI 只传电脑即可交接到远程执行，无 MCP 的驱动也能接收交接并交回本机", async () => {
+  const { client, driver, key, localId, enable, snap, home } = await setup(false);
+  await enable();
+  const cli = useCli(home);
+  const { id } = await client.request({ type: "CreateSession", runtimeId: localId, projectId: "work" });
+  const moved = await cli("handoff", id, "--runtime", key.runtimeId, "--peer", key.peerId);
+  expect(moved.remote).toEqual({ peerId: key.peerId });
+  expect(driver.token).toBeUndefined();
+  expect((await snap(moved.id)).items).toMatchObject([{ type: "handoff", fromSessionId: id }]);
+  await client.request({ type: "SendTurn", sessionId: moved.id, text: "continue" });
+  await vi.waitFor(async () => expect((await snap(moved.id)).entities.at(-1)).toMatchObject({ type: "Turn", status: "completed" }));
+  expect(driver.turns[0]?.text).toContain('<tenon-event kind="handoff">');
+  const local = await cli("handoff", moved.id, "--runtime", localId);
+  expect(local).not.toHaveProperty("remote");
+  expect((await snap(local.id)).items).toMatchObject([{ type: "handoff", fromSessionId: moved.id }]);
+  expect((await snap(moved.id)).items.at(-1)).toMatchObject({ type: "handoffTo", toSessionId: local.id });
 });
 
 it("驱动没有 openRemote 时不开放远程执行，也不改用本地启动", async () => {
