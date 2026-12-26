@@ -5,6 +5,8 @@ import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { object, string, type Fields, type Stdio } from "../stdio.js";
 
+export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
 function modelId(model: Fields) {
   if (string(model.provider) && string(model.id)) return `${model.provider}/${model.id}`;
 }
@@ -33,7 +35,7 @@ export function catalog(response: Fields): RuntimeModel[] {
 /** Pi 设置里成对指定的默认模型。没有指定时由 Pi 按可用账号挑选，这里不猜。 */
 export function defaultModel() {
   try {
-    const file = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "settings.json");
+    const file = join(agentDir(), "settings.json");
     const { defaultProvider, defaultModel: id } = JSON.parse(readFileSync(file, "utf8"));
     return modelId({ provider: defaultProvider, id });
   } catch { /* 没有设置文件时不给默认模型。 */ }

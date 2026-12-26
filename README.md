@@ -36,7 +36,7 @@ pnpm test
 | `src/runtime/codex/` | 每个会话独立的 Codex app-server、stdio RPC 和 thread 事件映射 |
 | `src/runtime/stdio.ts` | Codex、ACP 和 Pi 共用的 LF 分帧、请求关联与进程关闭 |
 | `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity 和 Grok 的原生会话配置 |
-| `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩 |
+| `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩；`remote-extension.ts` 由 Pi 加载，把文件和命令工具转到项目所在的电脑 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
 | `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
 | `src/core/change-run.ts`、`src/core/history.ts` | 切换运行、预算回放与历史分页 |
