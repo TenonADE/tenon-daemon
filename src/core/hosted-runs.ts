@@ -10,7 +10,7 @@ import type { LanAccess } from "../api/lan-access.js";
 import type { Subscriptions } from "../api/subscriptions.js";
 import type { PeerHandler } from "../peers/manager.js";
 import { HostProxy } from "../peers/remote-host.js";
-import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
+import type { OpenSession, RuntimeDriver, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { HostedRecord } from "../storage/store.js";
@@ -127,6 +127,13 @@ export class HostedRuns {
     return { type: "PluginToolResult", text: JSON.stringify(result) };
   }
 
+  private remoteRuntime(runtime: Runtime, driver: RuntimeDriver): Runtime | undefined {
+    if (!driver.openRemote) return;
+    const override = driver.remoteCapabilities?.(runtime);
+    if (override === false) return;
+    return override ? { ...runtime, capabilities: { ...runtime.capabilities, ...override } } : runtime;
+  }
+
   private async open(source: string, command: OpenRemoteRun, signal: AbortSignal, sink: FrameSink, streams: Subscriptions) {
     const { store, registry } = this.runs;
     const { runId, sessionId, runtimeId, config, unattended, tools, resumeRunId } = command;
@@ -139,13 +146,14 @@ export class HostedRuns {
     let native: RuntimeSession | undefined;
     let placeholder: string | undefined;
     try {
-      const runtime = await untilAbort(registry.discover(runtimeId), signal);
+      const discovered = await untilAbort(registry.discover(runtimeId), signal);
       const { driver } = registry.get(runtimeId);
+      const runtime = this.remoteRuntime(discovered, driver);
+      if (!runtime || !driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
       requireConfig(runtime, config);
       const mcp = !!tools.length;
       if (mcp) requireCapability(runtime, "sessionMcp");
       if (previous) requireCapability(runtime, "resume");
-      if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
       const root = join(dirname(this.runs.config), "remote-runs");
       mkdirSync(root, { recursive: true });
       // 原生历史可能按 cwd 归档。只重建本机记录里已清理的目录，不复用仍被占用的目录。
@@ -235,13 +243,15 @@ export class HostedRuns {
       case "ListRemoteRuntimes": {
         const { registry } = this.runs;
         const { peerId, name } = this.lan.identity;
-        const runtimes = registry.list().map(runtime => ({ runtime, access, peerId, name,
-          remoteExecution: !!registry.get(runtime.id).driver.openRemote }));
+        const runtimes = registry.list().map(runtime => {
+          const effective = this.remoteRuntime(runtime, registry.get(runtime.id).driver);
+          return { runtime: effective ?? runtime, access, peerId, name, remoteExecution: !!effective };
+        });
         return { type: "RemoteRuntimes", runtimes };
       }
       case "ListRemoteCommands": {
-        const { driver } = this.runs.registry.get(command.runtimeId);
-        if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
+        const { driver, runtime } = this.runs.registry.get(command.runtimeId);
+        if (!this.remoteRuntime(runtime, driver)) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
         const commands = await driver.listHostedCommands?.(command.skills, signal) ?? [];
         this.lan.authorize(source, command);
         return { type: "CommandList", commands };

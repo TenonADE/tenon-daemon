@@ -726,3 +726,41 @@ it("续写通知到达前 A 已开始用户的一轮，续写留到那一轮之�
   expect((await items("agentMessage")).map(i => i.type === "agentMessage" && i.text)).toEqual(["next", "tests passed"]);
   expect(await items("tool")).toMatchObject([{ status: "completed" }]);
 });
+
+it("HostedRuns 按驱动 remoteCapabilities 裁剪远端能力与版本门禁，不改动本机 Runtime", async () => {
+  const driver = new FakeRuntime();
+  let allowRemote = true;
+  Object.assign(driver, {
+    remoteCapabilities: (runtime: { capabilities: { permissionModes: string[] } }) => allowRemote
+      ? { permissionModes: runtime.capabilities.permissionModes.filter(m => m !== "auto") }
+      : false,
+  });
+  const { client, b, peer, open, targetRuntimeId } = await setup(driver);
+
+  // 版本不满足时：ListRemoteRuntimes 标记 remoteExecution: false，OpenRemoteRun 报 RemoteRuntimeUnavailable，本机仍保留完整能力
+  allowRemote = false;
+  expect((await client.request(list)).runtimes[0]).toMatchObject({ remoteExecution: false });
+  expect((await b.request({ type: "ListRuntimes" })).runtimes[0]!.capabilities.permissionModes).toContain("auto");
+  await expect(peer.request({ ...open, config: { permissionMode: "approval-required" } })).rejects.toMatchObject({
+    detail: { code: "RemoteRuntimeUnavailable" },
+  });
+
+  // 版本满足后：远端裁剪掉 auto，本机仍保留 auto；远端 open 与 configure 传 auto 均被拒绝
+  allowRemote = true;
+  const remoteEntry = (await client.request(list)).runtimes[0]!;
+  expect(remoteEntry.remoteExecution).toBe(true);
+  expect(remoteEntry.runtime.capabilities.permissionModes).not.toContain("auto");
+  expect((await b.request({ type: "ListRuntimes" })).runtimes[0]!.capabilities.permissionModes).toContain("auto");
+
+  await expect(peer.request({ ...open, config: { permissionMode: "auto" } })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", runtimeId: targetRuntimeId, capability: "permissionModes", permissionMode: "auto" },
+  });
+  await peer.request({ ...open, config: { permissionMode: "approval-required" } });
+  await peer.request({ type: "WatchRemoteRun", runId: open.runId });
+  await expect(peer.request({
+    type: "RemoteRunInput", runId: open.runId,
+    input: { type: "configure", config: { permissionMode: "auto" }, unattended: false },
+  })).rejects.toMatchObject({
+    detail: { type: "UnsupportedCapability", runtimeId: targetRuntimeId, capability: "permissionModes", permissionMode: "auto" },
+  });
+});

@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeCapabilities, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeCommand, NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import type { NativeCommand, NativeFork, OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import type { Continuations } from "../continuations.js";
 import { probeEnv } from "../discovery.js";
+import { encodeImages } from "../images.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { AcpPrompts, type ReadInputs } from "./prompts.js";
 import { AcpConfig, type AcpAccess } from "./config.js";
@@ -45,10 +46,21 @@ interface Features {
   background?: new (changed: () => void) => Background;
 }
 
+export interface AcpRemote {
+  readonly cwd: string;
+  prepare(place: string): void;
+  setConfig(config: SessionConfig): void;
+  approve(params: Fields, call: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal): Promise<Fields | undefined>;
+  tool(id: string, update: Fields, before?: RuntimeTool): RuntimeTool | undefined;
+  images(images: RuntimeImage[]): Promise<{ mimeType: string; data: string }[]>;
+  endTurn(): void;
+  close(): Promise<void>;
+}
+
 interface Options {
   harness: string;
   command: string;
-  args: string[] | ((tools?: string[]) => string[]);
+  args: string[] | ((tools?: string[], remote?: boolean) => string[]);
   launch?: Launch;
   fullAccessFlag?: string;
   capabilities?: Pick<RuntimeCapabilities, "resume" | "plan" | "contextCompaction">;
@@ -56,7 +68,11 @@ interface Options {
   toolMeta?: string;
   systemInstructions?: boolean;
   refreshQuota?: RuntimeDriver["refreshQuota"];
-  initialize?(info: Fields, config: SessionConfig, questionTools?: string[]): Features;
+  remoteCapabilities?: RuntimeDriver["remoteCapabilities"];
+  listRemoteCommands?: RuntimeDriver["listRemoteCommands"];
+  listHostedCommands?: RuntimeDriver["listHostedCommands"];
+  openRemote?(input: OpenSession, host: RemoteHost): Promise<AcpRemote>;
+  initialize?(info: Fields, config: SessionConfig, questionTools?: string[], remote?: boolean): Features;
   notifications?: {
     method: string;
     status: Set<string>;
@@ -115,12 +131,13 @@ function readCommands(frame: Fields) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers, instructions, additionalDirectories, questionTools }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "questionTools">> &
-    { resume?: string; fork?: NativeFork; discover?: boolean } = {}) {
+  { resume, fork, discover, mcpServers, instructions, additionalDirectories, questionTools, remote }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "questionTools">> &
+    { resume?: string; fork?: NativeFork; discover?: boolean; remote?: AcpRemote } = {}) {
   signal.throwIfAborted();
+  remote?.prepare(cwd);
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
-  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? questionTools : undefined);
+  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? questionTools : undefined, !!remote);
   if (full) argv.push(options.fullAccessFlag!);
   const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
@@ -138,7 +155,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
-    const features: Features = options.initialize ? options.initialize(info, config, questionTools)
+    const features: Features = options.initialize ? options.initialize(info, config, questionTools, !!remote)
       : { version: string(object(info.agentInfo).version) };
     const { version, subagents = false, steer = false, contextCompaction = false } = features;
     const forkBoundary = sessions.fork ? features.forkBoundary : undefined;
@@ -149,7 +166,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const meta = { ...features.meta, ...(instructions && !resume ? { rules: instructions } : {}) };
     const params = catalog ? { cwd } : {
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
-      ...(sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
+      ...(!remote && sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
       ...(Object.keys(meta).length ? { _meta: meta } : {}),
     };
     if (fork && (!forkBoundary || !fork.latest || await forkBoundary(fork.nativeSessionId) !== fork.boundaryId)) {
@@ -167,6 +184,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     if (!catalog && (!id || resume && resume !== id || fork && fork.nativeSessionId === id)) throw new Error("Missing or changed ACP session ID");
     const settings = new AcpConfig(rpc, runtimeId, id ?? "", result, features.access);
     await settings.apply(config, signal);
+    remote?.setConfig({ ...config, permissionMode: config.permissionMode ?? settings.permissionMode });
     signal.throwIfAborted();
     return { rpc, id: id ?? "", settings, commands, full, features, mcpServers, additionalDirectories, questionTools,
       close: Boolean(sessions.close), capabilities: {
@@ -233,6 +251,21 @@ export function createAcpDriver(options: Options): RuntimeDriver {
       }
     },
     refreshQuota: options.refreshQuota,
+    remoteCapabilities: options.remoteCapabilities,
+    listRemoteCommands: options.listRemoteCommands,
+    listHostedCommands: options.listHostedCommands,
+    openRemote: options.openRemote && (async (input, host, resumeId) => {
+      const remote = await options.openRemote!(input, host);
+      try {
+        const connection = await connect(options, input.project.path, input.session.runtimeId, input.session.config, input.signal, {
+          resume: resumeId, mcpServers: input.mcpServers, questionTools: input.questionTools, remote,
+        });
+        return new AcpSession(connection, options, input.project.path, input.session.runtimeId, remote);
+      } catch (error) {
+        await remote.close();
+        throw error;
+      }
+    }),
     async forkSession(input, point) {
       if (!point.latest) return;
       try {
@@ -258,7 +291,8 @@ class AcpSession implements RuntimeSession {
   get stoppableBackground() { return !!this.jobs; }
   continued?: RuntimeSession["continued"];
 
-  constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string) {
+  constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string,
+    private remote?: AcpRemote) {
     this.usage = new AcpUsage(options.turnUsage);
     if (connection.features.background) {
       const jobs = this.jobs = new connection.features.background(() => this.onBackgroundChange?.());
@@ -321,11 +355,16 @@ class AcpSession implements RuntimeSession {
   }
 
   async configure(config: SessionConfig, signal: AbortSignal) {
-    if (fullAccess(this.options, config) === this.connection.full) return this.connection.settings.apply(config, signal);
+    if (fullAccess(this.options, config) === this.connection.full) {
+      await this.connection.settings.apply(config, signal);
+      this.remote?.setConfig({ ...config, permissionMode: config.permissionMode ?? this.connection.settings.permissionMode });
+      return;
+    }
     // 完全访问标志只在启动时读取。先核对续接结果，失败时保留原进程。
     const previous = this.connection;
     this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
-      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories, questionTools: previous.questionTools,
+      resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories,
+      questionTools: previous.questionTools, remote: this.remote,
     });
     this.listen();
     await disconnect(previous);
@@ -335,7 +374,7 @@ class AcpSession implements RuntimeSession {
     if (this.closing || this.active) throw new Error("ACP session closed or busy");
     const active = this.active = new TurnInbox(turn.id);
     const { rpc, id: sessionId } = this.connection;
-    const items = new AcpItems(this.options.toolMeta);
+    const items = new AcpItems(this.options.toolMeta, this.remote ? (id, update, before) => this.remote!.tool(id, update, before) : undefined);
     const { startLog } = this.connection.features;
     const log = startLog ? await startLog(sessionId, turn.text) : undefined;
     const { notifications } = this.options;
@@ -347,7 +386,12 @@ class AcpSession implements RuntimeSession {
       signal.throwIfAborted();
       const next = this.jobs?.next.take(turn.continues);
       for (const frame of next?.frames ?? []) active.push(frame);
-      const prompts = this.prompts = next ? undefined : new AcpPrompts(rpc, sessionId, active, turn, log?.readInputs);
+      const encoded = !next && turn.images?.length
+        ? (this.remote ? await untilAbort(this.remote.images(turn.images), signal) : encodeImages(turn.images))
+        : undefined;
+      signal.throwIfAborted();
+      const prompts = this.prompts = next ? undefined : new AcpPrompts(rpc, sessionId, active, turn, log?.readInputs,
+        encoded, this.remote ? images => this.remote!.images(images) : undefined);
       let terminal: End | undefined;
       for await (const frame of active.events) {
         if (frame instanceof Error) throw frame;
@@ -403,8 +447,9 @@ class AcpSession implements RuntimeSession {
           if (request.aborted) cancel();
           else {
             request.addEventListener("abort", cancel, { once: true });
-            const work = permission ? approve(params, call, callbacks, request) : elicit(params, call, callbacks, request,
-              { source: this.options.harness, synthetic: !params.toolCallId });
+            const work = permission
+              ? (async () => (await this.remote?.approve(params, call, callbacks, request)) ?? approve(params, call, callbacks, request))()
+              : elicit(params, call, callbacks, request, { source: this.options.harness, synthetic: !params.toolCallId });
             void work.then(reply, cancel);
           }
         } else if (method === "session/update") {
@@ -432,6 +477,7 @@ class AcpSession implements RuntimeSession {
       this.prompts?.close();
       this.prompts = undefined;
       this.active = undefined;
+      this.remote?.endTurn();
     }
     if (active.cancelled) end = { type: "TurnEnded", status: "cancelled" };
     if (log) yield* log.finish(end.status, items);
@@ -464,11 +510,15 @@ class AcpSession implements RuntimeSession {
   }
 
   private async shutdown() {
-    if (this.active) {
-      await this.cancelTurn(this.active.id, new AbortController().signal);
-      this.active?.push(new Error("ACP closed"));
+    try {
+      if (this.active) {
+        await this.cancelTurn(this.active.id, new AbortController().signal);
+        this.active?.push(new Error("ACP closed"));
+      }
+      this.jobs?.close(true);
+      await disconnect(this.connection);
+    } finally {
+      await this.remote?.close();
     }
-    this.jobs?.close(true);
-    await disconnect(this.connection);
   }
 }

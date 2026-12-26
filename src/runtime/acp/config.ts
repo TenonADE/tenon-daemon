@@ -44,6 +44,7 @@ function descriptor(option: Option, model: Fields): ModelOptionDescriptor[] {
 export interface AcpAccess {
   defaultApproval?: boolean;
   fullAccessFlag?: boolean;
+  disallow?: PermissionMode[];
   notify?: {
     modes: PermissionMode[];
     set(rpc: Stdio, sessionId: string, access: PermissionMode): void;
@@ -117,6 +118,7 @@ export class AcpConfig {
       if (id === "bypassPermissions") modes.set("full-access", id);
     }
     if (this.access.fullAccessFlag) modes.set("full-access", "default");
+    for (const mode of this.access.disallow ?? []) modes.delete(mode);
     return modes;
   }
 
