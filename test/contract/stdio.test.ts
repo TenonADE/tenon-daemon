@@ -92,6 +92,43 @@ function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => v
   return { id, finished, signal };
 }
 
+it.each([
+  ["agy", "receipt-rejected", true], ["grok", "receipt-rejected", true], ["pi", "receipt-rejected", true],
+  ["agy", "receipt-executing", false], ["agy", "receipt-logged", false],
+  ["grok", "receipt-error", false], ["pi", "receipt-error", false], ["pi", "receipt-echoed", false],
+] as const)("%s 回执唤醒 %s，只有明确拒收才整批重送一次", async (harness, flavor, refused) => {
+  const f = fixture(harness, undefined, flavor);
+  if (harness === "agy") {
+    vi.stubEnv("ANTIGRAVITY_HOME", f.input.project.path);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+  }
+  const driver = new FakeRuntime();
+  const { call, create, core, store, runtime } = testCore(driver);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  const ids = ["first", "second"];
+  for (const id of ids) await call({ type: "Delegate", sessionId, delegationId: id, targetRuntimeId: runtime.id,
+    task: id, canDelegate: false });
+  const pending = () => [...store.work.notifications(sessionId, false)].map(n => n.id);
+  const delivered = () => ids.map(id => store.work.get(sessionId, id).receipt?.deliveredToTurnId);
+  await vi.waitFor(() => expect(pending()).toEqual(ids));
+  const native = await f.open();
+  const parent = core.runs.live.get(sessionId)!.native;
+  Object.defineProperty(parent, "alive", { get: () => native.alive });
+  const wake = vi.spyOn(parent, "sendTurn").mockImplementationOnce(native.sendTurn.bind(native));
+  await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
+  await vi.waitFor(() => expect(core.runs.live.has(sessionId)).toBe(false));
+  const first = wake.mock.calls[0]![0];
+  expect(pending()).toEqual(refused ? ids : []);
+  expect(delivered()).toEqual(refused ? [undefined, undefined] : [first.id, first.id]);
+  await call({ type: "SendTurn", sessionId, text: "resume" });
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  const retries = driver.turns.filter(turn => turn.text.includes('kind="receipt"'));
+  expect(retries.map(turn => turn.text)).toEqual(refused ? [first.text] : []);
+  const target = retries[0]?.id ?? first.id;
+  expect(delivered()).toEqual([target, target]);
+});
+
 it.each([["directories", ["/repo"]], ["agy", undefined]])("ACP 仅在声明支持时传额外可写目录：%s", async (flavor, expected) => {
   const f = fixture("agy", undefined, flavor);
   const input = { ...f.input, additionalDirectories: ["/repo"] };

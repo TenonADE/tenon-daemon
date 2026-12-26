@@ -9,7 +9,7 @@ import { startDaemon } from "../src/api/server.js";
 import { call } from "../src/mcp/server.js";
 import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
-import type { RuntimeEvent } from "../src/runtime/driver.js";
+import type { RuntimeEvent, RuntimeSession } from "../src/runtime/driver.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin, sessionProbe, tempHome } from "./helpers.js";
@@ -74,6 +74,43 @@ async function setup(driver = new FakeRuntime()) {
   return { a, client, driver, home, files, b, start, target, remote, runtimeId, create, send, snap, done, settings,
     grant, connect, calls, data, peer, open, targetRuntimeId };
 }
+
+it("远端 Run 明确拒收唤醒输入，发起端恢复待送回执", async () => {
+  const { create, client, runtimeId, start, snap, done, send } = await setup();
+  const { id: sessionId } = await create();
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  native.sendTurn = async function* (_turn, callbacks) {
+    callbacks.inputAccepted?.(false);
+    yield { type: "TurnEnded", status: "failed", reason: "Rejected" };
+  };
+  await client.request({ type: "Delegate", sessionId, targetRuntimeId: runtimeId, task: "local",
+    canDelegate: false, delegationId: "local" });
+  await done(sessionId, 1, "failed");
+  const receipt = async () => (await snap(sessionId)).items.find(i => i.type === "delegation")!.receipt;
+  expect(await receipt()).toMatchObject({ text: "local" });
+  expect((await receipt())?.deliveredToTurnId).toBeUndefined();
+  await send(sessionId, "resume");
+  await done(sessionId, 3);
+  expect((await receipt())?.deliveredToTurnId).toBe((await snap(sessionId)).entities.findLast(e => e.type === "Turn")!.id);
+});
+
+it("轮次结束后才到的接收确认不会关掉远端 Run", async () => {
+  const { create, start, done, send } = await setup();
+  const { id: sessionId } = await create();
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  const sendTurn = native.sendTurn.bind(native);
+  let accepted: ((value: boolean) => void) | undefined;
+  native.sendTurn = (turn, callbacks) => {
+    accepted ??= callbacks.inputAccepted;
+    return sendTurn(turn, callbacks);
+  };
+  await send(sessionId, "first");
+  await done(sessionId, 1);
+  accepted!(true);
+  await send(sessionId, "second");
+  await done(sessionId, 2);
+  expect(start).toHaveBeenCalledOnce();
+});
 
 it("镜像普通对话只按来源电脑的开关启用提问，执行端不放行交回", async () => {
   const { client, create, start, b, driver, send, done } = await setup();

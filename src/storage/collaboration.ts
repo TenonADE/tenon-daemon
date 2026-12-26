@@ -309,6 +309,11 @@ export class CollaborationStore {
       .run(JSON.stringify(notice), sessionId, notice.id, notice.receipt.revision, turnId);
   }
 
+  muteReports({ parentSessionId, id }: Delegation) {
+    this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND pending IS NOT NULL")
+      .run(parentSessionId, id);
+  }
+
   mute(sessionId: string) {
     this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND pending IS NOT NULL").run(sessionId);
     // 话题的结论是和用户商定的，停止任务时保留待送。

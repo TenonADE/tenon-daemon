@@ -224,8 +224,7 @@ export class RemoteStore {
       .get(...args)) return false;
     item.delegation.cancelPending = true;
     this.saveCard(item, () => {
-      this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND id = ? AND pending IS NOT NULL")
-        .run(key.parentSessionId, key.delegationId);
+      this.store.work.muteReports(item.delegation);
       this.db.prepare("INSERT INTO remote_cancel_requests(session_id,id,cancel_id,pending) VALUES (?,?,?,1)").run(...args);
     });
     return true;

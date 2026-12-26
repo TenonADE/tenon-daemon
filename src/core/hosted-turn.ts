@@ -131,6 +131,10 @@ export class HostedTurn {
   async drive(native: RuntimeSession, planModeExited: NonNullable<TurnCallbacks["planModeExited"]>) {
     const callbacks: TurnCallbacks = {
       signal: this.controller.signal,
+      inputAccepted: accepted => {
+        // 轮次结束后才到的确认已无意义，发起端会把它当成越界事件并关闭 Run。
+        if (!this.finished && !this.controller.signal.aborted) this.emit({ type: "InputAccepted", accepted });
+      },
       planModeExited: permissionMode => {
         planModeExited(permissionMode);
         this.emit({ type: "PlanModeExited", permissionMode });

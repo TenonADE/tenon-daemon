@@ -269,7 +269,12 @@ class PiSession implements RuntimeSession {
         }, active.push);
       }
       for await (const frame of active.events) {
-        if (frame instanceof Error) throw frame;
+        if (frame instanceof Error) {
+          // Pi 只在 prompt 预检失败时回 success: false，执行错误另走消息流。
+          const response = frame.cause instanceof Error ? object(frame.cause.cause) : {};
+          if (initial && response.command === "prompt" && response.success === false) callbacks.inputAccepted?.(false);
+          throw frame;
+        }
         if (frame.type === "agent_settled") {
           if (frame.aborted || items.aborted) active.interrupt.abort();
           failure = items.failure;
@@ -291,7 +296,7 @@ class PiSession implements RuntimeSession {
             const match = [...this.pending].find(row => row.text === text);
             match?.receipt.resolve(true);
             if (match) this.pending.delete(match);
-          }
+          } else callbacks.inputAccepted?.(true);
           initial = false;
         }
         if (this.children) yield* this.children.read(frame);

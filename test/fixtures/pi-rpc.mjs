@@ -72,9 +72,14 @@ for await (const frame of frames(process.stdin)) {
     state.thinkingLevel = frame.level;
     reply();
   } else if (type === "prompt") {
+    if (process.argv[2] === "receipt-rejected" && message.startsWith('<tenon-event kind="receipt">')) {
+      send({ type: "response", id, command: type, success: false, error: "No model selected" });
+      continue;
+    }
     if (message === "native-title") state.sessionName = "Pi title";
     reply({ disposition: "started" });
     user(message);
+    if (process.argv[2] === "receipt-echoed" && message.startsWith('<tenon-event kind="receipt">')) process.exit(1);
     if (message === "wake") {
       finish("primary");
       // Pi 1.11.0 的 triggerTurn 会紧跟在上一条 agent_settled 后自行开轮。
@@ -105,7 +110,7 @@ for await (const frame of frames(process.stdin)) {
       send({ ...tool, type: "tool_execution_start", args: { action: "status", id: runId } });
       send({ ...tool, type: "tool_execution_end", result });
       finish("parent");
-    } else if (message === "quota-error") {
+    } else if (message === "quota-error" || process.argv[2] === "receipt-error") {
       for (const attempt of [1, 1]) send({ type: "auto_retry_start", attempt, delayMs: 200 });
       send({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "429",
         error: { code: "insufficient_quota", resetsAt: 123 } } });
