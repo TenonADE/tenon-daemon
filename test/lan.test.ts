@@ -107,6 +107,26 @@ it("配对只用一次，信任与主机密钥重启保留，撤销断开所有�
   await expect(dial(publicKey)).rejects.toMatchObject({ reason: "unknown_client" });
 });
 
+it("同一设备再次扫码才更新配对时间，普通重连不会消耗邀请或改变授权", async () => {
+  const { local, dial, pair, files } = await launchLan();
+  const initial = (await pair()).link;
+  const first = await dial(initial);
+  await first.hello();
+  const read = () => JSON.parse(readFileSync(files.trustedClients, "utf8")) as { clientId: string; pairedAt: number }[];
+  const [before] = read();
+  const { link } = await pair();
+  const reconnect = await dial(parsePairingLink(initial).publicKey);
+  await reconnect.hello();
+  expect(read()).toEqual([before]);
+  const repaired = await dial(link);
+  await repaired.hello();
+  const clients = (await local.request({ type: "ListTrustedClients" })).clients;
+  expect(clients).toHaveLength(1);
+  expect(clients[0]!.pairedAt).toBeGreaterThan(before!.pairedAt);
+  expect(read()).toEqual([{ ...before, pairedAt: clients[0]!.pairedAt }]);
+  await expect(dial(link)).rejects.toMatchObject({ reason: "pairing_used" });
+});
+
 it("本机和配对用户修改显示设置，分别通知电脑和项目，重启保留并可逐项恢复", async () => {
   const { daemon, home, files, local, pair, dial, start } = await launchLan();
   const { link } = await pair();

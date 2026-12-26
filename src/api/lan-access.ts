@@ -209,7 +209,11 @@ export class LanAccess {
       const { clientId, name } = peer;
       const publicKey = Buffer.from(peer.publicKey).toString("base64url");
       if (this.bound(publicKey) || publicKey === this.identity.peerId) return false;
-      if (this.authenticate(peer)) return true;
+      if (this.authenticate(peer)) {
+        // 本机邀请面板用配对时间判断这份邀请是否已用。只更新本次配对时间，不重置原授权。
+        this.save(this.clients.map(item => item.clientId === clientId ? { ...item, pairedAt: Date.now() } : item));
+        return true;
+      }
       if (this.clients.some(item => item.clientId === clientId || item.publicKey === publicKey)) return false;
       this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now(), initialGrant: true }]);
       logging.getStore()?.logger.info("Client paired");
