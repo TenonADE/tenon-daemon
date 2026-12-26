@@ -41,15 +41,15 @@ it("临时工作区逐根隔离，委派、交接和重启复用，MCP 访问仍
   expect(start.mock.calls.at(-1)![0].project).toEqual(project);
   expect((await scoped.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([child.childSessionId, root.id]);
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
-  await client.request({ type: "Handoff", sessionId, toRuntimeId });
+  const { id } = await client.request({ type: "Handoff", sessionId, toRuntimeId });
   expect(moved.mock.calls[0]![0].project).toEqual(project);
-  await client.request({ type: "SendTurn", sessionId, text: "first" });
+  await client.request({ type: "SendTurn", sessionId: id, text: "first" });
   await daemon.close();
   const restarted = await startDaemon({ home, drivers: [driver, other] });
   onTestFinished(() => restarted.close());
   const next = await connect();
   expect(await next.request({ type: "ListProjects" })).toEqual(list);
-  await next.request({ type: "SendTurn", sessionId, text: "second" });
+  await next.request({ type: "SendTurn", sessionId: id, text: "second" });
   expect(resume.mock.calls[0]![0].project).toEqual(project);
   expect(readFileSync(marker, "utf8")).toBe("saved");
 });

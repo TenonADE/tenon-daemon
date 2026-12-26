@@ -25,7 +25,7 @@ export function contextTokens(text: string) {
   return Math.ceil(count);
 }
 
-function clip(text: string, tokens: number) {
+export function clip(text: string, tokens: number) {
   let left = tokens, end = 0;
   for (const char of text) {
     left -= char.charCodeAt(0) < 128 ? 0.25 : 1;

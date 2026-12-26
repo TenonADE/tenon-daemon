@@ -218,11 +218,11 @@ it("交接到新原生上下文重新发送说明，与交接回放都只发送�
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes.find(r => r.harness === "other")!.id;
   await send("first");
   await done();
-  await client.request({ type: "Handoff", sessionId: root, toRuntimeId });
-  await send("second");
-  await done(2);
-  await send("third");
-  await done(3);
+  const { id: sessionId } = await client.request({ type: "Handoff", sessionId: root, toRuntimeId });
+  await client.request({ type: "SendTurn", sessionId, text: "second" });
+  await done(1, sessionId);
+  await client.request({ type: "SendTurn", sessionId, text: "third" });
+  await done(2, sessionId);
   const { text } = target.turns[0]!;
   expect(text.startsWith(note + '<tenon-event kind="handoff">')).toBe(true);
   expect(text.endsWith("</tenon-event>\nsecond")).toBe(true);

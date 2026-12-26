@@ -125,7 +125,9 @@ it("多级分叉、交接与重启都只回读祖先允许的前缀，预算外�
   expect(store.snapshot(two.id).items).toEqual([]);
   const other = Object.assign(new FakeRuntime(), { accountId: "different" });
   const target = registry.register(other);
-  await call({ type: "Handoff", sessionId: two.id, toRuntimeId: target.id, replayBudgetTokens: 1 });
+  const moved = await call({ type: "Handoff", sessionId: two.id, toRuntimeId: target.id });
+  if (moved.type !== "Session") throw new Error();
+  expect(Array.from(store.work.prefix(moved.id), row => row.message)).toMatchObject(expected.messages);
   expect(await call(read)).toMatchObject(expected);
   await core.close();
   const next = testCore(driver, project, file);

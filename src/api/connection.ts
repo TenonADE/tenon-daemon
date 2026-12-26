@@ -172,7 +172,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           if (error instanceof RequestError) throw error;
           fail("PluginError", (error as Error).message);
         }
-      case "ReadReference": case "ReplyToReference":
+      case "ReadDelegation": case "ReadReference": case "ReplyToReference":
       case "DecideAgentApproval":
       case "SubmitResult":
       case "CallPluginTool": fail("PermissionDenied", "Requires an MCP connection");

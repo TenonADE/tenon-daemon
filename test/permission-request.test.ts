@@ -124,3 +124,16 @@ it("拒绝时只告知上级结果，不伪造用户消息或启动子会话", a
   expect(items.some(item => item.type === "userMessage")).toBe(false);
   expect(pi.started).toHaveLength(0);
 });
+
+it.each(["allowOnce", "deny"] as const)("交接后仍从原卡授权创建，结果只送接手者 %s", async decision => {
+  const { client, sessionId, command, allow, source, other, otherId } = await setup();
+  expect(await client.request({ ...command, notification: "after_turn" })).toMatchObject({ state: "queued" });
+  const { id } = await client.request({ type: "Handoff", sessionId, toRuntimeId: otherId });
+  await client.request({ ...allow, decision });
+  await vi.waitFor(() => expect(other.turns).toHaveLength(1));
+  expect(other.turns[0]!.text).toContain(decision === "deny" ? "User declined delegation" : '"text":"hello"');
+  expect(source.turns).toEqual([]);
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({
+    takenOverBy: id, delegation: { state: decision === "deny" ? "cancelled" : "completed" },
+  });
+});

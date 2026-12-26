@@ -32,7 +32,7 @@ export function update(item: DelegationItem): NewEvent {
 
 const receiptLimit = 128 * 1024;
 
-function notificationBody({ id, receipt }: Notification) {
+function notificationBody({ id, receipt }: Omit<Notification, "parentSessionId">) {
   if (receipt.summary) {
     const { submitted, text, ...result } = receipt.summary;
     const { revision, status, reason } = receipt;
@@ -47,7 +47,7 @@ function notificationBody({ id, receipt }: Notification) {
     permissionMode: receipt.permissionMode, note: "Reply too long. See this revision of the delegation for the full reply." });
 }
 
-export function notificationText(notice: Notification) {
+export function notificationText(notice: Omit<Notification, "parentSessionId">) {
   return tenonEvent("receipt", notificationBody(notice));
 }
 
@@ -110,15 +110,20 @@ export class Delegations {
 
   tree(session: Session, deviceId: string): DelegationTree {
     if (session.delegatedFrom || session.readOnly) fail("PermissionDenied", "Only the root can read the tree");
+    // 仅对外投影当前树，原卡和跨机请求仍使用原根、层数与父键。
     return { type: "DelegationTree", rootSessionId: session.id, rootRuntimeId: session.runtimeId,
-      rootDeviceId: deviceId, delegations: this.descendants(session.id) };
+      rootDeviceId: deviceId, delegations: this.descendants(session.id, session.id) };
   }
 
-  descendants(id: string) {
-    const delegations = this.store.work.children(id);
-    for (const { childSessionId, targetPeerId } of delegations) {
-      if (childSessionId && !targetPeerId) delegations.push(...this.store.work.children(childSessionId));
-    }
+  descendants(id: string, root?: string) {
+    const delegations: Delegation[] = [];
+    const append = (id: string, depth: number) => {
+      for (const edge of this.store.work.children(id)) {
+        delegations.push(root ? { ...edge, parentSessionId: id, rootSessionId: root, depth } : edge);
+        if (edge.childSessionId && !edge.targetPeerId) append(edge.childSessionId, depth + 1);
+      }
+    };
+    append(id, 1);
     return delegations;
   }
 
@@ -196,9 +201,10 @@ export class Delegations {
   }
 
   // 没有子轮次，因而没有回执可交。
-  reportUnstarted({ delegation: { id: delegationId, parentSessionId, state: status }, notification, reason }: DelegationItem) {
+  reportUnstarted({ delegation, takenOverBy, notification, reason }: DelegationItem) {
     if (notification === "none") return;
-    this.store.work.addMessage(parentSessionId, tenonEvent("receipt", JSON.stringify({ delegationId, status, reason })));
+    const { id: delegationId, parentSessionId, state: status } = delegation;
+    this.store.work.addMessage(takenOverBy ?? parentSessionId, tenonEvent("receipt", JSON.stringify({ delegationId, status, reason })), undefined, delegation);
   }
 
   waiting(sessionId: string, waiting: boolean) {
@@ -236,7 +242,7 @@ export class Delegations {
       work.report(complete.delegation, settled.turnId, pending);
       this.treeChanged(parentSessionId);
     });
-    return pending && parentSessionId;
+    return pending && (item.takenOverBy ?? parentSessionId);
   }
 
   notifications(sessionId: string, steerOnly: boolean) {
@@ -259,19 +265,20 @@ export class Delegations {
     if (notices.length) return { notices, text: tenonEvent("receipt", bodies.join("\n")) };
   }
 
-  acknowledge(sessionId: string, notices: Notification[], turnId: string) {
-    const drafts = notices.flatMap(notice => this.delivered(sessionId, notice, turnId));
-    this.store.commitBatch([{ sessionId, drafts }], undefined, () => {
-      for (const notice of notices) this.store.work.acknowledge(sessionId, notice, turnId);
+  acknowledge(notices: Notification[], turnId: string) {
+    this.store.commitBatch(this.delivered(notices, turnId), undefined, () => {
+      for (const notice of notices) this.store.work.acknowledge(notice.parentSessionId, notice, turnId);
     });
   }
 
-  // 省略 turnId 时撤销送达标记。
-  delivered(sessionId: string, notice: Notification, turnId?: string): NewEvent[] {
-    const item = this.store.work.get(sessionId, notice.id);
-    // 上一版仍须按序交付，但不能把旧回执写回最新的卡片。
-    if (item.receipt?.revision !== notice.receipt.revision) return [];
-    return [update({ ...item, receipt: { ...item.receipt, deliveredToTurnId: turnId } })];
+  // 一轮可能合并多个原会话的回执。只改最新一版的原卡，省略 turnId 时撤销送达。
+  delivered(notices: Notification[], turnId?: string) {
+    return notices.flatMap(({ parentSessionId: sessionId, id, receipt }) => {
+      const item = this.store.work.get(sessionId, id);
+      if (item.receipt?.revision !== receipt.revision) return [];
+      const drafts = [update({ ...item, receipt: { ...item.receipt, deliveredToTurnId: turnId } })];
+      return [{ sessionId, drafts }];
+    });
   }
 
   recover() {

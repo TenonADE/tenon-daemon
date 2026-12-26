@@ -366,15 +366,20 @@ export class Store {
     return session?.type === "Session" ? session : undefined;
   }
 
-  delegationPath(session: Session) {
+  delegationPath(session: Session, current = false, caller?: string) {
     const path = [session.id];
     while (session.delegatedFrom && !session.delegatedFrom.peerId) {
       const { sessionId, delegationId } = session.delegatedFrom;
-      if (path.includes(sessionId)) fail("DelegationCycle", "Cyclic delegation path");
-      const { delegation } = this.work.get(sessionId, delegationId);
+      const { delegation, takenOverBy } = this.work.get(sessionId, delegationId);
       if (delegation.childSessionId !== session.id) fail("PermissionDenied", "Invalid delegation link");
-      path.unshift(sessionId);
-      session = this.session(sessionId);
+      const parent = current && takenOverBy || sessionId;
+      if (caller && takenOverBy && caller !== parent &&
+          (caller === sessionId || this.work.inherited(caller, delegationId) === sessionId)) {
+        fail("PermissionDenied", `Task ${delegationId} was taken over by session ${takenOverBy}`, takenOverBy);
+      }
+      if (path.includes(parent)) fail("DelegationCycle", "Cyclic delegation path");
+      path.unshift(parent);
+      session = this.session(parent);
     }
     return path;
   }
@@ -499,6 +504,20 @@ export class Store {
       SELECT payload FROM events WHERE session_id = ? AND seq > ? AND seq <= ?
       ORDER BY seq LIMIT ?
     `).all(id, after, through, limit).map(storedEvent);
+  }
+
+  // 只重放这一张卡。大回执的末段由 ItemDelta 结束。
+  delegationRevision(sessionId: string, id: string, revision: number) {
+    const rows = this.db.prepare(`SELECT payload FROM events WHERE session_id = ?
+      AND coalesce(json_extract(payload, '$.item.id'), json_extract(payload, '$.itemId')) = ? ORDER BY seq`);
+    let item: SessionItem | undefined;
+    for (const row of rows.iterate(sessionId, id)) {
+      const event = storedEvent(row);
+      if ("item" in event) item = event.item;
+      if (event.type === "ItemDelta" && item) item = applyItemDelta(item, event);
+      if (item?.type === "delegation" && item.receipt?.revision === revision && !item.receipt.partial) return item;
+    }
+    fail("NotFound", "Unknown revision");
   }
 
   item(sessionId: string, id: string) {
@@ -714,6 +733,10 @@ export class Store {
       case "ItemAdded": return { ...draft, item: { ...draft.item, startedAt: now, endedAt: undefined } };
       case "ItemUpdated": {
         const before = this.item(sessionId, draft.item.id);
+        // 打开子会话期间可能已交接。启动时留存的卡片不能覆盖新的归属。
+        if (draft.item.type === "delegation" && before?.type === "delegation" && before.takenOverBy) {
+          draft.item.takenOverBy ??= before.takenOverBy;
+        }
         const open = (status?: string) => status === "pending" || status === "running";
         return { ...draft, item: { ...draft.item, startedAt: before?.startedAt,
           endedAt: open(draft.item.status) ? undefined : open(before?.status) ? endedAt : before?.endedAt } };
@@ -736,7 +759,7 @@ export class Store {
     for (const row of open) {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (status === "completed" && item.type === "tool" && this.backgroundTools.has(item.id)) continue;
-      if (item.type === "delegation" || item.type === "handoff" || item.type === "contextRefresh" ||
+      if (item.type === "delegation" || item.type === "handoff" || item.type === "handoffTo" || item.type === "contextRefresh" ||
           item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
@@ -884,6 +907,9 @@ export class Store {
         }
         db.prepare("UPDATE items SET status = ?, payload = ? WHERE session_id = ? AND id = ?")
           .run(item.status, JSON.stringify(item), sessionId, id);
+        if (item.type === "delegation" && before.type === "delegation" && item.takenOverBy && item.takenOverBy !== before.takenOverBy) {
+          this.work.takeOver(before.takenOverBy ?? sessionId, item.takenOverBy, item.delegation);
+        }
         if (item.type === "question") return awaitsUser(before) !== awaitsUser(item);
         return (before.status === "pending") !== (item.status === "pending") &&
           ["approval", "tool"].includes(item.type);

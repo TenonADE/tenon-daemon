@@ -235,12 +235,13 @@ it("打开、重启续聊、交接和分叉使用同一工作区，记录或目�
   expect(target.mock.calls[0]![0]).toMatchObject(input);
   const fork = { type: "ForkSession", sessionId: session.id, at: { kind: "turn", id: turn.id } } as const;
   expect(await next.call(fork)).toMatchObject(input.session);
-  expect(target.mock.calls[1]![0]).toMatchObject(input);
+  expect(start.mock.calls[1]![0]).toMatchObject(input);
   expect(next.core.runs.projects()[0]!.path).toBe(project.path);
   renameSync(record.path, record.path + "-moved");
   await expect(next.call(send)).rejects.toMatchObject(unavailable);
   await expect(next.call(fork)).rejects.toMatchObject(unavailable);
-  expect(target).toHaveBeenCalledTimes(2);
+  expect(target).toHaveBeenCalledOnce();
+  expect(start).toHaveBeenCalledTimes(2);
 });
 
 function nested(path: string, name: string) {

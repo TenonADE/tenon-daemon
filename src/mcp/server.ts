@@ -8,7 +8,7 @@ import {
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
-import { mainline, replyEntries, sessionEntries, sessionPage } from "./read-session.js";
+import { mainline, sessionEntries, sessionPage } from "./read-session.js";
 import { definitions, mainSource, mirrorSource, questionLimits, remoteSource } from "./tools.js";
 
 export async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
@@ -42,8 +42,7 @@ async function* events(client: Client, sessionId: string): AsyncGenerator<Sessio
   }
 }
 
-// 遇到 found 命中的条目提前结束。
-async function replay(client: Client, sessionId: string, found?: (item: SessionItem) => boolean): Promise<SessionItem[]> {
+async function replay(client: Client, sessionId: string): Promise<SessionItem[]> {
   const items = new Map<string, SessionItem>();
   for await (const event of events(client, sessionId)) {
     let item = "item" in event && mainline(event.item) ? event.item : undefined;
@@ -52,7 +51,6 @@ async function replay(client: Client, sessionId: string, found?: (item: SessionI
       if (before) item = applyItemDelta(before, event);
     }
     if (item) items.set(item.id, item);
-    if (item && found?.(item)) return [item];
   }
   return [...items.values()];
 }
@@ -217,29 +215,26 @@ export async function call(client: Client, sessionId: string, name: string, args
           (revision !== undefined && (!Number.isSafeInteger(revision) || delegationId === undefined))) {
         fail("InvalidArguments", "Specify either sessionId or delegationId. revision is an integer and needs delegationId");
       }
+      if (delegationId !== undefined) {
+        const { type: _type, localSessionId: _local, ...page } = await client.request({
+          type: "ReadDelegation", delegationId: delegationId as string, revision: revision as number,
+          cursor: cursor as string, query: query as string,
+        });
+        return page;
+      }
       let items: SessionItem[];
       try {
         items = await sessionItems(client, (args.sessionId ?? sessionId) as string);
       } catch (error) {
         // 下级之外的会话，再按本轮的引用和负责的远端项目找。
-        if (!args.sessionId || !(error instanceof RequestError && error.detail.type === "CommandError" &&
+        if (!args.sessionId || !(error instanceof RequestError && error.detail.type === "CommandError" && !error.detail.sessionId &&
             ["SessionNotFound", "NotFound", "PermissionDenied"].includes(error.detail.code))) throw error;
         const page = await client.request({ type: "ReadReference", sessionId: args.sessionId as string, cursor: cursor as string });
         if (query !== undefined) fail("InvalidArguments", "Search is unavailable for this session. Omit query and page with cursor");
         // 本机有却不在授权范围内的才是本机引用，其余都在别的电脑上，只能读。
         return error.detail.code === "PermissionDenied" ? page : { readOnly: true, ...page };
       }
-      if (delegationId === undefined) return sessionPage(sessionEntries(items), cursor as string, query as string);
-      let card = items.find(item => item.type === "delegation" && item.delegation.id === delegationId);
-      if (card?.type !== "delegation") fail("NotFound", "Unknown delegation");
-      if (revision !== undefined && card.receipt?.revision !== revision) {
-        // 卡片只留最新回执，旧的一版在事件日志里。
-        const wanted = (item: SessionItem) => item.type === "delegation" && item.delegation.id === delegationId &&
-          item.receipt?.revision === revision && !item.receipt.partial;
-        card = (await replay(client, sessionId, wanted)).find(wanted);
-        if (card?.type !== "delegation") fail("NotFound", "Unknown revision");
-      }
-      return sessionPage(replyEntries(card), cursor as string, query as string);
+      return sessionPage(sessionEntries(items), cursor as string, query as string);
     }
     case "submit_result": {
       return limited({ type: "SubmitResult", sessionId, ...args },
@@ -262,6 +257,8 @@ export async function call(client: Client, sessionId: string, name: string, args
         send({ type: "SendRemoteMessage", key: { parentSessionId: sessionId, delegationId }, messageId, steer, text });
       try {
         if (delegationId === undefined) return await sendMessage(client, args.sessionId as string, text as string);
+        const { localSessionId } = await client.request({ type: "ReadDelegation", delegationId: delegationId as string });
+        if (localSessionId) return await sendMessage(client, localSessionId, text as string);
         return await remote(true).catch(error => {
           // 同一 messageId 上次可能已改为新开一轮送达，再核对一次。内容真的不同时仍会报 RequestConflict。
           if (refused(error, "TurnNotActive") || refused(error, "RequestConflict")) return remote(false);

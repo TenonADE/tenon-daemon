@@ -40,6 +40,7 @@ import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
 import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update } from "./delegation.js";
+import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
@@ -194,7 +195,7 @@ export class Core {
       // 协作和 v4 新增命令统一返回 NotFound。
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
-          ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
+          ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "PreviewHandoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
@@ -240,6 +241,12 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
+      case "PreviewHandoff": {
+        const session = this.store.session(command.sessionId);
+        if (session.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
+        if (session.topicOf || this.runs.superAgent(session)) fail("Forbidden", "Domo switches runtime in place");
+        return collectHandoff(this.store.work, session.id).preview;
+      }
       case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
       case "ListUsageRequests": return this.usageRequests(command);
       case "SummarizeUsage": return this.store.requests.summary(command);
@@ -475,6 +482,22 @@ export class Core {
       case "CancelDelegation":
       case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
       case "Handoff":
+        return this.exclusive(command.sessionId, signal, async operation => {
+          const source = this.store.session(command.sessionId);
+          if (source.runtimeId === command.toRuntimeId && source.remote?.peerId === command.remote?.peerId &&
+              source.remote?.workspaceProvider === command.remote?.workspaceProvider) {
+            fail("InvalidHandoffTarget", "Choose a different runtime");
+          }
+          if (source.topicOf || this.runs.superAgent(source)) {
+            const context = await collectContext(this.runs, source, "manual", operation);
+            return this.change(command, operation, request, false, context);
+          }
+          this.checkExecution(source);
+          const session = await handoffSession(this.runs, this.approvals, request, source, command, operation);
+          this.sessionBound(session);
+          this.notify(session.id);
+          return session;
+        }, "SessionBusy");
       case "SetSessionPlugins":
       case "SetDelegationTools":
         if (command.type === "SetDelegationTools" && command.enabled && !this.store.session(command.sessionId).canDelegate) {
@@ -647,7 +670,7 @@ export class Core {
       checkCancelled(signal);
       this.store.keepListFields(session);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
-        { type: session.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
+        { type: this.store.highWater(session.id) ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ] }], { request, result: session }, () => {
         if (scratch) this.store.saveScratch(scratch);
         this.store.work.setTools(session.id, delegationTools);
@@ -714,9 +737,6 @@ export class Core {
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
     references = false, context?: NewContext) {
     const session = this.store.session(command.sessionId);
-    if (command.type === "Handoff") {
-      this.checkExecution({ ...session, remote: command.remote, runtimeId: command.toRuntimeId }, undefined, true);
-    }
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
         fail("Forbidden", "Create a new Domo instead. This session was not created as one");
@@ -730,11 +750,10 @@ export class Core {
     }
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context);
     this.approvals.recheck();
-    if (result.type === "Session") {
+    if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
       this.sessionBound(result);
-      if (session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
+      if (command.type === "SetSessionPlugins" && session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
     }
-    if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
   }
@@ -746,7 +765,7 @@ export class Core {
     const removed = new Set(before.map(remoteProjectId).filter(id => !kept.has(id)));
     for (const edge of this.store.work.children(session.id)) {
       if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
-      const job = this.store.work.command(session.id, edge.id);
+      const job = this.store.work.command(edge.parentSessionId, edge.id);
       if (edge.targetPeerId && !job.sourceProjectId && job.projectId) {
         const id = remoteProjectId({ peerId: edge.targetPeerId, projectId: job.projectId });
         if (removed.has(id)) this.cancelPending(edge);
@@ -846,7 +865,7 @@ export class Core {
     this.links.treeChanged(sessionId);
     if (decision === "deny") {
       this.links.reportUnstarted(next);
-      this.notify(sessionId);
+      this.notify(next.takenOverBy ?? sessionId);
       return next.delegation;
     }
     try {
@@ -858,7 +877,7 @@ export class Core {
         this.store.commit(sessionId, [update(failed)]);
       }
       this.links.reportUnstarted(failed);
-      this.notify(sessionId);
+      this.notify(failed.takenOverBy ?? sessionId);
       throw error;
     }
   }
@@ -867,6 +886,9 @@ export class Core {
     const { sessionId, delegationId } = command;
     const parent = this.store.session(sessionId);
     if (parent.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
+    if (this.store.work.inherited(sessionId, delegationId)) {
+      fail("DelegationConflict", "Delegation ID reserved by a handed-off task. Choose a different ID");
+    }
     const existing = this.store.work.find(sessionId, delegationId, command);
     if (existing && !prior) return existing.delegation;
     const key = JSON.stringify([sessionId, delegationId]);
@@ -1004,7 +1026,7 @@ export class Core {
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
     this.store.keepListFields(child);
     this.store.commitBatch([
-      { sessionId: child.id, drafts: [{ type: child.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+      { sessionId: child.id, drafts: [{ type: this.store.highWater(child.id) ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn, undefined, itemId)] },
       ...(parent ? [parent] : []),
     ], undefined, () => {
@@ -1335,10 +1357,10 @@ export class Core {
   }
 
   // 输入即将交给原生端。轮前插件失败或重启时走不到这里，回执和提醒仍是待送状态。
-  private handOver({ run: { sessionId } }: LiveRun, { turn, delivery }: ActiveTurn) {
+  private handOver({ turn, delivery }: ActiveTurn) {
     if (!delivery) return;
     if ("messageId" in delivery) this.store.work.steeringMessage(delivery, true);
-    else this.links.acknowledge(sessionId, delivery.notices, turn.id);
+    else this.links.acknowledge(delivery.notices, turn.id);
   }
 
   // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
@@ -1346,9 +1368,8 @@ export class Core {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;
     const notices = delivery && "notices" in delivery ? delivery.notices : [];
-    const drafts = notices.flatMap(notice => this.links.delivered(sessionId, notice));
-    this.store.commitBatch([{ sessionId, drafts }], undefined, () => {
-      for (const notice of notices) work.reopen(sessionId, notice, turn.id);
+    this.store.commitBatch(this.links.delivered(notices), undefined, () => {
+      for (const notice of notices) work.reopen(notice.parentSessionId, notice, turn.id);
       if (delivery && "messageId" in delivery) work.steeringMessage(delivery, false);
       if (delivery || opener || replay && !replay.sent || work.hasTurnQuestions(turn.id)) work.markUnsent(turn.id);
       if (replay) work.saveReplay(sessionId, replay);
@@ -1372,7 +1393,7 @@ export class Core {
         active.refused = true;
         throw new Error("Runtime disconnected");
       }
-      this.handOver(live, active);
+      this.handOver(active);
       const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
       dialogs.callbacks.backgroundTool = id => timeline.backgroundTool(id);
       dialogs.callbacks.inputAccepted = accepted => {
@@ -1517,15 +1538,18 @@ export class Core {
         } else {
           // 插话确认可能晚于轮次结束，必须先记下接收轮次。
           if (review) review.turnId = active.turn.id;
-          if (notice) this.store.remote.steering(id, notice, active.turn.id);
+          if (notice) this.store.remote.steering(notice.parentSessionId, notice, active.turn.id);
           if (message) work.steeringMessage(message, true);
           try {
             await live.native.steerTurn!(active.turn.id, text, this.shutdown.signal);
           } catch (error) {
             // 回执和话题交回只在明确没送达时重发。
             if (notice) {
-              if (notDelivered(error)) this.store.remote.steering(id, notice, null);
-              else this.store.remote.unconfirmedReceipt(id, notice.id, notice.receipt.revision, active.turn.id);
+              if (notDelivered(error)) {
+                this.store.remote.steering(notice.parentSessionId, notice, null);
+                const owner = work.get(notice.parentSessionId, notice.id).takenOverBy;
+                if (owner && owner !== id) this.notify(owner);
+              } else this.store.remote.unconfirmedReceipt(notice.parentSessionId, notice.id, notice.receipt.revision, active.turn.id);
             }
             if (message && (!message.topicItem || notDelivered(error))) work.steeringMessage(message, false);
             if (live.active !== active) continue;
@@ -1533,7 +1557,7 @@ export class Core {
             throw error;
           }
           if (notice) {
-            this.links.acknowledge(id, [notice], active.turn.id);
+            this.links.acknowledge([notice], active.turn.id);
           } else if (message?.topicItem) {
             this.topicDelivered(id, message, active.turn.id);
             work.finishMessage(message);
@@ -1563,7 +1587,7 @@ export class Core {
   }
 
   private async cancel(request: Request | undefined, sessionId: string, delegationId?: string, newer?: Set<string>) {
-    const selected = delegationId ? this.store.work.find(sessionId, delegationId) : undefined;
+    const selected = delegationId ? this.store.work.find(sessionId, delegationId) ?? this.store.work.resolve(sessionId, delegationId) : undefined;
     const remote: Delegation[] = [];
     if (selected) this.cancelPending(selected.delegation);
     if (selected?.delegation.targetPeerId) remote.push(selected.delegation);
@@ -1578,8 +1602,11 @@ export class Core {
       }
     }
     if (newer) for (const id of newer) branch.delete(id);
-    const launches = [...this.launching.values()].filter(({ command }) => branch.has(command.sessionId) ||
-      (command.sessionId === sessionId && command.delegationId === delegationId));
+    const launches = [...this.launching.values()].filter(({ command }) => {
+      const owner = this.store.work.find(command.sessionId, command.delegationId)?.takenOverBy ?? command.sessionId;
+      return branch.has(owner) || (command.sessionId === (selected?.delegation.parentSessionId ?? sessionId) &&
+        command.delegationId === delegationId);
+    });
     if (delegationId && !selected && !launches.length) fail("NotFound", "Unknown delegation");
     // 分支根的上级仍会继续工作。中断前只清这项任务的旧回执，让取消结果照常入队。
     if (request && start) {

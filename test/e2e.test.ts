@@ -171,11 +171,11 @@ it("客户端重连后可看到待审批项，不能跨会话或在取消后批�
   expect(driver.replies).toEqual([]);
 });
 
-it.each([["session", "create"], ["handoff", "session-id"]])("CLI %s %s 要求运行机和工作区提供者同时指定", async (...command) => {
+it.each([["session", "create"], ["handoff", "session-id"]])("CLI %s %s 使用镜像提供者时必须指定运行机", async (...command) => {
   const cli = useCli(tempHome());
   const args = [...command, "--runtime", "runtime-id"];
   const error = "Specify --peer and --workspace-provider together";
-  await expect(cli(...args, "--peer", "peer-id")).rejects.toThrow(error);
+  if (command[0] === "session") await expect(cli(...args, "--peer", "peer-id")).rejects.toThrow(error);
   await expect(cli(...args, "--workspace-provider", "probe")).rejects.toThrow(error);
 });
 

@@ -307,7 +307,7 @@ Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片
 
 ## 无项目会话
 
-`tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。
+`tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留项目 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。
 
 Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。负责的本机项目作为额外可写目录传给 harness，负责范围改变后在下次打开 Run 时生效：
 
@@ -324,7 +324,7 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 默认关闭。创建时可加 `--unattended`，或运行 `tenon session unattended "$SESSION_ID" on`，关闭用 `off`。开启后本会话及原生子任务已在等待和新到的审批均自动选择本次允许，其次选择本会话允许，不区分风险。只有持久许可或拒绝选项时仍等人处理。问答、表单和 URL 也等用户回答。审批记录中的 `decidedBy` 标明 `unattended` 或 `user`。不会切换原生权限或计划模式。
 
-新委派在首次受理时继承父会话当时的设置，之后各自独立切换，交接保留。用 `session list` 查看当前值。
+新委派在首次受理时继承父会话当时的设置，之后各自独立切换，普通交接新建的会话默认关闭无人值守。用 `session list` 查看当前值。
 
 ## Super Agent 设置
 
@@ -452,7 +452,7 @@ tenon delegation cancel "$ROOT" verify
 
 ### 远程执行
 
-`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。尚无真实驱动接入。
+`tenon handoff` 只传 `--peer <peerId>` 而省略 `--workspace-provider` 即选择远程执行。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。尚无真实驱动接入。
 
 - B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
 - A 在会话的实际工作区启动 Bash，文件和命令均按本机用户权限访问。UTF-8 文件、项目规则包、搜索结果和命令合计输出分别限 8 MiB。每个 Run 最多并行 32 个调用。断线时杀掉命令进程组，写入和执行中的调用报告结果不明，不重试。
@@ -486,7 +486,7 @@ tenon mcp --session "$ROOT"
 
 会话派给其他会话的任务第一句，以及之后的消息和插话，交给模型时包进 `<tenon-event kind="task">` 或 `kind="message"`，首行注明来自哪个会话、照做、不代表用户同意，约 40 tokens。本机、跨机和镜像委派相同。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
 
-会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
+会话配置、绑定、无人值守和总管原地切换 Runtime 改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
 全局 `config.json` 的 `delegation.tools` 和会话偏好均默认开启。创建时可用 `--no-delegation-tools` 单独关闭。只有可写、有委派授权、两个开关都开启且支持会话级 MCP 时才注入委派工具。全局关闭保留会话偏好，`delegation status` 通过 daemon 查询。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。
 
@@ -497,22 +497,22 @@ tenon mcp --session "$ROOT"
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派，可选 `group` 按名字指定对话分组 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
-| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时由本机 MCP 用 `ReadDelegation` 读取当前负责的委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `ask_questions` | 话题及开启提问卡的普通对话和 Super Agent 主对话，批量提问后立即结束本轮 |
 | `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
-| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
+| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
-有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
+有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试限当前 Run 派出的委派，查树和取消也允许接手的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
 
 `delegate` 的 `group` 在新任务的项目或它所在的项目分组里找同名的对话分组，有就加入，没有就新建，跨机时两台电脑用同一个 ID。不能进组时照常派出，返回的 `ungroupedReason` 写明原因。派出前会向已连接的电脑查询分组，最多等 5 秒。规则见[协议说明](../protocol/docs/delegation.md#指定对话分组)。
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 766 tokens，开启时 882 tokens，启用了工作区提供者时 933 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 776 tokens，开启时 883 tokens，启用了工作区提供者时 934 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
@@ -582,19 +582,24 @@ tenon instructions set --base off
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
-新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
+新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。分叉回放默认预算 16,000 token，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 
 ## 手动交接
 
 ```sh
-tenon handoff "$SESSION_ID" --runtime "$TARGET" --budget 16000
-tenon injections "$SESSION_ID"
-tenon send "$SESSION_ID" "继续检查"
+tenon handoff "$SESSION_ID" --preview
+NEXT_ID=$(tenon handoff "$SESSION_ID" --runtime "$TARGET" | jq -r .id)
+tenon injections "$NEXT_ID"
+tenon send "$NEXT_ID" "继续检查"
 ```
 
-会话空闲时切到另一 Runtime，保留会话 ID、项目和委派关系。目标先检查现有配置。同 harness 同账号、有原生记录且支持续接时沿用原生 ID。否则新开原生会话，将最近的完整主线消息作为带角色标识的历史随下一次输入发送一次。`handoff` 条目记录来源、目标、方式和回放估算量。默认预算 16,000 token，不截断新输入。
+普通会话在轮次之间用 `Handoff` 切到新会话。新会话沿用项目、工作区、插件绑定、委派授权和注入偏好，关闭无人值守。目标配置选项与创建会话相同，省略时用目标默认值。原会话保留原 Run 并追加 `handoffTo`。未结束的委派和排队中的结果由新会话接手，通知、运行中审批和取消随接手者转移。原任务卡继续更新，`takenOverBy` 指向最后接手的会话，用户仍可从原卡取消。已送达的终态任务、插件消息、话题和交接后新派的任务留在原会话。总管和话题在原会话更换上下文，省略配置时沿用原配置。
 
-超预算时为本次交接或分叉提供 `read_history`，按原顺序回读省略的消息。同一原生会话续接后仍可回读，重启也不影响，直到再次交接或更换上下文。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
+接手的委派保留原始父会话、任务 ID 和跨机键。接手过的任务 ID 不能复用，重名时用其他 ID 派发。
+
+`PreviewHandoff` 只整理普通会话的历史。交接时重新整理，首条 `handoff` 展示来源和分段，随下一次普通输入发送一次。总计最多 32,000 估算 token，包含最近对话、更早的用户原话、最近一次压缩的正文（如有）、改过的文件、最近三轮的命令和成败、未结束和最近五个已结束的委派任务。连续交接直接整理各次交接前的原文。
+
+超预算时为交接或分叉提供 `read_history`，按原顺序回读更早的主线。同一原生会话续接后仍可回读，重启也不影响。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
 
 ## 当前用户常驻服务
 

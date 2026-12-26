@@ -13,7 +13,7 @@ export function estimate(text: string) {
   return Math.ceil(characters(text) / 4);
 }
 
-function escapeEvent(text: string) {
+export function escapeEvent(text: string) {
   return text.replaceAll("</tenon-event>", "&lt;/tenon-event&gt;");
 }
 

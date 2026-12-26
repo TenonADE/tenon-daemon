@@ -1,4 +1,5 @@
-import { clipText, receiptSummary, type DelegationItem, type SessionItem } from "@tenonade/protocol";
+import type { Store } from "../storage/store.js";
+import { clipText, receiptSummary, type DelegationItem, type DelegationPage, type ReadDelegation, type SessionItem } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
 const maxTurns = 5;
@@ -8,7 +9,7 @@ const maxMatches = 20;
 type Entry = { id: string; turnId?: string; text?: string; body: string; view: object };
 
 export function mainline(item: SessionItem) {
-  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
+  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "handoffTo", "notice", "error"].includes(item.type);
 }
 
 // 子任务的完整内容在各自会话里，这里只留能判断是否继续读的部分。
@@ -19,6 +20,10 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
     if (item.type === "userMessage" || item.type === "agentMessage") {
       const text = item.text ?? "";
       return { ...base, text, body: text, view: item };
+    }
+    if (item.type === "handoff") {
+      const { fromSessionId, estimatedTokens } = item;
+      return { ...base, body: fromSessionId, view: { ...base, type, status, fromSessionId, estimatedTokens } };
     }
     if (item.type === "delegation") {
       const { delegation: { id: delegationId, childSessionId, state, revision }, task, receipt, reason } = item;
@@ -32,6 +37,16 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
     }
     return { ...base, body: JSON.stringify(item), view: item };
   });
+}
+
+// MCP 只能取这一张卡的回执，不能借接手权限读取原会话的其他消息。
+export function readDelegation(store: Store, sessionId: string, { delegationId, revision, cursor, query }: ReadDelegation): DelegationPage {
+  const card = store.work.resolve(sessionId, delegationId) ?? fail("NotFound", "Unknown delegation");
+  const { parentSessionId, childSessionId, targetPeerId } = card.delegation;
+  const item = revision !== undefined && card.receipt?.revision !== revision
+    ? store.delegationRevision(parentSessionId, card.id, revision) : card;
+  return { type: "DelegationPage", localSessionId: targetPeerId ? undefined : childSessionId,
+    ...sessionPage(replyEntries(item), cursor, query) };
 }
 
 export function replyEntries({ delegation, receipt }: DelegationItem): Entry[] {

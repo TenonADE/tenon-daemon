@@ -123,8 +123,8 @@ export class Dialogs {
           else if (fields.approval) {
             const review = this.approvals.offer(owner, id, fields.approval);
             if (review) {
-              this.pending.get(id)!.review = review;
-              this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, reviewingSession: owner.delegatedFrom.sessionId } })]);
+              this.pending.get(id)!.review = review.close;
+              this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, reviewingSession: review.parentId } })]);
             }
           }
         }
