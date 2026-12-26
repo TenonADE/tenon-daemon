@@ -41,6 +41,15 @@ function descriptor(option: Option, model: Fields): ModelOptionDescriptor[] {
     ...([first, ...rest].some(choice => choice.id === value) ? { defaultValue: value } : {}) }];
 }
 
+export interface AcpAccess {
+  defaultApproval?: boolean;
+  fullAccessFlag?: boolean;
+  notify?: {
+    modes: PermissionMode[];
+    set(rpc: Stdio, sessionId: string, access: PermissionMode): void;
+  };
+}
+
 export class AcpConfig {
   private options: Map<string, Option>;
   private readonly defaults = new Map<string, Value>();
@@ -49,11 +58,11 @@ export class AcpConfig {
   private readonly originalModel?: string;
   private readonly originalMode?: string;
   private current: SessionConfig = {};
-  private grokPermission?: PermissionMode;
+  private notifiedPermission?: PermissionMode;
 
   constructor(
-    private rpc: Stdio, private runtimeId: string, private sessionId: string, private harness: string,
-    state: Fields, private grokAccess: boolean, private agyFlag: boolean,
+    private rpc: Stdio, private runtimeId: string, private sessionId: string,
+    state: Fields, private access: AcpAccess = {},
   ) {
     // ACP 允许省略模型目录。已返回的目录必须有合法的数组结构。
     if (state.configOptions != null && !Array.isArray(state.configOptions) ||
@@ -100,30 +109,26 @@ export class AcpConfig {
   private get permissions() {
     const ids = this.modes;
     const modes = new Map<PermissionMode, string>();
-    if (this.grokAccess) {
-      modes.set("approval-required", "default");
-      modes.set("auto", "auto");
-      modes.set("full-access", "bypassPermissions");
-    }
+    for (const mode of this.access.notify?.modes ?? []) modes.set(mode, "default");
     for (const id of ids) {
       if (id === "approval-required" || id === "auto" || id === "auto-accept-edits" || id === "full-access") modes.set(id, id);
-      if (this.harness === "agy" && id === "default") modes.set("approval-required", id);
+      if (this.access.defaultApproval && id === "default") modes.set("approval-required", id);
       if (id === "accept-edits" || id === "acceptEdits") modes.set("auto-accept-edits", id);
       if (id === "bypassPermissions") modes.set("full-access", id);
     }
-    if (this.agyFlag) modes.set("full-access", "default");
+    if (this.access.fullAccessFlag) modes.set("full-access", "default");
     return modes;
   }
 
   get capabilities() {
-    return { permissionModes: [...this.permissions.keys()], planMode: this.grokAccess || this.modes.includes("plan") };
+    return { permissionModes: [...this.permissions.keys()], planMode: !!this.access.notify || this.modes.includes("plan") };
   }
 
   get permissionMode(): PermissionMode | undefined {
-    if (this.grokAccess) return this.grokPermission;
-    if (this.harness === "agy" && this.modeId === "plan") return "approval-required";
+    if (this.access.notify) return this.notifiedPermission;
+    if (this.access.defaultApproval && this.modeId === "plan") return "approval-required";
     for (const [mode, id] of this.permissions) {
-      if (id === this.modeId && !(this.agyFlag && mode === "full-access")) return mode;
+      if (id === this.modeId && !(this.access.fullAccessFlag && mode === "full-access")) return mode;
     }
   }
 
@@ -159,25 +164,22 @@ export class AcpConfig {
     if (planMode && !this.capabilities.planMode) this.unsupported();
     const reset = this.current.permissionMode || this.current.planMode;
     if (!selected && !planMode && !reset && !(planMode === false && this.modeId === "plan")) return;
-    const modeId = planMode ? "plan" : this.grokAccess ? "default" :
+    const modeId = planMode ? "plan" : this.access.notify ? "default" :
       selected ?? (planMode === false && this.originalMode === "plan" ? "default" : this.originalMode);
     if (!modeId) fail("InvalidSessionConfig", "ACP did not report its default mode");
     const sessionId = this.sessionId;
     try {
       const mode = this.category("mode");
-      if (mode && !this.grokAccess) await this.select(mode, modeId);
+      if (mode && !this.access.notify) await this.select(mode, modeId);
       else if (modeId !== this.modeId) {
         const reply = await this.rpc.request("session/set_mode", { sessionId, modeId });
         if (reply.currentModeId && reply.currentModeId !== modeId) throw new Error("Unexpected ACP mode");
         this.update({ currentModeId: modeId });
       }
-      // Grok 1.0.116 只有 plan/default 是 ACP mode，另外两位由同一会话的原生通知控制。
-      if (this.grokAccess) {
+      if (this.access.notify) {
         const access = planMode || !permissionMode ? "approval-required" : permissionMode;
-        this.rpc.write({ method: "_x.ai/yolo_mode_changed", params: {
-          sessionId, yolo_mode: access === "full-access", auto_mode: access === "auto",
-        } });
-        this.grokPermission = access;
+        this.access.notify.set(this.rpc, sessionId, access);
+        this.notifiedPermission = access;
       }
     } catch {
       this.unsupported(planMode ? undefined : permissionMode ?? this.current.permissionMode);

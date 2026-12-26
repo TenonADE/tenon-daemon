@@ -285,6 +285,7 @@ class CodexSession implements RuntimeSession {
   private retired = false;
   private active?: CodexTurn;
   private closing?: Promise<void>;
+  readonly stoppableBackground = true;
   background = false;
   onBackgroundChange?: () => void;
 

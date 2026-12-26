@@ -3,7 +3,6 @@ import { fail, RequestError } from "../../core/errors.js";
 import type { RuntimeImage, RuntimeTurn } from "../driver.js";
 import { encodeImages } from "../images.js";
 import { object, untilAbort, type Fields, type Stdio, type TurnInbox } from "../stdio.js";
-import { AgyReader } from "./agy-log.js";
 
 interface Receipt {
   text: string;
@@ -16,7 +15,9 @@ class RejectedPrompt {
   constructor(readonly receipt: Receipt, readonly error: Error) {}
 }
 
-// agy 接收并发 prompt 时，上一条的 end_turn 会先返回。按轮合并原生请求，独立确认每次插话。
+export type ReadInputs = (confirm: (text: string) => void) => Promise<void>;
+
+// 并发 prompt 的 end_turn 可能先于插话回执返回。按轮合并原生请求，独立确认每次插话。
 export class AcpPrompts {
   private outstanding = 0;
   private failure?: Error;
@@ -26,15 +27,12 @@ export class AcpPrompts {
     return false;
   }
   private timer?: NodeJS.Timeout;
-  private readonly reader?: AgyReader;
-  private initial = true;
   private echo = true;
   private readonly input: string;
 
   constructor(private rpc: Stdio, private sessionId: string, private active: TurnInbox,
-    { text, images }: RuntimeTurn, offset?: number) {
+    { text, images }: RuntimeTurn, private readInputs?: ReadInputs) {
     this.input = text;
-    if (offset !== undefined) this.reader = new AgyReader(sessionId, offset);
     this.submit(text, images);
   }
 
@@ -85,16 +83,7 @@ export class AcpPrompts {
   }
 
   async checkDelivery() {
-    if (!this.waiting || !this.reader) return;
-    await this.reader.read(row => {
-      if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return;
-      const text = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
-      if (text === undefined) return;
-      if (this.initial) {
-        // 原生记录会截短较长的输入，首条就是本轮输入。
-        if (text === this.input || row.truncated_fields) this.initial = false;
-      } else this.confirm(text, "log");
-    });
+    if (this.waiting) await this.readInputs?.(text => this.confirm(text, "log"));
   }
 
   async settled(rejected: unknown) {

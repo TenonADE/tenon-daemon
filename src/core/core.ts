@@ -801,8 +801,8 @@ export class Core {
   }
 
   private archiveTargets(sessionId: string, stopBackground = false) {
-    const stoppable = [...this.runs.live].filter(([, { native, runtime }]) =>
-      native.background && (runtime.harness === "codex" || runtime.harness === "grok")).map(([id]) => id);
+    const stoppable = [...this.runs.live].filter(([, { native }]) =>
+      native.background && native.stoppableBackground).map(([id]) => id);
     const tree = this.store.sessionTree(sessionId, stoppable);
     if (tree.some(({ id, busy }) => busy || this.opening.has(id))) fail("SessionBusy", "Session or a descendant is still active");
     const targets = tree.map(row => row.id);

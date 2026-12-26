@@ -31,7 +31,7 @@ async function suggest(runs: Runs, session: Session, turnId: string, signal: Abo
   const { suggestion } = assistSettings(runs.config);
   if (!suggestion || suggestion.mode === "off") return;
   if (suggestion.mode === "auto" && (session.remote || native?.readSuggestion ||
-      runs.registry.get(session.runtimeId).runtime.harness === "claude")) return;
+      runs.registry.get(session.runtimeId).driver.nativeSuggestions)) return;
   const user = runs.store.lastInput(turnId);
   if (!user.trim()) return;
   const reply = runs.store.work.finalReply(turnId);

@@ -5,6 +5,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { Store } from "../src/storage/store.js";
 import { UsageStore } from "../src/storage/usage.js";
 import { Timeline } from "../src/core/timeline.js";
+import { agyTurnUsage } from "../src/runtime/acp/agy.js";
 import { AcpUsage } from "../src/runtime/acp/events.js";
 import { ClaudeUsage } from "../src/runtime/claude/events.js";
 import { PiUsage } from "../src/runtime/pi/events.js";
@@ -148,7 +149,7 @@ it("Pi 给出缓存、模型和费用", () => {
 });
 
 it("agy 由本轮累计拆出单次请求并报告占用，Grok 只有整轮合计且没有占用", () => {
-  const agy = new AcpUsage();
+  const agy = new AcpUsage(agyTurnUsage);
   const turnUsage = (inputTokens: number, cachedReadTokens: number, outputTokens: number) => ({ inputTokens, cachedReadTokens, outputTokens,
     cachedWriteTokens: 0, totalTokens: inputTokens + cachedReadTokens + outputTokens });
   const update = (used: number, usage?: object) => [...agy.window({ used, size: 1000, ...(usage && { _meta: { antigravity: { turnUsage: usage } } }) })];

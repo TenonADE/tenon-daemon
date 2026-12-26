@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import type { AssistInput, AssistResult } from "../src/runtime/driver.js";
+import { createPiDriver } from "../src/runtime/pi/index.js";
 import { assistSettings } from "../src/paths.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -195,7 +196,8 @@ it("原生标题优先，关闭额外生成也接收原生标题，清理换行�
 });
 
 it("Pi 自动命名只使用当前 provider 的轻量模型，找不到时保留首句", async () => {
-  const driver = Object.assign(titles(), { harness: "pi" as string });
+  const { harness, canUseAssistModel } = createPiDriver();
+  const driver = Object.assign(titles(), { harness, canUseAssistModel });
   const start = driver.startSession.bind(driver);
   const models = ["other/demo-mini", "mini/full", "local/demo-flash"].map(id => ({ id, label: id, optionDescriptors: [] }));
   let modelId = "local/large";
@@ -486,6 +488,16 @@ it.each(["进行中", "失败", "取消", "插件唤醒", "只读", "受托", "�
     }
   },
 );
+
+it("声明原生建议的驱动在会话已关闭时也不自动补调", async () => {
+  const { core, driver, native, sessionId, send, pull } = await suggestionCase();
+  Object.assign(driver, { nativeSuggestions: true });
+  const turnId = await send("只读原生");
+  await native.close();
+  core.runs.live.delete(sessionId);
+  expect(await pull(turnId)).toEqual(emptySuggestion);
+  expect(driver.generateAssist).not.toHaveBeenCalled();
+});
 
 it("原生建议优先，关闭时仍显示，自动时缺省不补调，指定模型才补调", async () => {
   const { native, driver, registry, send, call, pull } = await suggestionCase();

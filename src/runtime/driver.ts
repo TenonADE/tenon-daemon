@@ -78,6 +78,10 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 同一 Runtime 共享探测。daemon 关闭时取消，驱动须释放探测进程。 */
   discover?(signal: AbortSignal): Promise<Discovery>;
   refreshQuota?(signal: AbortSignal): Promise<QuotaWindow[]>;
+  /** 原生会话提供输入建议，重启后也不自动另行生成。 */
+  readonly nativeSuggestions?: boolean;
+  /** 自动选择辅助模型时限制候选范围。 */
+  canUseAssistModel?(modelId: string, currentModelId?: string): boolean;
   generateAssist?(input: AssistInput): Promise<AssistResult>;
   /** 列出在该目录开始会话时可用的命令，不得请求模型，也不得留下原生会话。做不到时改用 RuntimeSession.nativeCommands。 */
   listCommands?(cwd: string, signal: AbortSignal): Promise<NativeCommand[]>;
@@ -140,6 +144,8 @@ export interface RuntimeSession {
   continued?(): Promise<string | undefined>;
   /** 轮次结束后仍有后台命令或任务在原生进程里运行。 */
   readonly background?: boolean;
+  /** 归档时关闭会话能一并停止后台命令和子会话。 */
+  readonly stoppableBackground?: boolean;
   /** 原生端在两轮之间也可能报告后台状态变化。 */
   onBackgroundChange?(): void;
   readonly modelId?: string;

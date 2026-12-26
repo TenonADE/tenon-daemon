@@ -23,7 +23,7 @@ function counts(usage: Fields) {
   if (!count(input) || !count(output)) return;
   const read = count(cachedReadTokens) ? cachedReadTokens : 0;
   const write = [cachedWriteTokens, cacheCreationTokens].find(count) ?? 0;
-  // Grok 的输入含缓存，agy 的不含。总量等于输入加输出时说明已经包含。
+  // 输入计数可能含缓存。总量等于输入加输出时说明已经包含。
   return { input, output, read, write, fresh: total === input + output ? Math.max(0, input - read - write) : input };
 }
 
@@ -37,13 +37,15 @@ export class AcpUsage {
   private contextLimitTokens?: number;
   private seen?: Counts;
 
+  constructor(private turnUsage?: (meta: Fields) => unknown) {}
+
   private report(current?: Counts, request?: UsageRequest): RuntimeEvent {
     return { type: "UsageUpdated", inputTokens: this.inputTokens + (current?.input ?? 0),
       outputTokens: this.outputTokens + (current?.output ?? 0),
       contextUsedTokens: this.contextUsedTokens, contextLimitTokens: this.contextLimitTokens, ...(request && { request }) };
   }
 
-  // agy 每次请求后报告本轮累计，相邻两次之差就是这次请求。
+  // 每次请求后若报告本轮累计，相邻两次之差就是这次请求。
   private since(current: Counts): UsageRequest | undefined {
     const last = this.seen ?? { fresh: 0, output: 0, read: 0, write: 0 };
     const request = { at: Date.now(), inputTokens: current.fresh - last.fresh, cacheReadTokens: current.read - last.read,
@@ -56,7 +58,7 @@ export class AcpUsage {
   *window(update: Fields): Generator<RuntimeEvent> {
     if (count(update.used)) this.contextUsedTokens = update.used;
     if (count(update.size) && update.size) this.contextLimitTokens = update.size;
-    const current = counts(object(object(object(update._meta).antigravity).turnUsage));
+    const current = counts(object(this.turnUsage?.(object(update._meta))));
     const request = current && this.since(current);
     if (!request) return;
     this.seen = current;
@@ -65,14 +67,14 @@ export class AcpUsage {
 
   *prompt(result: Fields): Generator<RuntimeEvent> {
     const meta = object(result._meta);
-    const usage = object(result.usage ?? meta.usage ?? object(meta.antigravity).turnUsage);
+    const usage = object(result.usage ?? meta.usage ?? this.turnUsage?.(meta));
     const total = counts(usage);
     if (!total) return;
     const request = this.since(total);
     this.seen = undefined;
     this.inputTokens += total.input;
     this.outputTokens += total.output;
-    // Grok 只给整轮合计，一轮里的多次请求无法拆开。
+    // 只给整轮合计时，一轮里的多次请求无法拆开。
     const models = Object.keys(object(usage.modelUsage));
     yield this.report(undefined, request && { ...request, ...(models.length === 1 && { model: models[0] }),
       ...(count(usage.modelCalls) && usage.modelCalls > 1 && { calls: usage.modelCalls }) });
@@ -85,6 +87,8 @@ export class AcpItems extends Items {
   private serial = 0;
   private readonly terminals = new Map<string, string>();
   private readonly unknown = new Set<string>();
+
+  constructor(private toolMeta?: string) { super(); }
 
   get finalText() {
     const reply = this.replyId && this.items.get(this.replyId);
@@ -110,7 +114,8 @@ export class AcpItems extends Items {
       this.segment++;
       this.replyId = undefined;
     }
-    return acpTool(id, update, current?.type === "tool" ? current : undefined);
+    const meta = this.toolMeta ? object(object(update._meta)[this.toolMeta]) : undefined;
+    return acpTool(id, update, current?.type === "tool" ? current : undefined, meta);
   }
 
   *read(update: Fields): Generator<RuntimeEvent> {
