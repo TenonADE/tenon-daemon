@@ -131,7 +131,12 @@ export class CodexTurn {
     await untilAbort(this.cancelling, signal);
   }
 
-  private *handleRequest(message: Incoming, lane: CodexItems, background = false): Generator<RuntimeEvent> {
+  // 远端子线程从发起审批时就持有请求，转入后台不改变归属。
+  private requestsFor(thread: string) {
+    return this.host ? this.children.threads.get(thread)?.requests ?? this.requests : this.requests;
+  }
+
+  private *handleRequest(message: Incoming, lane: CodexItems): Generator<RuntimeEvent> {
     const { method, params, id } = message;
     if (id === undefined) return;
     const question = method === "item/tool/requestUserInput";
@@ -141,12 +146,13 @@ export class CodexTurn {
       this.server.reject(id, "Unsupported Codex request");
       return;
     }
-    if (this.requests.has(id)) return;
+    const requests = this.requestsFor(idOf(params.threadId));
+    if (requests.has(id)) return;
     const call = mcp ? tool("elicitation:" + id, "other", "MCP · " + String(params.serverName ?? "Codex"), null, "pending") :
       lane.callbackTool(method, params);
     if (!mcp && !lane.items.has(call.id)) yield lane.put(call);
     const controller = new AbortController();
-    this.requests.set(id, controller);
+    requests.set(id, controller);
     const signal = AbortSignal.any([this.callbacks.signal, controller.signal]);
     // 不等待用户回调，保持中断、撤回通知和其他线程可用。
     const work = mcp ? elicit(params, call, this.callbacks, signal, { route: lane.route, synthetic: true }) :
@@ -154,12 +160,12 @@ export class CodexTurn {
       question ? ask(params.questions, call, this.callbacks, signal, lane.route) :
       approve(method, params, call, this.callbacks, signal, lane.route, !!this.host);
     void work.then(result => {
-      if ((this.ended && !background) || signal.aborted) return;
+      if (signal.aborted) return;
       if (question) this.answered(params);
       this.server.reply(id, result);
     }, () => {
-      if ((!this.ended || background) && !controller.signal.aborted) this.server.reject(id, "Request cancelled");
-    }).finally(() => this.requests.delete(id));
+      if (!controller.signal.aborted) this.server.reject(id, "Request cancelled");
+    }).finally(() => requests.delete(id));
   }
 
   private answered(params: Incoming["params"], failed = false) {
@@ -202,7 +208,7 @@ export class CodexTurn {
         const { id, method, params } = message;
         if (method === "serverRequest/resolved") {
           const requestId = params.requestId;
-          if (typeof requestId === "number" || typeof requestId === "string") this.requests.get(requestId)?.abort();
+          if (typeof requestId === "number" || typeof requestId === "string") this.requestsFor(String(params.threadId)).get(requestId)?.abort();
           continue;
         }
         if (method === "thread/started") {
@@ -220,8 +226,9 @@ export class CodexTurn {
           continue;
         }
         if (method === "thread/closed") {
-          if (child) continue;
-          throw new Error("Codex thread closed");
+          if (!child) throw new Error("Codex thread closed");
+          if (this.host) child.status ??= "failed";
+          continue;
         }
         const lane = child?.lane ?? this.root;
         if (method === "turn/started" && child) child.turnId = idOf(fields(params.turn).id);
@@ -298,8 +305,9 @@ export class CodexTurn {
       this.deadline.stop();
       this.ended = true;
       this.controller.close();
-      for await (const message of this.inbox) this.late.push(message);
       for (const pending of this.requests.values()) pending.abort();
+      this.children.cancelRequests(!this.cancelling && end.status === "completed");
+      for await (const message of this.inbox) this.late.push(message);
       for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
     // 回显后可能紧接 turn/completed，先结算已经提交的答案，再关闭提问工具。
@@ -319,7 +327,7 @@ export class CodexTurn {
     }
     // 父轮返回后仍由原轮的回调处理远端子线程审批。
     yield* this.children.finish(end.status, this.background,
-      this.host ? (message, lane) => this.handleRequest(message, lane, true) : undefined);
+      this.host ? (message, lane) => this.handleRequest(message, lane) : undefined);
     yield* this.root.finish(end.status);
     yield { ...end, finalText: this.root.final ?? "" };
   }

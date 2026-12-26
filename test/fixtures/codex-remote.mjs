@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
 
 const root = process.env.PROBE_ROOT;
-const cwd = join(root, "a");
+const cwd = process.env.PROBE_PROJECT ?? join(root, "a");
 const home = process.env.CODEX_HOME;
 const flag = name => existsSync(join(root, name));
 const reply = data => process.stdout.write(JSON.stringify(data) + "\n");
@@ -68,7 +68,7 @@ async function request({ method, id, params, result }) {
     socket.on("message", data => {
       const response = JSON.parse(data);
       writeFileSync("length", String(response.size));
-      complete(action === "child" ? "child" : threadId);
+      complete(response.data === "child" ? "child" : threadId);
     });
     socket.on("error", () => process.exit(2));
     return;
@@ -93,12 +93,24 @@ async function request({ method, id, params, result }) {
     answer({ turn: { id: turnId } });
     if (action === "deny") return reply({ id: "approve", method: "item/commandExecution/requestApproval",
       params: { threadId, turnId, itemId: "cmd", command: "touch test", availableDecisions: ["accept", "decline"] } });
-    if (action === "child") {
+    if (action === "child" || action === "pending-child") {
+      note("item/started", { threadId, turnId, item: { type: "collabAgentToolCall", tool: "spawnAgent",
+        receiverThreadIds: ["child"], prompt: "run" } });
       note("thread/started", { thread: { id: "child", parentThreadId: threadId } });
       note("turn/started", { threadId: "child", turn: { id: turnId } });
-      complete();
-      setTimeout(() => reply({ id: "background", method: "item/commandExecution/requestApproval",
-        params: { threadId: "child", turnId, itemId: "late", command: "run", availableDecisions: ["accept", "decline"] } }), 150);
+      const ask = () => reply({ id: "background", method: "item/commandExecution/requestApproval",
+        params: { threadId: "child", turnId, itemId: "late", command: "run", availableDecisions: ["accept", "decline"] } });
+      if (action === "pending-child") {
+        ask();
+        const timer = setInterval(() => {
+          if (!flag("finish-parent")) return;
+          clearInterval(timer);
+          complete(threadId, flag("fail-parent") ? "failed" : "completed");
+        }, 10).unref();
+      } else {
+        complete();
+        setTimeout(ask, 150);
+      }
     } else if (action !== "steer") socket.send(action === "large" ? "x".repeat(1500000) : action);
   } else if (id === "background") {
     if (result.decision === "accept") socket.send("child");

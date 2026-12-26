@@ -152,6 +152,33 @@ it("父轮结束不关闭进程，后台子任务仍能在 A 执行", async () =
   expect(existsSync(f.b + "/received")).toBe(false);
 });
 
+it.each(["取消", "失败", "关闭", "断线"])("%s 时子任务的待答审批失效", async reason => {
+  const f = fixture();
+  const { session, disconnect } = await f.open();
+  const pending = Promise.withResolvers<AbortSignal>();
+  const decision = Promise.withResolvers<"allowOnce">();
+  const done = run(session, "pending-child", undefined, { requestPermission: input => {
+    pending.resolve(input.signal!);
+    return decision.promise;
+  } });
+  const approval = await pending.promise;
+  if (reason === "取消") await session.cancelTurn("turn", signal);
+  else {
+    if (reason === "失败") f.marker("fail-parent");
+    f.marker("finish-parent");
+  }
+  const end = (await done).at(-1);
+  if (reason === "关闭" || reason === "断线") {
+    expect(end).toMatchObject({ status: "completed" });
+    expect(approval.aborted).toBe(false);
+    if (reason === "关闭") await session.close();
+    else disconnect();
+  } else expect(end).toMatchObject({ status: reason === "取消" ? "cancelled" : "failed" });
+  await vi.waitFor(() => expect(approval.aborted).toBe(true));
+  decision.resolve("allowOnce");
+  expect(existsSync(f.a + "/received")).toBe(false);
+});
+
 it("exec-server 异常退出立即失败，不能改走本机", async () => {
   const f = fixture();
   const { session } = await f.open();

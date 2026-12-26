@@ -2,14 +2,15 @@ import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { PeerAccess, Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { paths, setLan } from "../src/paths.js";
-import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../src/runtime/driver.js";
+import { createCodexDriver } from "../src/runtime/codex/index.js";
+import type { HostProgram, OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../src/runtime/driver.js";
 import { tool } from "../src/runtime/items.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -44,8 +45,8 @@ async function collect<T>(stream: AsyncIterable<T>) {
 const failed = (code: string) => ({ detail: { code } });
 const denied = failed("PermissionDenied");
 const disabled = failed("RemoteExecutionDisabled");
-async function setup(sessionMcp = true) {
-  const { client, daemon, home, runtime } = await launch();
+async function setup(sessionMcp = true, hostProgram?: HostProgram) {
+  const { client, daemon, home, runtime } = await launch(Object.assign(new FakeRuntime(), { hostProgram }));
   const driver = new Driver();
   driver.capabilities.sessionMcp = sessionMcp;
   const targetHome = tempHome();
@@ -261,6 +262,36 @@ it("命令按 stdout/stderr 推送、退出、取消和超时，大输出分块�
   const chunks = await collect(host.exec("4", "head -c 1500000 /dev/zero"));
   expect(chunks.map(c => c.type === "chunk" ? c.text : "").join("")).toHaveLength(1500000);
   await expect(collect(host.exec("5", "head -c 9000000 /dev/zero"))).rejects.toThrow(/8 MiB/);
+});
+
+async function remoteCodex(binary = resolve("test/fixtures/codex-remote.mjs")) {
+  const codex = createCodexDriver({ binary });
+  const env = await setup(false, codex.hostProgram);
+  env.driver.openRemote = codex.openRemote!;
+  vi.stubEnv("PROBE_ROOT", env.home);
+  vi.stubEnv("PROBE_PROJECT", env.home);
+  vi.stubEnv("CODEX_HOME", join(env.home, "b-user"));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  await env.enable();
+  return env;
+}
+
+it("Codex 子任务先弹审批，父轮正常结束后批准仍在 A 执行", async () => {
+  const { client, create, snap, home } = await remoteCodex();
+  const { id: sessionId } = await create();
+  await client.request({ type: "SendTurn", sessionId, text: "pending-child" });
+  const { childSessionId, approvalId } = await vi.waitFor(async () => {
+    const child = (await snap(sessionId)).items.find(i => i.type === "subagent")!;
+    const approval = (await snap(child.childSessionId)).items.find(i => i.type === "approval");
+    expect(approval?.status).toBe("pending");
+    return { childSessionId: child.childSessionId, approvalId: approval!.id };
+  });
+  writeFileSync(join(home, "finish-parent"), "");
+  await vi.waitFor(async () => expect((await snap(sessionId)).entities.find(e => e.type === "Turn")?.status).toBe("completed"));
+  expect((await snap(childSessionId)).items.find(i => i.id === approvalId)?.status).toBe("pending");
+  expect(existsSync(join(home, "received"))).toBe(false);
+  await client.request({ type: "DecideApproval", sessionId: childSessionId, approvalId, decision: "allowOnce" });
+  await vi.waitFor(() => expect(readFileSync(join(home, "received"), "utf8")).toBe("child"));
 });
 
 it("父轮完成后原生子任务继续调用工具，审批按子会话回到原轮", async () => {

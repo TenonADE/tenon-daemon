@@ -8,6 +8,7 @@ type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
 
 interface Child {
   request?: Request;
+  requests: Map<string | number, AbortController>;
   lane: CodexItems;
   parent?: string;
   task?: string;
@@ -16,6 +17,14 @@ interface Child {
   turnId?: string;
   stream?: ReadableStreamDefaultController<RuntimeEvent>;
   close?: () => void;
+}
+
+function continues(child: Child) {
+  return child.turnId && !child.status;
+}
+
+function cancelRequests(child: Child) {
+  for (const pending of child.requests.values()) pending.abort();
 }
 
 // 进程在 RPC 应答之前就可能推送子线程通知。接收时先建立线程归属，消费时再创建卡片。
@@ -50,12 +59,16 @@ export class BackgroundChildren {
       for (const event of child.request(message, lane)) stream?.enqueue(event);
       return true;
     }
-    if (method === "turn/completed" || method === "thread/closed") {
+    if (method === "serverRequest/resolved") {
+      const { requestId } = params;
+      if (typeof requestId === "number" || typeof requestId === "string") child.requests.get(requestId)?.abort();
+    } else if (method === "turn/completed" || method === "thread/closed") {
       const turn = method === "turn/completed" && fields(params.turn);
       if (turn && turn.id !== child.turnId) return false;
       const status = turn ? turnEnded(turn).status : "failed";
       const result = lane.final ?? child.result;
       this.pending.delete(id);
+      cancelRequests(child);
       for (const event of lane.finish(status)) stream?.enqueue(event);
       stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent });
       child.close?.();
@@ -68,6 +81,7 @@ export class BackgroundChildren {
 
   close(cancelled: boolean) {
     for (const [id, child] of this.pending) {
+      cancelRequests(child);
       if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id, status: "cancelled", task: child.task });
       child.close?.();
     }
@@ -94,7 +108,7 @@ export class Children {
         if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
       }
     }
-    const child: Child = { lane: new CodexItems(id), task, parent };
+    const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent };
     this.threads.set(id, child);
     yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id,
       watch: signal => new ReadableStream<RuntimeEvent>({
@@ -173,11 +187,15 @@ export class Children {
     }
   }
 
+  cancelRequests(keepRunning: boolean) {
+    for (const child of this.threads.values()) if (!keepRunning || !continues(child)) cancelRequests(child);
+  }
+
   async *finish(end: EndStatus, background: BackgroundChildren, request?: Request): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
       child.task ||= child.lane.task;
       child.result = child.lane.final ?? child.result;
-      if (end === "completed" && child.turnId && !child.status) {
+      if (end === "completed" && continues(child)) {
         child.request = request;
         background.add(id, child);
         continue;
