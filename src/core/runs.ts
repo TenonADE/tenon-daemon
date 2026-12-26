@@ -22,7 +22,7 @@ import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { remoteProjectId } from "./remote-projects.js";
 import { estimate, tenonEvent } from "./history.js";
-import { basePrompt, join, missing, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
+import { basePrompt, domoDelegation, join, missing, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
 import type { Timeline } from "./timeline.js";
 import type { startTitle } from "./titles.js";
 
@@ -211,7 +211,10 @@ export class Runs {
   private currentInstructions(session: Session, tools: boolean, approval: boolean, submits: boolean, questionCards: boolean) {
     const items: Instruction[] = [];
     if (session.readOnly) return items;
-    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools) });
+    const domo = tools && !session.topicOf && this.scope(session).coordinator;
+    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools && !domo) });
+    // 单独一层，已有的主对话也能在下一条正常输入收到。
+    if (domo) items.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
     if (submits) items.push({ source: "tenon", name: "submitResult", text: resultPrompt });
     if (approval) items.push({ source: "tenon", name: "agentApproval", text: approvalPrompt });
     if (session.topicOf) {
@@ -233,7 +236,16 @@ export class Runs {
   private openInstructions(session: Session, driver: RuntimeDriver, tools: boolean, approval: boolean, submits: boolean, questionCards: boolean,
     previous?: Run, fork?: NativeFork): Instructions {
     const saved = previous && this.store.work.instructions(session.id, previous.nativeSessionId);
-    if (saved) return saved;
+    if (saved) {
+      // 旧 Domo 的系统提示含有与派活职责冲突的普通会话规则。只替换该版本，保留其他层和原生历史。
+      const old = (item: Instruction) => item.source === "tenon" && item.name === "base" && item.text === basePrompt(true);
+      if (tools && !session.topicOf && this.scope(session).coordinator && saved.system.some(old)) {
+        for (const item of [...saved.system, ...saved.known]) if (old(item)) item.text = basePrompt(false);
+        saved.system.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
+        // 部分原生端会沿用此前的上下文。known 留待 withContext 补发一次。
+      }
+      return saved;
+    }
     const current = this.currentInstructions(session, tools, approval, submits, questionCards);
     const system = driver.systemInstructions ? current : [];
     // 原生分叉和未登记过的旧会话沿用原有历史，压缩前不会采用新传的系统提示。

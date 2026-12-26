@@ -146,6 +146,44 @@ it("初始化时退回无 MCP 的连接，说明同步去掉委派一条", async
   expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base + delegation, base]);
 });
 
+it("Domo 新会话用 Tenon 派独立任务，已有上下文只补一次，未开委派保留基础说明", async () => {
+  const c = setup(true);
+  const previous = await c.create(true);
+  await c.send(previous, "one");
+  const scope = c.core.runs.scope.bind(c.core.runs);
+  vi.spyOn(c.core.runs, "scope").mockImplementation(session => ({ ...scope(session), coordinator: true }));
+  await c.create(true);
+  const prompt = c.start.mock.lastCall![0].instructions!;
+  expect(prompt).toContain("Tenon's delegate");
+  expect(prompt).toContain("independently deliverable");
+  expect(prompt).toContain("only for brief fact checks");
+  expect(prompt).not.toContain("only when the user asks");
+  await c.send(previous, "two", "three");
+  expect(c.texts()[1]).toContain("Tenon's delegate");
+  expect(c.texts()[1]).not.toContain(base);
+  expect(c.texts()[2]).toBe("three");
+  await c.create(false);
+  expect(c.start.mock.lastCall![0].instructions).toBe(base);
+});
+
+it("旧 Domo 续接时清除系统提示里相反的派活规则，保留历史，在首次输入补上新规则", async () => {
+  const project = testProject(), db = join(project.path, "test.db");
+  const a = setup(true, project, db);
+  const id = await a.create(true);
+  await a.send(id, "one");
+  await a.core.close();
+  const b = setup(true, project, db, a.driver);
+  const scope = b.core.runs.scope.bind(b.core.runs);
+  vi.spyOn(b.core.runs, "scope").mockImplementation(session => ({ ...scope(session), coordinator: true }));
+  await b.send(id, "two", "three");
+  const prompt = b.resume.mock.lastCall![0].instructions!;
+  expect(prompt).toContain(base);
+  expect(prompt).toContain("Tenon's delegate");
+  expect(prompt).not.toContain("only when the user asks");
+  expect(b.texts()[1]).toContain("Tenon's delegate");
+  expect(b.texts()[2]).toBe("three");
+});
+
 it.each([true, false])("总管派出的子会话多一层提交说明，系统提示可用：%s", async system => {
   const c = setup(system);
   const scope = c.core.runs.scope.bind(c.core.runs);
