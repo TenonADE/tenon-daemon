@@ -137,7 +137,7 @@ export class Core {
       if (plugin && plugin.status !== "starting") this.notifyWaiting();
     });
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
-      peers && new PeerPlugins(peers, this.plugins));
+      peers && new PeerPlugins(peers, this.plugins, store));
     this.suggestions = new Suggestions(this.runs, logger);
     this.commands = new InputCommands(this.runs, this.shutdown.signal, logger);
     this.links = new Delegations(store);
@@ -160,7 +160,7 @@ export class Core {
       peers.handleRequest = (...args) => {
         switch (args[1].command.type) {
           case "PluginRequest": case "ListRemoteRuntimes": case "WatchRemoteRun":
-          case "OpenRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": return hosted.handle(...args);
+          case "RemoteHostReply": case "OpenRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": return hosted.handle(...args);
           default: return remote.handleRequest(...args);
         }
       };
@@ -330,7 +330,11 @@ export class Core {
         const result = { ...latest, unattended: enabled };
         this.store.commit(sessionId, (latest.unattended ?? false) === enabled ? [] :
           [{ type: "UnattendedChanged", enabled }, { type: "SessionUpdated", session: result }], { request, result });
-        if (enabled) this.runs.live.get(sessionId)?.active?.dialogs.approvePending();
+        if (enabled) {
+          const live = this.runs.live.get(sessionId);
+          live?.active?.dialogs.approvePending();
+          for (const dialogs of new Set(live?.backgroundDialogs?.values())) dialogs.approvePending();
+        }
         return result;
       }
       case "UpdateSession": {
@@ -484,9 +488,10 @@ export class Core {
         while (session.parentSessionId) session = this.store.session(session.parentSessionId);
         const live = this.runs.live.get(session.id);
         if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
-        if (!live?.active) fail("NotPending", "No pending request");
+        const dialogs = live?.backgroundDialogs?.get(command.sessionId) ?? live?.active?.dialogs;
+        if (!dialogs) fail("NotPending", "No pending request");
         this.checkExecution(session);
-        const reply = live.active.dialogs.answer(command, request, undefined, device);
+        const reply = dialogs.answer(command, request, undefined, device);
         // 关闭 daemon 时不能先等异步回答的回执，再关闭负责结算它的轮次。
         return reply instanceof Promise ? untilAbort(reply, this.shutdown.signal) : reply;
       }
@@ -642,7 +647,7 @@ export class Core {
       checkCancelled(signal);
       this.store.keepListFields(session);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
-        { type: session.remote ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
+        { type: session.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run },
       ] }], { request, result: session }, () => {
         if (scratch) this.store.saveScratch(scratch);
         this.store.work.setTools(session.id, delegationTools);
@@ -999,7 +1004,7 @@ export class Core {
     const plugins = this.plugins.enabled(child).map(p => p.manifest);
     this.store.keepListFields(child);
     this.store.commitBatch([
-      { sessionId: child.id, drafts: [{ type: child.remote ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
+      { sessionId: child.id, drafts: [{ type: child.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session: child }, { type: "RunStarted", run: live.run },
         ...startTurn(turn, undefined, itemId)] },
       ...(parent ? [parent] : []),
     ], undefined, () => {
@@ -1080,7 +1085,7 @@ export class Core {
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
-      if (session.remote) this.plugins.running(session.remote.workspaceProvider);
+      if (session.remote?.workspaceProvider) this.plugins.running(session.remote.workspaceProvider);
       if (this.contextStatus(session).autoRefresh) {
         // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
         await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
@@ -1279,7 +1284,7 @@ export class Core {
     }
     live.active = undefined;
     this.approvals.finish(turnId);
-    dialogs.close();
+    dialogs.finish(live);
     if (end.status === "completed") active.title?.complete();
     else active.title?.cancel();
     // 记录里已经开了提醒轮，中间不能有异步间隙。

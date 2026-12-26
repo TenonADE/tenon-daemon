@@ -1,5 +1,6 @@
 import type { JsonValue, RemoteRuntimes, RemoteTarget } from "@tenonade/protocol";
 import type { PeerRequestResult } from "@tenonade/protocol/plugin-rpc";
+import type { Store } from "../storage/store.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkCancelled, fail } from "../core/errors.js";
 import type { PeerManager } from "./manager.js";
@@ -7,7 +8,7 @@ import type { PeerManager } from "./manager.js";
 export class PeerPlugins {
   private readonly pending = new Set<{ pluginId: string; peerId: string; inbound: boolean; controller: AbortController }>();
 
-  constructor(readonly peers: PeerManager, private readonly plugins: PluginHost) {
+  constructor(readonly peers: PeerManager, private readonly plugins: PluginHost, private readonly store: Store) {
     plugins.on("plugin", ({ pluginId, plugin }) => {
       if (plugin?.enabled && plugin.peer && plugin.status === "running") return;
       for (const call of this.pending) if (call.pluginId === pluginId) call.controller.abort();
@@ -42,6 +43,7 @@ export class PeerPlugins {
       }
       const providers = this.providers();
       return runtimes.map(r => ({ ...r,
+        remoteExecutionEnabled: this.store.remoteExecution(peerId, r.runtime.id),
         workspaceProviders: r.workspaceProviders.filter(id => providers.includes(id)) }));
     }));
     checkCancelled(signal);
@@ -53,7 +55,10 @@ export class PeerPlugins {
     const { runtimes } = await this.list(signal, peerId);
     const target = runtimes.find(r => r.runtime.id === runtimeId) ?? fail("RuntimeNotFound", "Unknown remote Runtime");
     if (target.access === "read-only") fail("PermissionDenied", "Read-only peer");
-    if (!target.workspaceProviders.includes(workspaceProvider)) fail("WorkspaceUnavailable", "Workspace provider unavailable");
+    if (!workspaceProvider) {
+      if (target.access !== "full") fail("PermissionDenied", "Remote execution requires full access");
+      if (!target.remoteExecution) fail("RuntimeUnsupported", "Remote execution unavailable");
+    } else if (!target.workspaceProviders.includes(workspaceProvider)) fail("WorkspaceUnavailable", "Workspace provider unavailable");
     return target;
   }
 

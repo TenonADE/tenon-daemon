@@ -31,7 +31,7 @@ export function remoteIntent(command: Command, deviceId?: string) {
 
 export function peerCommand(command: Command) {
   switch (command.type) {
-    case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
+    case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
@@ -157,7 +157,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     if (!features.pluginPeer) fail("PeerUnsupported", "Peer plugin channel unavailable");
     return;
   }
-  if (["ListRemoteRuntimes", "OpenRemoteRun", "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback"].includes(command.type)
+  if (["GetRemoteExecution", "SetRemoteExecution", "RemoteHostReply", "ListRemoteRuntimes", "OpenRemoteRun", "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback"].includes(command.type)
       || ((command.type === "CreateSession" || command.type === "Handoff") && command.remote)
       || (command.type === "Delegate" && command.workspaceProvider)) {
     if (!features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");

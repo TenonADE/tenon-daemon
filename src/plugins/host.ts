@@ -151,7 +151,7 @@ export class PluginHost extends EventEmitter<{
 
   enabled(session: Session) {
     const ids = new Set(session.plugins?.map(p => p.pluginId));
-    if (session.remote) ids.add(session.remote.workspaceProvider);
+    if (session.remote?.workspaceProvider) ids.add(session.remote.workspaceProvider);
     for (const { info } of this.plugins.values()) if (info.autoBind) ids.add(info.manifest.id);
     return [...ids].flatMap(pluginId => {
       const plugin = this.plugins.get(pluginId);

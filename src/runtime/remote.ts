@@ -1,6 +1,6 @@
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import {
-  type DelegationPermissionMode, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteRun,
+  type DelegationPermissionMode, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
   type RemoteRunEvent, type RemoteRunInput, type RemoteRuntime, type ResolveRemoteCallback,
   type SessionConfig, type StreamEnd, type Turn,
 } from "@tenonade/protocol";
@@ -9,6 +9,7 @@ import { activity } from "../core/plugin-sessions.js";
 import type { Store } from "../storage/store.js";
 import { Client } from "../api/client.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
+import { HostExecutor } from "../peers/host-executor.js";
 import { requireMode } from "../peers/authorization.js";
 import type { PeerManager } from "../peers/manager.js";
 import { questionLimits } from "../mcp/tools.js";
@@ -40,30 +41,40 @@ export class RemoteDriver implements RuntimeDriver {
     const { runId, tools, target: { access, runtime } } = this;
     requireMode(access, this.ceiling, config.permissionMode, unattended, runtime);
     this.peers.online(peerId);
-    const { rpc } = this.plugins.running(workspaceProvider);
-    // 首次准备可能早于 Run，立即发布活动，失败或取消时仍可查阅。
-    if (!this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
-    const { workspaceKey } = await activity(this.store, sessionId, workspaceProvider, "prepare", signal, progress =>
-      rpc.request({ method: "workspace.prepare",
-        params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress))
-      .catch(error => {
-        checkCancelled(signal);
-        fail("PluginError", (error as Error).message);
-      }) as WorkspacePrepareResult;
-    if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
+    let workspaceKey: string | undefined;
+    if (workspaceProvider) {
+      const { rpc } = this.plugins.running(workspaceProvider);
+      // 首次准备可能早于 Run，立即发布活动，失败或取消时仍可查阅。
+      if (!this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
+      ({ workspaceKey } = await activity(this.store, sessionId, workspaceProvider, "prepare", signal, progress =>
+        rpc.request({ method: "workspace.prepare",
+          params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress))
+        .catch(error => {
+          checkCancelled(signal);
+          fail("PluginError", (error as Error).message);
+        }) as WorkspacePrepareResult);
+      if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
+    }
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,
       workspaceKey, workspaceProvider, runId, resumeRunId, tools };
     // 准备期间可能换了途径。对方把 Run 绑定在打开它的连接上，之后一直用这一条。
     const client = this.peers.online(peerId);
     const release = client.hold();
+    const host = workspaceProvider ? undefined : new HostExecutor(client, runId, project.path);
+    const dispose = () => {
+      host?.close();
+      release();
+    };
     try {
       const opened = await client.request(command, undefined, signal);
       if (opened.runId !== runId) fail("InvalidRuntime", "Unexpected Run");
       requireMode(access, this.ceiling, opened.permissionMode, unattended, runtime);
       const { streamId } = await client.request({ type: "WatchRemoteRun", runId }, undefined, signal);
       checkCancelled(signal);
-      return new RemoteSession(client, release, streamId, command, opened, this.socket);
+      if (host) host.ready = true;
+      return new RemoteSession(client, dispose, streamId, command, opened, this.socket);
     } catch (error) {
+      host?.close();
       await client.request({ type: "RemoteRunInput", runId, input: { type: "close" } }).catch(() => {});
       release();
       throw error;
@@ -85,12 +96,14 @@ class Inbox<T> {
   }
 }
 
+type ChildEvent = RuntimeEvent | RemoteCallback | RemoteCallbackCancelled;
+
 class RemoteSession implements RuntimeSession {
   readonly nativeSessionId;
   permissionMode?: PermissionMode;
   alive = true;
   private active?: { id: string; inbox: Inbox<RemoteRunEvent> };
-  private readonly children = new Map<string, Inbox<RuntimeEvent>>();
+  private readonly children = new Map<string, Inbox<ChildEvent>>();
   private readonly callbacks = new Map<string, AbortController>();
   private readonly received = new Set<string>();
 
@@ -124,12 +137,18 @@ class RemoteSession implements RuntimeSession {
     const id = data.type === "ChildEnded" ? data.id : route;
     const key = JSON.stringify([turnId, id]);
     const child = this.children.get(key);
-    if (child && data.type !== "Callback" && data.type !== "CallbackCancelled") {
+    if (data.type === "Callback" && data.request.type === "toolCall") {
+      this.callback(data, route);
+    } else if (child) {
       if (data.type === "TurnEnded" || data.type === "ChildStarted" || data.type === "PlanModeExited") return void this.close();
-      child.push({ ...data, route });
+      child.push(data.type === "Callback" || data.type === "CallbackCancelled" ? data : { ...data, route });
       if (data.type === "ChildEnded") child.close();
     } else {
-      if (this.active?.id !== turnId) return void this.close();
+      if (data.type === "CallbackCancelled") this.callbacks.get(data.callbackId)?.abort();
+      if (this.active?.id !== turnId) {
+        if (data.type !== "CallbackCancelled") return void this.close();
+        return this.client.credit(this.streamId, 1);
+      }
       if (data.type === "ChildStarted" && data.watch) this.children.set(JSON.stringify([turnId, data.id]), new Inbox());
       this.active.inbox.push(event);
     }
@@ -165,13 +184,13 @@ class RemoteSession implements RuntimeSession {
 
   // 回到 A 的本机门面，Hello 固定本会话与本轮 Run，参数和权限由 authorizeMcp 再核验。
   private async answer({ request, tool, plan, synthetic, answerDelivery }: RemoteCallback, route: string | undefined,
-    callbacks: TurnCallbacks, signal: AbortSignal): Promise<ResolveRemoteCallback["result"]> {
+    callbacks: TurnCallbacks | undefined, signal: AbortSignal): Promise<ResolveRemoteCallback["result"]> {
     if (request.type === "approval") {
-      const decision = await callbacks.requestPermission({ ...request, route, signal, tool: tool!, plan, synthetic });
+      const decision = await callbacks!.requestPermission({ ...request, route, signal, tool: tool!, plan, synthetic });
       return { type: "approval", decision };
     }
     if (request.type === "question") {
-      const answer = await callbacks.askQuestion({ ...request, route, signal, tool: tool!, synthetic, answerDelivery });
+      const answer = await callbacks!.askQuestion({ ...request, route, signal, tool: tool!, synthetic, answerDelivery });
       return { type: "question", answer };
     }
     const { sessionId, runId, tools } = this.command;
@@ -197,18 +216,27 @@ class RemoteSession implements RuntimeSession {
     }
   }
 
-  private callback(data: RemoteCallback, route: string | undefined, callbacks: TurnCallbacks) {
+  private callback(data: RemoteCallback, route: string | undefined, callbacks?: TurnCallbacks) {
     const callbackId = data.request.id;
     if (this.received.has(callbackId)) fail("InvalidCallback", "Duplicate callback");
     this.received.add(callbackId);
     const controller = new AbortController();
     this.callbacks.set(callbackId, controller);
-    const signal = AbortSignal.any([controller.signal, callbacks.signal]);
+    const signal = callbacks ? AbortSignal.any([controller.signal, callbacks.signal]) : controller.signal;
     void this.answer(data, route, callbacks, signal).then(async result => {
       if (!signal.aborted) await this.client.request({ type: "ResolveRemoteCallback", runId: this.command.runId, callbackId, result });
     }).catch(() => {
       if (!signal.aborted) void this.close();
     }).finally(() => this.callbacks.delete(callbackId));
+  }
+
+  private async *watch(child: Inbox<ChildEvent>, route: string, callbacks: TurnCallbacks) {
+    for await (const value of child.stream) {
+      if (!this.alive) return;
+      if (value.type === "Callback") this.callback(value, route, callbacks);
+      else if (value.type === "CallbackCancelled") this.callbacks.get(value.callbackId)?.abort();
+      else yield value;
+    }
   }
 
   async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
@@ -235,7 +263,7 @@ class RemoteSession implements RuntimeSession {
               signal.addEventListener("abort", () => {
                 if (this.children.delete(key)) child.close();
               }, { once: true });
-              return child.stream;
+              return this.watch(child, data.id, callbacks);
             }) };
             break;
           }
@@ -244,7 +272,6 @@ class RemoteSession implements RuntimeSession {
       }
     } finally {
       this.active = undefined;
-      for (const controller of this.callbacks.values()) controller.abort();
     }
   }
 }

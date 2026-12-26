@@ -1,0 +1,231 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PeerAccess, Turn } from "@tenonade/protocol";
+import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
+import { startDaemon } from "../src/api/server.js";
+import { paths, setLan } from "../src/paths.js";
+import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../src/runtime/driver.js";
+import { tool } from "../src/runtime/items.js";
+import { FakeRuntime } from "./fake-runtime.js";
+import { tempHome } from "./helpers.js";
+import { launch } from "./socket.js";
+
+class Driver extends FakeRuntime {
+  host!: RemoteHost;
+  token?: string;
+  cwd!: string;
+  native!: RuntimeSession;
+  async openRemote(input: OpenSession, host: RemoteHost, resumeId?: string) {
+    this.host = host;
+    this.token = input.mcpServers?.tenon?.args.at(-1);
+    this.cwd = input.project.path;
+    this.native = resumeId ? await this.resumeSession(input, resumeId) : await this.startSession(input);
+    return this.native;
+  }
+}
+
+async function collect<T>(stream: AsyncIterable<T>) {
+  const result: T[] = [];
+  for await (const part of stream) result.push(part);
+  return result;
+}
+
+const denied = { detail: { code: "PermissionDenied" } };
+async function setup() {
+  const { client, daemon, home } = await launch();
+  const driver = new Driver();
+  const targetHome = tempHome();
+  const files = paths(targetHome);
+  setLan(files.config, true);
+  const target = await startDaemon({ home: targetHome, drivers: [driver], lanBind: { host: "127.0.0.1", port: 0 } });
+  onTestFinished(() => target.close());
+  const b = await Client.connect(files.socket);
+  onTestFinished(() => b.close());
+  const { link } = await b.request({ type: "CreatePairingOffer" });
+  const invitation = encodePairingLink({ ...parsePairingLink(link), addresses: ["127.0.0.1:" + target.peers.lan.config.port] });
+  const { peerId } = await client.request({ type: "PairPeer", link: invitation });
+  const source = await client.request({ type: "GetPeerIdentity" });
+  const grant = (access: PeerAccess) => b.request({ type: "SetPeerGrant", peerId: source.peerId, enabled: true, access });
+  await grant("full");
+  const connect = async (enabled: boolean) => {
+    await client.request({ type: "SetPeerEnabled", peerId, enabled });
+    if (enabled) await vi.waitFor(() => expect(daemon.peers.status(peerId)?.state).toBe("online"));
+  };
+  await connect(true);
+  const peer = daemon.peers.online(peerId);
+  const runtimeId = (await b.request({ type: "ListRuntimes" })).runtimes[0]!.id;
+  const key = { peerId, runtimeId };
+  const enable = (enabled = true) => client.request({ type: "SetRemoteExecution", ...key, enabled });
+  const create = () => client.request({ type: "CreateSession", runtimeId, projectId: "work", remote: { peerId } });
+  const snap = (sessionId: string) => client.request({ type: "GetSnapshot", sessionId });
+  return { home, client, grant, connect, key, driver, peer, enable, create, snap, files };
+}
+
+it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已有 Run", async () => {
+  const { client, grant, key, driver, peer, enable, create, home, snap } = await setup();
+  const list = async () => (await client.request({ type: "ListRemoteRuntimes" })).runtimes[0];
+  expect(await list()).toMatchObject({ remoteExecution: true, remoteExecutionEnabled: false });
+  await expect(create()).rejects.toMatchObject(denied);
+  await expect(peer.request({ type: "SetRemoteExecution", ...key, enabled: true })).rejects.toMatchObject(denied);
+  await grant("collaborate");
+  await expect(enable()).rejects.toMatchObject(denied);
+  await expect(peer.request({ type: "OpenRemoteRun", runId: "other", sessionId: "s", runtimeId: key.runtimeId,
+    config: {}, unattended: false, tools: [] })).rejects.toMatchObject(denied);
+  await grant("full");
+  await enable();
+  expect(await client.request({ type: "GetRemoteExecution", ...key })).toMatchObject({ enabled: true });
+  expect(await list()).toMatchObject({ remoteExecutionEnabled: true });
+  const { id } = await create();
+  const runId = (await snap(id)).entities.find(e => e.type === "Run")!.id;
+  await enable(false);
+  await expect(create()).rejects.toMatchObject(denied);
+  await grant("collaborate");
+  await vi.waitFor(() => expect(existsSync(driver.cwd)).toBe(false));
+  await expect(driver.host.writeFile("closed", "bad")).rejects.toThrow(/disconnected/);
+  await grant("full");
+  const listener = vi.spyOn(peer, "request");
+  peer.receive({ type: "RemoteHostCall", runId, callId: "late", input: { type: "write", path: "closed", text: "bad", offset: 0, last: true } });
+  await list();
+  expect(listener.mock.calls.some(([cmd]) => cmd.type === "RemoteHostReply")).toBe(false);
+  expect(existsSync(join(home, "closed"))).toBe(false);
+});
+
+it("驱动没有 openRemote 时不开放远程执行，也不改用本地启动", async () => {
+  const { client, driver, enable, create } = await setup();
+  Object.assign(driver, { openRemote: undefined });
+  expect((await client.request({ type: "ListRemoteRuntimes" })).runtimes[0]?.remoteExecution).toBe(false);
+  const unsupported = { detail: { code: "RuntimeUnsupported" } };
+  await expect(enable()).rejects.toMatchObject(unsupported);
+  await expect(create()).rejects.toMatchObject(unsupported);
+  expect(driver.started).toEqual([]);
+});
+
+it("启动时批量取规则和技能，在 A 读写、搜索，超过单帧时按块往返", async () => {
+  const { driver, create, home, enable } = await setup();
+  mkdirSync(join(home, ".agents/skills/example"), { recursive: true });
+  writeFileSync(join(home, ".agents/skills/example/SKILL.md"), "skill");
+  writeFileSync(join(home, "RULES.md"), "rules");
+  const open = driver.openRemote.bind(driver);
+  let project;
+  driver.openRemote = async (input, host) => {
+    project = await host.project(["RULES.md", "absent"], [".agents/skills", ".missing"]);
+    return open(input, host);
+  };
+  await enable();
+  await create();
+  const { host, cwd } = driver;
+  expect(project).toMatchObject({ cwd: home, files: { "RULES.md": "rules", ".agents/skills/example/SKILL.md": "skill" } });
+  await host.writeFile("src/example.ts", "one\ntwo\n");
+  expect(readFileSync(join(home, "src/example.ts"), "utf8")).toBe("one\ntwo\n");
+  expect(await host.glob("*.ts", "src")).toContain("example.ts");
+  expect(await host.grep({ pattern: "TWO", ignoreCase: true, glob: "*.ts", path: "src" })).toContain("example.ts:2:two");
+  vi.stubEnv("PATH", "");
+  try {
+    expect(await host.glob("*.ts", "src")).toContain("example.ts");
+    expect(await host.grep({ pattern: "two", path: "src" })).toContain("example.ts:2:two");
+  } finally { vi.unstubAllEnvs(); }
+  const large = "x" + "🙂\n\0".repeat(300_000);
+  await host.writeFile("large", large);
+  expect(await host.readFile(join(home, "large"))).toBe(large);
+  await expect(host.writeFile("large", "x".repeat(8 * 1024 * 1024 + 1))).rejects.toThrow(/8 MiB/);
+  expect(readdirSync(cwd)).toEqual([]);
+});
+
+it("命令按 stdout/stderr 推送、退出、取消和超时，大输出分块且超限报错", async () => {
+  const { driver, create, enable, home } = await setup();
+  await enable();
+  await create();
+  const { host } = driver;
+  const output = await collect(host.exec("1", "pwd; echo err >&2; exit 7"));
+  expect(output).toContainEqual(expect.objectContaining({ stream: "stdout", text: home + "\n" }));
+  expect(output).toContainEqual(expect.objectContaining({ stream: "stderr", text: "err\n" }));
+  expect(output.at(-1)).toMatchObject({ type: "exit", code: 7 });
+  for await (const part of host.exec("2", "echo ready; sleep 30")) {
+    if (part.type === "chunk") host.cancel("2");
+    else expect(part.cancelled).toBe(true);
+  }
+  expect((await collect(host.exec("3", "sleep 30", 50))).at(-1)).toMatchObject({ timedOut: true });
+  const chunks = await collect(host.exec("4", "head -c 1500000 /dev/zero"));
+  expect(chunks.map(c => c.type === "chunk" ? c.text : "").join("")).toHaveLength(1500000);
+  await expect(collect(host.exec("5", "head -c 9000000 /dev/zero"))).rejects.toThrow(/8 MiB/);
+});
+
+it("父轮完成后原生子任务继续调用工具，审批按子会话回到原轮", async () => {
+  const { driver, create, client, snap, enable, files } = await setup();
+  await enable();
+  const { id: sessionId } = await create();
+  const start = Promise.withResolvers<void>();
+  const next = driver.native.sendTurn.bind(driver.native);
+  driver.native.sendTurn = async function* (_turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+    const route = "child";
+    yield { type: "ChildStarted", id: route, task: "child", watch: async function* () {
+      await start.promise;
+      const decision = await callbacks.requestPermission({ route, signal: callbacks.signal, prompt: "Write?", options: ["allowOnce", "deny"],
+        tool: tool("write", "edit", "Write", null, "pending") });
+      if (decision === "allowOnce") await driver.host.writeFile("result", "ok");
+      yield { type: "ChildEnded", id: route, status: "completed", result: await driver.host.readFile("result") };
+    } };
+    yield { type: "TurnEnded", status: "completed" };
+  };
+  await client.request({ type: "SendTurn", sessionId, text: "go" });
+  await vi.waitFor(async () => expect((await snap(sessionId)).entities.find(e => e.type === "Turn")?.status).toBe("completed"));
+  const child = (await snap(sessionId)).items.find(i => i.type === "subagent")!;
+  const mcp = await Client.connect(files.socket, { sessionId: "remote-run", runId: driver.token });
+  onTestFinished(() => mcp.close());
+  const result = await mcp.request({ type: "CallPluginTool", name: "call:list_sessions", arguments: {} });
+  expect(JSON.parse(result.text).isError).toBeUndefined();
+  expect(result.text).toContain(sessionId);
+  driver.native.sendTurn = next;
+  const second = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await driver.ready.promise;
+  start.resolve();
+  const approvalId = await vi.waitFor(async () => {
+    const approval = (await snap(child.childSessionId)).items.find(i => i.type === "approval");
+    expect(approval?.status).toBe("pending");
+    return approval!.id;
+  });
+  await client.request({ type: "DecideApproval", sessionId: child.childSessionId, approvalId, decision: "allowOnce" });
+  await vi.waitFor(async () => expect((await snap(sessionId)).items.find(i => i.id === child.id)).toMatchObject({ result: "ok" }));
+  await client.request({ type: "SteerTurn", sessionId, turnId: second.id, text: "done" });
+});
+
+it("断线杀掉 A 命令的整个进程组，旧 host 失效，续接重建空目录", async () => {
+  const { driver, enable, create, connect, client, snap } = await setup();
+  await enable();
+  const { id: sessionId } = await create();
+  await client.request({ type: "SendTurn", sessionId, text: "first" });
+  await vi.waitFor(async () => expect((await snap(sessionId)).entities.find(e => e.type === "Turn")?.status).toBe("completed"));
+  const { host, cwd } = driver;
+  const started = Promise.withResolvers<number[]>();
+  const command = async () => {
+    for await (const part of host.exec("1", "sleep 30 & echo $$ $!; wait")) {
+      if (part.type === "chunk") started.resolve(part.text.trim().split(" ").map(Number));
+    }
+  };
+  const stopped = expect(command()).rejects.toThrow(/结果不明/);
+  const pids = await started.promise;
+  expect(pids).toHaveLength(2);
+  await connect(false);
+  await stopped;
+  await vi.waitFor(() => {
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    expect(existsSync(cwd)).toBe(false);
+  });
+  await expect(host.readFile("RULES.md")).rejects.toThrow(/disconnected/);
+  await connect(true);
+  await client.request({ type: "SendTurn", sessionId, text: "resume" });
+  expect(driver.resumed).toEqual(driver.started);
+  expect(driver.cwd).toBe(cwd);
+  expect(readdirSync(driver.cwd)).toEqual([]);
+});
+
+it("分块写入中途断线报告结果不明，未收齐的内容不落盘", async () => {
+  const { home, driver, create, enable, peer } = await setup();
+  await enable();
+  await create();
+  peer.prependOnceListener("hostCall", () => peer.close());
+  await expect(driver.host.writeFile("partial", "x".repeat(2_000_000))).rejects.toThrow(/结果不明/);
+  expect(existsSync(join(home, "partial"))).toBe(false);
+});

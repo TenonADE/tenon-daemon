@@ -1,0 +1,106 @@
+import { randomUUID } from "node:crypto";
+import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { decodeMessage, type HostGrep, type RemoteHostCall, type RemoteHostData, type RemoteHostInput } from "@tenonade/protocol";
+import type { RemoteHost } from "../runtime/driver.js";
+
+// 即使每个 UTF-16 单元都编码成六字节的 JSON 转义，仍留有帧头空间。
+export const chunkSize = 128 * 1024;
+export const byteLimit = 8 * 1024 * 1024;
+export const tooLarge = "Remote file or output exceeds 8 MiB";
+
+type Pending = { stream: ReadableStreamDefaultController<RemoteHostData>; uncertain: boolean };
+
+/** B 端。只经打开 Run 的连接发出请求，不重连、不重放。 */
+export class HostProxy implements RemoteHost {
+  private readonly pending = new Map<string, Pending>();
+  private readonly commands = new Map<string, string>();
+  private closed = false;
+
+  constructor(private readonly runId: string, private readonly send: (call: RemoteHostCall) => void) {}
+
+  close() {
+    this.closed = true;
+    for (const { stream, uncertain } of this.pending.values()) {
+      stream.error(new Error(uncertain ? "Remote Run disconnected, 结果不明" : "Remote Run disconnected"));
+    }
+    this.pending.clear();
+  }
+
+  receive(id: string, data: RemoteHostData) {
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    if (data.type === "error") entry.stream.error(new Error(data.message));
+    else {
+      entry.stream.enqueue(data);
+      if (data.type === "chunk") return;
+      entry.stream.close();
+    }
+    this.pending.delete(id);
+  }
+
+  private push(callId: string, input: RemoteHostInput) {
+    if (this.closed) throw new Error("Remote Run disconnected");
+    const frame: RemoteHostCall = { type: "RemoteHostCall", runId: this.runId, callId, input };
+    if (!decodeMessage(frame)) throw new Error("Invalid remote host call");
+    this.send(frame);
+  }
+
+  private async *request(input: RemoteHostInput, callId = randomUUID()) {
+    const uncertain = input.type === "exec" || input.type === "write";
+    const result = new ReadableStream<RemoteHostData>({
+      start: stream => { this.pending.set(callId, { stream, uncertain }); },
+      cancel: () => {
+        if (this.pending.delete(callId) && input.type === "exec") this.push(callId, { type: "cancel" });
+      },
+    });
+    try {
+      if (input.type === "write") {
+        if (Buffer.byteLength(input.text) > byteLimit) throw new Error(tooLarge);
+        for (let i = 0; !i || i < input.text.length; i += chunkSize) {
+          this.push(callId, { ...input, offset: i, text: input.text.slice(i, i + chunkSize), last: i + chunkSize >= input.text.length });
+        }
+      } else this.push(callId, input);
+      yield* result;
+    } finally {
+      this.pending.delete(callId);
+    }
+  }
+
+  private async text(input: RemoteHostInput) {
+    let text = "";
+    for await (const part of this.request(input)) if (part.type === "chunk") text += part.text;
+    return text;
+  }
+
+  readFile(path: string) { return this.text({ type: "read", path }); }
+  async writeFile(path: string, text: string) { await this.text({ type: "write", path, text, offset: 0, last: true }); }
+  glob(pattern: string, path?: string) { return this.text({ type: "glob", pattern, path }); }
+  grep(input: Omit<HostGrep, "type">) { return this.text({ ...input, type: "grep" }); }
+
+  async project(rules: string[], skillDirs: string[]) {
+    const files: Record<string, string> = Object.create(null);
+    for await (const part of this.request({ type: "project", rules, skillDirs })) {
+      if (part.type === "chunk" && part.path) files[part.path] = (files[part.path] ?? "") + part.text;
+      if (part.type === "done" && part.cwd && part.platform) return { cwd: part.cwd, platform: part.platform, files };
+    }
+    throw new Error("Missing remote project");
+  }
+
+  async *exec(id: string, command: string, timeoutMs?: number) {
+    if (this.commands.has(id)) throw new Error("Duplicate command ID");
+    const callId = randomUUID();
+    this.commands.set(id, callId);
+    try {
+      for await (const part of this.request({ type: "exec", command, timeoutMs }, callId)) {
+        if (part.type === "chunk" || part.type === "exit") yield part;
+      }
+    } finally {
+      this.commands.delete(id);
+    }
+  }
+
+  cancel(id: string) {
+    const callId = this.commands.get(id);
+    if (callId && this.pending.has(callId)) this.push(callId, { type: "cancel" });
+  }
+}
