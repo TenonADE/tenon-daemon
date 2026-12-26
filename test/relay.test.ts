@@ -328,8 +328,8 @@ describe.skipIf(!relayBuilt)("真实 relay", () => {
     const routes = { type: "HostRoutes", addresses: [], relay: { ...route, stunAddress } };
     expect(await last.next()).toEqual(routes);
     // 开关局域网不影响经 relay 的连接，只推送新地址。
-    await local.request({ type: "SetLanEnabled", enabled: true });
-    expect(await last.next()).toEqual({ ...routes, addresses: parsePairingLink(await pair()).addresses });
+    const { tailscaleAddress } = await local.request({ type: "SetLanEnabled", enabled: true });
+    expect(await last.next()).toEqual({ ...routes, tailscaleAddress, addresses: parsePairingLink(await pair()).addresses });
     await local.request({ type: "SetLanEnabled", enabled: false });
     expect(await last.next()).toEqual(routes);
     expect(await last.call({ type: "ListProjects" })).toMatchObject({ type: "Response" });
