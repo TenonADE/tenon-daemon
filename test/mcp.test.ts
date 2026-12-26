@@ -323,10 +323,10 @@ it("预算内交接到无 MCP 的 Runtime，默认委派工具随目标实际能
   const target = Object.assign(new FakeRuntime(), { accountId: "other" });
   target.capabilities.sessionMcp = false;
   const { client, create } = await launch(new FakeRuntime(), target);
-  const { id: sessionId } = await create();
-  await client.request({ type: "SendTurn", sessionId, text: "original" });
+  const { id: source } = await create();
+  await client.request({ type: "SendTurn", sessionId: source, text: "original" });
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
-  await client.request({ type: "Handoff", sessionId, toRuntimeId });
+  const { id: sessionId } = await client.request({ type: "Handoff", sessionId: source, toRuntimeId });
   expect(await client.request({ type: "GetSessionInjections", sessionId })).toMatchObject({
     sessionDelegationTools: true, delegationToolsEnabled: false, items: [{ kind: "prompt" }],
   });
@@ -357,18 +357,19 @@ it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入�
   target.capabilities.sessionMcp = true;
   Object.assign(target, { accountId: "other" });
   const { client, create, files, daemon, home, connect } = await launch(driver, target);
-  const { id: sessionId } = await create();
-  await client.request({ type: "SetDelegationTools", sessionId, enabled: false });
+  const { id: source } = await create();
+  await client.request({ type: "SetDelegationTools", sessionId: source, enabled: false });
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
-  const old = await stdio(files.socket, sessionId);
-  await client.request({ type: "SendTurn", sessionId, text: "original" });
-  await client.request({ type: "Handoff", sessionId, toRuntimeId, replayBudgetTokens: 1 });
+  const old = await stdio(files.socket, source);
+  const original = "中文".repeat(10_000);
+  await client.request({ type: "SendTurn", sessionId: source, text: original });
+  const { id: sessionId } = await client.request({ type: "Handoff", sessionId: source, toRuntimeId });
   expect(await old.call("read_history", {}, true)).toMatchObject({ code: "PermissionDenied" });
   const runId = (await client.request({ type: "GetSnapshot", sessionId })).entities.findLast(e => e.type === "Run")!.id;
   const moved = await stdio(files.socket, sessionId, runId);
   expect((await moved.list()).map(t => t.name)).toEqual(["read_history"]);
   expect((await moved.call("read_history")).messages).toMatchObject([
-    { role: "user", text: "original" }, { role: "assistant", text: "original" },
+    { role: "user", text: original },
   ]);
   expect(await moved.call("read_history", { sessionId: "other" }, true)).toMatchObject({ code: "InvalidArguments" });
   expect(await moved.call("delegate", {}, true)).toMatchObject({ code: "PermissionDenied" });
@@ -381,7 +382,7 @@ it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入�
   const stale = await stdio(files.socket, sessionId, runId);
   expect(await stale.call("read_history", {}, true)).toMatchObject({ code: "PermissionDenied" });
   const fresh = await stdio(files.socket, sessionId);
-  expect((await fresh.call("read_history")).messages).toHaveLength(2);
+  expect((await fresh.call("read_history")).messages).toHaveLength(1);
   await next.request({ type: "SetDelegationTools", sessionId, enabled: true });
   expect((await (await stdio(files.socket, sessionId)).list())).toHaveLength(8);
 });

@@ -375,6 +375,28 @@ export class CollaborationStore {
     }
   }
 
+  // 主线已经由 savePrefix 冻结。工具和任务按每次交接的去向条目截断，原对话后来开的轮次不带过来。
+  *handoffItems(sessionId: string) {
+    const rows = this.db.prepare(`SELECT payload FROM items WHERE session_id = ? AND rowid < ?
+      AND json_extract(payload, '$.parentItemId') IS NULL
+      AND json_extract(payload, '$.type') IN ('handoff', 'tool', 'delegation', 'compaction', 'userMessage')
+      ORDER BY rowid DESC`);
+    const cutoff = this.db.prepare(`SELECT rowid FROM items WHERE session_id = ?
+      AND json_extract(payload, '$.type') = 'handoffTo' AND json_extract(payload, '$.toSessionId') = ?`);
+    let before = Number.MAX_SAFE_INTEGER;
+    while (before) {
+      let source: string | undefined;
+      for (const row of rows.iterate(sessionId, before)) {
+        const item = decodeItem(JSON.parse(String(row.payload)));
+        if (item?.type === "handoff") source = item.fromSessionId;
+        else if (item) yield item;
+      }
+      if (!source) break;
+      before = Number(cutoff.get(source, sessionId)?.rowid);
+      sessionId = source;
+    }
+  }
+
   markAgent(sessionId: string, itemId: string) {
     this.db.prepare("INSERT INTO agent_messages VALUES (?, ?)").run(sessionId, itemId);
   }

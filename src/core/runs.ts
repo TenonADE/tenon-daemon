@@ -73,7 +73,7 @@ export interface LiveRun {
 
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
-  requireTools?: boolean; references?: boolean;
+  requireTools?: boolean; references?: boolean; deferCreation?: boolean;
 };
 
 /** agent 提交的内容会存进其他会话。屏蔽密文可能让文字变长，重新截到协议上限。 */
@@ -356,7 +356,7 @@ export class Runs {
       paths(dirname(this.config)).socket, id, mcp ? [
         ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
-      ] : [], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
+      ] : [], previous?.id, ceiling, options.deferCreation) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
     const input: OpenSession = { session, project, signal,

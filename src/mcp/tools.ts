@@ -1,5 +1,5 @@
 import type { JsonValue, SessionInjections } from "@tenonade/protocol";
-import { estimate } from "../core/history.js";
+import { contextTokens } from "../core/context.js";
 
 const string = { type: "string", minLength: 1 };
 const config = {
@@ -106,9 +106,9 @@ export function injections(sessionId: string, enabled: boolean, readHistory: boo
     // 门面从同一次清单识别工具版本，不用 token 数反推开关。
     source: mirror && definition.name === "delegate" ? mirrorSource : remote && (definition.name === "delegate" || definition.name === "list_runtimes") ? remoteSource
       : main && definition.name === "read_session" ? mainSource + main : "tenon",
-    name: definition.name, kind: "mcpTool", estimatedTokens: estimate(JSON.stringify(definition)),
+    name: definition.name, kind: "mcpTool", estimatedTokens: contextTokens(JSON.stringify(definition)),
   }));
-  if (prompt) items.push({ source: "tenon", name: "handoff", kind: "prompt", estimatedTokens: estimate(prompt) });
+  if (prompt) items.push({ source: "tenon", name: "handoff", kind: "prompt", estimatedTokens: contextTokens(prompt) });
   return { type: "SessionInjections", sessionId, delegationToolsEnabled: enabled, estimated: true,
     items, totalEstimatedTokens: items.reduce((sum, item) => sum + item.estimatedTokens, 0) };
 }

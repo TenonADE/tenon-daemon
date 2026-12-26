@@ -307,7 +307,7 @@ Claude SDK、Codex app-server 和 ACP 的原生请求按一份请求一张卡片
 
 ## 无项目会话
 
-`tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。
+`tenon session create --runtime "$RUNTIME_ID"` 省略项目时，会为每个根会话在 `$TENON_HOME/scratch/<会话 ID>` 分配独立目录，权限为 0700。`ListProjects` 和在线的 `project list` 返回 `kind: "scratch"`。同机委派默认沿用目录，交接、分叉和重启保留项目 ID 和文件。工作区不会自动清理。显式传入未知项目报 `ProjectNotFound`，私有目录无法分配或不安全报 `WorkspaceUnavailable`。
 
 Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。负责的本机项目作为额外可写目录传给 harness，负责范围改变后在下次打开 Run 时生效：
 
@@ -324,7 +324,7 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 默认关闭。创建时可加 `--unattended`，或运行 `tenon session unattended "$SESSION_ID" on`，关闭用 `off`。开启后本会话及原生子任务已在等待和新到的审批均自动选择本次允许，其次选择本会话允许，不区分风险。只有持久许可或拒绝选项时仍等人处理。问答、表单和 URL 也等用户回答。审批记录中的 `decidedBy` 标明 `unattended` 或 `user`。不会切换原生权限或计划模式。
 
-新委派在首次受理时继承父会话当时的设置，之后各自独立切换，交接保留。用 `session list` 查看当前值。
+新委派在首次受理时继承父会话当时的设置，之后各自独立切换，普通交接新建的会话默认关闭无人值守。用 `session list` 查看当前值。
 
 ## Super Agent 设置
 
@@ -486,7 +486,7 @@ tenon mcp --session "$ROOT"
 
 会话派给其他会话的任务第一句，以及之后的消息和插话，交给模型时包进 `<tenon-event kind="task">` 或 `kind="message"`，首行注明来自哪个会话、照做、不代表用户同意，约 40 tokens。本机、跨机和镜像委派相同。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
 
-会话配置、绑定、无人值守和交接改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
+会话配置、绑定、无人值守和总管原地切换 Runtime 改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
 全局 `config.json` 的 `delegation.tools` 和会话偏好均默认开启。创建时可用 `--no-delegation-tools` 单独关闭。只有可写、有委派授权、两个开关都开启且支持会话级 MCP 时才注入委派工具。全局关闭保留会话偏好，`delegation status` 通过 daemon 查询。请在轮次间切换会话开关，有活动轮次时返回 `SessionBusy`。全局开关在新建或下一轮载入原生会话时生效，关闭时立即拒绝对应 MCP 调用。必要时换 Run 并续接原生历史。没有输入历史的空原生会话直接重开。
 
@@ -582,19 +582,22 @@ tenon instructions set --base off
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
-新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。回放复用交接预算，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
+新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。分叉回放默认预算 16,000 token，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 
 ## 手动交接
 
 ```sh
-tenon handoff "$SESSION_ID" --runtime "$TARGET" --budget 16000
-tenon injections "$SESSION_ID"
-tenon send "$SESSION_ID" "继续检查"
+tenon handoff "$SESSION_ID" --preview
+NEXT_ID=$(tenon handoff "$SESSION_ID" --runtime "$TARGET" | jq -r .id)
+tenon injections "$NEXT_ID"
+tenon send "$NEXT_ID" "继续检查"
 ```
 
-会话空闲时切到另一 Runtime，保留会话 ID、项目和委派关系。目标先检查现有配置。同 harness 同账号、有原生记录且支持续接时沿用原生 ID。否则新开原生会话，将最近的完整主线消息作为带角色标识的历史随下一次输入发送一次。`handoff` 条目记录来源、目标、方式和回放估算量。默认预算 16,000 token，不截断新输入。
+普通会话在轮次之间用 `Handoff` 切到新会话。新会话沿用项目、工作区、插件绑定、委派授权和注入偏好，关闭无人值守。目标配置选项与创建会话相同，省略时用目标默认值。原会话只追加 `handoffTo`，原有 Run、委派关系和回执去向不变。总管和话题在原会话更换上下文，省略配置时沿用原配置。
 
-超预算时为本次交接或分叉提供 `read_history`，按原顺序回读省略的消息。同一原生会话续接后仍可回读，重启也不影响，直到再次交接或更换上下文。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
+`PreviewHandoff` 只整理普通会话的历史。交接时重新整理，首条 `handoff` 展示来源和分段，随下一次普通输入发送一次。总计最多 32,000 估算 token，包含最近对话、更早的用户原话、最近一次压缩的正文（如有）、改过的文件、最近三轮的命令和成败、未结束和最近五个已结束的委派任务。连续交接直接整理各次交接前的原文。
+
+超预算时为交接或分叉提供 `read_history`，按原顺序回读更早的主线。同一原生会话续接后仍可回读，重启也不影响。传回 `nextCursor` 续读，同一 `itemId` 的分片依次拼接。不会转交原始工具载荷、密文回答、内部思考或子会话日志。另一会话和旧 Run 的游标无效。
 
 ## 当前用户常驻服务
 

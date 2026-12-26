@@ -40,6 +40,7 @@ import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
 import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update } from "./delegation.js";
+import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
@@ -194,7 +195,7 @@ export class Core {
       // 协作和 v4 新增命令统一返回 NotFound。
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
-          ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "ReadHistory",
+          ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "PreviewHandoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
@@ -240,6 +241,12 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
+      case "PreviewHandoff": {
+        const session = this.store.session(command.sessionId);
+        if (session.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
+        if (session.topicOf || this.runs.superAgent(session)) fail("Forbidden", "Domo switches runtime in place");
+        return collectHandoff(this.store.work, session.id).preview;
+      }
       case "GetContextStatus": return this.contextStatus(this.store.session(command.sessionId));
       case "ListUsageRequests": return this.usageRequests(command);
       case "SummarizeUsage": return this.store.requests.summary(command);
@@ -475,6 +482,21 @@ export class Core {
       case "CancelDelegation":
       case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
       case "Handoff":
+        return this.exclusive(command.sessionId, signal, async operation => {
+          const source = this.store.session(command.sessionId);
+          if (source.runtimeId === command.toRuntimeId && source.remote?.peerId === command.remote?.peerId &&
+              source.remote?.workspaceProvider === command.remote?.workspaceProvider) {
+            fail("InvalidHandoffTarget", "Choose a different runtime");
+          }
+          if (source.topicOf || this.runs.superAgent(source)) {
+            const context = await collectContext(this.runs, source, "manual", operation);
+            return this.change(command, operation, request, false, context);
+          }
+          this.checkExecution(source);
+          const session = await handoffSession(this.runs, request, source, command, operation);
+          this.sessionBound(session);
+          return session;
+        }, "SessionBusy");
       case "SetSessionPlugins":
       case "SetDelegationTools":
         if (command.type === "SetDelegationTools" && command.enabled && !this.store.session(command.sessionId).canDelegate) {
@@ -714,9 +736,6 @@ export class Core {
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
     references = false, context?: NewContext) {
     const session = this.store.session(command.sessionId);
-    if (command.type === "Handoff") {
-      this.checkExecution({ ...session, remote: command.remote, runtimeId: command.toRuntimeId }, undefined, true);
-    }
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
         fail("Forbidden", "Create a new Domo instead. This session was not created as one");
@@ -730,11 +749,10 @@ export class Core {
     }
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context);
     this.approvals.recheck();
-    if (result.type === "Session") {
+    if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
       this.sessionBound(result);
-      if (session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
+      if (command.type === "SetSessionPlugins" && session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
     }
-    if (command.type === "Handoff" && command.remote) this.sessionBound(this.store.session(session.id));
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
     return result;
   }

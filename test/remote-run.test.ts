@@ -157,23 +157,30 @@ it("仅汇总启用的出站目标，取工作区提供者交集。CLI 可远端
   expect((await b.request({ type: "ListSessions" })).sessions).toEqual([]);
   const handoff = { type: "Handoff", sessionId, toRuntimeId: targetRuntimeId } as const;
   await expect(client.request({ ...handoff, remote })).rejects.toMatchObject({ detail: { code: "InvalidHandoffTarget" } });
-  await cli("handoff", sessionId, "--runtime", runtimeId);
-  const local = (await snap(sessionId)).entities[0];
+  expect(await cli("handoff", sessionId, "--preview")).toMatchObject({ type: "HandoffPreview", fromSessionId: sessionId });
+  const local = await cli("handoff", sessionId, "--runtime", runtimeId, "--model", "demo");
   expect(local).not.toHaveProperty("remote");
-  await cli("handoff", sessionId, ...args);
-  const { entities } = await snap(sessionId);
-  expect(entities[0]).toMatchObject({ remote });
-  const stream = await subscribe(client, sessionId, 0);
-  stream.credit(64);
-  const updates = [];
-  for (let i = 0, n = (await snap(sessionId)).cursor; i < n; i++) {
-    const event = await stream.event();
-    if (event.type === "SessionUpdated") updates.push(event.session);
-  }
-  expect(updates).toEqual([local, entities[0]]);
-  expect(entities.filter(e => e.type === "Run").map(r => r.peerId)).toEqual([remote.peerId, undefined, remote.peerId]);
+  expect(local.config).toEqual({ modelId: "demo" });
+  const moved = await cli("handoff", local.id, ...args);
+  expect(moved).toMatchObject({ remote });
+  const snapshots = await Promise.all([sessionId, local.id, moved.id].map(snap));
+  expect(snapshots.map(s => s.entities.filter(e => e.type === "Run").map(r => r.peerId)))
+    .toEqual([[remote.peerId], [undefined], [remote.peerId]]);
+  expect(snapshots[0]!.items.at(-1)).toMatchObject({ type: "handoffTo", toSessionId: local.id });
+  expect(snapshots[1]!.items).toMatchObject([{ type: "handoff", fromSessionId: sessionId }, { type: "handoffTo", toSessionId: moved.id }]);
+  expect(snapshots[2]!.items).toMatchObject([{ type: "handoff", fromSessionId: local.id }]);
   await connect(false);
   expect((await client.request(list)).runtimes).toEqual([]);
+});
+
+it("远端准备失败不留下新会话和交接记录", async () => {
+  const { a, client, runtimeId, targetRuntimeId, settings, remote, snap } = await setup();
+  const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId });
+  const before = await snap(sessionId);
+  settings({ prepare: "fail" }, a.home);
+  await expect(client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote })).rejects.toThrow(/prepare failed/);
+  expect(await snap(sessionId)).toEqual(before);
+  expect((await client.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });
 
 it("B 按已认证来源查 Run，拒绝绝对路径、越界软链、错配续接及越档配置，降权清退", async () => {
@@ -297,8 +304,10 @@ it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原�
   expect(driver.started).toHaveLength(1);
   expect(closed).not.toHaveBeenCalled();
   await a.client.request({ type: "Handoff", sessionId: id, toRuntimeId: runtimeId });
-  await wait(async () => expect(closed).toHaveBeenCalledOnce());
+  expect(closed).not.toHaveBeenCalled();
   expect(peers.status(peerId)?.state).toBe("online");
+  await a.daemon.close();
+  await wait(async () => expect(closed).toHaveBeenCalledOnce());
 }, 10_000);
 
 it("A 处理远端审批、密文问答和无人值守，协作档不允许中途开启", async () => {
@@ -419,8 +428,9 @@ it("agy 镜像可从目录选择、新建、委派和交接", async () => {
   const { childSessionId } = await client.request({ type: "Delegate", sessionId, targetRuntimeId, targetPeerId: remote.peerId,
     workspaceProvider: pluginId, task: "x", canDelegate: false, delegationId: "d" });
   expect((await snap(childSessionId!)).entities[0]).toMatchObject({ remote });
-  await client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote });
-  expect((await snap(sessionId)).entities[0]).toMatchObject({ remote });
+  const moved = await client.request({ type: "Handoff", sessionId, toRuntimeId: targetRuntimeId, remote });
+  expect((await snap(moved.id)).entities[0]).toMatchObject({ remote });
+  expect((await snap(sessionId)).entities[0]).not.toHaveProperty("remote");
 });
 
 it("总管派出的镜像子会话在 B 上提交，结果写回 A 的回执", async () => {

@@ -8,7 +8,7 @@ const maxMatches = 20;
 type Entry = { id: string; turnId?: string; text?: string; body: string; view: object };
 
 export function mainline(item: SessionItem) {
-  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "notice", "error"].includes(item.type);
+  return !item.parentItemId && ["userMessage", "agentMessage", "delegation", "subagent", "handoff", "handoffTo", "notice", "error"].includes(item.type);
 }
 
 // 子任务的完整内容在各自会话里，这里只留能判断是否继续读的部分。
@@ -19,6 +19,10 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
     if (item.type === "userMessage" || item.type === "agentMessage") {
       const text = item.text ?? "";
       return { ...base, text, body: text, view: item };
+    }
+    if (item.type === "handoff") {
+      const { fromSessionId, estimatedTokens } = item;
+      return { ...base, body: fromSessionId, view: { ...base, type, status, fromSessionId, estimatedTokens } };
     }
     if (item.type === "delegation") {
       const { delegation: { id: delegationId, childSessionId, state, revision }, task, receipt, reason } = item;

@@ -90,7 +90,7 @@ export function saveOpened(runs: Runs, request: Request, session: Session, { liv
   const { store } = runs;
   store.keepListFields(session);
   store.commitBatch([{ sessionId: session.id, drafts: [
-    { type: session.remote?.workspaceProvider ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run }, ...drafts,
+    { type: store.highWater(session.id) ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run }, ...drafts,
   ] }, ...others], { request, result: session }, () => {
     store.work.setTools(session.id, preference);
     store.work.savePrefix(session.id, prefix);

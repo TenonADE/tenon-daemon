@@ -153,6 +153,23 @@ async function setup(driver = new TopicRuntime()) {
 
 const draft = (title = "登录方案") => ({ title, message: "先比较两种方案", toDecide: "选哪种" });
 
+it("总管和话题换 Runtime 在原会话更换上下文，保留彼此的关系", async () => {
+  const { client, main, open, piId, sessions, items, send, snap } = await setup();
+  const topic = await open();
+  const before = await sessions();
+  for (const session of [main, topic]) {
+    const sessionId = session.id;
+    await send(sessionId, "继续");
+    const moved = await client.request({ type: "Handoff", sessionId, toRuntimeId: piId, config: { permissionMode: "full-access" } });
+    expect(moved).toMatchObject({ id: sessionId, runtimeId: piId });
+    expect(moved.topicOf).toBe(session.topicOf);
+    expect((await snap(sessionId)).entities.filter(e => e.type === "Run").map(r => r.status)).toEqual(["completed", "running"]);
+    expect(await items("contextRefresh", sessionId)).toHaveLength(1);
+    expect(await items("handoffTo", sessionId)).toEqual([]);
+  }
+  expect((await sessions()).sort()).toEqual(before.sort());
+});
+
 it("从零开话题：沿用主对话的助手和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
   const { client, driver, main, open, home, piId, pi, runtime, turns, send, items, root } = await setup();
   await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });

@@ -388,16 +388,21 @@ it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定�
     .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", permissionMode: "auto" } });
 });
 
-it("受托会话交接后保留上游、更新目标，下一轮回执沿用原 ID", async () => {
+it("受托会话交接出独立会话，原上下级和回执目标不变", async () => {
   const { delegate, driver, call, sessionId, registry, card, store } = await setup();
   const child = await delegate({ task: "one" });
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
   const next = new FakeRuntime();
   Object.assign(next, { harness: "next" });
   const target = registry.register(next);
-  await call({ type: "Handoff", sessionId: child, toRuntimeId: target.id });
+  const original = card();
+  const moved = await call({ type: "Handoff", sessionId: child, toRuntimeId: target.id });
+  if (moved.type !== "Session") throw new Error();
+  expect(moved.id).not.toBe(child);
+  expect(moved.delegatedFrom).toBeUndefined();
+  expect(card()).toEqual(original);
   expect(store.session(child).delegatedFrom).toEqual({ sessionId, delegationId: "d" });
-  expect(card().delegation).toMatchObject({ state: "completed", runtimeId: target.id, revision: 1 });
+  expect(card().delegation).toMatchObject({ state: "completed", runtimeId: store.session(child).runtimeId, revision: 1 });
   await call({ type: "SendTurn", sessionId: child, text: "two", config: { permissionMode: "approval-required" } });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, permissionMode: "approval-required",
     deliveredToTurnId: expect.any(String) }));
@@ -405,14 +410,22 @@ it("受托会话交接后保留上游、更新目标，下一轮回执沿用原 
 });
 
 it("活跃 steer 委派可交接给不支持插话的上级，回执交给新助手", async () => {
-  const { delegate, call, registry, sessionId, driver } = await setup();
+  const { delegate, call, registry, sessionId, driver, store, card } = await setup();
   const next = new FakeRuntime();
   Object.assign(next, { harness: "next" });
   next.capabilities.steer = false;
   const target = registry.register(next);
+  await delegate({ task: "summary text", delegationId: "done" });
+  await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
   const child = await delegate({ notification: "steer" });
-  await call({ type: "Handoff", sessionId, toRuntimeId: target.id });
-  await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[0]!.id, text: "finished" });
+  const moved = await call({ type: "Handoff", sessionId, toRuntimeId: target.id });
+  if (moved.type !== "Session") throw new Error();
+  expect(store.work.children(moved.id)).toEqual([]);
+  expect(store.work.children(sessionId).map(d => d.childSessionId)).toContain(child);
+  const prompt = store.work.replay(moved.id)!.prompt;
+  expect(prompt).toContain("Task d (running): wait");
+  expect(prompt).toContain("Task done (completed): summary text — summary text");
+  await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns.at(-1)!.id, text: "finished" });
   await vi.waitFor(() => expect(next.turns[0]?.text).toContain('"text":"finished"'));
 });
 

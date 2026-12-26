@@ -25,7 +25,8 @@ export class RemoteDriver implements RuntimeDriver {
   constructor(private readonly store: Store, private readonly target: RemoteRuntime, private readonly peers: PeerManager,
     private readonly plugins: PluginHost, private readonly socket: string,
     private readonly runId: string, private readonly tools: OpenRemoteRun["tools"],
-    private readonly resumeRunId?: string, private readonly ceiling: DelegationPermissionMode = "full-access") {
+    private readonly resumeRunId?: string, private readonly ceiling: DelegationPermissionMode = "full-access",
+    private readonly deferCreation = false) {
     const { runtime } = target;
     this.harness = runtime.harness;
     this.accountId = runtime.accountId;
@@ -44,15 +45,16 @@ export class RemoteDriver implements RuntimeDriver {
     let workspaceKey: string | undefined;
     if (workspaceProvider) {
       const { rpc } = this.plugins.running(workspaceProvider);
-      // 首次准备可能早于 Run，立即发布活动，失败或取消时仍可查阅。
-      if (!this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
-      ({ workspaceKey } = await activity(this.store, sessionId, workspaceProvider, "prepare", signal, progress =>
-        rpc.request({ method: "workspace.prepare",
-          params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress))
+      // 交接在打开后一次提交两边的条目，准备期间不能提前发布新会话。
+      if (!this.deferCreation && !this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
+      const prepare = (progress?: (message: string) => void) => rpc.request({ method: "workspace.prepare",
+        params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress);
+      const prepared = await (this.deferCreation ? prepare() : activity(this.store, sessionId, workspaceProvider, "prepare", signal, prepare))
         .catch(error => {
           checkCancelled(signal);
           fail("PluginError", (error as Error).message);
-        }) as WorkspacePrepareResult);
+        }) as WorkspacePrepareResult;
+      workspaceKey = prepared.workspaceKey;
       if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
     }
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,

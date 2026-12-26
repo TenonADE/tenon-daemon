@@ -503,12 +503,13 @@ export function program() {
   delegation.command("status").action(() => withClient(client => client.request({ type: "GetGlobalDelegationTools" })));
   cli.command("injections <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetSessionInjections", sessionId })));
-  remoteOptions(cli.command("handoff <sessionId>").requiredOption("--runtime <id>").option("--budget <tokens>"))
+  configurable(remoteOptions(cli.command("handoff <sessionId>").option("--runtime <id>").option("--preview")))
     .action((sessionId, args) => {
+      if (args.preview) return withClient(client => client.request({ type: "PreviewHandoff", sessionId }));
+      if (!args.runtime) throw new Error("Expected --runtime or --preview");
       const remote = remoteTarget(args);
       return withClient(client => client.request({
-        type: "Handoff", sessionId, toRuntimeId: args.runtime, remote,
-        replayBudgetTokens: args.budget === undefined ? undefined : Number(args.budget),
+        type: "Handoff", sessionId, toRuntimeId: args.runtime, remote, config: selection(args),
       }));
     });
   cli.command("mcp").option("--session <id>").option("--run <id>").option("--remote-run <id>")
