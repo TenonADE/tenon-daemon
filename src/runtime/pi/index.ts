@@ -21,10 +21,12 @@ import { serveHost } from "./remote.js";
 
 const extension = (name: string) => ["--extension", fileURLToPath(new URL(`./${name}.js`, import.meta.url))];
 
+/** 远程会话记录的目录，也是 Pi 的工作目录。Pi 续接时要求记录里的工作目录还在，占位目录会随 Run 删除，不能用。 */
+const remoteSessions = () => join(agentDir(), "sessions", "--tenon-remote--");
+
 /** B 用户的规则、扩展、技能、模板和 MCP 都不加载，工具只留列出的。Pi 以后新增的工具默认不可用。 */
 function remoteArgs(mcp: boolean, instructions = "", resume?: string) {
-  // 占位目录每次可能不同，按目录查不到以前的会话，所以集中存放，续接时直接给出文件。
-  const sessions = join(agentDir(), "sessions", "--tenon-remote--");
+  const sessions = remoteSessions();
   mkdirSync(sessions, { recursive: true });
   const file = resume && readdirSync(sessions).find(name => name.endsWith(`_${resume}.jsonl`));
   if (resume && !file) fail("PiResumeFailed", "Pi session file not found");
@@ -67,7 +69,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
     if (mcpServers) args.push(...extension("mcp"));
     const env = mcpServers ? { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) } : undefined;
     let remote: ReturnType<typeof serveHost> | undefined;
-    const rpc = start(project.path, args, env, host && (child => { remote = serveHost(child, host); }));
+    const rpc = start(host ? remoteSessions() : project.path, args, env, host && (child => { remote = serveHost(child, host); }));
     try {
       const state = fork ? await forkPi(rpc, signal, fork) : await untilAbort(rpc.request("get_state"), signal);
       if (!state) {

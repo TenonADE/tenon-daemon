@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { HostExecutor } from "../src/peers/host-executor.js";
 import { HostProxy } from "../src/peers/remote-host.js";
@@ -63,13 +63,19 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     mkdirSync(cwd, { recursive: true });
     vi.stubEnv("HOME", join(root, "a/home"));
     vi.stubEnv("PI_CODING_AGENT_DIR", agent);
-    vi.stubEnv("PI_OFFLINE", "1");
     onTestFinished(() => { vi.unstubAllEnvs(); });
     // B 用户自己的内容，一样也不能带进来。
     const marker = join(root, "b/leaked");
     put(join(agent, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: url, api: "openai-completions", apiKey: "k",
       models: [{ id: "m", input: ["text", "image"] }] } } }));
-    put(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "m", defaultTools: ["+grep"] }));
+    put(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "m", defaultTools: ["+grep"],
+      packages: ["npm:tenon-missing-package", "git:github.com/tenon-missing/package"] }));
+    // 代替真的 npm 和 git，只记下被调用过。
+    const installs = join(root, "b/installs"), bin = join(root, "b/bin");
+    for (const name of ["npm", "git"]) {
+      put(join(bin, name), `#!/bin/sh\necho ${name} "$@" >> '${installs}'\nexit 1\n`);
+      chmodSync(join(bin, name), 0o755);
+    }
     for (const name of ["AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md"]) put(join(agent, name), "SECRET-B " + name);
     put(join(agent, "skills/private/SKILL.md"), skill("private", "SECRET-B skill"));
     put(join(agent, "prompts/template.md"), "SECRET-B template");
@@ -87,7 +93,7 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     };
     const driver = createPiDriver("pi", (cwd, args, env) => spawn(binary!, args.map(arg => arg.replace(/(\/runtime\/pi\/.*)\.js$/, "$1.ts"))
       .filter((arg, i, all) => load || !(arg + all[i + 1]).includes("remote-extension")),
-    { cwd, env: { ...process.env, ...env, HOME: join(root, "b/home") }, detached: true, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as unknown as ChildProcessWithoutNullStreams);
+    { cwd, env: { ...process.env, ...env, HOME: join(root, "b/home"), PATH: bin + delimiter + process.env.PATH }, detached: true, stdio: ["pipe", "pipe", "pipe", "ipc"] }) as unknown as ChildProcessWithoutNullStreams);
     let places = 0;
     const open = async (resume?: string, mcpServers?: OpenSession["mcpServers"]) => {
       const place = join(root, "b/session-" + ++places);
@@ -100,7 +106,7 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
       onTestFinished(() => native.close());
       return { native, host, place };
     };
-    return { root, cwd, marker, requests, steps, open };
+    return { root, cwd, marker, installs, requests, steps, open };
   }
 
   let turns = 0;
@@ -240,6 +246,20 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     expect(existsSync(join(place, "started"))).toBe(false);
   });
 
+  it("对话还开着时换 Run，旧占位目录删掉后仍能续接", async () => {
+    const { steps, requests, open } = await setup();
+    const first = await open(), id = first.native.nativeSessionId;
+    steps.push("remembered");
+    await run(first.native, "first question").finished;
+    const second = await open(id);
+    await first.native.close();
+    rmSync(first.place, { recursive: true });
+    await run(second.native, "second question").finished;
+    await second.native.close();
+    await run((await open(id)).native, "third question").finished;
+    expect(JSON.stringify(requests.at(-1))).toMatch(/first question.*remembered.*second question.*third question/);
+  });
+
   it("换了占位目录也能续接，仍在 A 上执行", async () => {
     const { cwd, requests, steps, open } = await setup();
     const first = await open();
@@ -253,7 +273,6 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     expect(JSON.stringify(requests.at(-1))).toMatch(/first question.*remembered.*second question/);
     expect(outputs(requests.at(-1)!)).toEqual([cwd + "\n"]);
     await expect(open("missing")).rejects.toMatchObject({ detail: { code: "PiResumeFailed" } });
-    rmSync(first.place, { recursive: true });
   });
 
   it("图片从 A 读取，长输出的全文留在 A 上", async () => {
