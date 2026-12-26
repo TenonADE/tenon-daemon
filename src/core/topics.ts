@@ -10,7 +10,7 @@ import { requireConfig } from "../runtime/registry.js";
 import type { NewEvent } from "../storage/store.js";
 import { collectContext, contextBudget } from "./context.js";
 import { delegatedTitle, permission } from "./delegation.js";
-import { checkCancelled, fail, RequestError } from "./errors.js";
+import { checkCancelled, fail, isNotLoggedIn, RequestError } from "./errors.js";
 import { capture, saveOpened, type Opened } from "./fork.js";
 import { tenonEvent } from "./history.js";
 import { redacted, type ActiveTurn, type Runs } from "./runs.js";
@@ -141,6 +141,7 @@ export class Topics {
         opened = { live: await runs.open(session, signal, { runtime, replay }), prefix, replay };
       } catch (error) {
         checkCancelled(signal);
+        if (isNotLoggedIn(error)) throw error;
         fail("ContextRefreshFailed", error instanceof RequestError ? error.message : "Runtime start failed");
       }
     } else opened = { live: await runs.open(session, signal, { runtime }) };
