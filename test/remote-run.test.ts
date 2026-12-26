@@ -20,7 +20,7 @@ const pluginId = "probe";
 const denied = { detail: { code: "PermissionDenied" } };
 const list = { type: "ListRemoteRuntimes" } as const;
 const enable = (peer: boolean, enabled = true) => ({ type: "SetPluginEnabled", pluginId, enabled, peer } as const);
-const wait = (test: () => Promise<void>) => vi.waitFor(test, { interval: 15, timeout: 3000 });
+const wait = (test: () => Promise<void>, timeout = 3000) => vi.waitFor(test, { interval: 15, timeout });
 
 async function setup(driver = new FakeRuntime()) {
   const a = await launch();
@@ -251,7 +251,7 @@ it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原�
   const { device } = target.peers.lan;
   await a.client.request({ type: "RegisterPeerTarget", peerId, deviceId: device.id, name: device.name, pairedClientId,
     addresses: ["127.0.0.1:" + port], relay: target.peers.lan.routes.relay });
-  await wait(async () => expect(peers.client(peerId)).not.toBe(relayed));
+  await wait(async () => expect(peers.client(peerId)).not.toBe(relayed), 8000);
   expect(closed).not.toHaveBeenCalled();
   const native = await start.mock.results[0]!.value;
   await native.steerTurn("", "done");

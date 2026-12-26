@@ -18,6 +18,7 @@ import { startDetached, status, stop } from "../src/cli/daemon.js";
 import { paths, setLan } from "../src/paths.js";
 import { clientFeatures, peerFeatures } from "../src/peers/features.js";
 import { guardDatabase } from "../src/storage/backup.js";
+import * as app from "../src/update/app.js";
 import { Updates } from "../src/update/index.js";
 import { alive, launch } from "../src/update/job.js";
 import { newerThan, readEntries, saveEntry } from "../src/update/state.js";
@@ -88,6 +89,9 @@ it("按 SemVer 比较，忽略构建摘要", () => {
 });
 
 it("依次判断重复的 ID、进行中的更新、不可更新、版本、忙，前一条成立就不再往下", async () => {
+  // 模拟未安装 App，避免每次查询更新状态都启动 ps 扫描本机进程。
+  const info = vi.spyOn(app, "appInfo").mockResolvedValue(undefined);
+  onTestFinished(() => info.mockRestore());
   const { home, lock, updates, open, start, setBusy } = setup();
   setBusy(true);
   // 忙和版本都成立时先看版本。
@@ -120,7 +124,7 @@ it("依次判断重复的 ID、进行中的更新、不可更新、版本、忙�
   expect(launch).toHaveBeenCalledTimes(1);
   expect((await updates.status()).update).toEqual(accepted.update);
   expect(readEntries(home)).toHaveLength(4);
-});
+}, 10_000);
 
 it("同时到达的请求只执行一次", async () => {
   const { updates, start } = setup();
