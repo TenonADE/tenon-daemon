@@ -1,0 +1,78 @@
+import { probeEnv, runCli } from "../discovery.js";
+import type { RuntimeEvent } from "../driver.js";
+import { agyQuota } from "../quota.js";
+import { object, string, type Fields, type Launch } from "../stdio.js";
+import { agyLog, AgyReader } from "./agy-log.js";
+import { AgyChildren } from "./children.js";
+import { atLeast, createAcpDriver, type TurnLog } from "./client.js";
+
+export function agyTurnUsage(meta: Fields) {
+  return object(meta.antigravity).turnUsage;
+}
+
+export function createAgyDriver(command = "agy", launch?: Launch) {
+  return createAcpDriver({
+    harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
+    capabilities: { resume: true, plan: false, contextCompaction: false },
+    turnUsage: agyTurnUsage,
+    args(tools) {
+      if (!tools) return ["acp"];
+      const allow = tools.map(name => `mcp(tenon/${name})`);
+      return ["--settings", JSON.stringify({ permissions: { allow } }), "acp"];
+    },
+    async refreshQuota(signal) {
+      const { stdout } = await runCli(command, ["usage", "--json"], { signal, env: probeEnv("agy"), timeout: 30_000 });
+      return agyQuota(JSON.parse(stdout));
+    },
+    initialize(info) {
+      const version = string(object(info.agentInfo).version);
+      const native = atLeast(version, 6, 1);
+      return {
+        version, steer: native, contextCompaction: native, subagents: native,
+        access: { defaultApproval: true, fullAccessFlag: atLeast(version, 5, 9) },
+        forkBoundary: native ? async id => (await agyLog(id))?.stamp : undefined,
+        startLog: native ? startLog : undefined,
+      };
+    },
+  });
+}
+
+async function startLog(sessionId: string, input: string): Promise<TurnLog> {
+  const initial = await agyLog(sessionId);
+  const children = new AgyChildren(sessionId, initial?.size ?? 0);
+  const reader = new AgyReader(sessionId, initial?.size);
+  let first = true;
+  return {
+    readInputs(confirm) {
+      return reader.read(row => {
+        if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return;
+        const text = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
+        if (text === undefined) return;
+        if (first) {
+          // 原生记录会截短较长的输入，首条就是本轮输入。
+          if (text === input || row.truncated_fields) first = false;
+        } else confirm(text);
+      });
+    },
+    observe(update) {
+      children.observe(update);
+      return children.watching;
+    },
+    read: () => children.read(),
+    async *finish(status, items) {
+      yield* children.finish(status);
+      // agy 压缩时不发 ACP 通知，只在自己的记录里写 CHECKPOINT。
+      const compactions: RuntimeEvent[] = [];
+      await new AgyReader(sessionId, initial?.size).read(row => {
+        if (row.type === "CHECKPOINT" && row.source === "SYSTEM") {
+          compactions.push(items.put({ type: "compaction", id: "compaction:" + row.step_index, status: "completed" }));
+        }
+      });
+      yield* compactions;
+    },
+    async forkPoint() {
+      const log = await agyLog(sessionId);
+      if (log?.size && log.stamp !== initial?.stamp) return log.stamp;
+    },
+  };
+}

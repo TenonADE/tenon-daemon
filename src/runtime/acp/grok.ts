@@ -1,8 +1,80 @@
+import { readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { Continuations } from "../continuations.js";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
-import { object, string, untilAbort, type Fields, type TurnInbox } from "../stdio.js";
+import { object, string, untilAbort, type Fields, type Launch, type TurnInbox } from "../stdio.js";
 import type { AcpItems } from "./events.js";
+import { atLeast, createAcpDriver } from "./client.js";
 import { acpTool } from "./tools.js";
+
+// Grok 的 session_summary 是摘要，标题单独保存在当前会话的 summary.json。
+async function grokTitle(cwd: string, id: string) {
+  if (!/^[\w-]+$/.test(id)) return;
+  const root = join(process.env.GROK_HOME || join(homedir(), ".grok"), "sessions");
+  let group = encodeURIComponent(cwd);
+  if (group.length > 255) {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && (await readFile(join(root, entry.name, ".cwd"), "utf8").catch(() => "")).trimEnd() === cwd) {
+        group = entry.name;
+        break;
+      }
+    }
+  }
+  const summary = JSON.parse(await readFile(join(root, group, id, "summary.json"), "utf8"));
+  return string(summary.generated_title);
+}
+
+// Grok 同时发送协议事件和宿主状态。初始化清单、队列长度及重复的结算信号都不属于会话正文。
+const grokStatus = new Set([
+  "_x.ai/session/setup", "_x.ai/queue/changed", "_x.ai/mcp/server_status", "_x.ai/mcp/init_progress",
+  "_x.ai/mcp_initialized", "_x.ai/session/prompt_complete", "_x.ai/mcp/servers_updated",
+  "_x.ai/models/update", "_x.ai/settings/update", "_x.ai/announcements/update",
+]);
+const grokUpdates = new Set([
+  "hook_execution", "hook_run_started", "response_completed", "tool_call_delta_chunk", "turn_completed",
+  "background_tasks", "subagent_progress", "last_turn_summary",
+  "session_summary_generated", "pending_interaction", "interaction_resolved", "model_changed",
+]);
+
+export function createGrokDriver(command = "grok", launch?: Launch) {
+  return createAcpDriver({
+    harness: "grok", command, launch, systemInstructions: true,
+    capabilities: { resume: true, plan: false, contextCompaction: false },
+    toolMeta: "x.ai/tool",
+    args(tools) {
+      // --allow 必须放在 agent 前。共享进程不接受本次启动的权限规则。
+      if (!tools) return ["agent", "stdio"];
+      return [...tools.flatMap(name => ["--allow", `MCPTool(tenon__${name})`]), "agent", "--no-leader", "stdio"];
+    },
+    notifications: {
+      method: "_x.ai/session_notification", status: grokStatus, updates: grokUpdates,
+      title: "session_summary_generated", readTitle: grokTitle,
+    },
+    initialize(info, config, questionTools) {
+      const version = string(object(info._meta).agentVersion);
+      const permissions = atLeast(version, 0, 92);
+      const subagents = atLeast(version, 0, 116);
+      // 首轮权限随新建或续接请求一起提交，之后通过原生通知切换。
+      const access = permissions && !config.planMode && config.permissionMode;
+      return {
+        version, subagents, background: subagents ? GrokBackground : undefined,
+        meta: {
+          ...(permissions && questionTools ? { askUserQuestion: false } : {}),
+          ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
+        },
+        access: permissions ? { notify: {
+          modes: ["approval-required", "auto", "full-access"],
+          set(rpc, sessionId, mode) {
+            rpc.write({ method: "_x.ai/yolo_mode_changed", params: {
+              sessionId, yolo_mode: mode === "full-access", auto_mode: mode === "auto",
+            } });
+          },
+        } } : undefined,
+      };
+    },
+  });
+}
 
 interface Command {
   id: string;
@@ -10,7 +82,7 @@ interface Command {
 }
 
 // Grok 1.0.116 通过扩展通知交回后台结果，唤醒的 prompt 没有对应的客户端 RPC。
-export class GrokBackground {
+class GrokBackground {
   readonly next = new Continuations<Fields>();
   private wake?: string;
   private readonly commands = new Map<string, Command>();
@@ -96,7 +168,11 @@ export class GrokBackground {
     if (task) this.tasks.set(id, task);
   }
 
-  *spawn(update: Fields): Generator<RuntimeEvent> {
+  notification(update: Fields) {
+    if (update.sessionUpdate === "subagent_spawned") return this.spawn(update);
+  }
+
+  private *spawn(update: Fields): Generator<RuntimeEvent> {
     const id = String(update.subagent_id);
     const done = this.children.get(id);
     if (!done) return;

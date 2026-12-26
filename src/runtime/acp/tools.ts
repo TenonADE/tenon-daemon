@@ -17,15 +17,14 @@ export function status(value: unknown, fallback: ItemStatus): ItemStatus {
 function text(value: unknown) {
   if (typeof value === "string") return value;
   if (!Array.isArray(value)) return;
-  // Grok 的 Bash 返回整个输出的 UTF-8 字节数组，不能把每个字节当作独立的字符串。
+  // 命令输出可能是 UTF-8 字节数组，不能把每个字节当作独立的字符串。
   if (value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) return Buffer.from(value).toString("utf8");
   if (value.every(row => typeof row === "string" || typeof row?.text === "string")) {
     return value.map(row => typeof row === "string" ? row : row.text).join("");
   }
 }
 
-export function acpTool(id: string, update: Fields, before?: RuntimeTool): RuntimeTool {
-  const meta = object(object(update._meta)["x.ai/tool"]);
+export function acpTool(id: string, update: Fields, before?: RuntimeTool, meta: Fields = {}): RuntimeTool {
   const input = update.rawInput === undefined ? before?.rawInput : update.rawInput;
   const args = object(input);
   const result = object(update.rawOutput);
