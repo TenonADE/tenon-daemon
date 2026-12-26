@@ -719,6 +719,8 @@ export class Core {
       const reason = (error instanceof RequestError ? error.message : "Runtime start failed").slice(0, 512);
       this.store.commit(session.id, [{ type: "ItemAdded", item: { type: "contextRefresh", id: randomUUID(), status: "failed",
         trigger, sections: [], estimatedTokens: 0, reason } }]);
+      // 客户端要按这个错误码写明去哪台电脑登录。
+      if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "RuntimeNotLoggedIn") throw error;
       fail("ContextRefreshFailed", reason);
     }
   }

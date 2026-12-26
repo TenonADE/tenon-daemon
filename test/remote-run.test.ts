@@ -132,6 +132,8 @@ it("仅汇总启用的出站目标。CLI 可远端创建、跨机交接同名 Ru
   expect(targetRuntimeId).not.toBe(runtimeId);
   expect((await b.request(list)).runtimes).toEqual([]);
   expect((await client.request(list)).runtimes).toMatchObject([{ peerId: remote.peerId, remoteExecutionEnabled: true, access: "full" }]);
+  await b.request({ type: "UpdateDevice", name: "书房电脑" });
+  expect((await client.request(list)).runtimes[0]!.name).toBe("书房电脑");
   const { id: sessionId } = await cli("session", "create", "--project", "work", "--permission-mode", "auto", ...args);
   expect(start.mock.calls[0]![0].project.path).toContain("/remote-runs/");
   const listCommands = vi.fn(async () => []);

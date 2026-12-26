@@ -222,8 +222,8 @@ export class HostedRuns {
     switch (command.type) {
       case "ListRemoteRuntimes": {
         const { registry } = this.runs;
-        const { peerId } = this.lan.identity;
-        const runtimes = registry.list().map(runtime => ({ runtime, access, peerId,
+        const { peerId, name } = this.lan.identity;
+        const runtimes = registry.list().map(runtime => ({ runtime, access, peerId, name,
           remoteExecution: !!registry.get(runtime.id).driver.openRemote }));
         return { type: "RemoteRuntimes", runtimes };
       }

@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { contextTokens } from "../src/core/context.js";
+import { fail } from "../src/core/errors.js";
 import { call as callTool } from "../src/mcp/server.js";
 import { writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
@@ -277,6 +278,14 @@ it.each(["手动", "自动"])("%s更换时打不开新的原生会话，继续�
   await s.send("three");
   expect(await s.native()).not.toBe(old);
   expect(s.driver.inputs.at(-1)!.text).toMatch(/two[^]*three$/);
+});
+
+it("助手没登录时保留原错误码，失败仍记一条", async () => {
+  const s = await setup();
+  await s.send("one");
+  vi.spyOn(s.driver, "startSession").mockImplementation(async () => fail("RuntimeNotLoggedIn", "Runtime authentication required"));
+  await expect(s.refresh()).rejects.toMatchObject({ detail: { code: "RuntimeNotLoggedIn" } });
+  expect(await s.refreshes()).toMatchObject([{ status: "failed", trigger: "manual", reason: "Runtime authentication required" }]);
 });
 
 it("更换途中 daemon 重启，仍是旧的原生会话。更换后重启，带过去的内容不丢", async () => {
