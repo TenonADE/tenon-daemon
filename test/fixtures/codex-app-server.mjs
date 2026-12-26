@@ -127,7 +127,7 @@ function turn(threadId, text, id) {
         item("completed", { ...cmd, status: "completed", aggregatedOutput: "late", exitCode: 0 });
         process.once("message", () => {
           child("item/completed", { item: { type: "agentMessage", id: "report", text: "child result" } });
-          child("turn/completed", { turn: { id: "sub", status: "completed" } });
+          child("turn/completed", { turn: { id: "sub", status: "completed", durationMs: 8100 } });
         });
       });
       break;

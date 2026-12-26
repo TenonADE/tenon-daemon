@@ -433,6 +433,19 @@ export class Store {
       .run(source, runId, JSON.stringify(record));
   }
 
+  /** 一个工具条目对应一次调用，流式更新不重复计入，也不含下级子助手。 */
+  toolCount(sessionId: string) {
+    return Number(this.db.prepare("SELECT count(*) AS n FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'tool'").get(sessionId)!.n);
+  }
+
+  childRun(parent: string, item: string, child: string) {
+    const row = this.db.prepare(`SELECT r.payload FROM sessions s JOIN runs r ON r.session_id = s.id
+      WHERE s.id = ? AND json_extract(s.payload, '$.parentSessionId') = ? AND json_extract(s.payload, '$.parentItemId') = ?
+      ORDER BY r.rowid DESC LIMIT 1`).get(child, parent, item);
+    const run = row && entity(row);
+    return run?.type === "Run" ? run : undefined;
+  }
+
   lastRun(id: string): Run {
     const row = this.db.prepare(
       "SELECT payload FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",

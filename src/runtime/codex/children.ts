@@ -2,6 +2,7 @@ import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import { CodexItems, turnEnded } from "./events.js";
+import { agentName, duration } from "./history.js";
 import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
 type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
@@ -12,6 +13,8 @@ interface Child {
   lane: CodexItems;
   parent?: string;
   task?: string;
+  agentName?: string;
+  durationMs?: number;
   status?: EndStatus;
   result?: string;
   turnId?: string;
@@ -70,7 +73,8 @@ export class BackgroundChildren {
       this.pending.delete(id);
       cancelRequests(child);
       for (const event of lane.finish(status)) stream?.enqueue(event);
-      stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent });
+      stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent,
+        agentName: child.agentName, durationMs: turn ? duration(turn.durationMs) : undefined });
       child.close?.();
       this.changed();
     } else if (params.turnId === child.turnId) {
@@ -93,11 +97,12 @@ export class Children {
   readonly threads = new Map<string, Child>();
   constructor(private server: AppServer, private root: string) {}
 
-  async *register(id: string, parent?: string, task?: string): AsyncGenerator<RuntimeEvent> {
+  async *register(id: string, parent?: string, task?: string, name?: string): AsyncGenerator<RuntimeEvent> {
     if (id === this.root) return;
     const existing = this.threads.get(id);
     if (existing) {
       existing.task ||= task;
+      existing.agentName ||= name;
       return;
     }
     // 新版只有 subAgentActivity 时没有 prompt。先查子线程首条用户输入，再处理子线程的回调。
@@ -108,9 +113,9 @@ export class Children {
         if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
       }
     }
-    const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent };
+    const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
     this.threads.set(id, child);
-    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id,
+    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id, agentName: name,
       watch: signal => new ReadableStream<RuntimeEvent>({
         start(controller) {
           child.stream = controller;
@@ -126,7 +131,7 @@ export class Children {
 
   async *activity(item: Fields, parent?: string): AsyncGenerator<RuntimeEvent> {
     for (const id of receivers(item)) {
-      yield* this.register(id, parent, typeof item.prompt === "string" ? item.prompt : undefined);
+      yield* this.register(id, parent, typeof item.prompt === "string" ? item.prompt : undefined, agentName(item.agentPath));
       const child = this.threads.get(id);
       if (!child) continue;
       if (item.kind === "completed") child.status = "completed";
@@ -156,6 +161,7 @@ export class Children {
     const history = await this.history(id).catch(() => []);
     for (const turn of history) {
       if (child.turnId && child.turnId !== turn.id) continue;
+      child.durationMs ??= duration(turn.durationMs);
       if (turn.status === "completed") child.status ??= "completed";
       if (turn.status === "failed") child.status = "failed";
       if (!Array.isArray(turn.items)) continue;
@@ -209,6 +215,7 @@ export class Children {
       }
       yield* child.lane.finish(status);
       const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
+        agentName: child.agentName, durationMs: child.durationMs,
         ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
       if (child.stream) {
         child.stream.enqueue(event);

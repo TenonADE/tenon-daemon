@@ -10,6 +10,7 @@ import { turnError } from "../failure.js";
 import { tool } from "../items.js";
 import { object } from "../stdio.js";
 import { Children, type BackgroundChildren } from "./children.js";
+import { agentName, duration } from "./history.js";
 import type { Commands } from "./commands.js";
 import { CodexItems, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
@@ -215,7 +216,7 @@ export class CodexTurn {
           const thread = fields(params.thread);
           const parent = idOf(params.parentThreadId);
           if (parent === this.threadId || this.children.threads.has(parent)) {
-            yield* this.children.register(idOf(thread.id), parent === this.threadId ? undefined : parent);
+            yield* this.children.register(idOf(thread.id), parent === this.threadId ? undefined : parent, undefined, agentName(thread.agentPath));
           }
           continue;
         }
@@ -235,7 +236,10 @@ export class CodexTurn {
         if (method === "turn/completed") {
           const turn = fields(params.turn);
           if (child) {
-            if (!child.turnId || turn.id === child.turnId) child.status = turnEnded(turn).status;
+            if (!child.turnId || turn.id === child.turnId) {
+              child.status = turnEnded(turn).status;
+              child.durationMs = duration(turn.durationMs);
+            }
             continue;
           }
           if (turn.id !== turnId) continue;
