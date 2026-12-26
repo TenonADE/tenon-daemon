@@ -8,6 +8,7 @@ import { checkCancelled, fail } from "../core/errors.js";
 import type { Logs } from "../logging/index.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { MessageSocket } from "./lan-server.js";
+import { startAssist, type AssistEndpoint } from "./direct-assist.js";
 import { bindAddress, resolvesToProxy } from "./network.js";
 
 const stunPort = 3478;
@@ -61,7 +62,7 @@ export class DirectSocket extends EventEmitter<{ message: [Buffer, boolean]; err
 }
 
 /** 在已加密的连接里协商 WebRTC，DataChannel 打开后交给 serve，与 WebSocket 走同一套握手。 */
-export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) => void, { logger }: Logs) {
+export function startDirect(peers: PeerManager, serve: (socket: MessageSocket, user: string) => void, { logger }: Logs, assistUrl?: string) {
   const connections = new Set<() => void>();
   // 每个客户端最多一条还没打开的。
   const pending = new Map<string, () => void>();
@@ -77,9 +78,11 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
     }
   }
 
-  async function iceServers() {
-    const { relay: { enabled, url }, stunAddress } = peers.lan;
-    if (!enabled) return [];
+  async function iceServers(assist?: AssistEndpoint) {
+    const { relay } = peers.lan;
+    if (!assist && !relay.enabled) return [];
+    const url = assist?.url ?? relay.url;
+    const stunAddress = assist ? assist.stunAddress : peers.lan.stunAddress;
     if (stunAddress) return [{ hostname: stunAddress, port: stunPort }];
     const hostname = new URL(url!).hostname.replace(/^\[|\]$/g, "");
     if (await resolvesToProxy(hostname)) {
@@ -89,8 +92,8 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
     return [{ hostname, port: stunPort }];
   }
 
-  async function open(clientId: string, offer: string, output: Writable, signal: AbortSignal): Promise<DirectChannelAnswer> {
-    const [{ PeerConnection }, servers, address] = await Promise.all([load(), iceServers(), bindAddress()]);
+  async function open(clientId: string, offer: string, output: Writable | undefined, signal: AbortSignal, assist?: AssistEndpoint): Promise<DirectChannelAnswer> {
+    const [{ PeerConnection }, servers, address] = await Promise.all([load(), iceServers(assist), bindAddress()]);
     checkCancelled(signal);
     if (stopped) fail("DirectChannelUnavailable", "Daemon is stopping");
     // 手机换网络后会重新发起，以新的为准。
@@ -101,12 +104,13 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
     let socket: DirectSocket | undefined;
     function settle() {
       clearTimeout(openTimer);
-      output.off("close", close);
+      output?.off("close", close);
       if (pending.get(clientId) === close) pending.delete(clientId);
     }
     function close() {
       if (!connections.delete(close)) return;
       settle();
+      signal.removeEventListener("abort", close);
       connection.close();
       gathered.resolve();
       socket?.emit("close");
@@ -115,7 +119,7 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
     const openTimer = setTimeout(close, openLimit);
     connections.add(close);
     pending.set(clientId, close);
-    output.once("close", close);
+    output?.once("close", close);
     signal.addEventListener("abort", close, { once: true });
     connection.onStateChange(state => {
       if (state === "failed" || state === "closed") close();
@@ -130,7 +134,7 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
       channel.onClosed(close);
       socket = new DirectSocket(channel, close);
       logger.info("Direct channel opened");
-      serve(socket);
+      serve(socket, clientId);
     });
     try {
       connection.setRemoteDescription(offer, "offer");
@@ -149,10 +153,12 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket) =
     return { type: "DirectChannelAnswer", answer };
   }
 
+  const assist = startAssist(peers, (id, offer, signal, endpoint) => open(id, offer, undefined, signal, endpoint), assistUrl);
   return {
-    open,
+    open, assist,
     close() {
       stopped = true;
+      assist.close();
       for (const close of connections) close();
     },
   };

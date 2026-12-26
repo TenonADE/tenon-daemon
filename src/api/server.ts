@@ -55,7 +55,7 @@ async function removeStaleSocket(path: string) {
   unlinkSync(path);
 }
 
-type Options = { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; builtins?: string };
+type Options = { home?: string; drivers?: RuntimeDriver[]; lanBind?: LanBind; assistUrl?: string; builtins?: string };
 
 export async function startDaemon(options: Options = {}) {
   const logs = await new Logs(options.home ?? defaultHome()).start();
@@ -81,7 +81,7 @@ async function listen(options: Options, logs: Logs) {
   let peers: PeerManager;
   let lan: Awaited<ReturnType<typeof startLan>> | undefined;
   let relay: ReturnType<typeof startRelay> | undefined;
-  let direct: ReturnType<typeof startDirect>;
+  let direct!: ReturnType<typeof startDirect>;
   const server = createServer(socket => {
     if (!ready || !lan || !relay) return socket.destroy();
     clients.add(socket);
@@ -89,7 +89,7 @@ async function listen(options: Options, logs: Logs) {
     socket.on("error", err => logger.debug({ err }, "Client disconnected"));
     const handler = serveConnection({
       output: socket, send: message => socket.write(encode(message)),
-    }, core, logs, peers, updates, { setLan: lan.setLan, relay, stop });
+    }, core, logs, peers, updates, { setLan: lan.setLan, relay, direct, stop });
     readFrames(socket, handler.receive, handler.invalid);
   });
   server.listen(files.socket);
@@ -124,7 +124,7 @@ async function listen(options: Options, logs: Logs) {
     }
     logs.phase = "lan";
     const serve = (ws: MessageSocket) => accept(ws, peers, core, logs, updates, direct);
-    direct = startDirect(peers, serve, logs);
+    direct = startDirect(peers, (ws, user) => accept(ws, peers, core, logs, updates, direct, user), logs, options.assistUrl);
     lan = await startLan(peers, serve, logs, options.lanBind);
     logs.phase = "relay";
     relay = startRelay(peers, serve, logs);
@@ -139,6 +139,7 @@ async function listen(options: Options, logs: Logs) {
     void updates.status().catch(err => logger.error({ err }, "Could not check the last update"));
   } catch (err) {
     server.close();
+    direct?.close();
     await relay?.close();
     await lan?.close();
     store?.close();

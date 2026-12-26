@@ -24,6 +24,7 @@ const silenceLimit = 60_000;
 const routesInterval = 30_000;
 
 type Caller = Extract<LanCaller, { sourcePeerId: string }> | { clientId: string; direct: DirectChannels } | {
+  direct: DirectChannels;
   setLan(command: SetLanEnabled): Promise<LanStatus>;
   relay: { status(): RelayStatus; set(command: SetRelay): RelayStatus };
   stop(): void;
@@ -105,7 +106,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     if (!output.writable) return;
     try {
       const { routes } = lan;
-      const content = JSON.stringify([routes.addresses.toSorted(), routes.relay, routes.tailscaleAddress]);
+      if (features.directAssist && features.directChannel && "clientId" in caller) {
+        routes.assist = caller.direct.assist.route(caller.clientId);
+      }
+      const content = JSON.stringify([routes.addresses.toSorted(), routes.relay, routes.tailscaleAddress, routes.assist]);
       if (content === sentRoutes) return;
       sentRoutes = content;
       send(routes);
@@ -241,6 +245,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "StopDaemon":
       case "SetLanEnabled":
       case "GetLanStatus":
+      case "GetDirectAssist":
+      case "SetDirectAssist":
       case "GetRelayStatus":
       case "SetRelay":
       case "CreatePairingOffer":
@@ -260,8 +266,15 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           await refreshTailscale();
           return lan.request({ type: "GetLanStatus" });
         }
+        if (command.type === "GetDirectAssist") return caller.direct.assist.status();
+        if (command.type === "SetDirectAssist") return caller.direct.assist.set(command.enabled);
         if (command.type === "GetRelayStatus") return caller.relay.status();
         if (command.type === "SetRelay") return caller.relay.set(command);
+        if (command.type === "RevokeTrustedClient") {
+          const result = lan.request(command);
+          caller.direct.assist.remove(command.clientId);
+          return result;
+        }
         return lan.request(command);
       case "UpdateDevice": {
         const device = lan.updateDevice(command);
@@ -361,6 +374,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        directAssist: !mcp && (local || message.features?.directChannel === true),
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);

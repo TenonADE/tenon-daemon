@@ -12,11 +12,11 @@ export const relayProtocol = "tenon-relay.v1";
 const relayMain = fileURLToPath(new URL("../../relay/dist/main.js", import.meta.url));
 export const relayBuilt = existsSync(relayMain);
 
-export async function startRealRelay(port = 0, publicAddress = "") {
+export async function startRealRelay(port = 0, publicAddress = "", assistOnly = false) {
   const child = spawn(process.execPath, [relayMain], {
     env: {
       TENON_RELAY_ACCESS_TOKEN: accessToken, TENON_RELAY_PORT: String(port), TENON_RELAY_STUN_PORT: "off",
-      TENON_RELAY_PUBLIC_ADDRESS: publicAddress,
+      TENON_RELAY_PUBLIC_ADDRESS: publicAddress, TENON_RELAY_ASSIST_ONLY: assistOnly ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "inherit"],
   });

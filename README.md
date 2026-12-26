@@ -642,6 +642,20 @@ tenon clients revoke <clientId>
 - 已配对的用户客户端和其他电脑的 daemon 协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类连接时不检查。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
 - 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
+## 远程接入与官方辅助直连
+
+本机接入开关、邀请签发与设备撤销均在被连接的电脑端完成，局域网接入开关同时覆盖可达的 Tailscale 等私网，也保留自建中继支持。远程使用期间需保持电脑开机、联网、未休眠且 Tenon 后台持续运行。
+
+「官方辅助直连」默认关闭，仅面向已配对且支持的手机和平板，开启后需先在线同步。官方服务会看到双方 IP，不转发聊天与文件，不保证直连成功，且需官方服务端启用该入口后才能使用。在命令行可通过以下子命令查看或切换开关。
+
+```bash
+tenon direct-assist status
+tenon direct-assist enable
+tenon direct-assist disable
+```
+
+开关写入本机配置里的 `directAssist`。每个已同步的配对在私有受信目录里单独保存路由密钥，撤销设备会同时移除它。切换开关不改局域网、自建 relay 或当前邀请。信令和 DataChannel 分别验证同一台设备的配对身份。关闭会取消在建的协商和已建立的辅助直连。
+
 ## 经 relay 连接
 
 手机或其他电脑与这台电脑直连不通时，可以都连到自己部署的 [relay](../relay/README.md)。默认关闭，关闭时 daemon 不连接 relay，也不生成路由密钥。
@@ -683,7 +697,7 @@ A 的 daemon 连接 B 时，直连和 relay 用同一套规则，能做的事也
 
 - **地址会让对方看到**：协商内容含这台电脑的内网和公网地址，只经加密连接发给已配对的设备。日志只记直连的打开和关闭，不记协商内容和地址。
 - STUN 用 relay 的 UDP 3478 端口，用来得知公网地址。relay 登记后会提供自己的公网 IPv4，daemon 优先用它，并经 `HostRoutes` 转告手机，没有时用 relay 的主机名。这个地址只放在内存里，不进配置、日志和配对链接，断线重连时保留，换 relay 或关闭 relay 时清掉。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。
-- 每个客户端同时只有一条在建的协商，新的取代旧的。30 秒没打开、发起的连接断开时释放。打开后与其他连接一样握手、判断信任和心跳，原连接断开不影响它。撤销配对或关闭 daemon 时断开。
+- 每个客户端同时只有一条在建的协商，新的取代旧的。30 秒没打开时释放，原业务连接提前断开也会释放经它发起的协商。官方信令在收到完整 answer 后即结束，不影响后续建连。打开后与其他连接一样握手、判断信任和心跳，原连接断开不影响它。撤销配对或关闭 daemon 时断开。
 - 发送缓冲超过 256 KiB 时暂停，降到 64 KiB 继续。
 - 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。许可证声明见 [NOTICE](NOTICE)。
 

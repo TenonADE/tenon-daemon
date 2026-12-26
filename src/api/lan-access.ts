@@ -9,7 +9,7 @@ import {
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
 import {
-  type paths, privateDirectory, readLan, readProjects, readRelay, readRelayToken, setLan, setRelay, updateDevice, writePrivateJson,
+  type paths, privateDirectory, readDirectAssist, readLan, readProjects, readRelay, readRelayToken, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 import { detectTailscale, isProxyAddress } from "./network.js";
@@ -19,7 +19,7 @@ type Binding = {
   grant: PeerGrant;
   projects: { id: string; path: string }[];
 };
-type ClientRecord = TrustedClient & { initialGrant?: true; binding?: Binding };
+type ClientRecord = TrustedClient & { assistSecret?: string; initialGrant?: true; binding?: Binding };
 export type LanCaller = { clientId: string } | { sourcePeerId: string; name: string };
 
 /** relay 按密钥的哈希确认路由归属，算法见 relay 仓库的 docs/protocol.md。 */
@@ -32,6 +32,7 @@ export function routeIdOf(secret: Uint8Array) {
 
 export class LanAccess {
   config;
+  directAssist;
   relay;
   /** relay 告诉的公网 IPv4，只放在内存里。控制连接断开时保留，已接通的手机仍可能协商直连。 */
   stunAddress?: string;
@@ -45,6 +46,7 @@ export class LanAccess {
   private readonly connections = new Map<() => void, LanCaller>();
 
   constructor(private readonly files: ReturnType<typeof paths>, public device: Device, private readonly changed: (peer: PeerTarget) => void) {
+    this.directAssist = readDirectAssist(files.config);
     this.config = readLan(files.config);
     this.relay = readRelay(files.config);
     const saved = readPrivate(files.trustedClients);
@@ -74,6 +76,29 @@ export class LanAccess {
   configure(enabled: boolean, port: number) {
     this.config = setLan(this.files.config, enabled, port);
     this.offer = undefined;
+  }
+
+  configureAssist(enabled: boolean) {
+    this.directAssist = setDirectAssist(this.files.config, enabled);
+  }
+
+  /** 配对密钥只在本机保存，撤销配对时一并移除。只在已协商辅助直连的用户连接上生成。 */
+  assistSecret(clientId: string) {
+    const client = this.clients.find(item => item.clientId === clientId);
+    if (!client || !this.directAssist) return;
+    if (client.assistSecret) return client.assistSecret;
+    const assistSecret = randomBytes(32).toString("base64url");
+    this.save(this.clients.map(item => item === client ? { ...item, assistSecret } : item));
+    return assistSecret;
+  }
+
+  assistPairs() {
+    return this.clients.flatMap(({ clientId, assistSecret }) => assistSecret ? [{ clientId, secret: assistSecret }] : []);
+  }
+
+  matchesUser(peer: ClientPeer, clientId: string) {
+    const caller = this.authenticate(peer);
+    return !!caller && "clientId" in caller && caller.clientId === clientId;
   }
 
   configureRelay(command: SetRelay) {
