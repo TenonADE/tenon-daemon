@@ -944,6 +944,8 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     { type: "RegisterPeerTarget", peerId, deviceId: "lab", name: "Lab", addresses: ["127.0.0.1:1"], pairedClientId: "desktop" },
     { type: "SetPeerEnabled", peerId, enabled: false }, { type: "GetPeerGrant", peerId },
     { type: "SetPeerGrant", peerId, enabled: true }, { type: "ForgetPeer", peerId },
+    { type: "GetRemoteExecution", peerId, runtimeId: "remote" },
+    { type: "SetRemoteExecution", peerId, runtimeId: "remote", enabled: false },
     { type: "InspectPlugin", path: "probe" }, { type: "InstallPlugin", path: "probe", digest: "test" },
     { type: "RemovePlugin", pluginId: "probe" },
   ];
@@ -955,7 +957,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "SubmitResult", "CallPluginTool"],
     peer: ["ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "GetRemoteDelegation",
       "AckRemoteReceipt", "DecideRemoteApproval", "CancelRemoteDelegation", "GetRemoteDelegationTree", "OpenRemoteRun",
-      "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback", "PluginRequest", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
+      "WatchRemoteRun", "RemoteHostReply", "RemoteRunInput", "ResolveRemoteCallback", "PluginRequest", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
     peerAgent: ["ListPeerSessions", "SendRemoteMessage"],
     all: ["ListRemoteRuntimes", "Unsubscribe"],
     localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",

@@ -9,14 +9,16 @@ import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
 
 type Result = ResolveRemoteCallback["result"];
-type Pending = PromiseWithResolvers<Result> & { event: RemoteRunEvent; validate?: Question["validate"] };
+export type Pending = PromiseWithResolvers<Result> & { event: RemoteRunEvent; validate?: Question["validate"] };
 
 export class HostedTurn {
-  private readonly pending = new Map<string, Pending>();
   private readonly controller = new AbortController();
+  private readonly children = new Map<string, AbortSignal>();
+  private finished = false;
 
   constructor(readonly turn: Turn, private readonly push: (event: RemoteRunEvent) => void,
-    private readonly lifetime: AbortSignal, private readonly watching: Set<string>) {}
+    private readonly lifetime: AbortSignal, private readonly watching: Set<string>,
+    private readonly pending = new Map<string, Pending>()) {}
 
   private emit(data: RemoteRunData, route?: string) {
     const event: RemoteRunEvent = { type: "RemoteRunEvent", runId: this.turn.runId, turnId: this.turn.id, route, data };
@@ -33,6 +35,11 @@ export class HostedTurn {
     }
     this.pending.delete(command.callbackId);
     pending.resolve(result);
+  }
+
+  finish() {
+    this.finished = true;
+    if (!this.children.size) this.cancel();
   }
 
   cancel() {
@@ -60,7 +67,7 @@ export class HostedTurn {
 
   async tool(name: string, args: RemoteToolCall["arguments"], signal: AbortSignal) {
     const request: RemoteToolCall = { type: "toolCall", id: randomUUID(), name, arguments: args };
-    const result = await this.callback({ type: "Callback", request }, AbortSignal.any([this.controller.signal, signal]));
+    const result = await this.callback({ type: "Callback", request }, AbortSignal.any([this.lifetime, signal]));
     if (result.type !== "toolCall") fail("InvalidCallback", "Expected tool result");
     return result;
   }
@@ -80,7 +87,10 @@ export class HostedTurn {
     if (data.request.type === "approval" && data.request.diffs && Buffer.byteLength(JSON.stringify(data)) > maxFrameBytes - 4096) {
       data.request.diffs = data.request.diffs.map(compactDiff);
     }
-    return this.callback(data, signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal,
+    const child = route && this.children.get(route);
+    if (this.finished && !child) fail("NotPending", "Parent turn ended");
+    const scope = child || this.controller.signal;
+    return this.callback(data, signal ? AbortSignal.any([signal, scope]) : scope,
       route, "secret" in input ? input.validate : undefined);
   }
 
@@ -97,16 +107,23 @@ export class HostedTurn {
   }
 
   private async observe(id: string, watch: (signal: AbortSignal) => AsyncIterable<RuntimeEvent>) {
-    this.watching.add(id);
+    const key = JSON.stringify([this.turn.id, id]);
+    const done = new AbortController();
+    const signal = AbortSignal.any([this.lifetime, this.controller.signal, done.signal]);
+    this.watching.add(key);
+    this.children.set(id, signal);
     try {
-      for await (const event of watch(this.lifetime)) {
-        if (this.lifetime.aborted) return;
+      for await (const event of watch(signal)) {
+        if (signal.aborted) return;
         if (event.type === "ChildEnded" && event.id === id) return this.forward(event);
         if (event.type === "TurnEnded" || event.type === "ChildStarted" || event.type === "ChildEnded" || event.route !== id) break;
         this.forward(event);
       }
     } catch { /* 原生观察流中断 */ } finally {
-      this.watching.delete(id);
+      this.watching.delete(key);
+      this.children.delete(id);
+      done.abort();
+      if (this.finished && !this.children.size) this.cancel();
     }
     this.emit({ type: "ChildEnded", id, status: "failed", reason: "Native child stream ended" });
   }

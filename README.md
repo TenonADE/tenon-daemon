@@ -450,6 +450,16 @@ tenon delegation cancel "$ROOT" verify
 
 ## 远端 Run 和插件跨机通道
 
+### 远程执行
+
+`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。尚无真实驱动接入。
+
+- B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
+- A 在会话的实际工作区启动 Bash，文件和命令均按本机用户权限访问。UTF-8 文件、项目规则包、搜索结果和命令合计输出分别限 8 MiB。每个 Run 最多并行 32 个调用。断线时杀掉命令进程组，写入和执行中的调用报告结果不明，不重试。
+- 搜索优先用 rg。没有 rg 时用 Git 列出已跟踪和未忽略的文件，普通目录用 Node glob 跳过隐藏目录和 `node_modules`。内容搜索使用逐行 JavaScript 正则，跳过超过 8 MiB、不可读或含 NUL 的文件，正则语法和输出路径格式可与 rg 不同。
+
+### 镜像
+
 `tenon session create` 和 `tenon handoff` 同时传 `--peer <peerId>` 和 `--workspace-provider <pluginId>` 时选择远端运行机，省略两项时选择本机。声明 `contributes.workspaceProvider` 的插件只通过 `Session.remote.workspaceProvider` 生效，使用 `CreateSession.plugins` 或 `SetSessionPlugins` 显式绑定会报 `InvalidPlugin`。
 
 项目机 A 主动连接运行机 B，沿用上面的配对和机器授权。两端安装并启用相同的工作区提供者。客户端协商 `remoteRun` 后向 A 发送 `ListRemoteRuntimes`，按 `peerId`、`runtime.id` 和双方可用的 `workspaceProviders` 选目标。给 `CreateSession` 或 `Handoff` 加上 `remote: { peerId, workspaceProvider }`，交接时省略该字段就回到本机。最近一个 `RunStarted.run.peerId` 标明当前执行机。

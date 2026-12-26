@@ -406,6 +406,19 @@ export class Store {
     this.commit(sessionId, [{ type: "SessionUpdated", session }]);
   }
 
+  remoteExecution(peerId: string, runtimeId: string) {
+    return !!this.db.prepare("SELECT 1 FROM remote_execution WHERE peer_id = ? AND runtime_id = ?").get(peerId, runtimeId);
+  }
+
+  setRemoteExecution(peerId: string, runtimeId: string, enabled: boolean) {
+    this.db.prepare(enabled ? "INSERT OR IGNORE INTO remote_execution VALUES (?, ?)" :
+      "DELETE FROM remote_execution WHERE peer_id = ? AND runtime_id = ?").run(peerId, runtimeId);
+  }
+
+  forgetRemoteExecution(peerId: string) {
+    this.db.prepare("DELETE FROM remote_execution WHERE peer_id = ?").run(peerId);
+  }
+
   hosted(source: string, runId: string) {
     const row = this.db.prepare("SELECT payload FROM hosted_runs WHERE source = ? AND id = ?").get(source, runId);
     return row && JSON.parse(String(row.payload)) as HostedRecord;

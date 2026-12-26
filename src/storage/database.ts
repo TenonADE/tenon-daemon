@@ -42,6 +42,9 @@ const collaboration = `
     runtime_id TEXT PRIMARY KEY, account_hash TEXT NOT NULL, payload TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS unconfirmed_steers (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS remote_execution (
+    peer_id TEXT NOT NULL, runtime_id TEXT NOT NULL, PRIMARY KEY (peer_id, runtime_id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS hosted_runs (
     source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (source, id)
   ) STRICT;

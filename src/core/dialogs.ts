@@ -10,6 +10,7 @@ import type { NewEvent, Store } from "../storage/store.js";
 import { approvalFields, type Approvals } from "./approvals.js";
 import { ReceiptFilter } from "./receipt-filter.js";
 import { fail } from "./errors.js";
+import type { LiveRun } from "./runs.js";
 import type { Timeline } from "./timeline.js";
 
 type Pending = {
@@ -28,6 +29,7 @@ type Pending = {
 };
 
 export class Dialogs {
+  private finished = false;
   private readonly controller = new AbortController();
   private readonly pending = new Map<string, Pending>();
   private readonly submitted = new Map<string, {
@@ -75,6 +77,7 @@ export class Dialogs {
     const { signal, route, tool, prompt } = input;
     this.controller.signal.throwIfAborted();
     signal?.throwIfAborted();
+    if (this.finished && !route) fail("NotPending", "Parent turn ended");
     const { sessionId, turnId } = this.timeline.target(route);
     const parentItemId = this.timeline.itemId(route, tool.id);
     const secret = "secret" in input && input.secret;
@@ -270,6 +273,24 @@ export class Dialogs {
       else last.receipt?.reject();
     }
     for (const [id, { item }] of this.pending) if (item.parentItemId === parentItemId) this.expire(id);
+  }
+
+  // 父轮完成后只保留仍在观察的原生子会话，回答不能误投到下一轮。
+  finish(live: LiveRun) {
+    this.finished = true;
+    const children = [...this.timeline.backgroundChildren()];
+    if (!children.length) return this.close();
+    const dialogs = live.backgroundDialogs ??= new Map();
+    for (const [id, pending] of this.pending) if (!pending.route) this.expire(id);
+    let remaining = children.length;
+    for (const { route, sessionId, signal } of children) {
+      dialogs.set(sessionId, this);
+      signal.addEventListener("abort", () => {
+        dialogs.delete(sessionId);
+        for (const [id, pending] of this.pending) if (pending.route === route) this.expire(id);
+        if (!--remaining) this.close();
+      }, { once: true });
+    }
   }
 
   close() {

@@ -224,6 +224,12 @@ export class Timeline {
     child.watch?.abort();
   }
 
+  *backgroundChildren() {
+    for (const [route, child] of this.children) {
+      if (child.watch && !child.ended) yield { route, sessionId: child.sessionId, signal: child.watch.signal };
+    }
+  }
+
   close(status: EndStatus) {
     for (const [id, child] of [...this.children].reverse()) {
       if (status === "completed" && child.watch) continue;

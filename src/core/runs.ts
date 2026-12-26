@@ -65,6 +65,7 @@ export interface LiveRun {
   submits: boolean;
   questionCards: boolean;
   active?: ActiveTurn;
+  backgroundDialogs?: Map<string, Dialogs>;
   /** 原生端已自己开始续写，还没为它开新一轮。 */
   continued?: string;
   remoteDelegations: Set<string>;
@@ -321,6 +322,9 @@ export class Runs {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
     const requested = this.enabled(session, preference);
     const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
+    if (remote && !session.remote?.workspaceProvider && !previous && !remote.remoteExecutionEnabled) {
+      fail("PermissionDenied", "Remote execution is disabled for this Runtime");
+    }
     const path = this.workspacePath(session);
     const original = options.project ?? this.projects().find(item => item.id === session.projectId);
     if (!original) fail("ProjectNotFound", `Unknown project: ${session.projectId}`);
@@ -341,7 +345,7 @@ export class Runs {
     if (previous) requireCapability(runtime, "resume");
     let available = runtime.capabilities.sessionMcp;
     const questionCards = this.questionCards(session) && (!!topicOf || available);
-    const required = !!remote || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || questionCards || references;
+    const required = !!session.remote?.workspaceProvider || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || questionCards || references;
     if (required) requireCapability(runtime, "sessionMcp");
     // 不支持会话 MCP 的 Runtime 仍可受托，由内核截取最后回复。
     const submits = !!session.delegatedFrom?.submitResult;
@@ -349,10 +353,10 @@ export class Runs {
     const id = randomUUID();
     const approval = requested && this.approvalEnabled(session);
     const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
-      paths(dirname(this.config)).socket, id, [
+      paths(dirname(this.config)).socket, id, mcp ? [
         ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
-      ], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
+      ] : [], previous?.id, ceiling) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
     const input: OpenSession = { session, project, signal,

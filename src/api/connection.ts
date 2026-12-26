@@ -182,10 +182,19 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "OpenDirectChannel":
         if (local) fail("Forbidden", "Requires a paired user");
         return caller.direct.open(caller.clientId, command.offer, output, signal);
+      case "GetRemoteExecution": case "SetRemoteExecution":
       case "GetPeerIdentity": case "PairPeer": case "RegisterPeerTarget": case "ListPeers":
       case "SetPeerEnabled": case "GetPeerGrant": case "SetPeerGrant": case "ForgetPeer":
         if (!local || mcp) fail("Forbidden", "Requires the local Unix socket");
         switch (command.type) {
+          case "GetRemoteExecution": case "SetRemoteExecution": {
+            const { peerId, runtimeId } = command;
+            if (command.type === "SetRemoteExecution") {
+              if (command.enabled) await core.runs.target({ peerId }, runtimeId, signal);
+              core.store.setRemoteExecution(peerId, runtimeId, command.enabled);
+            }
+            return { type: "RemoteExecution", peerId, runtimeId, enabled: core.store.remoteExecution(peerId, runtimeId) };
+          }
           case "GetPeerIdentity": return lan.identity;
           case "PairPeer": return peers.pair(command.link, signal);
           case "RegisterPeerTarget": return peers.register(command, features.peerRelay);
@@ -203,6 +212,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           }
           case "ForgetPeer":
             peers.forget(command.peerId);
+            core.store.forgetRemoteExecution(command.peerId);
             return { type: "Ok" };
         }
       // 委派连接和 MCP 协商不到 remoteUpdate，已在前面拒绝。

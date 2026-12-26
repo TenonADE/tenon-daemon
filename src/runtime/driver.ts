@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, EndStatus, HostChunk, HostExit, HostGrep, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
@@ -69,6 +69,21 @@ export type AssistResult = string | { kind: TurnError["kind"] | "isolation_faile
 /** text 用原生写法，放在消息开头就能执行。 */
 export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumentHint"> & { source: "runtime" | "skill"; text: string };
 
+/** 路径相对 A 的会话工作目录，也可传绝对路径。文件及输出均为 UTF-8。 */
+export interface RemoteHost {
+  readFile(path: string): Promise<string>;
+  writeFile(path: string, text: string): Promise<void>;
+  glob(pattern: string, path?: string): Promise<string>;
+  grep(input: Omit<HostGrep, "type">): Promise<string>;
+  /** id 在并行命令中唯一。迭代到 exit 为止，提前退出会取消命令。 */
+  exec(id: string, command: string, timeoutMs?: number): AsyncIterable<HostChunk | HostExit>;
+  cancel(id: string): void;
+  /** 一次取指定规则文件和技能目录下的 SKILL.md，缺失的文件省略。 */
+  project(rules: string[], skillDirs: string[]): Promise<{
+    cwd: string; platform: string; files: Record<string, string>;
+  }>;
+}
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly cli?: () => string | undefined;
   /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
@@ -87,6 +102,8 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   listCommands?(cwd: string, signal: AbortSignal): Promise<NativeCommand[]>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
+  /** 仅用 host 访问项目，input.project.path 是空占位目录。 */
+  openRemote?(input: OpenSession, host: RemoteHost, resumeId?: string): Promise<RuntimeSession>;
   startSession(input: OpenSession): Promise<RuntimeSession>;
   resumeSession?(input: OpenSession, nativeSessionId: string): Promise<RuntimeSession>;
 }
