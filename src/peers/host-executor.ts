@@ -4,7 +4,7 @@ import { glob, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from
 import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
-import { killTree } from "../runtime/cancel.js";
+import { killTree, processes } from "../runtime/cancel.js";
 import type { HostProgram } from "../runtime/driver.js";
 import { inside } from "../runtime/remote-tools.js";
 import { executable } from "../runtime/stdio.js";
@@ -58,6 +58,7 @@ export class HostExecutor {
   private readonly calls = new Map<string, AbortController>();
 
   private process?: { id: string; child: ChildProcessWithoutNullStreams };
+  private kept = new Set<number>();
 
   constructor(private readonly client: Client, private readonly runId: string, private readonly cwd: string,
     private readonly program?: HostProgram, private readonly attachments?: string) {
@@ -65,9 +66,14 @@ export class HostExecutor {
     client.once("close", this.close);
   }
 
+  /** 每轮开始前调用。前几轮留下的后台命令不随本轮取消。 */
+  keep(background: boolean) {
+    this.kept = new Set(background && this.process ? processes().get(this.process.child.pid!) : []);
+  }
+
   interrupt() {
     // 人工审批启动的命令有时没有原生进程 ID，取消后清理执行器仍在运行的后代。
-    if (this.process) killTree(this.process.child, true);
+    if (this.process) killTree(this.process.child, this.kept);
   }
 
   close = () => {

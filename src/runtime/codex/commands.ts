@@ -15,7 +15,7 @@ export class Commands {
   get running() { return this.background.size > 0; }
 
   watch(turnId: string, item: RuntimeTool, callbacks: TurnCallbacks) {
-    this.background.set(turnId + ":" + item.id, { item, finish: callbacks.backgroundTool?.(item.id) });
+    this.background.set(turnId + ":" + item.id, { item, finish: callbacks.backgroundTool?.(item) });
   }
 
   close() {

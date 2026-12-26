@@ -201,6 +201,21 @@ it("停止时清理无原生进程 ID 的后代，保留 Run 的执行器", asyn
   expect(process.kill(parent!, 0)).toBe(true);
 });
 
+it("停止时保留本轮之前就在运行的后台命令", async () => {
+  const f = fixture();
+  const { session, executor } = await f.open();
+  const done = run(session, "wait");
+  const [, child] = await vi.waitFor(() => readFileSync(f.a + "/pids", "utf8").split(" ").map(Number));
+  executor.keep(true);
+  executor.interrupt();
+  expect(process.kill(child!, 0)).toBe(true);
+  executor.keep(false);
+  executor.interrupt();
+  await vi.waitFor(() => expect(() => process.kill(child!, 0)).toThrow(/ESRCH/));
+  await session.cancelTurn("turn", signal);
+  await done;
+});
+
 it("规则解析警告不能被当作空策略", async () => {
   const f = fixture();
   f.marker("invalid");

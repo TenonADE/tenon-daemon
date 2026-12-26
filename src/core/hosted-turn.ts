@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
   canResolveRemoteCallback, type RemoteCallback, type RemoteRunEvent, type RemoteRunData, type ResolveRemoteCallback,
-  type RemoteToolCall,
+  type RemoteToolCall, type ToolItem,
 } from "@tenonade/protocol";
 import { compactDiff } from "../runtime/diff.js";
-import type { Approval, Question, RuntimeEvent, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../runtime/driver.js";
+import type { Approval, Question, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../runtime/driver.js";
+import { shorten } from "../storage/segments.js";
 import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
 
@@ -20,7 +21,7 @@ export class HostedTurn {
     private readonly lifetime: AbortSignal, private readonly watching: Set<string>,
     private readonly pending = new Map<string, Pending>()) {}
 
-  private emit(data: RemoteRunData, route?: string) {
+  emit(data: RemoteRunData, route?: string) {
     const event: RemoteRunEvent = { type: "RemoteRunEvent", runId: this.turn.runId, turnId: this.turn.id, route, data };
     this.push(event);
     return event;
@@ -138,6 +139,14 @@ export class HostedTurn {
       planModeExited: permissionMode => {
         planModeExited(permissionMode);
         this.emit({ type: "PlanModeExited", permissionMode });
+      },
+      backgroundTool: item => {
+        // 命令可能已有大量输出，放不下一帧时只留末尾，避免断开整个 Run。
+        const report = (item: RuntimeTool) => {
+          this.emit({ type: "BackgroundTool", item: shorten({ ...item, turnId: this.turn.id }, maxFrameBytes - 4096) as ToolItem });
+        };
+        report(item);
+        return report;
       },
       requestPermission: async input => {
         const result = await this.dialog(input);

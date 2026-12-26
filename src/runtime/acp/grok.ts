@@ -148,7 +148,7 @@ class GrokBackground {
     for (const job of this.commands.values()) {
       const item = items.items.get(job.id);
       if (job.finish || item?.type !== "tool") continue;
-      const finish = callbacks.backgroundTool?.(job.id);
+      const finish = callbacks.backgroundTool?.(item);
       job.finish = result => {
         const status = !result || result.explicitly_killed ? "cancelled" : result.exit_code === 0 ? "completed" : "failed";
         finish?.(acpTool(job.id, { status, rawOutput: result }, item));

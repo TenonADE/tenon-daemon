@@ -134,8 +134,8 @@ export class Timeline {
       ...(lastRequestAt !== undefined && { lastRequestAt }) }]);
   }
 
-  backgroundTool(key: string) {
-    const id = this.itemId(undefined, key);
+  backgroundTool(tool: RuntimeTool) {
+    const id = this.itemId(undefined, tool.id);
     this.store.backgroundTools.add(id);
     return (item: RuntimeTool) => {
       this.store.backgroundTools.delete(id);
