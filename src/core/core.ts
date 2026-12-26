@@ -1365,7 +1365,7 @@ export class Core {
       }
       this.handOver(active);
       const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
-      dialogs.callbacks.backgroundTool = id => timeline.backgroundTool(id);
+      dialogs.callbacks.backgroundTool = item => timeline.backgroundTool(item);
       dialogs.callbacks.inputAccepted = accepted => {
         if (!accepted) {
           active.refused = active.broken = true;

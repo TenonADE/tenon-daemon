@@ -21,10 +21,8 @@ export class CancelDeadline {
   }
 }
 
-// 独占进程用 detached 启动，工具另建进程组时还要按父子关系找出后代。共享的 Codex 不走这里。
-export function killTree(child: ChildProcess, keepRoot = false) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  // 只在强制取消时取一次快照，先处理后代，避免父进程退出后失去归属关系。
+/** 当前各进程的直接子进程。 */
+export function processes() {
   const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 300 });
   const children = new Map<number, number[]>();
   for (const row of ps.stdout?.trim().split("\n") ?? []) {
@@ -35,12 +33,23 @@ export function killTree(child: ChildProcess, keepRoot = false) {
       children.set(parent, list);
     }
   }
-  const descendants = new Set(children.get(child.pid));
+  return children;
+}
+
+/**
+ * 独占进程用 detached 启动，工具另建进程组时还要按父子关系找出后代。共享的 Codex 不走这里。
+ * 传入 keep 时保留 child 自己和其中的直接子进程。
+ */
+export function killTree(child: ChildProcess, keep?: Set<number>) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  // 只在强制取消时取一次快照，先处理后代，避免父进程退出后失去归属关系。
+  const children = processes();
+  const descendants = new Set(children.get(child.pid)?.filter(pid => !keep?.has(pid)));
   for (const pid of descendants) for (const next of children.get(pid) ?? []) descendants.add(next);
   for (const pid of [...descendants].reverse()) {
     try { process.kill(pid, "SIGKILL"); } catch { /* 已经退出。 */ }
   }
-  if (keepRoot) return;
+  if (keep) return;
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch {

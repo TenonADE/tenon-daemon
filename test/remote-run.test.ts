@@ -8,7 +8,9 @@ import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
 import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
-import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession } from "../src/runtime/driver.js";
+import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../src/runtime/driver.js";
+import { Continuations } from "../src/runtime/continuations.js";
+import { tool } from "../src/runtime/items.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
@@ -431,4 +433,198 @@ it("收尾钩子失败时本轮失败，原因只写出错的插件和阶段", a
   const { items, entities } = await snap(id);
   expect(entities.findLast(e => e.type === "Turn")).toMatchObject({ error: { kind: "plugin" } });
   expect(items.find(i => i.type === "error")).toMatchObject({ message: "probe · turn.ending: probe failure" });
+});
+
+// 首轮留下后台命令，结束后原生端自己续写。续写时按 reply 决定做什么。
+async function withBackground(reply: (callbacks: TurnCallbacks) => AsyncIterable<RuntimeEvent> = async function* () {}) {
+  const f = await setup();
+  f.start.mockImplementationOnce(async input =>
+    Object.assign(await FakeRuntime.prototype.startSession.call(f.driver, input), { stoppableBackground: true }));
+  const { id } = await f.create();
+  const native = await f.start.mock.results[0]!.value as RuntimeSession & { background?: boolean };
+  const next = new Continuations<never>();
+  let finish: ((item: RuntimeTool) => void) | undefined;
+  const job = { ...tool("job", "execute", "sleep 5", null), command: "sleep 5", output: "started\n" };
+  const sent: RuntimeTurn[] = [];
+  const set = (value: boolean) => {
+    native.background = value;
+    native.onBackgroundChange?.();
+  };
+  native.continued = () => next.wait();
+  const sendTurn = native.sendTurn.bind(native);
+  native.sendTurn = async function* (turn, callbacks) {
+    sent.push(turn);
+    next.take(turn.continues);
+    if (turn.continues) {
+      yield* reply(callbacks);
+      yield { type: "ItemAdded", item: { type: "agentMessage", id: "late", status: "completed", text: "tests passed" } };
+      yield { type: "TurnEnded", status: callbacks.signal.aborted ? "cancelled" : "completed" };
+    } else if (turn.text.endsWith("launch")) {
+      yield { type: "ItemAdded", item: job };
+      finish = callbacks.backgroundTool?.(job);
+      set(true);
+      yield { type: "TurnEnded", status: "completed" };
+    } else yield* sendTurn(turn, callbacks);
+  };
+  await f.send(id, "launch");
+  await f.done(id);
+  const items = async (type: string) => (await f.snap(id)).items.filter(i => i.type === type);
+  const session = async () => (await f.snap(id)).entities.find(e => e.type === "Session")!;
+  const complete = (output = "started\nfinished\n") => {
+    finish?.({ ...job, status: "completed", output, exitCode: 0 });
+    set(false);
+    next.start("job", "sleep finished");
+  };
+  return { ...f, id, native, sent, items, session, complete };
+}
+
+it("后台命令跨轮显示为运行中，结束后更新结果，续写自动回到 A 且只记一次", async () => {
+  const { id, items, session, complete, done, snap, sent, send, b, client } = await withBackground();
+  expect(await items("tool")).toMatchObject([{ status: "running", output: "started\n" }]);
+  await wait(async () => expect(await session()).toMatchObject({ background: true }));
+  expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: true });
+  expect(await client.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: true });
+  await expect(client.request({ type: "UpdateSession", sessionId: id, archived: true }))
+    .rejects.toMatchObject({ detail: { code: "BackgroundRunning" } });
+  complete();
+  await done(id, 2);
+  expect(await items("tool")).toMatchObject([{ status: "completed", output: "started\nfinished\n", exitCode: 0 }]);
+  expect((await session()).background).toBeUndefined();
+  const turns = (await snap(id)).entities.filter(e => e.type === "Turn");
+  expect(turns[1]!.text).toContain("sleep finished");
+  expect(await items("agentMessage")).toMatchObject([{ turnId: turns[1]!.id, text: "tests passed" }]);
+  expect(await items("userMessage")).toHaveLength(1);
+  await send(id, "next");
+  await done(id, 3);
+  expect(sent.map(turn => !!turn.continues)).toEqual([false, true, false]);
+  expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false });
+});
+
+it("后台命令的结果超过单帧上限时只留末尾，不断开 Run", async () => {
+  const { id, items, complete, done } = await withBackground();
+  complete("x".repeat(2 * 1024 * 1024) + "finished");
+  await done(id, 2);
+  const [item] = await items("tool");
+  expect(item).toMatchObject({ status: "completed", output: expect.stringMatching(/x{1000}finished$/) });
+});
+
+it("续写期间的审批在 A 上回答，取消后停下，不影响下一条消息", async () => {
+  const { id, items, complete, done, send, client, snap } = await withBackground(async function* (callbacks) {
+    const call = tool("read", "read", "read", null, "pending");
+    yield { type: "ItemAdded", item: call };
+    await callbacks.requestPermission({ prompt: "Read?", tool: call, options: ["allowOnce", "deny"] });
+    yield { type: "ItemUpdated", item: { ...call, status: "completed" } };
+    const question = tool("ask", "other", "ask", null);
+    yield { type: "ItemAdded", item: question };
+    await callbacks.askQuestion({ prompt: "Which?", tool: question, options: [{ id: "1", label: "a" }],
+      multiSelect: false, secret: false, allowFreeText: false }).catch(() => {});
+  });
+  complete();
+  const pending = (type: string) => vi.waitFor(async () => {
+    const item = (await items(type)).at(-1)!;
+    expect(item?.status).toBe("pending");
+    return item;
+  });
+  const approval = await pending("approval");
+  await client.request({ type: "DecideApproval", sessionId: id, approvalId: approval.id, decision: "allowOnce" });
+  await pending("question");
+  expect((await items("tool")).find(i => i.id.endsWith(":read"))).toMatchObject({ status: "completed" });
+  const turn = (await snap(id)).entities.findLast(e => e.type === "Turn")!;
+  await client.request({ type: "CancelTurn", sessionId: id, turnId: turn.id });
+  await done(id, 2, "cancelled");
+  expect(await items("question")).toMatchObject([{ status: "expired" }]);
+  await send(id, "next");
+  await done(id, 3);
+});
+
+it.each(["断线", "收回权限"])("后台命令运行中%s，A 收起后台标记和命令，下一条消息续接原会话", async reason => {
+  const { id, items, session, connect, grant, send, done, driver, b } = await withBackground();
+  await wait(async () => expect(await session()).toMatchObject({ background: true }));
+  if (reason === "断线") await connect(false);
+  else await grant("collaborate");
+  await wait(async () => expect((await session()).background).toBeUndefined());
+  expect(await items("tool")).toMatchObject([{ status: "cancelled", output: "started\n" }]);
+  await wait(async () => expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false }));
+  if (reason === "断线") await connect(true);
+  else await grant("full");
+  await send(id, "next");
+  await done(id, 2);
+  expect(driver.resumed).toEqual(driver.started);
+});
+
+it.each(["断线", "收回权限"])("续写期间%s，这一轮失败，不重发也不卡住", async reason => {
+  const { id, complete, connect, grant, send, done, sent, snap } = await withBackground(async function* (callbacks) {
+    yield { type: "ItemAdded", item: { type: "agentMessage", id: "partial", status: "running", text: "partial" } };
+    await new Promise(resolve => callbacks.signal.addEventListener("abort", resolve));
+  });
+  complete();
+  await wait(async () => expect(sent).toHaveLength(2));
+  if (reason === "断线") await connect(false);
+  else await grant("collaborate");
+  await done(id, 2, "failed");
+  if (reason === "断线") await connect(true);
+  else await grant("full");
+  await send(id, "next");
+  await done(id, 3);
+  expect(sent).toHaveLength(2);
+  expect((await snap(id)).items.filter(i => i.type === "userMessage")).toHaveLength(2);
+});
+
+it("归档时停止后台工作，B 关闭 Run", async () => {
+  const { id, native, items, session, client, b } = await withBackground();
+  const close = vi.spyOn(native, "close");
+  await wait(async () => expect(await session()).toMatchObject({ background: true }));
+  expect(await client.request({ type: "UpdateSession", sessionId: id, archived: true, stopBackground: true })).toMatchObject({ archived: true });
+  expect(close).toHaveBeenCalledOnce();
+  expect(await items("tool")).toMatchObject([{ status: "cancelled" }]);
+  expect((await session()).background).toBeUndefined();
+  expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false });
+});
+
+it("归档时停止后台子任务，子任务记为已取消", async () => {
+  const { create, start, send, done, snap, client, driver } = await setup();
+  start.mockImplementationOnce(async input =>
+    Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), { stoppableBackground: true }));
+  const { id } = await create();
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  const close = vi.spyOn(native, "close");
+  native.sendTurn = async function* () {
+    yield { type: "ChildStarted", id: "child", task: "child task", watch: async function* (signal) {
+      yield { type: "ItemAdded", route: "child", item: { type: "agentMessage", id: "m", text: "start", status: "running" } };
+      await new Promise(resolve => signal.addEventListener("abort", resolve));
+    } };
+    Object.assign(native, { background: true });
+    native.onBackgroundChange?.();
+    yield { type: "TurnEnded", status: "completed" };
+  };
+  await send(id, "child");
+  await done(id);
+  const child = async () => (await snap(id)).items.find(i => i.type === "subagent")!;
+  const { childSessionId, status } = await child();
+  expect(status).toBe("running");
+  await wait(async () => expect((await snap(childSessionId)).items.some(i => i.type === "agentMessage")).toBe(true));
+  await client.request({ type: "UpdateSession", sessionId: id, archived: true, stopBackground: true });
+  expect(close).toHaveBeenCalledOnce();
+  expect(await child()).toMatchObject({ status: "cancelled" });
+  expect((await snap(childSessionId)).entities.at(-1)).toMatchObject({ status: "cancelled" });
+});
+
+it("续写通知到达前 A 已开始用户的一轮，续写留到那一轮之后，不丢也不重复", async () => {
+  const { id, complete, send, done, sent, items, peer } = await withBackground();
+  const request = peer.request.bind(peer);
+  vi.spyOn(peer, "request").mockImplementation(async (command, ...rest) => {
+    if (command.type === "RemoteRunInput" && command.input.type === "send" && !command.input.continues) {
+      const reported = new Promise<void>(resolve => peer.on("peerStream", frame => {
+        if (frame.type === "PeerStreamData" && frame.event.type === "RemoteRunEvent" && frame.event.data.type === "Continued") resolve();
+      }));
+      complete();
+      await reported;
+    }
+    return request(command, ...rest);
+  });
+  await send(id, "next");
+  await done(id, 3);
+  expect(sent.map(turn => !!turn.continues)).toEqual([false, false, true]);
+  expect((await items("agentMessage")).map(i => i.type === "agentMessage" && i.text)).toEqual(["next", "tests passed"]);
+  expect(await items("tool")).toMatchObject([{ status: "completed" }]);
 });

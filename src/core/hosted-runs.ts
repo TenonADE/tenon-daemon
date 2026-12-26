@@ -37,6 +37,8 @@ interface Hosted {
   /** 仍在观察的原生子 agent，父轮结束后可能还在跑。 */
   watching: Set<string>;
   configuring?: boolean;
+  /** 原生端已开始续写，等 A 接着读。 */
+  continuing?: boolean;
 }
 
 function key(source: string, id: string) {
@@ -54,7 +56,8 @@ export class HostedRuns {
   constructor(private readonly runs: Runs, private readonly lan: LanAccess) {}
 
   get busy() {
-    return !!this.opening.size || [...this.live.values()].some(run => run.active || run.configuring || run.watching.size);
+    return !!this.opening.size || [...this.live.values()].some(run =>
+      run.active || run.configuring || run.continuing || run.watching.size || run.native.background);
   }
 
   private authorize(run: Hosted) {
@@ -201,8 +204,9 @@ export class HostedRuns {
       store.saveHosted(source, runId, record);
       this.live.set(id, run);
       this.mcp.get(token)!.run = run;
+      native.onBackgroundChange = () => { run.latest?.emit({ type: "BackgroundChanged", running: !!run.native.background }); };
       sink.output.once("close", run.disconnected);
-      return { type: "RemoteRun" as const, runId, nativeSessionId, permissionMode };
+      return { type: "RemoteRun" as const, runId, nativeSessionId, permissionMode, stoppableBackground: native.stoppableBackground };
     } catch (error) {
       this.mcp.delete(token);
       this.closeHost(id);
@@ -216,6 +220,14 @@ export class HostedRuns {
     run.record = { ...run.record, config, unattended, permissionMode: permission(run.runtime, config, run.native) };
     this.authorize(run);
     this.runs.store.saveHosted(run.source, run.command.runId, run.record);
+  }
+
+  // 续写只报告给 A，由 A 开新一轮再接着读。A 先发了消息就不报告，留在原生端的会在那一轮之后再报。
+  private async follow(run: Hosted, turn: HostedTurn) {
+    const text = await run.native.continued?.();
+    if (text === undefined || run.active || run.lifetime.signal.aborted) return;
+    run.continuing = true;
+    turn.emit({ type: "Continued", text });
   }
 
   readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command }, signal, sink, streams) => {
@@ -287,16 +299,17 @@ export class HostedRuns {
           run.configuring = false;
         }
       } else {
-        const { turn } = input;
+        const { turn, continues, images } = input;
         if (native.alive === false) {
           await this.stop(run);
           fail("TargetOffline", "Native session disconnected");
         }
-        if (!isDeepStrictEqual(turn.config, run.record.config)) fail("InvalidConfig", "Configure before sending");
+        if (!continues && !isDeepStrictEqual(turn.config, run.record.config)) fail("InvalidConfig", "Configure before sending");
         const push = (event: RemoteRunEvent) => {
           if (run.streamId && !run.lifetime.signal.aborted) streams.pushRun(run.streamId, event);
         };
-        const current = run.latest = run.active = new HostedTurn({ ...turn, images: input.images }, push, run.lifetime.signal, run.watching, run.pending);
+        run.continuing = false;
+        const current = run.latest = run.active = new HostedTurn({ ...turn, continues, images }, push, run.lifetime.signal, run.watching, run.pending);
         void current.drive(native, mode => {
           if (run.active !== current || run.lifetime.signal.aborted) return;
           const { config, unattended } = run.record;
@@ -309,6 +322,7 @@ export class HostedRuns {
           else current.cancel();
           run.active = undefined;
           push({ type: "RemoteRunEvent", runId, turnId: turn.id, data });
+          void this.follow(run, current);
         }).catch(() => this.stop(run));
       }
     } else {

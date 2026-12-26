@@ -162,7 +162,7 @@ export interface TurnCallbacks {
   /** 只在原生端明确接收或拒绝本轮首条输入时报告。 */
   inputAccepted?(accepted: boolean): void;
   /** 保留原轮的后台命令条目，原生进程结束或命令返回时更新终态。 */
-  backgroundTool?(id: string): (item: RuntimeTool) => void;
+  backgroundTool?(item: RuntimeTool): (item: RuntimeTool) => void;
   /** 未传 item 表示整轮，input 表示本轮的首条输入，其他条目使用驱动内的 ID。 */
   forkPoint?(nativeId: string, item?: "input" | { id: string }): void;
   requestPermission(input: Approval): Promise<ApprovalDecision>;
