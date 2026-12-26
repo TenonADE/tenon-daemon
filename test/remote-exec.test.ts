@@ -155,6 +155,7 @@ it("启动时批量取规则和技能，在 A 读写、搜索，超过单帧时�
   const { driver, create, home, enable } = await setup();
   mkdirSync(join(home, ".agents/skills/example"), { recursive: true });
   writeFileSync(join(home, ".agents/skills/example/SKILL.md"), "skill");
+  symlinkSync("example", join(home, ".agents/skills/linked"));
   writeFileSync(join(home, "RULES.md"), "rules");
   const open = driver.openRemote.bind(driver);
   let project;
@@ -165,7 +166,7 @@ it("启动时批量取规则和技能，在 A 读写、搜索，超过单帧时�
   await enable();
   await create();
   const { host, cwd } = driver;
-  expect(project).toMatchObject({ cwd: home, files: { "RULES.md": "rules", ".agents/skills/example/SKILL.md": "skill" } });
+  expect(project).toMatchObject({ cwd: home, files: { "RULES.md": "rules", ".agents/skills/example/SKILL.md": "skill", ".agents/skills/linked/SKILL.md": "skill" } });
   await host.writeFile("src/example.ts", "one\ntwo\n");
   expect(readFileSync(join(home, "src/example.ts"), "utf8")).toBe("one\ntwo\n");
   expect(await host.glob("*.ts", "src")).toContain("example.ts");

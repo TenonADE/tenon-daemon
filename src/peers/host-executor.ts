@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { hash } from "node:crypto";
-import { glob, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { glob, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
@@ -130,7 +130,10 @@ export class HostExecutor {
       }
       case "project": {
         const files = new Map<string, boolean>(), root = await realpath(cwd);
-        for (const [patterns, limited] of [[input.rules, false], [input.skillDirs.map(dir => join(dir, "*/SKILL.md")), false], [input.inside ?? [], true]] as const) {
+        // glob 不进入符号链接，而技能目录常是链接，所以逐个列出。
+        const skills = await Promise.all(input.skillDirs.map(dir => readdir(resolve(cwd, dir))
+          .then(names => names.map(name => join(dir, name, "SKILL.md")), () => [])));
+        for (const [patterns, limited] of [[input.rules, false], [skills.flat(), false], [input.inside ?? [], true]] as const) {
           for (const pattern of patterns) {
             for await (const file of pattern.includes("*") ? glob(pattern, { cwd }) : [pattern]) {
               if (!files.has(file)) files.set(file, limited);
