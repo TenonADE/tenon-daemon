@@ -52,7 +52,6 @@ class Boss extends FakeRuntime {
       const lost = drop();
       if (lost && turn.text.includes(lost.match)) {
         if (lost.answer) yield { type: "ItemAdded", item: { type: "agentMessage", id: "partial", status: "running", text: "par" } };
-        if (lost.refuse) callbacks.inputAccepted?.(false);
         alive = !!lost.refuse;
         throw new Error("Disconnected");
       }
@@ -414,9 +413,9 @@ it.each([["更换期间", true], ["平时", false]])("%s到达的回执，轮前
   if (refresh) expect(s.driver.inputs.find(i => i.text.endsWith("next"))!.text).toMatch(/kind="context"[^]*先别发布/);
 });
 
-it.each([["更换期间", true], ["平时", false]])("%s到达的回执，助手明确拒收时保留，整理过的上下文也重新附上", async (_, refresh) => {
+it.each([["更换期间", "断开", true, false], ["平时", "断开", false, false], ["更换期间", "拒绝", true, true], ["平时", "拒绝", false, true]])("%s到达的回执，助手没回应就%s时保留，整理过的上下文也重新附上", async (_, _how, refresh, refuse) => {
   const s = await setup();
-  s.driver.drop = { match: 'kind="receipt"', refuse: true };
+  s.driver.drop = { match: 'kind="receipt"', refuse };
   await receipt(s, refresh);
   await failedOnce(s);
   s.driver.drop = undefined;
@@ -430,9 +429,9 @@ it.each([["更换期间", true], ["平时", false]])("%s到达的回执，助手
   expect(wakes(s)).toHaveLength(2);
 });
 
-it.each([true, false])("回执交给驱动后断开不重送，已有回应 %s", async answer => {
+it("助手已经开始回应才断开的，不再重送", async () => {
   const s = await setup();
-  s.driver.drop = { match: 'kind="receipt"', answer };
+  s.driver.drop = { match: 'kind="receipt"', answer: true };
   await receipt(s, false);
   await wait(async () => expect((await s.turns()).at(-1)!.status).toBe("failed"));
   expect(await delivered(s)).toBe((await s.turns()).at(-1)!.id);
