@@ -4,6 +4,7 @@ import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
 import { executable } from "../runtime/stdio.js";
+import { git } from "../workspaces/git.js";
 import { byteLimit, chunkSize, tooLarge } from "./remote-host.js";
 
 type Reply = (data: RemoteHostData) => void;
@@ -88,7 +89,8 @@ export class HostExecutor {
         const file = resolve(cwd, input.path);
         await mkdir(dirname(file), { recursive: true });
         signal.throwIfAborted();
-        await writeFile(file, input.text, { signal });
+        // 打开文件会截断原内容。开始写入后即使断线也要写完。
+        await writeFile(file, input.text);
         break;
       }
       case "project": {
@@ -123,19 +125,22 @@ export class HostExecutor {
           if (stream === "stderr") error = (error + text).slice(0, 4096);
           else output(text);
         });
-        if (exit.code !== 0 && exit.code !== 1) throw new Error(error || "Search failed");
+        if (exit.code !== 0 && exit.code !== 1 && !(exit.code === 2 && bytes)) throw new Error(error || "Search failed");
       }
     }
     reply({ type: "done" });
   }
 }
 
-// 没有 rg 时用 Node 的 glob 和正则，跳过隐藏目录、二进制文件，不解析 .gitignore。
+// 没有 rg 时由 Git 处理忽略规则，普通目录跳过隐藏目录和依赖。
 async function fallback(cwd: string, input: HostGlob | HostGrep, signal: AbortSignal) {
   const root = resolve(cwd, input.path ?? ".");
   const pattern = input.type === "grep" && new RegExp(input.pattern, input.ignoreCase ? "i" : "");
   const filter = input.type === "grep" ? input.glob : input.pattern;
-  const files = (await stat(root)).isDirectory() ? glob("**/*", { cwd: root }) : [""];
+  const directory = (await stat(root)).isDirectory();
+  const listed = directory ? await git(root, ["ls-files", "-co", "--exclude-standard", "-z"]) : undefined;
+  const files = !directory ? [""] : listed?.split("\0").filter(Boolean) ??
+    glob("**/*", { cwd: root, exclude: ["**/node_modules"] });
   let result = "", size = 0;
   const add = (line: string) => {
     size += Buffer.byteLength(line) + 1;
@@ -147,11 +152,13 @@ async function fallback(cwd: string, input: HostGlob | HostGrep, signal: AbortSi
     const file = resolve(root, name);
     const path = relative(cwd, file);
     if (filter && !matchesGlob(name || path, filter.includes("/") ? filter : "**/" + filter)) continue;
-    if (!(await stat(file)).isFile()) continue;
-    if (!pattern) add(path);
-    else {
-      const text = await read(file, signal);
-      if (text.includes("\0")) continue;
+    if (!pattern) {
+      const info = await stat(file).catch(() => undefined);
+      if (info?.isFile() && info.size <= byteLimit) add(path);
+    } else {
+      const text = await read(file, signal).catch(() => undefined);
+      signal.throwIfAborted();
+      if (text === undefined || text.includes("\0")) continue;
       let number = 0;
       for (const line of text.split("\n")) {
         number++;

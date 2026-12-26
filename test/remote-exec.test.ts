@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PeerAccess, Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
@@ -11,6 +13,11 @@ import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
+
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, writeFile: vi.fn(fs.writeFile) };
+});
 
 class Driver extends FakeRuntime {
   host!: RemoteHost;
@@ -121,9 +128,13 @@ it("启动时批量取规则和技能，在 A 读写、搜索，超过单帧时�
   expect(readFileSync(join(home, "src/example.ts"), "utf8")).toBe("one\ntwo\n");
   expect(await host.glob("*.ts", "src")).toContain("example.ts");
   expect(await host.grep({ pattern: "TWO", ignoreCase: true, glob: "*.ts", path: "src" })).toContain("example.ts:2:two");
+  for (const dir of ["node_modules", ".hidden"]) {
+    mkdirSync(join(home, "src", dir));
+    writeFileSync(join(home, "src", dir, "skip.ts"), "two");
+  }
   vi.stubEnv("PATH", "");
   try {
-    expect(await host.glob("*.ts", "src")).toContain("example.ts");
+    expect(await host.glob("*.ts", "src")).toBe("src/example.ts\n");
     expect(await host.grep({ pattern: "two", path: "src" })).toContain("example.ts:2:two");
   } finally { vi.unstubAllEnvs(); }
   const large = "x" + "🙂\n\0".repeat(300_000);
@@ -131,6 +142,39 @@ it("启动时批量取规则和技能，在 A 读写、搜索，超过单帧时�
   expect(await host.readFile(join(home, "large"))).toBe(large);
   await expect(host.writeFile("large", "x".repeat(8 * 1024 * 1024 + 1))).rejects.toThrow(/8 MiB/);
   expect(readdirSync(cwd)).toEqual([]);
+});
+
+it("无 rg 时按 Git 忽略规则搜索，跳过大文件和失效链接", async () => {
+  const { driver, create, home, enable } = await setup();
+  await enable();
+  await create();
+  const root = join(home, "repo");
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(join(root, ".gitignore"), "node_modules/\nignored.ts\n");
+  mkdirSync(join(root, "node_modules"));
+  for (const name of ["ok.ts", "ignored.ts", "node_modules/dep.ts", "big.ts"]) writeFileSync(join(root, name), "needle");
+  truncateSync(join(root, "big.ts"), 8 * 1024 * 1024 + 1);
+  symlinkSync("missing", join(root, "broken.ts"));
+  const bin = tempHome();
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  vi.stubEnv("PATH", bin);
+  try {
+    expect(await driver.host.grep({ pattern: "needle", path: "repo" })).toBe("repo/ok.ts:1:needle\n");
+    expect(await driver.host.glob("*.ts", "repo")).toBe("repo/ok.ts\n");
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("rg 返回 2 时保留已有结果，没有结果才报错", async () => {
+  const { driver, create, enable } = await setup();
+  await enable();
+  await create();
+  const bin = tempHome();
+  writeFileSync(join(bin, "rg"), '#!/bin/sh\n[ "$1" = --files ] && echo ok.ts\necho denied >&2\nexit 2\n', { mode: 0o755 });
+  vi.stubEnv("PATH", bin);
+  try {
+    expect(await driver.host.glob("*.ts")).toBe("ok.ts\n");
+    await expect(driver.host.grep({ pattern: "needle" })).rejects.toThrow("denied");
+  } finally { vi.unstubAllEnvs(); }
 });
 
 it("命令按 stdout/stderr 推送、退出、取消和超时，大输出分块且超限报错", async () => {
@@ -204,7 +248,7 @@ it("断线杀掉 A 命令的整个进程组，旧 host 失效，续接重建空�
       if (part.type === "chunk") started.resolve(part.text.trim().split(" ").map(Number));
     }
   };
-  const stopped = expect(command()).rejects.toThrow(/结果不明/);
+  const stopped = expect(command()).rejects.toThrow(/outcome is unknown.*may have.*check.*before retrying/i);
   const pids = await started.promise;
   expect(pids).toHaveLength(2);
   await connect(false);
@@ -226,6 +270,27 @@ it("分块写入中途断线报告结果不明，未收齐的内容不落盘", a
   await enable();
   await create();
   peer.prependOnceListener("hostCall", () => peer.close());
-  await expect(driver.host.writeFile("partial", "x".repeat(2_000_000))).rejects.toThrow(/结果不明/);
+  await expect(driver.host.writeFile("partial", "x".repeat(2_000_000))).rejects.toThrow(/outcome is unknown.*may have.*check.*before retrying/i);
   expect(existsSync(join(home, "partial"))).toBe(false);
+});
+
+it("开始落盘后断线仍写完原文件，保留符号链接和权限", async () => {
+  const { home, driver, create, enable, peer } = await setup();
+  await enable();
+  await create();
+  const file = join(home, "original");
+  writeFileSync(file, "old", { mode: 0o700 });
+  symlinkSync(file, join(home, "link"));
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const text = "x".repeat(2_000_000);
+  vi.mocked(writeFile).mockImplementationOnce((...args) => {
+    const writing = real.writeFile(...args);
+    peer.disconnected();
+    peer.close();
+    return writing;
+  });
+  await expect(driver.host.writeFile("link", text)).rejects.toThrow(/disconnected/);
+  await vi.waitFor(() => expect(statSync(file).size).toBe(text.length));
+  expect(readFileSync(file, "utf8")).toBe(text);
+  expect(statSync(file).mode & 0o777).toBe(0o700);
 });

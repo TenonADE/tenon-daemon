@@ -21,7 +21,9 @@ export class HostProxy implements RemoteHost {
   close() {
     this.closed = true;
     for (const { stream, uncertain } of this.pending.values()) {
-      stream.error(new Error(uncertain ? "Remote Run disconnected, 结果不明" : "Remote Run disconnected"));
+      stream.error(new Error(uncertain
+        ? "Remote Run disconnected. The outcome is unknown. The operation may have already run. Check the result before retrying."
+        : "Remote Run disconnected"));
     }
     this.pending.clear();
   }
