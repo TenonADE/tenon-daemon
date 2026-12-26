@@ -22,7 +22,7 @@ import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { remoteProjectId } from "./remote-projects.js";
 import { estimate, tenonEvent } from "./history.js";
-import { basePrompt, join, missing, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
+import { basePrompt, domoDelegation, join, missing, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
 import type { Timeline } from "./timeline.js";
 import type { startTitle } from "./titles.js";
 
@@ -211,7 +211,10 @@ export class Runs {
   private currentInstructions(session: Session, tools: boolean, approval: boolean, submits: boolean, questionCards: boolean) {
     const items: Instruction[] = [];
     if (session.readOnly) return items;
-    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools) });
+    const domo = tools && !session.topicOf && this.scope(session).coordinator;
+    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools && !domo) });
+    // 单独一层，旧主对话续接时也能收到，原生会话的系统提示保持不变。
+    if (domo) items.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
     if (submits) items.push({ source: "tenon", name: "submitResult", text: resultPrompt });
     if (approval) items.push({ source: "tenon", name: "agentApproval", text: approvalPrompt });
     if (session.topicOf) {
