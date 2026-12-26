@@ -53,6 +53,7 @@ export interface AcpRemote {
   approve(params: Fields, call: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal): Promise<Fields | undefined>;
   tool(id: string, update: Fields, before?: RuntimeTool): RuntimeTool | undefined;
   images(images: RuntimeImage[]): Promise<{ mimeType: string; data: string }[]>;
+  cancelTurn(): void;
   endTurn(): void;
   close(): Promise<void>;
 }
@@ -60,7 +61,7 @@ export interface AcpRemote {
 interface Options {
   harness: string;
   command: string;
-  args: string[] | ((tools?: string[], remote?: boolean) => string[]);
+  args: string[] | ((tools?: string[], remote?: boolean, full?: boolean) => string[]);
   launch?: Launch;
   fullAccessFlag?: string;
   capabilities?: Pick<RuntimeCapabilities, "resume" | "plan" | "contextCompaction">;
@@ -137,7 +138,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
   remote?.prepare(cwd);
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
-  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? questionTools : undefined, !!remote);
+  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? questionTools : undefined, !!remote, full);
   if (full) argv.push(options.fullAccessFlag!);
   const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
@@ -501,6 +502,7 @@ class AcpSession implements RuntimeSession {
     signal.throwIfAborted();
     if (!this.active || this.active.id !== turnId) throw new Error("No matching ACP turn");
     if (this.active.cancelled) return;
+    this.remote?.cancelTurn();
     this.connection.rpc.write({ method: "session/cancel", params: { sessionId: this.nativeSessionId } });
     this.active.cancel(this.connection.rpc);
   }

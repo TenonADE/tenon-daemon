@@ -111,6 +111,15 @@ async function runSteps(steps, prompt) {
       const res = await mcpReq("tools/call", { name: step.name, arguments: step.args, ...(step.meta ? { _meta: step.meta } : {}) });
       results.push(res);
     } else if (step.op === "mcpCancel") {
+      if (step.ask !== false) {
+        const outcome = await clientReq("session/request_permission", {
+          sessionId,
+          toolCall: { toolCallId: "cancel-tc", name: "call_mcp_tool", title: "call_mcp_tool",
+            rawInput: { ServerName: "tenon-host", ToolName: step.name, Arguments: step.args } },
+          options: defaultOptions,
+        });
+        if (outcome?.outcome?.optionId !== "opt-allow-once") { results.push({ denied: true }); continue; }
+      }
       await startMcp();
       const id = mcpNext++;
       mcpProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
@@ -123,6 +132,21 @@ async function runSteps(steps, prompt) {
       }
       mcpNotify("notifications/cancelled", { requestId: id, reason: "user cancelled" });
       results.push({ cancelledId: id });
+    } else if (step.op === "mcpLongNoCancel") {
+      // 模拟运行长命令且在收到 session/cancel 时不发 MCP notifications/cancelled。
+      const outcome = await clientReq("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "long-tc", name: "call_mcp_tool", title: "call_mcp_tool",
+          rawInput: { ServerName: "tenon-host", ToolName: step.name, Arguments: step.args } },
+        options: defaultOptions,
+      });
+      if (outcome?.outcome?.optionId !== "opt-allow-once") { results.push({ denied: true }); continue; }
+      await startMcp();
+      const id = mcpNext++;
+      mcpProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+        params: { name: step.name, arguments: step.args } }) + "\\n");
+      await new Promise(resolve => { cancelWaiter = resolve; });
+      results.push({ cancelledWithoutMcp: true });
     } else if (step.op === "remoteTool") {
       const toolCallId = step.id || "tc-" + results.length;
       const rawInput = { ServerName: "tenon-host", ToolName: step.name, Arguments: step.args };
@@ -166,6 +190,7 @@ async function runSteps(steps, prompt) {
 
 let steerWaiter;
 let steeredPrompt;
+let cancelWaiter;
 let activePromptId;
 
 readline.createInterface({ input: process.stdin }).on("line", async line => {
@@ -196,6 +221,14 @@ readline.createInterface({ input: process.stdin }).on("line", async line => {
   } else if (method === "session/close") {
     mcpProc?.kill();
     send({ id, result: {} });
+  } else if (method === "session/cancel") {
+    // 故意不向 MCP 发 notifications/cancelled，验证 cancelTurn 兜底中止 A 上长命令。
+    if (cancelWaiter) { const w = cancelWaiter; cancelWaiter = undefined; w(); }
+    if (activePromptId !== undefined) {
+      const pid = activePromptId;
+      activePromptId = undefined;
+      send({ id: pid, result: { stopReason: "cancelled" } });
+    }
   } else if (method === "session/prompt") {
     if (activePromptId !== undefined) {
       steeredPrompt = params.prompt;
@@ -208,12 +241,14 @@ readline.createInterface({ input: process.stdin }).on("line", async line => {
     try {
       const steps = JSON.parse(params.prompt[0].text);
       const results = await runSteps(steps, params.prompt);
-      update("agent_message_chunk", { content: { type: "text", text: JSON.stringify(results) } });
-      send({ id, result: { stopReason: "end_turn" } });
+      if (activePromptId === id) {
+        update("agent_message_chunk", { content: { type: "text", text: JSON.stringify(results) } });
+        send({ id, result: { stopReason: "end_turn" } });
+      }
     } catch (error) {
-      send({ id, error: { code: -32000, message: error.message } });
+      if (activePromptId === id) send({ id, error: { code: -32000, message: error.message } });
     } finally {
-      activePromptId = undefined;
+      if (activePromptId === id) activePromptId = undefined;
     }
   }
 });
@@ -366,15 +401,17 @@ it("占位目录生成代理、MCP 配置、A 规则和清洗后的 A 技能，�
 
   const session = await env.open();
 
-  // 检查启动参数
+  // 检查启动参数（非 full-access 含 ask 与 toolPermission: request-review，压过 B 全局免审）
   expect(env.launches).toHaveLength(1);
   const { args } = env.launches[0]!;
   expect(args[0]).toBe("--settings");
   expect(JSON.parse(args[1]!)).toEqual({
     permissions: {
       deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"],
+      ask: ["mcp(tenon-host/*)"],
       allow: ["mcp(tenon/ask_questions)"],
     },
+    toolPermission: "request-review",
   });
   expect(args.slice(2)).toEqual(["acp", "--agent", "tenon-remote"]);
 
@@ -574,9 +611,9 @@ it("MCP 真实执行、取消中止 A 上命令、subagent _meta 隔离与 ACP �
       meta: { "antigravity.google/conversation_id": "child-1", "antigravity.google/root_conversation_id": "root-1" } },
     { op: "mcpCall", name: "Edit", args: { file_path: join(env.cwd, "src/app.ts"), old_string: "const x = 2;", new_string: "const x = 3;" },
       meta: { "antigravity.google/conversation_id": "child-1", "antigravity.google/root_conversation_id": "root-1" } },
-    { op: "mcpCall", name: "Bash", args: { command: "pwd" },
+    { op: "remoteTool", id: "sub-bash", name: "Bash", args: { command: "pwd" },
       meta: { "antigravity.google/conversation_id": "child-1", "antigravity.google/root_conversation_id": "root-1" } },
-    { op: "mcpCall", name: "Bash", args: { command: "pwd" },
+    { op: "remoteTool", id: "main-bash", name: "Bash", args: { command: "pwd" },
       meta: { "antigravity.google/conversation_id": "root-1", "antigravity.google/root_conversation_id": "root-1" } },
   ], () => "allowOnce");
 
@@ -585,8 +622,8 @@ it("MCP 真实执行、取消中止 A 上命令、subagent _meta 隔离与 ACP �
   expect(results[7].isError).toBeUndefined();
   expect(readFileSync(join(env.cwd, "src/app.ts"), "utf8")).toBe("const x = 3;\n");
   // 子代理 cwd 仍在项目根，主会话 cwd 保持在 sub
-  expect(results[8].content[0].text).toBe(env.cwd);
-  expect(results[9].content[0].text).toBe(join(env.cwd, "sub"));
+  expect(results[8].mcpResult.content[0].text).toBe(env.cwd);
+  expect(results[9].mcpResult.content[0].text).toBe(join(env.cwd, "sub"));
 
   // 检查 ACP 事件还原
   const tools = events.flatMap(e => (e.type === "ItemAdded" || e.type === "ItemUpdated") && e.item.type === "tool" ? [e.item] : []);
@@ -602,15 +639,90 @@ it("MCP 真实执行、取消中止 A 上命令、subagent _meta 隔离与 ACP �
   expect(byId("t-bash-fail")).toMatchObject({
     kind: "execute", title: "Bash", status: "failed", exitCode: 4, output: "oops",
   });
+  expect(byId("main-bash")).toMatchObject({
+    kind: "execute", title: "Bash", status: "completed", command: "pwd", cwd: join(env.cwd, "sub"), exitCode: 0,
+  });
   expect(JSON.stringify(tools)).not.toContain(env.place);
 
   // notifications/cancelled 中止 A 上正在运行的命令
   const pidFile = join(env.cwd, "cancel.pid");
   await runSteps(session, [
     { op: "mcpCancel", name: "Bash", args: { command: `sleep 60 & echo $! > '${pidFile}'; wait` }, waitForFile: pidFile },
-  ]);
+  ], () => "allowOnce");
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   expect(pid).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(alive(pid)).toBe(false), 5000);
+});
+
+it("执行层审批票据核验：绕过 ACP 审批直接调 Write/Bash/项目外 Read 会被 MCP 拒绝", async () => {
+  const env = setup({
+    config: { permissionMode: "approval-required" },
+    setupFiles: ({ root, cwd }) => {
+      put(join(cwd, "a.txt"), "orig\n");
+      put(join(root, "out/secret.txt"), "secret\n");
+    },
+  });
+  const session = await env.open();
+  const { results } = await runSteps(session, [
+    { op: "mcpCall", name: "Read", args: { file_path: join(env.cwd, "a.txt") } },
+    { op: "mcpCall", name: "Write", args: { file_path: join(env.cwd, "a.txt"), content: "hacked\n" } },
+    { op: "mcpCall", name: "Bash", args: { command: "touch bypass" } },
+    { op: "mcpCall", name: "Read", args: { file_path: join(env.root, "out/secret.txt") } },
+  ]);
+  // 项目内只读可自动放行，其余绕过审批的调用全部拒绝
+  expect(results[0].isError).toBeUndefined();
+  expect(results[1]).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Permission required") }] });
+  expect(results[2]).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Permission required") }] });
+  expect(results[3]).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Permission required") }] });
+  expect(readFileSync(join(env.cwd, "a.txt"), "utf8")).toBe("orig\n");
+  expect(existsSync(join(env.cwd, "bypass"))).toBe(false);
+});
+
+it("Bash allowSession 绑定当前目录且工具卡片显示实际目录", async () => {
+  const env = setup({
+    config: { permissionMode: "approval-required" },
+    setupFiles: ({ cwd }) => {
+      mkdirSync(join(cwd, "sub"), { recursive: true });
+    },
+  });
+  const session = await env.open();
+  const { asked, events } = await runSteps(session, [
+    { op: "remoteTool", id: "b-root-1", name: "Bash", args: { command: "echo hi" } },
+    { op: "remoteTool", id: "b-root-2", name: "Bash", args: { command: "echo hi" } },
+    { op: "remoteTool", id: "b-cd", name: "Bash", args: { command: "cd sub" } },
+    { op: "remoteTool", id: "b-sub-1", name: "Bash", args: { command: "echo hi" } },
+  ], input => input.tool.id === "tool:b-root-1" ? "allowSession" : "allowOnce");
+
+  // b-root-1 选 allowSession 后 b-root-2 静默放行；cd sub 切目录后同名 echo hi 仍须弹审批
+  expect(asked.map(a => a.tool.id)).toEqual(["tool:b-root-1", "tool:b-cd", "tool:b-sub-1"]);
+  expect(asked[0]!.tool.cwd).toBe(env.cwd);
+  expect(asked[2]!.tool.cwd).toBe(join(env.cwd, "sub"));
+  const tools = events.flatMap(e => (e.type === "ItemAdded" || e.type === "ItemUpdated") && e.item.type === "tool" ? [e.item] : []);
+  expect(tools.findLast(t => t.id === "tool:b-sub-1")).toMatchObject({ cwd: join(env.cwd, "sub") });
+});
+
+it("cancelTurn 时即使 agy 未发 MCP notifications/cancelled 也能中止 A 上长命令", async () => {
+  const env = setup({ config: { permissionMode: "approval-required" } });
+  const session = await env.open();
+  const pidFile = join(env.cwd, "cancel-turn.pid");
+  const turnId = randomUUID();
+  const events: RuntimeEvent[] = [];
+  const running = (async () => {
+    for await (const ev of session.sendTurn(
+      { type: "Turn", id: turnId, runId: "r",
+        text: JSON.stringify([{ op: "mcpLongNoCancel", name: "Bash", args: { command: `sleep 60 & echo $! > '${pidFile}'; wait` } }]),
+        config: {}, status: "running" },
+      { signal, askQuestion: async () => { throw new Error("unexpected"); }, requestPermission: async () => "allowOnce" },
+    )) events.push(ev);
+  })();
+  const pid = await vi.waitFor(() => {
+    const val = Number(readFileSync(pidFile, "utf8").trim());
+    expect(val).toBeGreaterThan(0);
+    return val;
+  }, 5000);
+  await session.cancelTurn(turnId, signal);
+  await running;
+  expect(events.findLast(e => e.type === "TurnEnded")).toMatchObject({ status: "cancelled" });
   await vi.waitFor(() => expect(alive(pid)).toBe(false), 5000);
 });
 
@@ -661,11 +773,15 @@ it("远程图片附件经 host.readBinary 编码，configure 切 full-access 重
     permissions: { deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"] },
   });
 
-  // 切回 planMode: true 时移除 --dangerously-skip-permissions
+  // 切回 planMode: true 时移除 --dangerously-skip-permissions 并恢复 ask/request-review
   await session.configure!({ permissionMode: "full-access", planMode: true }, signal);
   expect(env.launches).toHaveLength(3);
   expect(env.launches[2]!.args).toContain("tenon-remote");
   expect(env.launches[2]!.args).not.toContain("--dangerously-skip-permissions");
+  expect(JSON.parse(env.launches[2]!.args[1]!)).toEqual({
+    permissions: { deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"], ask: ["mcp(tenon-host/*)"] },
+    toolPermission: "request-review",
+  });
   await session.close();
 
   // 3) session/resume 续聊在新占位目录重建 .agents/ 并保持原 sessionId

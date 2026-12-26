@@ -152,9 +152,11 @@ function writeText(path: string, content: string) {
 export class AgyRemote implements AcpRemote {
   private readonly tools: RemoteTools;
   private readonly lifetime = new AbortController();
+  private turnAbort = new AbortController();
   private readonly sockets = new Set<Socket>();
   private readonly readable: string[] = [];
   private readonly commands = new Set<string>();
+  private readonly grants = new Map<string, number>();
   private readonly calls = new Map<string, RemoteCall>();
   private readonly finalized = new Set<string>();
   private readonly details: RecordedDetail[] = [];
@@ -260,7 +262,13 @@ export class AgyRemote implements AcpRemote {
       if (this.config.planMode && (name === "Write" || name === "Edit" || name === "Bash")) {
         return { content: [{ type: "text" as const, text: `Tool ${name} is not allowed in plan mode.` }], isError: true };
       }
-      const signal = AbortSignal.any([this.lifetime.signal, mcpReq.signal]);
+      // 非 full-access 时执行层复核审批票据，防止 B 全局 settings 绕过 ACP 审批直接执行。
+      if (this.config.permissionMode !== "full-access" || this.config.planMode) {
+        if (!this.consumeGrant(name, input) && !await this.canAutoAllow(name, input)) {
+          return { content: [{ type: "text" as const, text: `Permission required for ${name}.` }], isError: true };
+        }
+      }
+      const signal = AbortSignal.any([this.lifetime.signal, this.turnAbort.signal, mcpReq.signal]);
       const { detail, pdf: _pdf, ...result } = await this.tools.call(name, input, { signal, agent });
       if (detail && !agent) this.recordDetail(name, input, detail);
       return result;
@@ -272,6 +280,48 @@ export class AgyRemote implements AcpRemote {
       this.sockets.delete(socket);
       void mcp.close().catch(() => {});
     });
+  }
+
+  private callKey(name: string, input: Record<string, unknown>) {
+    return name === "Bash"
+      ? JSON.stringify(["Bash", String(input.command ?? "")])
+      : JSON.stringify([name, this.tools.target(name, input)]);
+  }
+
+  private bashSessionKey(command: string) {
+    return JSON.stringify([this.tools.currentCwd, command]);
+  }
+
+  private grant(name: string, input: Record<string, unknown>) {
+    const key = this.callKey(name, input);
+    this.grants.set(key, (this.grants.get(key) ?? 0) + 1);
+  }
+
+  private consumeGrant(name: string, input: Record<string, unknown>) {
+    const key = this.callKey(name, input);
+    const count = this.grants.get(key) ?? 0;
+    if (!count) return false;
+    if (count === 1) this.grants.delete(key);
+    else this.grants.set(key, count - 1);
+    return true;
+  }
+
+  private async canAutoAllow(name: string, input: Record<string, unknown>) {
+    if (name === "Bash") {
+      const command = String(input.command ?? "");
+      return !this.config.planMode && !!command && this.commands.has(this.bashSessionKey(command));
+    }
+    const root = await this.project().catch(() => { this.root = undefined; return undefined; });
+    if (!root) return false;
+    const target = this.tools.target(name, input);
+    if (name === "Read" || name === "Grep" || name === "Glob") {
+      return this.within([root, ...this.readable], target).catch(() => false);
+    }
+    if ((name === "Edit" || name === "Write") && !this.config.planMode && this.config.permissionMode === "auto-accept-edits") {
+      const real = await this.host.resolve(target).catch(() => undefined);
+      return !!real && inside(root, real) && !sensitive.test(relative(this.cwd, target)) && !sensitive.test(relative(root, real));
+    }
+    return false;
   }
 
   private recordDetail(name: string, input: Record<string, unknown>, detail: NonNullable<ToolResult["detail"]>) {
@@ -403,7 +453,7 @@ When your task is complete or blocked, report back to your parent agent using \`
     item.content = before?.content ?? [];
     if (kind === "execute") {
       item.command = string(args.command) ?? before?.command ?? name;
-      item.cwd = this.cwd;
+      item.cwd = before?.cwd ?? this.tools.currentCwd;
       item.output = before?.output ?? "";
       if (before?.exitCode !== undefined) item.exitCode = before.exitCode;
     }
@@ -481,12 +531,17 @@ When your task is complete or blocked, report back to your parent agent using \`
       return select(rejectOnce);
     }
 
+    const allow = () => {
+      if (allowOnce) this.grant(name, args);
+      return select(allowOnce);
+    };
+
     const root = await this.project().catch(() => { this.root = undefined; return undefined; });
 
     if (name === "Read" || name === "Grep" || name === "Glob") {
       const target = this.tools.target(name, args);
       if (root && await this.within([root, ...this.readable], target).catch(() => false)) {
-        return select(allowOnce);
+        return allow();
       }
       if (!allowOnce && !rejectOnce) return cancelled;
       const dir = name === "Read" ? dirname(target) : target;
@@ -503,9 +558,9 @@ When your task is complete or blocked, report back to your parent agent using \`
       if (reply === "allowSession") {
         const real = await this.host.resolve(dir).catch(() => undefined);
         if (real && !this.readable.includes(real)) this.readable.push(real);
-        return select(allowOnce);
+        return allow();
       }
-      if (reply === "allowOnce") return select(allowOnce);
+      if (reply === "allowOnce") return allow();
       if (reply === "deny") return select(rejectOnce);
       return cancelled;
     }
@@ -515,7 +570,7 @@ When your task is complete or blocked, report back to your parent agent using \`
       if (this.config.permissionMode === "auto-accept-edits" && root) {
         const real = await this.host.resolve(target).catch(() => undefined);
         if (real && inside(root, real) && !sensitive.test(relative(this.cwd, target)) && !sensitive.test(relative(root, real))) {
-          return select(allowOnce);
+          return allow();
         }
       }
       const options: ApprovalDecision[] = [];
@@ -529,14 +584,15 @@ When your task is complete or blocked, report back to your parent agent using \`
         diffs: diff && [diff],
       });
       if (signal.aborted) return cancelled;
-      if (reply === "allowOnce") return select(allowOnce);
+      if (reply === "allowOnce") return allow();
       if (reply === "deny") return select(rejectOnce);
       return cancelled;
     }
 
-    // Bash
+    // Bash：会话级放行按当前目录与命令绑定，切换目录后同名命令仍需审批。
     const command = String(args.command ?? "");
-    if (command && this.commands.has(command)) return select(allowOnce);
+    const bashKey = this.bashSessionKey(command);
+    if (command && this.commands.has(bashKey)) return allow();
     const options: ApprovalDecision[] = [];
     if (allowOnce) options.push("allowOnce", "allowSession");
     if (rejectOnce) options.push("deny");
@@ -549,10 +605,10 @@ When your task is complete or blocked, report back to your parent agent using \`
     });
     if (signal.aborted) return cancelled;
     if (reply === "allowSession") {
-      if (command) this.commands.add(command);
-      return select(allowOnce);
+      if (command) this.commands.add(bashKey);
+      return allow();
     }
-    if (reply === "allowOnce") return select(allowOnce);
+    if (reply === "allowOnce") return allow();
     if (reply === "deny") return select(rejectOnce);
     return cancelled;
   }
@@ -563,15 +619,22 @@ When your task is complete or blocked, report back to your parent agent using \`
     })));
   }
 
+  cancelTurn() {
+    this.turnAbort.abort();
+  }
+
   endTurn() {
     this.calls.clear();
     this.finalized.clear();
     this.details.length = 0;
+    this.grants.clear();
+    this.turnAbort = new AbortController();
   }
 
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.turnAbort.abort();
     this.lifetime.abort();
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();

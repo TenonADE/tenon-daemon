@@ -19,14 +19,22 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
     harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
     capabilities: { resume: true, plan: false, contextCompaction: false },
     turnUsage: agyTurnUsage,
-    args(tools, remote) {
+    args(tools, remote, full) {
       const allow = tools?.map(name => `mcp(tenon/${name})`);
       if (!remote) {
         if (!allow?.length) return ["acp"];
         return ["--settings", JSON.stringify({ permissions: { allow } }), "acp"];
       }
-      const permissions = { deny: remoteDeny, ...(allow?.length ? { allow } : {}) };
-      return ["--settings", JSON.stringify({ permissions }), "acp", "--agent", "tenon-remote"];
+      const permissions = {
+        deny: remoteDeny,
+        ...(!full ? { ask: ["mcp(tenon-host/*)"] } : {}),
+        ...(allow?.length ? { allow } : {}),
+      };
+      const settings = {
+        permissions,
+        ...(!full ? { toolPermission: "request-review" } : {}),
+      };
+      return ["--settings", JSON.stringify(settings), "acp", "--agent", "tenon-remote"];
     },
     remoteCapabilities(runtime) {
       if (runtime.cliVersion !== undefined && !atLeast(runtime.cliVersion, 6, 4)) return false;
