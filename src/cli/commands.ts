@@ -103,16 +103,10 @@ function bindings(args: BindingArgs, current?: SessionPlugin): SessionPlugin[] {
     ...(remote && { remoteProjects: remote as SessionPlugin["remoteProjects"] }) }, ...[...ids].map(pluginId => ({ pluginId }))];
 }
 
-function remoteOptions(command: Command) {
-  return command.option("--peer <peerId>", command.name() === "handoff"
-    ? "Remote execution peer, or mirror with --workspace-provider" : "Peer ID (requires --workspace-provider)")
-    .option("--workspace-provider <pluginId>", "Workspace provider plugin ID (requires --peer)");
-}
+const remoteOption = () => new Option("--peer <peerId>", "Computer to run the assistant on. Its tools still run on this computer");
 
-function remoteTarget({ peer, workspaceProvider }: { peer?: string; workspaceProvider?: string }, allowExecution = false) {
-  if (peer === undefined && workspaceProvider === undefined) return;
-  if (!peer || (!workspaceProvider && !allowExecution)) throw new Error("Specify --peer and --workspace-provider together");
-  return { peerId: peer, workspaceProvider };
+function remoteTarget(peerId?: string) {
+  return peerId === undefined ? undefined : { peerId };
 }
 
 export function program() {
@@ -235,13 +229,12 @@ export function program() {
     }));
   plugin.command("list").action(() => withClient(client => client.request({ type: "ListPlugins" })));
   for (const action of ["enable", "disable"]) {
-    const toggle = plugin.command(action + " <pluginId>")
-      .addOption(new Option("--peer <enabled>", "Enable or disable peer access").choices(["true", "false"]));
+    const toggle = plugin.command(action + " <pluginId>");
     if (action === "enable") {
       toggle.addOption(new Option("--all-sessions <enabled>", "Apply to every session, not only bound ones").choices(["true", "false"]));
     }
-    toggle.action((pluginId, { peer, allSessions }) => withClient(client => client.request({
-      type: "SetPluginEnabled", pluginId, enabled: action === "enable", peer: peer === undefined ? undefined : peer === "true",
+    toggle.action((pluginId, { allSessions }) => withClient(client => client.request({
+      type: "SetPluginEnabled", pluginId, enabled: action === "enable",
       autoBind: allSessions === undefined ? undefined : allSessions === "true",
     })));
   }
@@ -379,8 +372,8 @@ export function program() {
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
     .option("--no-delegation-tools", "Skip delegation tools");
-  bindingOptions(remoteOptions(configurable(create))).option("--title <text>").action(args => {
-    const remote = remoteTarget(args);
+  bindingOptions(configurable(create).addOption(remoteOption())).option("--title <text>").action(args => {
+    const remote = remoteTarget(args.peer);
     return withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote, title: args.title,
       ...((args.plugin || args.managedProject || args.remoteProject) && { plugins: bindings(args) }),
@@ -430,7 +423,7 @@ export function program() {
       })).catch(error => {
         if (!args.fetch && error instanceof RequestError && error.detail.type === "CommandError" &&
             ["RemoteCommitMissing", "RemoteBranchMissing"].includes(error.detail.code)) {
-          throw new RequestError({ ...error.detail, message: "Peer lacks the base commit. Push it and retry with --fetch, or sync with remote hand" });
+          throw new RequestError({ ...error.detail, message: "Peer lacks the base commit. Push it and retry with --fetch" });
         }
         throw error;
       });
@@ -504,11 +497,11 @@ export function program() {
   delegation.command("status").action(() => withClient(client => client.request({ type: "GetGlobalDelegationTools" })));
   cli.command("injections <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "GetSessionInjections", sessionId })));
-  configurable(remoteOptions(cli.command("handoff <sessionId>").option("--runtime <id>").option("--preview")))
+  configurable(cli.command("handoff <sessionId>").option("--runtime <id>").addOption(remoteOption()).option("--preview"))
     .action((sessionId, args) => {
       if (args.preview) return withClient(client => client.request({ type: "PreviewHandoff", sessionId }));
       if (!args.runtime) throw new Error("Expected --runtime or --preview");
-      const remote = remoteTarget(args, true);
+      const remote = remoteTarget(args.peer);
       return withClient(client => client.request({
         type: "Handoff", sessionId, toRuntimeId: args.runtime, remote, config: selection(args),
       }));

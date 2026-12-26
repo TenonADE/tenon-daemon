@@ -1,20 +1,15 @@
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import {
-  type DelegationPermissionMode, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
+  type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
   type RemoteRunEvent, type RemoteRunInput, type RemoteRuntime, type ResolveRemoteCallback,
   type SessionConfig, type StreamEnd,
 } from "@tenonade/protocol";
-import type { WorkspacePrepareResult } from "@tenonade/protocol/plugin-rpc";
-import { activity } from "../core/plugin-sessions.js";
-import type { Store } from "../storage/store.js";
 import { Client } from "../api/client.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { HostExecutor } from "../peers/host-executor.js";
-import { requireMode } from "../peers/authorization.js";
 import type { PeerManager } from "../peers/manager.js";
 import { questionLimits } from "../mcp/tools.js";
 import { validateTool } from "../plugins/tools.js";
-import type { PluginHost } from "../plugins/host.js";
 import type { HostProgram, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "./driver.js";
 
 export class RemoteDriver implements RuntimeDriver {
@@ -22,12 +17,10 @@ export class RemoteDriver implements RuntimeDriver {
   readonly accountId;
   readonly capabilities;
 
-  constructor(private readonly store: Store, private readonly target: RemoteRuntime, private readonly peers: PeerManager,
-    private readonly plugins: PluginHost, private readonly socket: string,
+  constructor({ runtime }: RemoteRuntime, private readonly peers: PeerManager,
+    private readonly socket: string,
     private readonly runId: string, private readonly tools: OpenRemoteRun["tools"],
-    private readonly resumeRunId?: string, private readonly ceiling: DelegationPermissionMode = "full-access",
-    private readonly deferCreation = false, private readonly program?: HostProgram) {
-    const { runtime } = target;
+    private readonly resumeRunId?: string, private readonly program?: HostProgram) {
     this.harness = runtime.harness;
     this.accountId = runtime.accountId;
     this.capabilities = runtime.capabilities;
@@ -37,47 +30,28 @@ export class RemoteDriver implements RuntimeDriver {
   resumeSession(input: OpenSession) { return this.open(input, this.resumeRunId); }
 
   private async open({ session, project, signal, attachments }: OpenSession, resumeRunId?: string) {
-    const { peerId, workspaceProvider } = session.remote!;
+    const { peerId } = session.remote!;
     const { id: sessionId, runtimeId, config, unattended = false } = session;
-    const { runId, tools, target: { access, runtime } } = this;
-    requireMode(access, this.ceiling, config.permissionMode, unattended, runtime);
-    this.peers.online(peerId);
-    let workspaceKey: string | undefined;
-    if (workspaceProvider) {
-      const { rpc } = this.plugins.running(workspaceProvider);
-      // 交接在打开后一次提交两边的条目，准备期间不能提前发布新会话。
-      if (!this.deferCreation && !this.store.highWater(sessionId)) this.store.commit(sessionId, [{ type: "SessionCreated", session }]);
-      const prepare = (progress?: (message: string) => void) => rpc.request({ method: "workspace.prepare",
-        params: { sessionId, projectRoot: project.path, peerId, resume: !!resumeRunId } }, signal, progress);
-      const prepared = await (this.deferCreation ? prepare() : activity(this.store, sessionId, workspaceProvider, "prepare", signal, prepare))
-        .catch(error => {
-          checkCancelled(signal);
-          fail("PluginError", (error as Error).message);
-        }) as WorkspacePrepareResult;
-      workspaceKey = prepared.workspaceKey;
-      if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
-    }
+    const { runId, tools } = this;
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,
-      workspaceKey, workspaceProvider, runId, resumeRunId, tools,
-      attachments: workspaceProvider ? undefined : attachments };
-    // 准备期间可能换了途径。对方把 Run 绑定在打开它的连接上，之后一直用这一条。
+      runId, resumeRunId, tools, attachments };
+    // 对方把 Run 绑定在打开它的连接上，之后一直用这一条。
     const client = this.peers.online(peerId);
     const release = client.hold();
-    const host = workspaceProvider ? undefined : new HostExecutor(client, runId, project.path, this.program, attachments);
+    const host = new HostExecutor(client, runId, project.path, this.program, attachments);
     const dispose = () => {
-      host?.close();
+      host.close();
       release();
     };
     try {
       const opened = await client.request(command, undefined, signal);
       if (opened.runId !== runId) fail("InvalidRuntime", "Unexpected Run");
-      requireMode(access, this.ceiling, opened.permissionMode, unattended, runtime);
       const { streamId } = await client.request({ type: "WatchRemoteRun", runId }, undefined, signal);
       checkCancelled(signal);
-      if (host) host.ready = true;
+      host.ready = true;
       return new RemoteSession(client, dispose, streamId, command, opened, this.socket, host);
     } catch (error) {
-      host?.close();
+      host.close();
       await client.request({ type: "RemoteRunInput", runId, input: { type: "close" } }).catch(() => {});
       release();
       throw error;
@@ -111,7 +85,7 @@ class RemoteSession implements RuntimeSession {
   private readonly received = new Set<string>();
 
   constructor(private readonly client: Client, private readonly release: () => void, private readonly streamId: string, private readonly command: OpenRemoteRun,
-    opened: RemoteRun, private readonly socket: string, private readonly host?: HostExecutor) {
+    opened: RemoteRun, private readonly socket: string, private readonly host: HostExecutor) {
     this.nativeSessionId = opened.nativeSessionId;
     this.permissionMode = opened.permissionMode === "runtime-default" ? undefined : opened.permissionMode;
     client.on("peerStream", this.receive);
@@ -175,7 +149,7 @@ class RemoteSession implements RuntimeSession {
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
     try { await this.input({ type: "cancel", turnId }, signal); }
-    finally { this.host?.interrupt(); }
+    finally { this.host.interrupt(); }
   }
 
   async close() {

@@ -328,42 +328,37 @@ it("已配对用户能订阅插件列表和变更，不能远端预览、安装�
 it("已配对用户协商后可远程启停内置插件及其开关，其他插件和 MCP 仍被拒绝", async () => {
   const builtins = tempHome();
   cpSync(sessionProbe(true, "memory"), join(builtins, "memory"), { recursive: true });
-  cpSync("test/fixtures/plugins/probe", join(builtins, "remote-hand"), { recursive: true });
-  const file = join(builtins, "remote-hand", "tenon-plugin.json");
-  writeFileSync(file, readFileSync(file, "utf8").replace('"id": "probe"', '"id": "remote-hand"'));
+  cpSync(sessionProbe(false, "super-agent"), join(builtins, "super-agent"), { recursive: true });
   const { local, dial, pair, files } = await launchLan(builtins);
   const { link } = await pair();
   const remote = await dial(link);
   await remote.hello({ plugins: true, builtinPlugins: true });
   const set = (pluginId: string, enabled: boolean, rest = {}) =>
     remote.call({ type: "SetPluginEnabled", pluginId, enabled, ...rest });
-  const hand = "remote-hand";
+  const lead = "super-agent";
   expect((await local.request({ type: "ListPlugins" })).plugins).toMatchObject([
-    { enabled: false, peer: false, autoBind: false }, { enabled: false, peer: false },
+    { enabled: false, autoBind: false }, { enabled: false },
   ]);
-  // 启用时顺带打开跨机通道。用户单独关闭后保留到下次停用再启用。
-  expect(await set(hand, true)).toMatchObject({ result: { enabled: true, peer: true, status: "running" } });
-  expect(await set(hand, true, { peer: false })).toMatchObject({ result: { peer: false } });
-  expect(await set(hand, true)).toMatchObject({ result: { enabled: true, peer: false } });
-  expect(await set(hand, false)).toMatchObject({ result: { enabled: false, status: "disabled" } });
-  expect(await set(hand, true)).toMatchObject({ result: { peer: true } });
+  expect(await set(lead, true)).toMatchObject({ result: { enabled: true, status: "running" } });
+  expect(await set(lead, false)).toMatchObject({ result: { enabled: false, status: "disabled" } });
+  expect(await set(lead, true)).toMatchObject({ result: { enabled: true } });
   expect(await set("memory", true)).toMatchObject({ result: { enabled: true, autoBind: false } });
   expect(await set("memory", true, { autoBind: true })).toMatchObject({ result: { autoBind: true } });
   expect(await set("memory", false)).toMatchObject({ result: { enabled: false, autoBind: false } });
 
   const forbidden = { type: "Error", error: { code: "Forbidden" } };
-  expect(await set(hand, true, { autoBind: true })).toMatchObject(forbidden);
+  expect(await set(lead, true, { autoBind: true })).toMatchObject(forbidden);
   const path = "test/fixtures/plugins/probe";
   const { digest } = await local.request({ type: "InspectPlugin", path });
   const install = { type: "InstallPlugin", path, digest } as const;
   await local.request(install);
   expect(await set("probe", true)).toMatchObject(forbidden);
-  for (const command of [{ type: "InspectPlugin", path }, install, { type: "RemovePlugin", pluginId: hand },
+  for (const command of [{ type: "InspectPlugin", path }, install, { type: "RemovePlugin", pluginId: lead },
     { type: "RemovePlugin", pluginId: "probe" }] as const) expect(await remote.call(command)).toMatchObject(forbidden);
 
   const old = await dial(parsePairingLink(link).publicKey);
   await old.hello({ plugins: true });
-  expect(await old.call({ type: "SetPluginEnabled", pluginId: hand, enabled: false })).toMatchObject(forbidden);
+  expect(await old.call({ type: "SetPluginEnabled", pluginId: lead, enabled: false })).toMatchObject(forbidden);
   const { runtimes: [runtime] } = await local.request({ type: "ListRuntimes" });
   const { projects: [project] } = await local.request({ type: "ListProjects" });
   const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id, projectId: project!.id });
@@ -371,9 +366,9 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
   onTestFinished(() => mcp.close());
   expect(mcp.features).toMatchObject({ displaySettings: false, projectAvatars: false });
   await expect(mcp.request({ type: "UpdateDevice", name: "禁止" })).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
-  await expect(mcp.request({ type: "SetPluginEnabled", pluginId: hand, enabled: false }))
+  await expect(mcp.request({ type: "SetPluginEnabled", pluginId: lead, enabled: false }))
     .rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
-  expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === hand)?.enabled).toBe(true);
+  expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === lead)?.enabled).toBe(true);
 });
 
 it("已配对用户可以打开面板、读取界面文件并收到输出，旧客户端被拒绝", async () => {
@@ -957,7 +952,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "SubmitResult", "CallPluginTool"],
     peer: ["ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "GetRemoteDelegation",
       "AckRemoteReceipt", "DecideRemoteApproval", "CancelRemoteDelegation", "GetRemoteDelegationTree", "OpenRemoteRun",
-      "WatchRemoteRun", "RemoteHostReply", "RemoteRunInput", "ResolveRemoteCallback", "PluginRequest", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
+      "WatchRemoteRun", "RemoteHostReply", "RemoteRunInput", "ResolveRemoteCallback", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
     peerAgent: ["ListPeerSessions", "SendRemoteMessage"],
     all: ["ListRemoteRuntimes", "Unsubscribe"],
     localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",

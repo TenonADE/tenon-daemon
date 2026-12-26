@@ -142,12 +142,10 @@ export class PluginRpc {
         const pending = this.pending.get(id);
         if (pending?.progress) return pending.progress(text);
         const request = pending?.request;
-        if (request) this.logger.info({ requestId: id, method: request.method,
-          sessionId: request.method === "workspace.prepare" ? request.params.sessionId : undefined, text }, "Plugin progress");
+        if (request) this.logger.info({ requestId: id, method: request.method, text }, "Plugin progress");
         return;
       }
       case "$/cancelRequest": return this.incoming.get(message.params.id)?.abort();
-      case "host.peerRequest":
       case "host.sendMessage":
       case "host.request":
       case "host.panelMessage":

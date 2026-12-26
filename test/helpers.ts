@@ -29,7 +29,6 @@ export function sessionProbe(messages = true, id = "probe", contributes: object 
   const manifest = JSON.parse(readFileSync(file, "utf8"));
   manifest.id = id;
   Object.assign(manifest.contributes, contributes);
-  delete manifest.contributes.workspaceProvider;
   if (!messages) {
     delete manifest.contributes.sessionMessages;
     manifest.contributes.coordinator = true;

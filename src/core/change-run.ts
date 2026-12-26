@@ -58,7 +58,7 @@ export async function changeRun(
       const link = links.incoming(id);
       if (link) {
         const next = transition(link, link.delegation.state, {
-          runtimeId: toRuntimeId, deviceId: remote ? link.delegation.deviceId : target.deviceId,
+          runtimeId: toRuntimeId, deviceId: target.deviceId,
           permissionMode: permission(target, session.config, live.native),
         });
         groups.push({ sessionId: next.delegation.parentSessionId, drafts: [update(next)] });

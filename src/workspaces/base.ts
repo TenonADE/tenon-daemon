@@ -50,7 +50,7 @@ export async function resolveBase(path: string, base: DelegationBase, fetch = fa
   if (id.length !== length) invalid();
   let type = await git(path, ["cat-file", "-t", id]);
   if (!type) {
-    if (fetch !== true) fail("RemoteCommitMissing", "Push the commit and retry with fetch, or install remote hand");
+    if (fetch !== true) fail("RemoteCommitMissing", "Push the commit and retry with fetch");
     remote ??= (await projectRemote(path))?.name ?? fetchFailed();
     // 空 refmap 屏蔽 remote.*.fetch 的跟踪引用映射。只取固定对象，不写 FETCH_HEAD。
     const result = await git(path, ["fetch", "--refmap=", "--no-write-fetch-head", "--no-tags", "--no-prune",

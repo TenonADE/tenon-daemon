@@ -29,7 +29,7 @@ export class InputCommands {
       : this.runs.projects().find(p => p.id === projectId)?.path ?? fail("NotFound", "Unknown project");
     const commands: CommandList["commands"] = [
       ...tenonCommands.map(name => ({ source: "tenon" as const, name })), ...this.plugins()];
-    // 镜像会话的 harness 在另一台电脑上，本机的命令对它无效。
+    // 远程执行的 harness 在另一台电脑上，本机的命令对它无效。
     if (!runtime || session?.remote) return { type: "CommandList", commands };
     try {
       commands.push(...await untilAbort(this.discover(runtime, cwd), AbortSignal.any([signal, AbortSignal.timeout(10_000)])));
