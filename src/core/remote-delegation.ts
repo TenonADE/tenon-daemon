@@ -14,7 +14,7 @@ import { authorizeInbound, requireMode } from "../peers/authorization.js";
 import { quotaPrefix } from "../peers/features.js";
 import type { PeerHandler, PeerManager } from "../peers/manager.js";
 import { requireConfig } from "../runtime/registry.js";
-import type { Inbound, Outbound } from "../storage/remote.js";
+import { remoteNotification, type Inbound, type Outbound } from "../storage/remote.js";
 import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } from "../workspaces/index.js";
 import { git, repositoryFormat } from "../workspaces/git.js";
 import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
@@ -429,7 +429,6 @@ export class RemoteDelegations {
     const current = store.session(parent.id);
     if (managed && !manages(current)) fail("PermissionDenied", "Remote project outside coordinator scope");
     const { config, notification } = resolveDelegate({ ...command, projectId }, current, runtime);
-    if (notification === "steer" && !parentContext.canSteer) fail("PermissionDenied", "Parent cannot steer");
     const permissionMode = permission(runtime, config);
     requireMode(access, "full-access", permissionMode, parentContext.unattended, runtime);
     requireConfig(runtime, config);
@@ -444,7 +443,7 @@ export class RemoteDelegations {
     const key = { parentSessionId: parent.id, delegationId: command.delegationId };
     const request: AcceptRemoteDelegation = {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,
-      task, canDelegate, config: command.config, notification, parentContext,
+      task, canDelegate, config: command.config, notification: remoteNotification(notification, parentContext.canSteer), parentContext,
       ...(notification !== "none" && this.runs.scope(current).coordinator && { submitResult: true }),
       ...(grouping.group && { group: grouping.group }),
     };

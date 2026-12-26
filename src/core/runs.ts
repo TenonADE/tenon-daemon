@@ -41,7 +41,7 @@ export interface ActiveTurn {
   // 由用户直接发起，或本身就是提醒轮，结束时不再提醒补交结果。
   skipReminder: boolean;
   // 唤醒这一轮的回执或提醒，交给原生端时才算送出。
-  delivery?: Notification | SessionMessage;
+  delivery?: { notices: Notification[]; text: string } | SessionMessage;
   /** 提议话题的主对话和首句回执。只有明确接收或拒收才更新原卡。 */
   opener?: { sessionId: string; settled: (accepted: boolean) => void };
   // 原生端已确认接收本轮输入，或已有回应。

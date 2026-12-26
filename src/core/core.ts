@@ -39,7 +39,7 @@ import { checkCancelled, fail, notDelivered, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
-import { Delegations, checkCard, delegatedTitle, notificationText, openDelegated, permission, transition, update } from "./delegation.js";
+import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update } from "./delegation.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
@@ -47,14 +47,14 @@ import { changeRun } from "./change-run.js";
 import { redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
 import { Topics } from "./topics.js";
-import { checkRequest, type Notification, type Replay, type SessionMessage } from "../storage/collaboration.js";
+import { checkRequest, type Replay, type SessionMessage } from "../storage/collaboration.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 type SendOptions = {
   /** 客户端命令，回执与 TurnStarted 一起提交。 */
   request?: Request;
   batch?: BatchReply;
-  delivery?: Notification | SessionMessage | Review;
+  delivery?: ActiveTurn["delivery"] | Review;
   reply?: { live: LiveRun; active: ActiveTurn };
   /** 由其他会话的 agent 发来。 */
   sender?: Sender;
@@ -902,11 +902,6 @@ export class Core {
     }
     const origin = this.runs.live.get(parent.id);
     const turnId = prior ? prior.turnId : origin?.active?.turn.id;
-    if (command.notification === "steer") {
-      const runtime = parent.remote ? origin?.runtime ?? await this.runs.discover(parent, signal)
-        : this.registry.get(parent.runtimeId).runtime;
-      if (!runtime.capabilities.steer || origin) requireCapability(runtime, "steer", origin?.native);
-    }
     if (remote && !command.workspaceProvider) {
       if (!this.remote) fail("TargetOffline", "Peer is not connected");
       return this.remote.launch(parent, command, path, signal, turnId, prior);
@@ -1075,7 +1070,7 @@ export class Core {
 
   private send(command: SendTurn, signal: AbortSignal, { request, delivery, reply, sender, opener, persist, batch }: SendOptions) {
     const byUser = !delivery && !reply && !sender && !opener;
-    const notice = delivery && "receipt" in delivery ? delivery : undefined;
+    const receipts = delivery && "notices" in delivery ? delivery : undefined;
     const message = delivery && "messageId" in delivery ? delivery : undefined;
     const pluginId = message?.pluginId;
     const { sessionId, text } = command;
@@ -1153,7 +1148,7 @@ export class Core {
         const snoozed = byUser && latest.snoozedUntil !== undefined;
         if (snoozed) delete latest.snoozedUntil;
         if (command.config || first || snoozed) events.push({ type: "SessionUpdated", session: { ...latest, config } });
-        if (notice || message && !pluginId) {
+        if (receipts || message && !pluginId) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });
         } else {
@@ -1184,7 +1179,7 @@ export class Core {
         const prompt = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions)) : input;
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
-          !!reply || byUser, notice ?? message, opener);
+          !!reply || byUser, receipts ?? message, opener);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -1337,22 +1332,19 @@ export class Core {
   // 输入即将交给原生端。轮前插件失败或重启时走不到这里，回执和提醒仍是待送状态。
   private handOver({ run: { sessionId } }: LiveRun, { turn, delivery }: ActiveTurn) {
     if (!delivery) return;
-    const { work } = this.store;
-    if ("messageId" in delivery) {
-      work.steeringMessage(delivery, true);
-    } else this.store.commitBatch([{ sessionId, drafts: this.links.delivered(sessionId, delivery, turn.id) }], undefined,
-      () => work.acknowledge(sessionId, delivery, turn.id));
+    if ("messageId" in delivery) this.store.work.steeringMessage(delivery, true);
+    else this.links.acknowledge(sessionId, delivery.notices, turn.id);
   }
 
   // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
   private takeBack(live: LiveRun, { turn, delivery, opener }: ActiveTurn, known: Instruction[], replay?: Replay) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;
-    const notice = delivery && "receipt" in delivery ? delivery : undefined;
-    const message = delivery && "messageId" in delivery ? delivery : undefined;
-    this.store.commitBatch([{ sessionId, drafts: notice ? this.links.delivered(sessionId, notice) : [] }], undefined, () => {
-      if (notice) work.reopen(sessionId, notice);
-      else if (message) work.steeringMessage(message, false);
+    const notices = delivery && "notices" in delivery ? delivery.notices : [];
+    const drafts = notices.flatMap(notice => this.links.delivered(sessionId, notice));
+    this.store.commitBatch([{ sessionId, drafts }], undefined, () => {
+      for (const notice of notices) work.reopen(sessionId, notice, turn.id);
+      if (delivery && "messageId" in delivery) work.steeringMessage(delivery, false);
       if (delivery || opener || replay && !replay.sent || work.hasTurnQuestions(turn.id)) work.markUnsent(turn.id);
       if (replay) work.saveReplay(sessionId, replay);
       instructions.known = known;
@@ -1395,9 +1387,9 @@ export class Core {
           if (event.status === "completed") dialogs.callbacks.inputAccepted(true);
           return event;
         }
-        // 用量、重试提示和错误都可能先于输入接收，不能据此确认话题。
-        const topic = active.opener || active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
-        if (!topic || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
+        // 用量、重试提示和错误都可能先于输入接收，不能据此确认话题或回执。
+        const confirm = active.opener || active.delivery && ("notices" in active.delivery || active.delivery.topicItem);
+        if (!confirm || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
           dialogs.callbacks.inputAccepted(true);
         }
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);
@@ -1493,13 +1485,13 @@ export class Core {
           this.approvals.dismiss(review);
           continue;
         }
-        if (active?.hook) return;
+        if (active && (active.hook || !steerable)) return;
         const { work } = this.store;
-        const delivery = review ?? work.next(id, !!active) ?? work.nextMessage(id);
+        const delivery = review ?? this.links.notifications(id, !!active) ?? work.nextMessage(id);
         if (!delivery) return;
-        const notice = "receipt" in delivery ? delivery : undefined;
+        const notice = "notices" in delivery ? delivery.notices[0] : undefined;
         const message = "messageId" in delivery ? delivery : undefined;
-        if (active && message && !(steerable && (message.pluginId || message.topicItem))) return;
+        if (active && message && !message.pluginId && !message.topicItem) return;
         const session = this.store.session(id);
         if (!review && this.plugins.enabled(session).some(p => p.status === "starting")) return;
         if (message?.pluginId) {
@@ -1511,14 +1503,13 @@ export class Core {
           this.checkExecution(session);
         }
         const text = message?.topicItem ? this.topics.resultMessage(id, message.text)
-          : "text" in delivery ? delivery.text : notificationText(delivery);
+          : delivery.text;
         if (!live || !active) {
           const key = notice ? notice.id + ":" + notice.receipt.revision : message?.messageId;
           if (key !== undefined && key === last) return;
           last = key;
           await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, { delivery });
         } else {
-          requireCapability(live.runtime, "steer", live.native);
           // 插话确认可能晚于轮次结束，必须先记下接收轮次。
           if (review) review.turnId = active.turn.id;
           if (notice) this.store.remote.steering(id, notice, active.turn.id);
@@ -1533,12 +1524,11 @@ export class Core {
             }
             if (message && (!message.topicItem || notDelivered(error))) work.steeringMessage(message, false);
             if (live.active !== active) continue;
+            if (notice && error instanceof RequestError && error.detail.type === "UnsupportedCapability") return;
             throw error;
           }
           if (notice) {
-            const drafts = this.links.delivered(id, notice, active.turn.id);
-            this.store.commitBatch([{ sessionId: id, drafts }], undefined,
-              () => work.acknowledge(id, notice, active.turn.id));
+            this.links.acknowledge(id, [notice], active.turn.id);
           } else if (message?.topicItem) {
             this.topicDelivered(id, message, active.turn.id);
             work.finishMessage(message);

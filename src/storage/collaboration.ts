@@ -101,12 +101,6 @@ export class CollaborationStore {
     return this.db.prepare(`${cards} WHERE k.session_id = ? AND ${unfinished} ORDER BY k.rowid`).all(sessionId).map(card);
   }
 
-  hasActiveSteer(sessionId: string) {
-    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND status IN ('running', 'pending')
-      AND json_extract(payload, '$.type') = 'delegation' AND json_extract(payload, '$.notification') = 'steer' LIMIT 1`)
-      .get(sessionId);
-  }
-
   unreported({ parentSessionId, id, childSessionId }: Delegation): Turn[] {
     if (!childSessionId) return [];
     return this.db.prepare(`SELECT t.payload FROM turns t JOIN runs r ON r.id = t.run_id
@@ -290,12 +284,16 @@ export class CollaborationStore {
       .run(parentSessionId, id, revision, turnId, pending ? JSON.stringify(pending) : null);
   }
 
-  next(sessionId: string, steerOnly: boolean): Notification | undefined {
-    // 同一条委派的通知方式固定，插入请求不被其它委派的轮后通知挡住。
-    const row = this.db.prepare(`SELECT pending FROM reports WHERE session_id = ? AND pending IS NOT NULL
-      AND (? = 0 OR json_extract(pending, '$.notification') = 'steer') ORDER BY rowid LIMIT 1`)
-      .get(sessionId, Number(steerOnly));
-    return row && JSON.parse(String(row.pending));
+  *notifications(sessionId: string, steerOnly: boolean): Generator<Notification> {
+    // 插话不被其它委派的轮后通知挡住。按需读取，放不下的回执留在队列里。
+    const rows = this.db.prepare(`SELECT pending FROM reports WHERE session_id = ? AND pending IS NOT NULL
+      AND (? = 0 OR json_extract(pending, '$.notification') = 'steer') ORDER BY rowid`)
+      .iterate(sessionId, Number(steerOnly));
+    for (const row of rows) yield JSON.parse(String(row.pending));
+  }
+
+  next(sessionId: string, steerOnly: boolean) {
+    for (const notice of this.notifications(sessionId, steerOnly)) return notice;
   }
 
   acknowledge(sessionId: string, { id, receipt }: Notification, turnId: string) {
@@ -304,9 +302,11 @@ export class CollaborationStore {
       .run(turnId, sessionId, id, receipt.revision).changes) fail("Cancelled", "Notification is no longer pending");
   }
 
-  reopen(sessionId: string, notice: Notification) {
-    this.db.prepare("UPDATE reports SET pending = ?, delivered_to = NULL WHERE session_id = ? AND id = ? AND revision = ?")
-      .run(JSON.stringify(notice), sessionId, notice.id, notice.receipt.revision);
+  reopen(sessionId: string, notice: Notification, turnId: string) {
+    // 只撤回本轮已登记的送达，不能把开轮期间取消的回执重新排队。
+    this.db.prepare(`UPDATE reports SET pending = ?, delivered_to = NULL
+      WHERE session_id = ? AND id = ? AND revision = ? AND delivered_to = ?`)
+      .run(JSON.stringify(notice), sessionId, notice.id, notice.receipt.revision, turnId);
   }
 
   mute(sessionId: string) {

@@ -66,6 +66,11 @@ export function changed(record: Inbound): RemoteDelegationChanged {
     state, revision, childSessionId, permissionMode, pending: record.pending, reason: record.reason };
 }
 
+// 跨机协议要求 steer 与发起端能力一致。本机卡片保留原选择，交接后按新助手的能力投递。
+export function remoteNotification(notification: DelegationItem["notification"], canSteer: boolean) {
+  return notification === "steer" && !canSteer ? "after_turn" : notification;
+}
+
 export class RemoteStore {
   constructor(private readonly db: DatabaseSync, private readonly store: Store) {}
 
@@ -148,7 +153,8 @@ export class RemoteStore {
         previous.delegation.permissionRequest?.decision && !this.outbound(request.key))) return { created: false, item: previous };
     const { targetPeerId, parentSessionId: parent, id, revision } = item.delegation;
     if (!targetPeerId || parent !== parentSessionId || id !== delegationId || revision !== 0
-      || parent !== command.sessionId || id !== command.delegationId || item.notification !== request.notification
+      || parent !== command.sessionId || id !== command.delegationId
+      || remoteNotification(item.notification, request.parentContext.canSteer) !== request.notification
       || (command.targetPeerId && command.targetPeerId !== targetPeerId)) fail("InvalidItem", "Invalid remote delegation");
     if (!decodeCommand(request)) fail("InvalidCommand", "Unknown remote request");
     this.store.commitBatch([{ sessionId: parent, drafts: [{ type: previous ? "ItemUpdated" : "ItemAdded", item }] }], undefined, () => {
