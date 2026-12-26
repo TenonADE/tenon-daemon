@@ -223,6 +223,11 @@ export class Subscriptions {
     return true;
   }
 
+  listChanged(list: ListChanged["list"]) {
+    this.listUpdates.add(list);
+    this.schedule();
+  }
+
   /** describe 给摘要补上总管的短文字，不提供时也不因文字变化而推送。 */
   watchList(list: ListChanged["list"], enabled: boolean, activities = false, describe?: (activity: ActivitySummary) => ActivitySummary) {
     if (!enabled) {
@@ -234,9 +239,7 @@ export class Subscriptions {
     }
     if (this.stopLists.has(list)) return;
     const changed = (which: ListChanged["list"]) => {
-      if (which !== list) return;
-      this.listUpdates.add(list);
-      this.schedule();
+      if (which === list) this.listChanged(list);
     };
     const active = (sessionId: string) => {
       this.activityUpdates.add(sessionId);
