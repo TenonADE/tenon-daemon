@@ -452,7 +452,7 @@ tenon delegation cancel "$ROOT" verify
 
 ### 远程执行
 
-`tenon handoff` 只传 `--peer <peerId>` 而省略 `--workspace-provider` 即选择远程执行。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。尚无真实驱动接入。
+`tenon handoff` 只传 `--peer <peerId>` 而省略 `--workspace-provider` 即选择远程执行。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。目前 Claude 和 Pi 支持。
 
 - B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
 - Pi 的工作目录固定为 B 的 `~/.pi/agent/sessions/--tenon-remote--/`，会话记录也在这里，以离线模式启动，不安装 B 设置里缺少的包，也不刷新模型目录，沿用已缓存的。技能只读项目的 `.pi/skills` 和 `.agents/skills`，A 的 `.pi/settings.json` 里 `skills` 声明的目录不加载。
