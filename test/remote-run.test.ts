@@ -581,6 +581,34 @@ it("归档时停止后台工作，B 关闭 Run", async () => {
   expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false });
 });
 
+it("归档时停止后台子任务，子任务记为已取消", async () => {
+  const { create, start, send, done, snap, client, driver } = await setup();
+  start.mockImplementationOnce(async input =>
+    Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), { stoppableBackground: true }));
+  const { id } = await create();
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  const close = vi.spyOn(native, "close");
+  native.sendTurn = async function* () {
+    yield { type: "ChildStarted", id: "child", task: "child task", watch: async function* (signal) {
+      yield { type: "ItemAdded", route: "child", item: { type: "agentMessage", id: "m", text: "start", status: "running" } };
+      await new Promise(resolve => signal.addEventListener("abort", resolve));
+    } };
+    Object.assign(native, { background: true });
+    native.onBackgroundChange?.();
+    yield { type: "TurnEnded", status: "completed" };
+  };
+  await send(id, "child");
+  await done(id);
+  const child = async () => (await snap(id)).items.find(i => i.type === "subagent")!;
+  const { childSessionId, status } = await child();
+  expect(status).toBe("running");
+  await wait(async () => expect((await snap(childSessionId)).items.some(i => i.type === "agentMessage")).toBe(true));
+  await client.request({ type: "UpdateSession", sessionId: id, archived: true, stopBackground: true });
+  expect(close).toHaveBeenCalledOnce();
+  expect(await child()).toMatchObject({ status: "cancelled" });
+  expect((await snap(childSessionId)).entities.at(-1)).toMatchObject({ status: "cancelled" });
+});
+
 it("续写通知到达前 A 已开始用户的一轮，续写留到那一轮之后，不丢也不重复", async () => {
   const { id, complete, send, done, sent, items, peer } = await withBackground();
   const request = peer.request.bind(peer);

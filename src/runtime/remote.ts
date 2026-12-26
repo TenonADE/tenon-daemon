@@ -265,9 +265,10 @@ class RemoteSession implements RuntimeSession {
 
   private async *watch(child: Inbox<ChildEvent>, route: string, callbacks: TurnCallbacks) {
     for await (const value of child.stream) {
-      if (!this.alive) return;
-      if (value.type === "Callback") this.callback(value, route, callbacks);
-      else if (value.type === "CallbackCancelled") this.callbacks.get(value.callbackId)?.abort();
+      // 断开后不再发起审批，已收到的内容和终态照常交付。
+      if (value.type === "Callback") {
+        if (this.alive) this.callback(value, route, callbacks);
+      } else if (value.type === "CallbackCancelled") this.callbacks.get(value.callbackId)?.abort();
       else yield value;
     }
   }
