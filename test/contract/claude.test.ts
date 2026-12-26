@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   forkSession, getSessionInfo, getSubagentMessages, getSessionMessages, query, type Options, type Query, type SDKSessionInfo, type SDKUserMessage,
@@ -1224,6 +1224,23 @@ it("Claude 把说明追加到预设系统提示，续接和换权限重开时原
   const append = "Tenon rules";
   expect(vi.mocked(query).mock.calls.map(([{ options }]) => options!.systemPrompt))
     .toEqual([{ ...preset, append }, { ...preset, append }, { ...preset, append }, preset]);
+});
+
+it("远程列举只传项目技能头部，禁用用户配置，不留下目录或会话", async () => {
+  const { driver, init, closed } = mockSdk(async function* () { yield result; });
+  const cwd = tempHome(), dir = join(cwd, ".claude/skills/docs");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "SKILL.md"), "---\ndescription: Docs\nhooks: {}\n---\nbody");
+  init.mockResolvedValue({ models: [], commands: [{ name: "docs", description: "Docs" }] });
+  const signal = new AbortController().signal;
+  expect(await driver.listRemoteCommands!(cwd, signal, skills => {
+    expect(skills).toEqual([{ name: "docs", header: "---\ndescription: Docs\n---\n" }]);
+    return driver.listHostedCommands!(skills, signal);
+  })).toEqual([{ name: "docs", text: "/docs", description: "Docs", source: "skill" }]);
+  const options = vi.mocked(query).mock.calls.at(-1)![0].options!;
+  expect(options).toMatchObject({ settingSources: ["project"], persistSession: false, strictMcpConfig: true });
+  expect(existsSync(options.cwd!)).toBe(false);
+  expect(closed).toHaveBeenCalled();
 });
 
 it("列出用户命令和可用的内置命令，去掉来源后缀，不发送消息", async () => {

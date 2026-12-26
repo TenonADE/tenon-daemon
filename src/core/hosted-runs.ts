@@ -239,6 +239,13 @@ export class HostedRuns {
           remoteExecution: !!registry.get(runtime.id).driver.openRemote }));
         return { type: "RemoteRuntimes", runtimes };
       }
+      case "ListRemoteCommands": {
+        const { driver } = this.runs.registry.get(command.runtimeId);
+        if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
+        const commands = await driver.listHostedCommands?.(command.skills, signal) ?? [];
+        this.lan.authorize(source, command);
+        return { type: "CommandList", commands };
+      }
       case "RemoteHostReply": {
         const entry = this.hosts.get(key(source, command.runId));
         if (!entry || entry.streams !== streams) fail("NotFound", "Unknown Run on this connection");

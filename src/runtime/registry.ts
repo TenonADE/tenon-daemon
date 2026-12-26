@@ -253,8 +253,8 @@ export class RuntimeRegistry {
     }
   }
 
-  hostProgram(harness: string) {
-    return Array.from(this.entries.values()).find(entry => entry.driver.harness === harness)?.driver.hostProgram;
+  hostDriver(harness: string) {
+    return Array.from(this.entries.values()).find(entry => entry.driver.harness === harness)?.driver;
   }
 
   get(id: string) {

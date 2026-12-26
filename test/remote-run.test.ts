@@ -10,11 +10,12 @@ import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../src/runtime/driver.js";
 import { Continuations } from "../src/runtime/continuations.js";
+import { Runs } from "../src/core/runs.js";
 import { fileDiff } from "../src/runtime/diff.js";
 import { tool } from "../src/runtime/items.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { sessionProbe, tempHome } from "./helpers.js";
 import { accessToken, relayBuilt, startRealRelay } from "./real-relay.js";
 import { launch, subscribe } from "./socket.js";
 
@@ -75,6 +76,43 @@ async function setup(driver = new FakeRuntime()) {
   return { a, client, driver, home, files, b, start, target, remote, runtimeId, create, send, snap, done, settings,
     grant, connect, calls, peer, open, targetRuntimeId };
 }
+
+it("远程草稿和会话共用清单，未启用、降权、读取失败或离线时仍有本机命令", async () => {
+  const { client, remote, targetRuntimeId: runtimeId, runtimeId: sourceRuntimeId, grant, driver, peer, create, start, connect } = await setup();
+  const path = sessionProbe(true, "extra", { commands: [{ name: "docs", description: "Docs", prompt: "Write docs" }] });
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "extra", enabled: true });
+  const skill = { source: "skill", name: "review", text: "/review" };
+  const listHostedCommands = vi.fn(async () => [skill]).mockRejectedValueOnce(new Error("failed"));
+  Object.assign(driver, { listHostedCommands });
+  const list = () => client.request({ type: "ListCommands", remote, runtimeId, projectId: "work" });
+  const fallback = { type: "CommandList", incomplete: true, commands: [
+    ...["new", "handoff", "stop"].map(name => ({ source: "tenon", name })), { source: "plugin", name: "extra:docs" },
+  ] };
+  await expect(list()).resolves.toMatchObject(fallback);
+  const draft = await list();
+  expect(draft.commands.at(-1)).toEqual(skill);
+  expect(start).not.toHaveBeenCalled();
+  const { id: sessionId } = await create();
+  const existing = () => client.request({ type: "ListCommands", sessionId });
+  expect(await existing()).toEqual(draft);
+  // 准备换助手时用会话的实际工作目录，列所选助手的命令。
+  const { id: local } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: sourceRuntimeId, config: {} });
+  const root = vi.spyOn(Runs.prototype, "projectRoot").mockReturnValue(tempHome());
+  expect(await client.request({ type: "ListCommands", sessionId: local, runtimeId, remote })).toEqual(draft);
+  expect(listHostedCommands).toHaveBeenCalledTimes(3);
+  root.mockRestore();
+  await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: false });
+  await expect(existing()).resolves.toMatchObject(fallback);
+  await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: true });
+  await grant("collaborate");
+  await expect(peer.request({ type: "ListRemoteCommands", runtimeId, skills: [] })).rejects.toMatchObject(denied);
+  await expect(list()).resolves.toMatchObject(fallback);
+  await connect(false);
+  await expect(existing()).resolves.toMatchObject(fallback);
+  expect(listHostedCommands).toHaveBeenCalledTimes(3);
+});
 
 it("远端 Run 明确拒收唤醒输入，发起端恢复待送回执", async () => {
   const { create, client, runtimeId, start, snap, done, send } = await setup();

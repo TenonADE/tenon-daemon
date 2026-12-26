@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
   ApprovalDecision, ApprovalItem, EndStatus, HostChunk, HostExit, HostGrep, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
-  RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
+  ListRemoteCommands, RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
 
@@ -72,6 +72,8 @@ export type AssistResult = string | { kind: TurnError["kind"] | "isolation_faile
 /** text 用原生写法，放在消息开头就能执行。 */
 export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumentHint"> & { source: "runtime" | "skill"; text: string };
 
+export type QueryCommands = (skills: ListRemoteCommands["skills"]) => Promise<NativeCommand[]>;
+
 /** A 端驱动固定程序及参数。关联同一 Run 的 B 端只能读写标准流。 */
 export type HostProgram = (cwd: string, signal: AbortSignal) => Promise<{ file: string; args: string[]; info: string }>;
 
@@ -121,6 +123,10 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   generateAssist?(input: AssistInput): Promise<AssistResult>;
   /** 列出在该目录开始会话时可用的命令，不得请求模型，也不得留下原生会话。做不到时改用 RuntimeSession.nativeCommands。 */
   listCommands?(cwd: string, signal: AbortSignal): Promise<NativeCommand[]>;
+  /** 在 A 读取项目。需要 B 的原生解析器时只交给它技能头部。 */
+  listRemoteCommands?(cwd: string | undefined, signal: AbortSignal, query: QueryCommands): Promise<NativeCommand[]>;
+  /** 在 B 列举，不能开启会话或访问 A 的工具。 */
+  listHostedCommands?(skills: ListRemoteCommands["skills"], signal: AbortSignal): Promise<NativeCommand[]>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
   /** 仅用 host 访问项目，input.project.path 是空占位目录。 */

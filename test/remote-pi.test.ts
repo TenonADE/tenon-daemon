@@ -106,7 +106,7 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
       onTestFinished(() => native.close());
       return { native, host, place };
     };
-    return { root, cwd, marker, installs, requests, steps, open };
+    return { root, cwd, marker, installs, requests, steps, open, driver };
   }
 
   let turns = 0;
@@ -123,6 +123,23 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     request.messages.filter(message => message.role === "tool").map(message => typeof message.content === "string"
       ? message.content : (message.content as { text: string }[]).map(part => part.text).join("\n"));
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  it("列举和输入共用 Pi 解析器，不发请求，也不加载用户模板和嵌套附件", async () => {
+    const { cwd, driver, requests, marker } = await setup();
+    put(join(dirname(cwd), ".git/HEAD"), "ref: refs/heads/main");
+    put(join(dirname(cwd), ".agents/skills/shared/SKILL.md"), skill("shared", "shared body"));
+    put(join(cwd, ".pi/skills/first/SKILL.md"), skill("one", "private body"));
+    put(join(cwd, ".pi/skills/first/attachment/SKILL.md"), skill("nested", "nested body"));
+    put(join(cwd, ".pi/skills/bad.md"), "no description");
+    const signal = AbortSignal.timeout(8000);
+    const commands = await driver.listRemoteCommands!(cwd, signal, headers => {
+      expect(JSON.stringify(headers)).not.toContain("body");
+      return driver.listHostedCommands!(headers, signal);
+    });
+    expect(commands.map(c => c.text)).toEqual(["/skill:one", "/skill:shared"]);
+    expect(requests).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+  });
 
   it("工具都在 A 上执行，规则和技能来自 A，B 用户的内容不带进来", async () => {
     const { root, cwd, marker, requests, steps, open } = await setup();

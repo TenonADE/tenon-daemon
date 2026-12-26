@@ -97,6 +97,9 @@ it("未信任层不传，工作区网络和可写目录按 A 生效，审批被�
 it("额外技能目录只列 A 项目启用的技能，保留项目说明", async () => {
   const f = fixture();
   f.marker("skills");
+  expect(await f.driver.listRemoteCommands!(f.a, signal, vi.fn())).toEqual([
+    { source: "skill", name: "apple", text: "$apple", description: "test" },
+  ]);
   await f.open();
   const text = f.requests("thread/start")[0].config.developer_instructions;
   expect(text).toMatch(/^A\n/);
