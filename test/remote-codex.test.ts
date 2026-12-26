@@ -137,7 +137,9 @@ it("进程仅能启动一次，大帧双向分块，续接强制重绑并拒绝 
   expect(readFileSync(f.a + "/received", "utf8")).toBe("resume");
   await resumed.session.close();
   f.marker("local");
-  await expect(f.open({}, "native")).rejects.toThrow(/唯一/);
+  await expect(f.open({}, "native")).rejects.toMatchObject({ detail: {
+    code: "CodexRemoteFailed", message: expect.stringContaining("only environment"),
+  } });
 });
 
 it("父轮结束不关闭进程，后台子任务仍能在 A 执行", async () => {
@@ -227,7 +229,7 @@ it("无法还原权限或启动超时就拒绝，不向线程发输入", async (
   const pending = other.open();
   await vi.waitFor(() => expect(other.requests("thread/start")).toHaveLength(1), 4000);
   deadline.abort();
-  await expect(pending).rejects.toThrow(/启动超时/);
+  await expect(pending).rejects.toMatchObject({ detail: { code: "CodexRemoteStartTimeout" } });
   vi.restoreAllMocks();
   expect(other.requests("turn/start")).toEqual([]);
 });
@@ -235,12 +237,14 @@ it("无法还原权限或启动超时就拒绝，不向线程发输入", async (
 it("拒绝比 A 宽松的回执和指向外部文件的项目规则", async () => {
   const f = fixture();
   f.marker("wider");
-  await expect(f.open()).rejects.toThrow(/sandbox/);
+  await expect(f.open()).rejects.toMatchObject({ detail: {
+    code: "CodexRemotePermissionUnsupported", message: expect.stringContaining("sandbox.type"),
+  } });
   symlinkSync(f.root + "/b-user/auth.json", f.a + "/.codex/rules/out.rules");
   await expect(f.open()).rejects.toThrow(/out.rules/);
 });
 
 it("项目电脑未安装时给出明确错误", async () => {
   const driver = createCodexDriver({ binary: "/missing/cli/codex" });
-  await expect(driver.hostProgram!(process.cwd(), signal)).rejects.toThrow(/电脑 A 安装 Codex/);
+  await expect(driver.hostProgram!(process.cwd(), signal)).rejects.toThrow(/Install Codex CLI on the project computer/);
 });

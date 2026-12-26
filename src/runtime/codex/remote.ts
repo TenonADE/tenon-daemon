@@ -31,14 +31,14 @@ async function probe(file: string, signal: AbortSignal, read: (server: AppServer
 }
 
 function unsupported(name: string): never {
-  throw new Error("Codex 远程执行无法完整应用项目电脑的权限配置 " + name);
+  throw new Error("CodexRemotePermissionUnsupported: Cannot reproduce the project computer's Codex permission setting " + name);
 }
 
 // 信任判断和配置合并交给 A 的 Codex。只传启用层的原始规则，匹配由 B 的原生策略引擎负责。
 export function codexProgram(binary?: string): HostProgram {
   return async (cwd, signal) => {
     const file = binary ?? executable("codex");
-    if (!file || !executable(file)) throw new Error("请在项目所在的电脑 A 安装 Codex CLI，无需登录");
+    if (!file || !executable(file)) throw new Error("CodexRemoteCliMissing: Install Codex CLI on the project computer. No sign-in is required there.");
     const info = await probe(file, signal, async server => {
       const { config, layers, origins } = await server.request("config/read", { cwd, includeLayers: true });
       if (!Array.isArray(layers)) unsupported("config/read.layers");
@@ -58,7 +58,7 @@ export function codexProgram(binary?: string): HostProgram {
       if (shell.length) project.shell_environment_policy = Object.fromEntries(shell);
       // 远程环境原生发现 .agents/skills，但 .codex/skills 的根目录取自 B 的占位路径。
       const { data } = await server.request("skills/list", { cwds: [cwd] });
-      if (!Array.isArray(data)) throw new Error("Codex 无法读取项目技能目录");
+      if (!Array.isArray(data)) throw new Error("Codex could not read the project skills");
       const skills = data.flatMap(row => row.skills).filter(skill => skill.enabled && skill.scope === "repo" &&
         skill.path.includes("/.codex/skills/"));
       if (skills.length) {
@@ -90,7 +90,8 @@ export function codexProgram(binary?: string): HostProgram {
         cwd, ephemeral: true, config: { mcp_servers: {} },
       });
       if (server.invalidRules) unsupported("rules/*.rules");
-      if (!approvalPolicy || !approvalsReviewer) unsupported("approvalPolicy");
+      if (!approvalPolicy) unsupported("approvalPolicy");
+      if (!approvalsReviewer) unsupported("approvalsReviewer");
       if (!["workspaceWrite", "readOnly", "dangerFullAccess"].includes(String(object(sandbox).type))) unsupported("sandbox");
       return { cwd, rules, project, approvalPolicy, approvalsReviewer, sandboxPolicy: sandbox };
     });
@@ -100,7 +101,7 @@ export function codexProgram(binary?: string): HostProgram {
 
 async function login(file: string, home: string, signal: AbortSignal) {
   const c = await probe(file, signal, async server => fields((await server.request("config/read")).config));
-  if (c.cli_auth_credentials_store !== "file") throw new Error("Codex 远程登录仅支持 B 的文件凭据存储");
+  if (c.cli_auth_credentials_store !== "file") throw new Error("CodexRemoteAuthStorageUnsupported: Remote Codex requires file-based credential storage on the computer running the model");
   // 原生刷新按符号链接目标加锁并原子替换。不能复制凭据或用硬链接。
   const source = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
   for (const name of ["auth.json", "auth.lock"]) {
@@ -164,14 +165,14 @@ export class CodexRemote {
   }
 
   static async open(input: OpenSession, host: RemoteHost, file: string) {
-    if (!host.openProcess) throw new Error("项目电脑不支持远程进程");
+    if (!host.openProcess) throw new Error("The project computer does not support remote processes");
     const channel = await host.openProcess(input.signal);
     try {
       const info = fields(JSON.parse(channel.info));
       if (!string(info.cwd) || !Array.isArray(info.rules) || !object(info.sandboxPolicy).type ||
         !info.approvalPolicy || !info.approvalsReviewer) unsupported("config/read");
       const home = input.remoteHome;
-      if (!home) throw new Error("缺少 Codex 远程历史目录");
+      if (!home) throw new Error("Missing remote Codex history directory");
       await mkdir(home, { recursive: true, mode: 0o700 });
       const rules = join(home, "rules");
       await rm(rules, { recursive: true, force: true });
@@ -211,7 +212,7 @@ export class CodexRemote {
   async attach(server: AppServer, signal: AbortSignal) {
     if (!this.listener.address()) await once(this.listener, "listening", { signal });
     const address = this.listener.address();
-    if (!address || typeof address === "string") throw new Error("Codex 远程连接未就绪");
+    if (!address || typeof address === "string") throw new Error("The remote Codex connection is not ready");
     await server.request("environment/add", { environmentId, execServerUrl: "ws://127.0.0.1:" + address.port,
       authBearerToken: this.token, connectTimeoutMs: 4000 }, 5000);
   }
@@ -228,7 +229,7 @@ export class CodexRemote {
     const env = thread.environments;
     if (!this.socket || thread.id !== threadId || !Array.isArray(env) || env.length !== 1 ||
       env[0]?.environmentId !== environmentId || env[0]?.cwd !== this.environments[0]!.cwd ||
-      !isDeepStrictEqual(env[0]?.runtimeWorkspaceRoots, [env[0]?.cwd])) throw new Error("Codex 未确认唯一的项目电脑环境，请检查两端 CLI 兼容性");
+      !isDeepStrictEqual(env[0]?.runtimeWorkspaceRoots, [env[0]?.cwd])) throw new Error("Codex could not confirm the project computer as the only environment. Check CLI compatibility on both computers.");
     const mode = input.session.config.permissionMode;
     const expected = mode ? policy(mode) : this.defaults;
     const actual = { ...fields(result.sandbox) };
@@ -245,7 +246,7 @@ export class CodexRemote {
 
   close = () => {
     if (this.signal.aborted) return;
-    this.lost.abort(new Error("Codex exec-server 与项目电脑断开连接"));
+    this.lost.abort(new Error("Lost the connection to Codex exec-server on the project computer"));
     this.listener.close();
     this.socket?.terminate();
     this.channel.close();

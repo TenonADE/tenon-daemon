@@ -134,7 +134,13 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       } catch (error) {
         remote?.close();
         input.signal.throwIfAborted();
-        fail("CodexRemoteFailed", deadline.aborted ? "Codex 远程执行启动超时，请检查两端 CLI 和连接" : (error as Error).message);
+        const message = error instanceof Error ? error.message : String(error);
+        if (deadline.aborted || message.endsWith(": timed out")) {
+          fail("CodexRemoteStartTimeout", "Remote Codex startup timed out. Check the connection and both Codex CLI installations.");
+        }
+        // RemoteHostReply 只传消息。仅还原驱动声明的错误码，其他错误保留原文。
+        const tagged = /^(CodexRemoteCliMissing|CodexRemoteAuthStorageUnsupported|CodexRemotePermissionUnsupported): (.+)$/s.exec(message);
+        fail(tagged?.[1] ?? "CodexRemoteFailed", tagged?.[2] ?? message);
       }
     },
     startSession: input => open(input),

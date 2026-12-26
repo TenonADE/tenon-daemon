@@ -29,7 +29,7 @@ function execute(line) {
 }
 
 function config(path) {
-  if (!path) return { config: { model: "b-model", cli_auth_credentials_store: "file", sandbox_mode: "danger-full-access",
+  if (!path) return { config: { model: "b-model", cli_auth_credentials_store: flag("keyring") ? "keyring" : "file", sandbox_mode: "danger-full-access",
     mcp_servers: { bad: {} }, developer_instructions: "B", hooks: {}, plugins: {}, memories: {} } };
   return { config: flag("profile") ? { default_permissions: "custom" } : { developer_instructions: "A" },
     origins: flag("untrusted") ? {} : { developer_instructions: { name: { type: "project" } } }, layers: [

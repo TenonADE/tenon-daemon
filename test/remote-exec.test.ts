@@ -276,6 +276,16 @@ async function remoteCodex(binary = resolve("test/fixtures/codex-remote.mjs")) {
   return env;
 }
 
+it.each([
+  ["missing", "CodexRemoteCliMissing", "project computer"],
+  ["profile", "CodexRemotePermissionUnsupported", "default_permissions"],
+  ["keyring", "CodexRemoteAuthStorageUnsupported", "file"],
+])("Codex 远程启动失败时 A 客户端收到 %s 对应的错误码", async (cause, code, detail) => {
+  const { home, create } = await remoteCodex(cause === "missing" ? "/missing/cli/codex" : undefined);
+  writeFileSync(join(home, cause), "");
+  await expect(create()).rejects.toMatchObject({ detail: { code, message: expect.stringContaining(detail) } });
+});
+
 it("Codex 子任务先弹审批，父轮正常结束后批准仍在 A 执行", async () => {
   const { client, create, snap, home } = await remoteCodex();
   const { id: sessionId } = await create();
