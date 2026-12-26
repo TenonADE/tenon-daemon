@@ -1,52 +1,77 @@
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
-import type { NativeFork, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, AssistResult, TurnCallbacks } from "../driver.js";
+import type { NativeFork, OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, AssistResult, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
 import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
-import { catalog, defaultModel, PiConfig } from "./config.js";
+import { agentDir, catalog, defaultModel, PiConfig } from "./config.js";
 import { Continuations } from "../continuations.js";
 import { PiItems, PiUsage } from "./events.js";
 import { forkPi } from "./fork.js";
 import { hasSubagents, PiChildren } from "./children.js";
+import { serveHost } from "./remote.js";
+
+const extension = (name: string) => ["--extension", fileURLToPath(new URL(`./${name}.js`, import.meta.url))];
+
+/** 远程会话记录的目录，也是 Pi 的工作目录。Pi 续接时要求记录里的工作目录还在，占位目录会随 Run 删除，不能用。 */
+const remoteSessions = () => join(agentDir(), "sessions", "--tenon-remote--");
+
+/** B 用户的规则、扩展、技能、模板和 MCP 都不加载，工具只留列出的。Pi 以后新增的工具默认不可用。 */
+function remoteArgs(mcp: boolean, instructions = "", resume?: string) {
+  const sessions = remoteSessions();
+  mkdirSync(sessions, { recursive: true });
+  const file = resume && readdirSync(sessions).find(name => name.endsWith(`_${resume}.jsonl`));
+  if (resume && !file) fail("PiResumeFailed", "Pi session file not found");
+  return ["--session-dir", sessions, ...(file ? ["--session", join(sessions, file)] : []),
+    "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-approve",
+    // 不加载扩展时，Pi 启动仍会安装 B 用户设置里缺少的包，离线模式才会跳过。登录刷新和模型请求不受影响。
+    "--offline",
+    "--tools", ["read", "bash", "edit", "write", ...(mcp ? ["tool_search"] : [])].join(),
+    // 空值也要传，否则 Pi 会读 B 用户的 APPEND_SYSTEM.md。
+    "--append-system-prompt", instructions, ...extension("remote-extension")];
+}
 
 function dialog(frame: Fields) {
   return frame.type === "extension_ui_request" && ["select", "input", "editor", "confirm"].includes(String(frame.method));
 }
 
 export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
-  function start(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  function start(cwd: string, args: string[], env?: NodeJS.ProcessEnv, connect?: (child: ChildProcess) => void) {
     const argv = ["--mode", "rpc", ...args];
-    const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "Pi");
+    const child = launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true,
+      stdio: ["pipe", "pipe", "pipe", ...(connect ? ["ipc" as const] : [])] }) as ChildProcessWithoutNullStreams;
+    connect?.(child);
+    const rpc = new Stdio(child, "Pi");
     rpc.incoming = frame => {
       if (dialog(frame)) rpc.write({ type: "extension_ui_response", id: frame.id, cancelled: true });
     };
     return rpc;
   }
 
-  function open(input: OpenSession, resume?: string): Promise<PiSession>;
+  function open(input: OpenSession, resume?: string, fork?: undefined, host?: RemoteHost): Promise<PiSession>;
   function open(input: OpenSession, resume: string, fork: NativeFork): Promise<PiSession | undefined>;
-  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork) {
+  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork, host?: RemoteHost) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
-    const args = resume ? ["--session", resume] : [];
-    if (instructions) {
+    const args = host ? remoteArgs(!!mcpServers, instructions, resume) : resume ? ["--session", resume] : [];
+    if (instructions && !host) {
       // 传参后 Pi 不再自动读取用户的 APPEND_SYSTEM.md，需要一并带上。
-      const user = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "APPEND_SYSTEM.md");
+      const user = join(agentDir(), "APPEND_SYSTEM.md");
       if (existsSync(user)) args.push("--append-system-prompt", user);
       args.push("--append-system-prompt", instructions);
     }
-    if (mcpServers) args.push("--extension", fileURLToPath(new URL("./mcp.js", import.meta.url)));
+    if (mcpServers) args.push(...extension("mcp"));
     const env = mcpServers ? { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) } : undefined;
-    const rpc = start(project.path, args, env);
+    let remote: ReturnType<typeof serveHost> | undefined;
+    const rpc = start(host ? remoteSessions() : project.path, args, env, host && (child => { remote = serveHost(child, host); }));
     try {
       const state = fork ? await forkPi(rpc, signal, fork) : await untilAbort(rpc.request("get_state"), signal);
       if (!state) {
@@ -55,12 +80,14 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       }
       const id = string(state.sessionId);
       if (!id || !fork && resume && id !== resume) throw new Error("Missing or changed Pi session ID");
+      // 扩展没有加载时，同名工具会是在 B 上执行的内置工具。
+      if (host && !remote?.cwd) throw new Error("Pi did not load the remote tools");
       const settings = new PiConfig(rpc, session.runtimeId, state);
       const models = catalog(await untilAbort(rpc.request("get_available_models"), signal));
       await settings.apply(session.config, signal);
       const file = string(state.sessionFile);
       const children = file && await hasSubagents(rpc, signal) ? new PiChildren(file) : undefined;
-      return new PiSession(rpc, id, project.path, settings, models, !!file, children);
+      return new PiSession(rpc, id, remote?.cwd ?? project.path, settings, models, !!file, children, host);
     } catch (error) {
       await rpc.close();
       signal.throwIfAborted();
@@ -145,6 +172,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
     },
     forkSession: (input, point) => open(input, point.nativeSessionId, point),
     startSession: input => open(input), resumeSession: open,
+    openRemote: (input, host, resumeId) => open(input, resumeId, undefined, host),
   };
 }
 
@@ -170,10 +198,6 @@ interface Steering {
   receipt: PromiseWithResolvers<boolean>;
 }
 
-function piImages(images?: RuntimeImage[]) {
-  return images && encodeImages(images).map(image => ({ type: "image", ...image }));
-}
-
 class PiSession implements RuntimeSession {
   readonly permissionMode = "full-access";
   private active?: TurnInbox;
@@ -191,7 +215,7 @@ class PiSession implements RuntimeSession {
 
   constructor(private rpc: Stdio, readonly nativeSessionId: string, private cwd: string,
     private settings: PiConfig, readonly models: RuntimeModel[], private readonly persisted: boolean,
-    private readonly children?: PiChildren) {
+    private readonly children?: PiChildren, private readonly host?: RemoteHost) {
     const idle = rpc.incoming;
     if (children) children.onBackgroundChange = () => this.onBackgroundChange?.();
     rpc.incoming = frame => {
@@ -218,6 +242,14 @@ class PiSession implements RuntimeSession {
   async readTitle(signal: AbortSignal) {
     const state = await untilAbort(this.rpc.request("get_state", {}, 2000), signal);
     if (state.sessionId === this.nativeSessionId) return string(state.sessionName);
+  }
+
+  private async images(images: RuntimeImage[] | undefined, signal: AbortSignal) {
+    if (!images) return;
+    const { host } = this;
+    const encoded = host ? await untilAbort(Promise.all(images.map(async ({ path, mimeType }) =>
+      ({ mimeType, data: (await host.readBinary(path)).toString("base64") }))), signal) : encodeImages(images);
+    return encoded.map(image => ({ type: "image", ...image }));
   }
 
   configure(config: SessionConfig, signal: AbortSignal) {
@@ -264,7 +296,9 @@ class PiSession implements RuntimeSession {
         for (const frame of next.frames) active.push(frame);
       } else {
         this.settled = false;
-        void this.rpc.request("prompt", { message: turn.text, images: piImages(turn.images) }, 0).then(result => {
+        const images = await this.images(turn.images, active.interrupt.signal);
+        active.interrupt.signal.throwIfAborted();
+        void this.rpc.request("prompt", { message: turn.text, images }, 0).then(result => {
           if (result.disposition === "handled") active.push({ type: "agent_settled" });
         }, active.push);
       }
@@ -333,11 +367,12 @@ class PiSession implements RuntimeSession {
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
+    const encoded = await this.images(images, signal);
     if (this.current(turnId).cancelled) fail("TurnNotActive", "Pi turn is stopping");
     const message = { text, receipt: Promise.withResolvers<boolean>() };
     this.pending.add(message);
     try {
-      const result = await untilAbort(this.rpc.request("steer", { message: text, images: piImages(images) }), signal);
+      const result = await untilAbort(this.rpc.request("steer", { message: text, images: encoded }), signal);
       if (result.disposition === "handled") fail("SteerHandled", "Pi steer consumed by input handler");
       if (!await untilAbort(message.receipt.promise, signal)) throw new Error("Pi steer was not delivered");
     } catch (error) {
