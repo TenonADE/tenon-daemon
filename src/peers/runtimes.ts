@@ -5,7 +5,9 @@ import type { PeerManager } from "./manager.js";
 
 /** 其他电脑上可用于远程执行的 Runtime。 */
 export class PeerRuntimes {
-  constructor(readonly peers: PeerManager, private readonly store: Store) {}
+  constructor(readonly peers: PeerManager, private readonly store: Store) {
+    peers.on("remoteRuntimes", () => store.lists.emit("changed", "remoteRuntimes"));
+  }
 
   async list(signal: AbortSignal, only?: string): Promise<RemoteRuntimes> {
     const online = this.peers.list().filter(p => p.outboundEnabled && p.state === "online" && p.features?.remoteRun &&

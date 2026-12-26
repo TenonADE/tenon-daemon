@@ -50,6 +50,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
 
   const pending = new Map<string, PeerTarget>();
   let pendingDevice: Device | undefined;
+  function grantChanged(peerId: string) {
+    if ("sourcePeerId" in caller && caller.sourcePeerId === peerId) streams.listChanged("remoteRuntimes");
+  }
   function deviceChanged(device: Device, sender: FrameSink) {
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
@@ -105,6 +108,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     logger.info({ connectionId, ready }, "Disconnected");
     clearTimeout(silence);
     watchPeers(false);
+    peers.off("grant", grantChanged);
     peers.off("device", deviceChanged);
     peers.off("routes", sendRoutes);
     clearInterval(routesTimer);
@@ -204,7 +208,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           case "SetPeerEnabled": return peers.enable(command.peerId, command.enabled);
           case "GetPeerGrant": return lan.grant(command.peerId);
           case "SetPeerGrant": {
+            const previous = lan.grant(command.peerId);
             const grant = lan.setGrant(command);
+            if (grant.enabled && grant.access !== previous.access) peers.emit("grant", command.peerId);
             core.hosted?.recheck(command.peerId);
             core.remote?.recheck(command.peerId);
             return grant;
@@ -257,6 +263,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity,
             features.sessionOrganization ? activity => core.describe(activity) : undefined);
         }
+        return core.request(request, signal);
+      case "ListRemoteRuntimes":
+        streams.watchList("remoteRuntimes", true);
         return core.request(request, signal);
       case "ListRuntimes":
         if (command.subscribe !== undefined) streams.watchRuntimes(core.registry, command.subscribe);
@@ -343,6 +352,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if ("sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features) && !features.remoteRun) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
+        if (features.remoteRun) peers.on("grant", grantChanged);
         // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
         try {
           lan.renameSource(caller.sourcePeerId, caller.name);

@@ -43,6 +43,8 @@ function summary({ peerId, deviceId, name, outboundEnabled }: Target): PeerTarge
 
 export class PeerManager extends EventEmitter<{
   device: [Device, FrameSink]; routes: []; update: [PeerTarget]; stream: [string, PeerStreamData | StreamEnd];
+  /** 本机改变给来源电脑的授权，或出站目标通知本机重读目录。 */
+  grant: [string]; remoteRuntimes: [];
   /** 没有断线，换用了另一条连接。订阅要在新连接上重建。 */
   switched: [string];
 }> {
@@ -281,6 +283,11 @@ export class PeerManager extends EventEmitter<{
     client.once("close", () => link.clients.delete(client));
     client.on("peerStream", frame => {
       if (!signal.aborted && link.client === client) this.emit("stream", peerId, frame);
+    });
+    client.on("list", list => {
+      if (list === "remoteRuntimes" && client.features.remoteRun && !signal.aborted && link.client === client) {
+        this.emit("remoteRuntimes");
+      }
     });
     client.on("routes", () => {
       if (!signal.aborted && link.client === client) this.follow(target, link);
