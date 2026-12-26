@@ -17,7 +17,7 @@ import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
 import { Attachments } from "./attachments.js";
 import { Avatars } from "./avatars.js";
-import { segments } from "./segments.js";
+import { fits, segments } from "./segments.js";
 import { snapshotPage } from "./snapshot-page.js";
 import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
@@ -519,6 +519,13 @@ export class Store {
     fail("NotFound", "Unknown revision");
   }
 
+  turnRun(sessionId: string, turnId: string) {
+    const row = this.db.prepare("SELECT r.payload FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = ? AND t.id = ?")
+      .get(sessionId, turnId);
+    const run = row && entity(row);
+    return run?.type === "Run" ? run : undefined;
+  }
+
   item(sessionId: string, id: string) {
     const row = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND id = ?").get(sessionId, id);
     return row && decodeItem(JSON.parse(String(row.payload)));
@@ -642,6 +649,10 @@ export class Store {
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
           draft = this.stamp(sessionId, draft);
+          if ((draft.type === "ItemAdded" || draft.type === "ItemUpdated") && draft.item.type === "tool" &&
+              draft.item.content.some(b => b.type === "ref" && b.uri.startsWith("data:image/")) && !fits(sessionId, draft)) {
+            draft = { ...draft, item: this.attachments.preserveImages(sessionId, draft.item) };
+          }
           for (const part of segments(sessionId, draft, id => this.item(sessionId, id))) {
             const event = decodeEvent({ ...part, sessionId, seq: ++seq });
             if (!event || event.type !== part.type) fail("InvalidEvent", "Invalid event");

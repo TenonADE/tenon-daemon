@@ -1,4 +1,5 @@
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { readSessionImage } from "./session-images.js";
 import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
@@ -191,7 +192,7 @@ export class Core {
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "PreviewHandoff", "ReadHistory",
-            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
+            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "ReadSessionImage", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
@@ -264,6 +265,7 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.store.projectAvatars.read(command.projectId);
+      case "ReadSessionImage": return readSessionImage(this, command, signal);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "SendRemoteMessage": return this.remote?.sendMessage(command) ?? fail("TargetOffline", "Peer is not connected");
       case "Delegate": return this.delegate(command, AbortSignal.any([signal, this.shutdown.signal]));

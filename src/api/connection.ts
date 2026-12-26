@@ -10,6 +10,7 @@ import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
+import { imageReferences } from "../core/session-images.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { Updates } from "../update/index.js";
@@ -35,6 +36,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const connectionId = logs.nextConnection();
   const { output } = transport;
   const send = (message: Message) => {
+    if (features.sessionImages) message = imageReferences(message);
     logs.protocol("send", message, connectionId);
     return transport.send(message);
   };
@@ -345,7 +347,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);

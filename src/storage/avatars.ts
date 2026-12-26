@@ -9,7 +9,7 @@ const maxBytes = 64 * 1024;
 export type AvatarFile = Pick<AvatarData, "id" | "mimeType"> & { bytes: Buffer };
 
 /** 只读文件头里的宽高，不解码图片。文件不完整时越界报错。 */
-function dimensions(bytes: Buffer, type: AvatarData["mimeType"]) {
+export function dimensions(bytes: Buffer, type: AvatarData["mimeType"]) {
   if (type === "image/png") return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
   if (type === "image/webp") {
     switch (bytes.toString("latin1", 12, 16)) {
