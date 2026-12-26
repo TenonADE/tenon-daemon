@@ -35,7 +35,7 @@ import { Approvals, type Review } from "./approvals.js";
 import { collectContext, contextStatus, type NewContext } from "./context.js";
 import { untilAbort } from "../runtime/stdio.js";
 import { Dialogs } from "./dialogs.js";
-import { checkCancelled, fail, notDelivered, RequestError } from "./errors.js";
+import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
@@ -719,6 +719,7 @@ export class Core {
       const reason = (error instanceof RequestError ? error.message : "Runtime start failed").slice(0, 512);
       this.store.commit(session.id, [{ type: "ItemAdded", item: { type: "contextRefresh", id: randomUUID(), status: "failed",
         trigger, sections: [], estimatedTokens: 0, reason } }]);
+      if (isNotLoggedIn(error)) throw error;
       fail("ContextRefreshFailed", reason);
     }
   }

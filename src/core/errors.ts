@@ -16,6 +16,11 @@ export function isFrameTooLarge(error: unknown) {
   return error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "FrameTooLarge";
 }
 
+/** 客户端要按这个错误码写明去哪台电脑登录，不能换成别的。 */
+export function isNotLoggedIn(error: unknown) {
+  return error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "RuntimeNotLoggedIn";
+}
+
 export function fail(code: string, message: string, sessionId?: string): never {
   throw new RequestError({ type: "CommandError", code, message, ...(sessionId && { sessionId }) });
 }

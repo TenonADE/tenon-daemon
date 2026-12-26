@@ -5,7 +5,7 @@ import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, Session,
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
-import { RequestError } from "../src/core/errors.js";
+import { fail, RequestError } from "../src/core/errors.js";
 import { Runs } from "../src/core/runs.js";
 import { recordName } from "../src/core/topics.js";
 import { call as callTool } from "../src/mcp/server.js";
@@ -311,6 +311,9 @@ it("从主对话的消息分出：不用原生分叉，按整理规则只带截�
   const collect = vi.spyOn(Runs.prototype, "toolPlugins").mockImplementation(() => { throw new Error("collect"); });
   await expect(open({ at })).rejects.toMatchObject(error("ContextRefreshFailed"));
   collect.mockRestore();
+  const login = vi.spyOn(driver, "startSession").mockImplementation(async () => fail("RuntimeNotLoggedIn", "Runtime authentication required"));
+  await expect(open({ at })).rejects.toMatchObject(error("RuntimeNotLoggedIn"));
+  login.mockRestore();
   driver.broken = true;
   await expect(open({ at })).rejects.toMatchObject(error("ContextRefreshFailed"));
   expect(await sessions(true)).toEqual(before);
