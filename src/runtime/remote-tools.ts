@@ -107,7 +107,7 @@ function shorten(value: string, limit: number) {
   return `${value.slice(0, limit / 2)}\n\n... [${value.length - limit} characters truncated] ...\n\n${value.slice(-limit / 2)}`;
 }
 
-/** 与原生文件和命令工具同名、同参数，全部经 host 在 A 上执行。先读后改和工作目录按一个会话记录。 */
+/** 与原生文件和命令工具同名、同参数，全部经 host 在 A 上执行。工作目录按会话记录，读过的内容按 agent 记录。 */
 export class RemoteTools {
   private readonly seen = new Map<string, string>();
   private shell: string;
@@ -122,12 +122,12 @@ export class RemoteTools {
     return resolve(this.cwd, input.path ?? ".", parts.slice(0, wild < 0 ? -1 : wild).join("/") || (isAbsolute(input.pattern) ? "/" : "."));
   }
 
-  async call(name: string, input: Input, options: { signal: AbortSignal; subagent?: boolean }): Promise<ToolResult> {
+  async call(name: string, input: Input, options: { signal: AbortSignal; agent?: string }): Promise<ToolResult> {
     try {
       switch (name) {
-        case "Read": return await this.read(input);
-        case "Write": return await this.write(input);
-        case "Edit": return await this.edit(input);
+        case "Read": return await this.read(input, options.agent);
+        case "Write": return await this.write(input, options.agent);
+        case "Edit": return await this.edit(input, options.agent);
         case "Bash": return await this.bash(input, options);
         case "Grep": return await this.grep(input);
         case "Glob": return await this.glob(input);
@@ -139,7 +139,7 @@ export class RemoteTools {
     }
   }
 
-  private async read({ file_path, offset = 1, limit }: Input) {
+  private async read({ file_path, offset = 1, limit }: Input, agent?: string) {
     const path = resolve(this.cwd, file_path);
     const mimeType = images[extname(path).toLowerCase()];
     if (mimeType) return { content: [{ type: "image" as const, data: (await this.host.readBinary(path)).toString("base64"), mimeType }] };
@@ -148,7 +148,7 @@ export class RemoteTools {
     }
     const content = await this.host.readFile(path);
     if (content.slice(0, 8192).includes("\0")) throw new Error("This tool cannot read binary files. Use Bash to inspect the file.");
-    this.seen.set(path, hash("sha256", content));
+    this.seen.set(agent + ":" + path, hash("sha256", content));
     if (!content) return text("<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>");
     const lines = content.replace(/^\uFEFF/, "").split(/\r?\n/);
     const start = Math.max(offset, 1) - 1;
@@ -164,14 +164,15 @@ export class RemoteTools {
   }
 
   /** 要覆盖的内容必须读过，且之后没有变化。文件不存在时返回 null。 */
-  private async known(path: string) {
+  private async known(path: string, agent?: string) {
     let content;
     try { content = await this.host.readFile(path); } catch (error) {
       if (missing(error)) return null;
       throw error;
     }
-    if (!this.seen.has(path)) throw new Error("File has not been read yet. Read it first before writing to it.");
-    if (this.seen.get(path) !== hash("sha256", content)) {
+    const seen = this.seen.get(agent + ":" + path);
+    if (!seen) throw new Error("File has not been read yet. Read it first before writing to it.");
+    if (seen !== hash("sha256", content)) {
       throw new Error("File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.");
     }
     // 非 UTF-8 的字节解码时已经丢失，写回会损坏文件。
@@ -179,25 +180,25 @@ export class RemoteTools {
     return content;
   }
 
-  private async save(path: string, before: string | null, after: string) {
-    await this.host.writeFile(path, after);
-    this.seen.set(path, hash("sha256", after));
+  private async save(path: string, before: string | null, after: string, agent?: string) {
+    await this.host.writeFile(path, after, before === null ? undefined : hash("sha256", before));
+    this.seen.set(agent + ":" + path, hash("sha256", after));
     return text(before === null ? `File created successfully at: ${path}` : `The file ${path} has been updated successfully.`,
       { diff: changeDiff(path, before, after) });
   }
 
-  private async write({ file_path, content }: Input) {
+  private async write({ file_path, content }: Input, agent?: string) {
     const path = resolve(this.cwd, file_path);
-    return this.save(path, await this.known(path), content);
+    return this.save(path, await this.known(path, agent), content, agent);
   }
 
-  private async edit({ file_path, old_string: old, new_string: next, replace_all: all }: Input) {
+  private async edit({ file_path, old_string: old, new_string: next, replace_all: all }: Input, agent?: string) {
     const path = resolve(this.cwd, file_path);
     if (old === next) throw new Error("No changes to make: old_string and new_string are exactly the same.");
-    const before = await this.known(path);
+    const before = await this.known(path, agent);
     if (!old) {
       if (before) throw new Error("Cannot create new file - file already exists.");
-      return this.save(path, before, next);
+      return this.save(path, before, next, agent);
     }
     if (before === null) throw new Error("ENOENT");
     // 模型看到的是 LF，按文件原来的换行写回。
@@ -209,14 +210,14 @@ export class RemoteTools {
       throw new Error(`Found ${count} matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one, provide more context to uniquely identify it.\nString: ${old}`);
     }
     const after = content.replaceAll(old, () => next);
-    return this.save(path, before, crlf ? after.replaceAll("\n", "\r\n") : after);
+    return this.save(path, before, crlf ? after.replaceAll("\n", "\r\n") : after, agent);
   }
 
-  private async bash({ command, timeout, run_in_background }: Input, { signal, subagent }: { signal: AbortSignal; subagent?: boolean }): Promise<ToolResult> {
+  private async bash({ command, timeout, run_in_background }: Input, { signal, agent }: { signal: AbortSignal; agent?: string }): Promise<ToolResult> {
     if (run_in_background) {
       throw new Error("run_in_background is not supported on the project computer. The command was not started. Run it in the foreground with a timeout of up to 600000 ms, or from a background subagent.");
     }
-    const id = randomUUID(), start = subagent ? this.cwd : this.shell;
+    const id = randomUUID(), start = agent ? this.cwd : this.shell;
     const cancel = () => this.host.cancel(id);
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
@@ -237,8 +238,8 @@ export class RemoteTools {
     if (mark >= 0) output = output.slice(0, mark);
     output = output.trimEnd();
     let shown = shorten(output, bashLimit);
-    const moved = subagent ? end !== start : !inside(this.cwd, end);
-    if (!subagent) this.shell = moved ? this.cwd : end;
+    const moved = agent ? end !== start : !inside(this.cwd, end);
+    if (!agent) this.shell = moved ? this.cwd : end;
     if (moved) shown += `\nShell cwd was reset to ${this.cwd}`;
     const failed = timedOut ? `Command timed out after ${limit} ms` : interrupted ? "Command was interrupted" : code !== 0 && `Exit code ${code ?? "unknown (killed by a signal)"}`;
     return { ...text(failed ? `${failed}\n${shown}` : shown.trim() || "(Bash completed with no output)", { stdout: output, exitCode: code, interrupted }),

@@ -152,6 +152,7 @@ export class HostedRuns {
     const { store, registry } = this.runs;
     const { runId, sessionId, runtimeId, workspaceKey, workspaceProvider, config, unattended, tools, resumeRunId } = command;
     const id = key(source, runId);
+    if (workspaceProvider && command.attachments) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     const previous = resumeRunId ? store.hosted(source, resumeRunId) : undefined;
     if (resumeRunId && (!previous || previous.sessionId !== sessionId || previous.runtimeId !== runtimeId ||
         previous.workspaceProvider !== workspaceProvider || previous.workspaceKey !== workspaceKey)) {
@@ -313,6 +314,8 @@ export class HostedRuns {
       return { type: "Ok" };
     }
     if (!run.streamId) fail("StreamNotFound", "Watch Run before sending input");
+    // 镜像会话没有 host，A 的路径会被当成本机文件。
+    if ("images" in input && input.images && run.record.workspaceProvider) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     if (input.type === "configure" || input.type === "send") {
       if (active && input.type === "configure" && isDeepStrictEqual(input.config, run.record.config)) {
         this.save(run, input.config, input.unattended);

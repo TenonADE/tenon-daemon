@@ -75,15 +75,17 @@ export interface RemoteHost {
   readBinary(path: string): Promise<Buffer>;
   /** 解析符号链接后的绝对路径，文件可以还不存在。用于判断是否在项目内。 */
   resolve(path: string): Promise<string>;
-  writeFile(path: string, text: string): Promise<void>;
+  /** expected 是原文件的 SHA-256，缺省表示预期不存在。A 在写入前核对，不一致时报错且不写入。 */
+  writeFile(path: string, text: string, expected?: string): Promise<void>;
   /** pattern 含 / 时相对会话工作目录，path 只缩小搜索范围。 */
   glob(pattern: string, path?: string): Promise<string>;
   grep(input: Omit<HostGrep, "type">): Promise<string>;
   /** id 在并行命令中唯一。迭代到 exit 为止，提前退出会取消命令。 */
   exec(id: string, command: string, timeoutMs?: number): AsyncIterable<HostChunk | HostExit>;
   cancel(id: string): void;
-  /** 一次取指定规则文件和技能目录下的 SKILL.md，缺失的文件省略。规则路径可含通配符。 */
-  project(rules: string[], skillDirs: string[]): Promise<{
+  /** 一次取指定规则文件和技能目录下的 SKILL.md，缺失的文件省略。规则路径可含通配符。
+   * inside 与 rules 相同，但省略真实位置在项目外的文件，用于规则里的引用。 */
+  project(rules: string[], skillDirs: string[], inside?: string[]): Promise<{
     cwd: string; platform: string; files: Record<string, string>;
   }>;
 }

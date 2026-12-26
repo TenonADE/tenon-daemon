@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -326,6 +327,22 @@ it("断线杀掉 A 命令的整个进程组，旧 host 失效，续接重建空�
   expect(readdirSync(driver.cwd)).toEqual([]);
 });
 
+it("写入前在 A 核对原内容，经不同路径并发写同一文件也只成功一次", async () => {
+  const { home, driver, create, enable } = await setup();
+  await enable();
+  await create();
+  const { host } = driver, file = join(home, "checked");
+  writeFileSync(file, "old");
+  symlinkSync("checked", join(home, "alias"));
+  const old = hash("sha256", "old"), changed = /changed since it was read/;
+  await expect(host.writeFile("checked", "new")).rejects.toThrow(changed);
+  await expect(host.writeFile("absent", "new", old)).rejects.toThrow(changed);
+  expect(existsSync(join(home, "absent"))).toBe(false);
+  const results = await Promise.allSettled(["checked", "alias", "checked"].map((path, i) => host.writeFile(path, "new" + i, old)));
+  expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected", "rejected"]);
+  expect(readFileSync(file, "utf8")).toBe("new" + results.findIndex(result => result.status === "fulfilled"));
+});
+
 it("分块写入中途断线报告结果不明，未收齐的内容不落盘", async () => {
   const { home, driver, create, enable, peer } = await setup();
   await enable();
@@ -350,7 +367,7 @@ it("开始落盘后断线仍写完原文件，保留符号链接和权限", asyn
     peer.close();
     return writing;
   });
-  await expect(driver.host.writeFile("link", text)).rejects.toThrow(/disconnected/);
+  await expect(driver.host.writeFile("link", text, hash("sha256", "old"))).rejects.toThrow(/disconnected/);
   await vi.waitFor(() => expect(statSync(file).size).toBe(text.length));
   expect(readFileSync(file, "utf8")).toBe(text);
   expect(statSync(file).mode & 0o777).toBe(0o700);

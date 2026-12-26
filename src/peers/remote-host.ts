@@ -77,13 +77,15 @@ export class HostProxy implements RemoteHost {
   readFile(path: string) { return this.text({ type: "read", path }); }
   async readBinary(path: string) { return Buffer.from(await this.text({ type: "read", path, encoding: "base64" }), "base64"); }
   resolve(path: string) { return this.text({ type: "resolve", path }); }
-  async writeFile(path: string, text: string) { await this.text({ type: "write", path, text, offset: 0, last: true }); }
+  async writeFile(path: string, text: string, expected?: string) {
+    await this.text({ type: "write", path, text, offset: 0, last: true, expected });
+  }
   glob(pattern: string, path?: string) { return this.text({ type: "glob", pattern, path }); }
   grep(input: Omit<HostGrep, "type">) { return this.text({ ...input, type: "grep" }); }
 
-  async project(rules: string[], skillDirs: string[]) {
+  async project(rules: string[], skillDirs: string[], inside?: string[]) {
     const files: Record<string, string> = Object.create(null);
-    for await (const part of this.request({ type: "project", rules, skillDirs })) {
+    for await (const part of this.request({ type: "project", rules, skillDirs, inside })) {
       if (part.type === "chunk" && part.path) files[part.path] = (files[part.path] ?? "") + part.text;
       if (part.type === "done" && part.cwd && part.platform) return { cwd: part.cwd, platform: part.platform, files };
     }

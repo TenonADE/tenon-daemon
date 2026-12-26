@@ -31,39 +31,38 @@ export function userSettings(): Settings {
 
 const ruleNote = "<system-reminder>\nProject rules that apply to this file.";
 
-interface Rule { path: string; text: string; globs?: string[]; imported?: boolean }
+interface Rule { path: string; text: string; globs?: string[] }
 
 const describe = ({ path, text }: Rule) => `Contents of ${path} (project instructions):\n\n${text}`;
 
-/** 取规则文件和它们用 @ 引用的文件，按出现顺序返回。引用全部从 A 读取。 */
-async function loadRules(host: RemoteHost, cwd: string, patterns: string[]) {
+/**
+ * 取规则文件和它们用 @ 引用的文件，按出现顺序返回，全部从 A 读取。
+ * inside 和引用只取真实位置在项目内的文件。CLAUDE.md 等自身是符号链接时照常加载，与本机一致。
+ */
+async function loadRules(host: RemoteHost, cwd: string, patterns: string[], inside: string[] = []) {
   const rules = new Map<string, Rule>();
-  let pending = patterns;
-  for (let depth = 0; depth <= 5 && pending.length; depth++) {
-    const { files } = await host.project(pending.slice(0, 128), []);
+  let pending = inside;
+  for (let depth = 0; depth <= 5 && (pending.length || !depth); depth++) {
+    const { files } = await host.project(depth ? [] : patterns, [], pending.slice(0, 128));
     pending = [];
     for (const [file, content] of Object.entries(files)) {
       const path = resolve(cwd, file);
       if (rules.has(path) || content.includes("\0")) continue;
+      // 目录里已有 CLAUDE.md 时，AGENTS.md 只在被引用时生效。
+      if (!depth && basename(path) === "AGENTS.md" && names(dirname(path)).slice(0, 2).some(name => rules.has(name))) continue;
       const [, front, body] = /^---\n([^]*?)\n---\n([^]*)$/.exec(content) ?? [];
       const list = path.includes("/.claude/rules/") && /^paths:(.*(?:\n[\s-].*)*)/m.exec(front ?? "")?.[1];
       const globs = list ? list.split(/[\n,](?![^{]*\})/).map(item => item.replace(/^[\s\-["']+|[\s\]"']+$/g, "")).filter(Boolean) : undefined;
       const text = body ?? content;
-      rules.set(path, { path, text, globs, imported: depth > 0 });
+      rules.set(path, { path, text, globs });
       // 代码里的 @ 不是引用。~ 属于 A 的用户级文件，不自动带。
       for (const [, name] of text.replace(/```[^]*?```|`[^`\n]*`/g, "").matchAll(/(?:^|\s)@((?:[^\s\\]|\\ )+)/g)) {
         if (/^[\w./]/.test(name!) && !name!.includes("*")) pending.push(resolve(dirname(path), name!.replaceAll("\\ ", " ").replace(/#.*$/, "")));
       }
     }
-    pending = pending.filter(path => {
-      const loaded = rules.get(path);
-      if (loaded) loaded.imported = true;
-      return !loaded;
-    });
+    pending = pending.filter(path => !rules.has(path));
   }
-  // 目录里已有 CLAUDE.md 时，AGENTS.md 只在被引用时生效。
-  return [...rules.values()].filter(({ path, imported }) => imported || basename(path) !== "AGENTS.md" ||
-    !names(dirname(path)).slice(0, 2).some(name => rules.has(name)));
+  return [...rules.values()];
 }
 
 const names = (dir: string) => ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"].map(name => join(dir, name));
@@ -102,8 +101,8 @@ export class ClaudeRemote {
     // 计划文件由 CLI 在 B 上读取，只有它留在占位目录。
     this.tools = new RemoteTools(Object.assign(Object.create(host) as RemoteHost, {
       readFile: async (path: string) => this.isPlan(path) ? readFileSync(path, "utf8") : host.readFile(path),
-      writeFile: async (path: string, text: string) => {
-        if (!this.isPlan(path)) return host.writeFile(path, text);
+      writeFile: async (path: string, text: string, expected?: string) => {
+        if (!this.isPlan(path)) return host.writeFile(path, text, expected);
         mkdirSync(this.planDir, { recursive: true });
         writeFileSync(path, text);
       },
@@ -123,8 +122,8 @@ The environment section describes a different computer that only runs you. Its w
     const dirs = [cwd];
     while (dirname(dirs[0]!) !== dirs[0]) dirs.unshift(dirname(dirs[0]!));
     // 上级目录只认根部的文件。用户主目录下的 .claude 是用户级规则。
-    const rules = await loadRules(host, cwd, [...dirs.flatMap(dir => dir === cwd ? names(dir) : names(dir).filter(name => !name.includes("/.claude/"))),
-      ".claude/rules/**/*.md"]);
+    const rules = await loadRules(host, cwd, dirs.flatMap(dir => dir === cwd ? names(dir) : names(dir).filter(name => !name.includes("/.claude/"))),
+      [".claude/rules/**/*.md"]);
     return new ClaudeRemote(host, cwd, realpathSync(place), platform, rules, attachments);
   }
 
@@ -237,7 +236,7 @@ The environment section describes a different computer that only runs you. Its w
       const agent = this.calls.get(id)?.agent;
       this.calls.delete(id);
       const input = this.input(params.arguments ?? {});
-      const { detail, pdf, ...result } = await this.tools.call(params.name, input, { signal: mcpReq.signal, subagent: !!agent });
+      const { detail, pdf, ...result } = await this.tools.call(params.name, input, { signal: mcpReq.signal, agent });
       if (pdf) this.pdfs.set(id, pdf);
       if (!result.isError && typeof input.file_path === "string" && !this.isPlan(input.file_path)) {
         const rules = await this.rulesFor(resolve(this.cwd, input.file_path), agent).catch(() => []);
@@ -255,7 +254,8 @@ The environment section describes a different computer that only runs you. Its w
     const dirs = [];
     for (let dir = dirname(path); dir !== this.cwd && inside(this.cwd, dir); dir = dirname(dir)) dirs.unshift(dir);
     const found = await Promise.all(dirs.map(dir => {
-      const loaded = this.nested.get(dir) ?? loadRules(this.host, this.cwd, names(dir));
+      // 指向项目外的目录与本机一样不带规则。
+      const loaded = this.nested.get(dir) ?? this.project().then(async root => await this.within([root], dir) ? loadRules(this.host, this.cwd, names(dir)) : []);
       this.nested.set(dir, loaded);
       return loaded;
     }));

@@ -226,6 +226,25 @@ it("B 按已认证来源查 Run，拒绝绝对路径、越界软链、错配续�
   await expect(peer.request(watch)).rejects.toMatchObject({ detail: { code: "NotFound" } });
 });
 
+it("镜像会话拒绝附件目录和图片，不把 A 的路径交给驱动", async () => {
+  const { peer, open, start } = await setup();
+  const unsupported = { detail: { code: "AttachmentUnsupported" } };
+  await expect(peer.request({ ...open, attachments: "/a/files" })).rejects.toMatchObject(unsupported);
+  expect(start).not.toHaveBeenCalled();
+  const { runId } = await peer.request(open);
+  await peer.request({ type: "WatchRemoteRun", runId });
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  const sendTurn = vi.spyOn(native, "sendTurn"), steer = native.steerTurn = vi.fn(async () => {});
+  const images = [{ path: "/a/files/1.png", mimeType: "image/png" }];
+  const turn: Turn = { type: "Turn", id: "t", runId, text: "hold", config: open.config, status: "running" };
+  await expect(peer.request({ type: "RemoteRunInput", runId, input: { type: "send", turn, images } })).rejects.toMatchObject(unsupported);
+  expect(sendTurn).not.toHaveBeenCalled();
+  sendTurn.mockImplementation(async function* () { await new Promise(() => {}); yield* []; });
+  await peer.request({ type: "RemoteRunInput", runId, input: { type: "send", turn } });
+  await expect(peer.request({ type: "RemoteRunInput", runId, input: { type: "steer", turnId: "t", text: "x", images } })).rejects.toMatchObject(unsupported);
+  expect(steer).not.toHaveBeenCalled();
+});
+
 it("协作档在启动和续接前拒绝越界的显式配置、无人值守及 Runtime 默认权限", async () => {
   const driver = new FakeRuntime();
   driver.capabilities.defaultPermissionMode = "full-access";

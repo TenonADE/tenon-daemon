@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { hash } from "node:crypto";
 import { glob, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
+import { inside } from "../runtime/remote-tools.js";
 import { executable } from "../runtime/stdio.js";
 import { git } from "../workspaces/git.js";
 import { byteLimit, chunkSize, tooLarge } from "./remote-host.js";
@@ -24,6 +26,26 @@ async function real(path: string): Promise<string> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT" || await lstat(path).catch(() => undefined)) throw error;
     return join(await real(dirname(path)), basename(path));
   }
+}
+
+const writing = new Map<string, Promise<void>>();
+
+/** 同一文件的核对和写入依次进行，不同会话也一样。path 已解析符号链接。 */
+async function replace(path: string, text: string, expected: string | undefined, signal: AbortSignal) {
+  const previous = writing.get(path);
+  const current = (async () => {
+    await previous?.catch(() => {});
+    const changed = new Error("File has changed since it was read. Read it again before writing to it.");
+    const before = await readFile(path).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if ((before && hash("sha256", before)) !== expected) throw changed;
+    signal.throwIfAborted();
+    // 打开文件会截断原内容。开始写入后即使断线也要写完。
+    await writeFile(path, text, { flag: before ? "w" : "wx" }).catch(error => { throw error.code === "EEXIST" ? changed : error; });
+  })();
+  writing.set(path, current);
+  try { await current; } finally { if (writing.get(path) === current) writing.delete(path); }
 }
 
 /** A 端的授权只存在于打开 Run 的这条连接上，cwd 由 A 在打开时固定。 */
@@ -101,24 +123,26 @@ export class HostExecutor {
       case "read": send(await read(resolve(cwd, input.path), signal, input.encoding)); break;
       case "resolve": send(await real(resolve(cwd, input.path))); break;
       case "write": {
-        const file = resolve(cwd, input.path);
+        const file = await real(resolve(cwd, input.path));
         await mkdir(dirname(file), { recursive: true });
-        signal.throwIfAborted();
-        // 打开文件会截断原内容。开始写入后即使断线也要写完。
-        await writeFile(file, input.text);
+        await replace(file, input.text, input.expected, signal);
         break;
       }
       case "project": {
-        const files = new Set(input.rules.filter(rule => !rule.includes("*")));
-        for (const pattern of [...input.rules.filter(rule => rule.includes("*")), ...input.skillDirs.map(dir => join(dir, "*/SKILL.md"))]) {
-          for await (const file of glob(pattern, { cwd })) {
-            files.add(file);
-            if (files.size > 512) throw new Error("Project exceeds 512 files");
+        const files = new Map<string, boolean>(), root = await realpath(cwd);
+        for (const [patterns, limited] of [[input.rules, false], [input.skillDirs.map(dir => join(dir, "*/SKILL.md")), false], [input.inside ?? [], true]] as const) {
+          for (const pattern of patterns) {
+            for await (const file of pattern.includes("*") ? glob(pattern, { cwd }) : [pattern]) {
+              if (!files.has(file)) files.set(file, limited);
+              if (files.size > 512) throw new Error("Project exceeds 512 files");
+            }
           }
         }
-        for (const path of files) {
+        for (const [path, limited] of files) {
           // 规则里的引用可能指向目录或读不了的文件，与缺失一样省略。
-          const text = await read(resolve(cwd, path), signal).catch(() => undefined);
+          const file = await realpath(resolve(cwd, path)).catch(() => undefined);
+          if (!file || limited && !inside(root, file)) continue;
+          const text = await read(file, signal).catch(() => undefined);
           signal.throwIfAborted();
           if (text !== undefined) output(text, undefined, path);
         }

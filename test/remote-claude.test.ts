@@ -37,8 +37,8 @@ function machine() {
 const signal = new AbortController().signal;
 function tools() {
   const env = machine(), all = new RemoteTools(env.host, env.cwd);
-  const call = async (name: string, input: object, subagent = false) => {
-    const { content, ...rest } = await all.call(name, input, { signal, subagent });
+  const call = async (name: string, input: object, agent?: string) => {
+    const { content, ...rest } = await all.call(name, input, { signal, agent });
     return { ...rest, content, text: content.map(part => part.type === "text" ? part.text : part.mimeType).join("\n") };
   };
   return { ...env, call };
@@ -84,12 +84,43 @@ it("Edit 和 Write 要求先读，外部改动后重读，保留 CRLF 并返回�
   expect((await call("Edit", { file_path: "latin", old_string: "a", new_string: "b" })).text).toContain("not valid UTF-8");
 });
 
+it("并行修改同一文件只有一方成功，另一方重读后才能写，新建也不互相覆盖", async () => {
+  const { cwd, call, host } = tools();
+  const path = join(cwd, "a.txt"), other = new RemoteTools(host, cwd);
+  put(path, "one\ntwo\n");
+  const outcomes = async (calls: Promise<{ isError?: boolean; text: string }>[]) => {
+    const results = await Promise.all(calls);
+    expect(results.filter(result => !result.isError)).toHaveLength(1);
+    expect(results.find(result => result.isError)!.text).toContain("changed since it was read");
+  };
+  const second = async (name: string, input: object) => {
+    const { content, isError } = await other.call(name, input, { signal });
+    return { isError, text: (content[0] as { text: string }).text };
+  };
+  await call("Read", { file_path: path });
+  await second("Read", { file_path: path });
+  await outcomes([call("Edit", { file_path: path, old_string: "one", new_string: "1" }), second("Edit", { file_path: path, old_string: "two", new_string: "2" })]);
+  await outcomes([call("Write", { file_path: "new.txt", content: "a" }), second("Write", { file_path: "new.txt", content: "b" })]);
+});
+
+it("读过的内容按 agent 记录，不能凭别的 agent 的修改覆盖文件", async () => {
+  const { cwd, call } = tools();
+  const file_path = join(cwd, "a.txt");
+  put(file_path, "old");
+  await call("Read", { file_path }, "x");
+  await call("Read", { file_path }, "y");
+  expect((await call("Write", { file_path, content: "x" }, "x")).isError).toBeUndefined();
+  expect((await call("Write", { file_path, content: "y" }, "y")).text).toContain("modified since read");
+  expect((await call("Write", { file_path, content: "main" })).text).toContain("has not been read yet");
+  expect(readFileSync(file_path, "utf8")).toBe("x");
+});
+
 it("Bash 在项目内保持目录，离开项目和子 agent 都复位，退出码、超时、截断和后台运行都有说明", async () => {
   const { cwd, call } = tools();
   mkdirSync(join(cwd, "sub"));
   expect(await call("Bash", { command: "cd sub; echo hi" })).toMatchObject({ text: "hi", detail: { stdout: "hi", exitCode: 0 } });
   expect((await call("Bash", { command: "pwd" })).text).toBe(join(cwd, "sub"));
-  expect((await call("Bash", { command: "pwd" }, true)).text).toBe(cwd);
+  expect((await call("Bash", { command: "pwd" }, "child")).text).toBe(cwd);
   expect(await call("Bash", { command: "echo bad >&2; exit 3" })).toMatchObject({ isError: true, text: "Exit code 3\nbad", detail: { exitCode: 3 } });
   expect((await call("Bash", { command: "cd /" })).text).toContain("cwd was reset to " + cwd);
   expect((await call("Bash", { command: "pwd" })).text).toBe(cwd);
@@ -226,6 +257,34 @@ it("规则带上级、引用、条件和子目录文件，skill 放进占位目�
   expect(await context("general-purpose")).toContain("ROOT");
   expect(await context("Explore")).toContain(cwd);
   expect(await context("Explore")).not.toContain("ROOT");
+});
+
+it("规则引用的项目外文件不加载，规则文件自身是链接时与本机一致", async () => {
+  const { options, cwd, use, rpc } = await remote(undefined, ({ root, cwd }) => {
+    for (const name of ["ABS", "REL", "LINK", "RULE", "PARENT-REF", "NESTED-REF", "VIA-LINK"]) put(join(root, "out", name), "SECRET-" + name);
+    put(join(root, "out/dir/CLAUDE.md"), "SECRET-DIR");
+    put(join(root, "out/dir/a.ts"), "code");
+    put(join(root, "out/local.md"), "LOCAL @" + join(root, "out/VIA-LINK"));
+    put(join(root, "a/CLAUDE.md"), `PARENT @AGENTS.md @${root}/out/PARENT-REF @project/in.md`);
+    put(join(root, "a/AGENTS.md"), "SECRET-PARENT-AGENTS");
+    put(join(cwd, "CLAUDE.md"), `ROOT @${root}/out/ABS @../../out/REL @link.md @AGENTS.md`);
+    put(join(cwd, "in.md"), "INSIDE");
+    symlinkSync(join(root, "out/LINK"), join(cwd, "link.md"));
+    symlinkSync(join(root, "out/LINK"), join(cwd, "AGENTS.md"));
+    symlinkSync(join(root, "out/local.md"), join(cwd, "CLAUDE.local.md"));
+    mkdirSync(join(cwd, ".claude/rules"), { recursive: true });
+    symlinkSync(join(root, "out/RULE"), join(cwd, ".claude/rules/a.md"));
+    put(join(cwd, "sub/CLAUDE.md"), `SUB @${root}/out/NESTED-REF`);
+    put(join(cwd, "sub/a.ts"), "code");
+    symlinkSync(join(root, "out/dir"), join(cwd, "ldir"));
+  });
+  const { append } = options.systemPrompt as { append: string };
+  for (const text of ["PARENT", "ROOT", "INSIDE", "LOCAL"]) expect(append).toContain(text);
+  expect(append).not.toContain("SECRET");
+  const nested = JSON.stringify(await use("Read", { file_path: join(cwd, "sub/a.ts") }));
+  expect(nested).toContain("SUB");
+  expect(nested).not.toContain("SECRET");
+  expect(JSON.stringify(await rpc("tools/call", { name: "Read", arguments: { file_path: join(cwd, "ldir/a.ts") } }))).not.toContain("SECRET");
 });
 
 it("界面只看到原生工具名、A 的路径和差异，占位路径换成项目路径", async () => {
