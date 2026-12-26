@@ -70,6 +70,11 @@ type SteerOptions = Pick<SendOptions, "request" | "sender" | "persist" | "batch"
 
 type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
 
+// 回执和话题交给驱动后，只有明确拒收才能重送，断线不能证明没收到。
+function needsConfirmation({ delivery, opener }: ActiveTurn) {
+  return !!opener || !!delivery && ("notices" in delivery || !!delivery.topicItem);
+}
+
 export class Core {
   readonly runs: Runs;
   readonly plugins: PluginHost;
@@ -1256,9 +1261,7 @@ export class Core {
       const known = [...live.instructions.known], replay = this.runs.replay(run.sessionId);
       end = await this.drive(live, active);
       if (live.active !== active) return;
-      // 话题已交给驱动后，断线不能证明没收到。只有明确拒收才重新排队。
-      const topic = active.delivery && "messageId" in active.delivery && active.delivery.topicItem;
-      if (end.status === "failed" && (topic || active.opener ? active.refused : active.broken || native.alive === false) &&
+      if (end.status === "failed" && (needsConfirmation(active) ? active.refused : active.broken || native.alive === false) &&
           !active.answered && !active.cancel && !active.mute) {
         this.takeBack(live, active, known, replay);
         active.opener?.settled(false);
@@ -1393,8 +1396,7 @@ export class Core {
           return event;
         }
         // 用量、重试提示和错误都可能先于输入接收，不能据此确认话题或回执。
-        const confirm = active.opener || active.delivery && ("notices" in active.delivery || active.delivery.topicItem);
-        if (!confirm || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
+        if (!needsConfirmation(active) || event.type !== "UsageUpdated" && !("item" in event && (event.item.type === "error" || event.item.type === "notice"))) {
           dialogs.callbacks.inputAccepted(true);
         }
         if (event.type === "UsageUpdated") requireCapability(runtime, "usageReport", native);

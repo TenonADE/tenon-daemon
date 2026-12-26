@@ -12,10 +12,11 @@ interface Receipt {
 }
 
 class RejectedPrompt {
-  constructor(readonly receipt: Receipt, readonly error: Error) {}
+  constructor(readonly receipt: Receipt | undefined, readonly error: Error) {}
 }
 
-export type ReadInputs = (confirm: (text: string) => void) => Promise<void>;
+// 返回首条输入是否已记入原生记录，后续插话逐条交给 confirm。
+export type ReadInputs = (confirm: (text: string) => void) => Promise<boolean>;
 
 // 并发 prompt 的 end_turn 可能先于插话回执返回。按轮合并原生请求，独立确认每次插话。
 export class AcpPrompts {
@@ -27,7 +28,7 @@ export class AcpPrompts {
     return false;
   }
   private timer?: NodeJS.Timeout;
-  private echo = true;
+  private awaitingEcho = true;
   private readonly input: string;
 
   constructor(private rpc: Stdio, private sessionId: string, private active: TurnInbox,
@@ -41,7 +42,7 @@ export class AcpPrompts {
     void this.rpc.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text },
       ...encodeImages(images).map(image => ({ type: "image", ...image }))] }, 0)
       .then(result => this.active.push({ result }), error => {
-        if (!receipt || !this.rpc.alive) return this.active.push(error);
+        if (!this.rpc.alive) return this.active.push(error);
         // 同一批数据里的用户回显还可能在队列中，按接收顺序核对送达情况。
         this.active.push({ rejected: new RejectedPrompt(receipt, error) });
       });
@@ -78,17 +79,24 @@ export class AcpPrompts {
   echoInput(update: Fields) {
     const { text } = object(update.content);
     if (typeof text !== "string") return;
-    if (!this.echo || text !== this.input) this.confirm(text, "echo");
-    this.echo = false;
+    if (!this.awaitingEcho || text !== this.input) this.confirm(text, "echo");
+    this.awaitingEcho = false;
   }
 
-  async checkDelivery() {
-    if (this.waiting) await this.readInputs?.(text => this.confirm(text, "log"));
+  async checkDelivery(initial = false) {
+    if (initial || this.waiting) return this.readInputs?.(text => this.confirm(text, "log"));
   }
 
-  async settled(rejected: unknown) {
+  async settled(rejected: unknown, inputAccepted?: (accepted: boolean) => void) {
     if (rejected instanceof RejectedPrompt) {
       const { receipt, error } = rejected;
+      if (!receipt) {
+        // session/prompt 覆盖整轮。只认请求、方法或参数校验失败，已收到用户回显时也不重发。
+        const code = error.cause instanceof Error && object(error.cause.cause).code;
+        if (this.awaitingEcho && (code === -32600 || code === -32601 || code === -32602) &&
+            !await this.checkDelivery(true)) inputAccepted?.(false);
+        throw error;
+      }
       if (!receipt.echo && !receipt.log) await this.checkDelivery();
       if (receipt.echo || receipt.log) this.failure ??= error;
       else {

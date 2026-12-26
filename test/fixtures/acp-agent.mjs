@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { frames } from "./ndjson.mjs";
 import { taskText } from "./task.ts";
 
@@ -99,6 +100,19 @@ for await (const frame of frames(process.stdin)) {
   }
   else if (method === "session/prompt") {
     const input = taskText(params.prompt[0].text);
+    if (input.startsWith('<tenon-event kind="receipt">') && flavor.startsWith("receipt-")) {
+      if (flavor === "receipt-executing") update("user_message_chunk", { content: text(input) });
+      if (flavor === "receipt-logged") {
+        const dir = "brain/native/.system_generated/logs";
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(dir + "/transcript.jsonl", JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT",
+          status: "DONE", step_index: 1, content: "<USER_REQUEST>\n" + input + "\n</USER_REQUEST>" }) + "\n");
+      }
+      const error = flavor === "receipt-error" ? { code: -32603, message: "Internal error" } :
+        { code: -32602, message: "Invalid params" };
+      send({ id, error });
+      continue;
+    }
     if (input === "native-title" || input === "wait-native-title") update("session_info_update", { title: "ACP title" });
     if (input === "summary") send({ method: "_x.ai/session_notification", params: {
       sessionId, update: { sessionUpdate: "session_summary_generated", session_summary: "Long summary" },

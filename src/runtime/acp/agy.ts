@@ -43,8 +43,8 @@ async function startLog(sessionId: string, input: string): Promise<TurnLog> {
   const reader = new AgyReader(sessionId, initial?.size);
   let first = true;
   return {
-    readInputs(confirm) {
-      return reader.read(row => {
+    async readInputs(confirm) {
+      await reader.read(row => {
         if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return;
         const text = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
         if (text === undefined) return;
@@ -53,6 +53,7 @@ async function startLog(sessionId: string, input: string): Promise<TurnLog> {
           if (text === input || row.truncated_fields) first = false;
         } else confirm(text);
       });
+      return !first;
     },
     observe(update) {
       children.observe(update);

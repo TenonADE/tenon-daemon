@@ -131,6 +131,7 @@ export class HostedTurn {
   async drive(native: RuntimeSession, planModeExited: NonNullable<TurnCallbacks["planModeExited"]>) {
     const callbacks: TurnCallbacks = {
       signal: this.controller.signal,
+      inputAccepted: accepted => this.emit({ type: "InputAccepted", accepted }),
       planModeExited: permissionMode => {
         planModeExited(permissionMode);
         this.emit({ type: "PlanModeExited", permissionMode });

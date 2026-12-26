@@ -269,7 +269,12 @@ class PiSession implements RuntimeSession {
         }, active.push);
       }
       for await (const frame of active.events) {
-        if (frame instanceof Error) throw frame;
+        if (frame instanceof Error) {
+          // Pi 只在 prompt 预检失败时回 success: false，执行错误另走消息流。
+          const response = frame.cause instanceof Error ? object(frame.cause.cause) : {};
+          if (initial && response.command === "prompt" && response.success === false) callbacks.inputAccepted?.(false);
+          throw frame;
+        }
         if (frame.type === "agent_settled") {
           if (frame.aborted || items.aborted) active.interrupt.abort();
           failure = items.failure;

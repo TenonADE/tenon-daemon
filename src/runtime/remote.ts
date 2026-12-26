@@ -140,7 +140,7 @@ class RemoteSession implements RuntimeSession {
     if (data.type === "Callback" && data.request.type === "toolCall") {
       this.callback(data, route);
     } else if (child) {
-      if (data.type === "TurnEnded" || data.type === "ChildStarted" || data.type === "PlanModeExited") return void this.close();
+      if (data.type === "TurnEnded" || data.type === "ChildStarted" || data.type === "InputAccepted" || data.type === "PlanModeExited") return void this.close();
       child.push(data.type === "Callback" || data.type === "CallbackCancelled" ? data : { ...data, route });
       if (data.type === "ChildEnded") child.close();
     } else {
@@ -249,6 +249,7 @@ class RemoteSession implements RuntimeSession {
         switch (data.type) {
           case "Callback": this.callback(data, route, callbacks); break;
           case "CallbackCancelled": this.callbacks.get(data.callbackId)?.abort(); break;
+          case "InputAccepted": callbacks.inputAccepted?.(data.accepted); break;
           case "PlanModeExited":
             if (!turn.config.planMode || (data.permissionMode && data.permissionMode !== this.permissionMode)) {
               fail("PermissionDenied", "Invalid permission after plan");
