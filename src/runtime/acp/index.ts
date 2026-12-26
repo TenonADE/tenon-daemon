@@ -273,6 +273,7 @@ class AcpSession implements RuntimeSession {
   private readonly grok?: GrokBackground;
   onBackgroundChange?: () => void;
   get background() { return !!this.grok?.running; }
+  get stoppableBackground() { return !!this.grok; }
   continued?: RuntimeSession["continued"];
 
   constructor(private connection: Connection, private options: Options, private cwd: string, private runtimeId: string) {

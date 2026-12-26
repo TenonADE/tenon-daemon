@@ -7,8 +7,10 @@ import type { Inbound } from "../storage/remote.js";
 
 export function requireMode(access: PeerAccess, parent: DelegationPermissionMode,
   mode: DelegationPermissionMode | undefined, unattended: boolean, runtime?: Runtime) {
-  if (access === "collaborate" && runtime?.harness === "pi") {
-    fail("PermissionDenied", "Pi requires full-access. Grant full access to both the machine and the project.");
+  if (access === "collaborate" && runtime && runtime.capabilities.permissionModes.length === 1 &&
+      runtime.capabilities.permissionModes[0] === "full-access") {
+    const name = runtime.harness.charAt(0).toUpperCase() + runtime.harness.slice(1);
+    fail("PermissionDenied", `${name} requires full-access. Grant full access to both the machine and the project.`);
   }
   const error = remotePermissionError(access, parent, mode, unattended);
   if (error) throw new RequestError(error);

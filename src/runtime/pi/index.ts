@@ -71,6 +71,11 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   return {
     harness: "pi", accountId: "default", waitForMcpTools: true, systemInstructions: true,
+    canUseAssistModel(modelId, currentModelId) {
+      // 同一 Runtime 可以有多个 provider，自动模式不能换来源。
+      const provider = currentModelId?.split("/")[0];
+      return !!provider && modelId.startsWith(provider + "/");
+    },
     async generateAssist({ model, instructions, data, cwd, signal }) {
       const rpc = start(cwd, ["--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
         "--no-prompt-templates", "--no-context-files", "--no-approve", "--no-themes", "--offline",

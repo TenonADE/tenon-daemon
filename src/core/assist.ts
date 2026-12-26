@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { AssistModel, Runtime, Session } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { paths, privateDirectory } from "../paths.js";
-import type { AssistResult, RuntimeSession } from "../runtime/driver.js";
+import type { AssistResult, RuntimeDriver, RuntimeSession } from "../runtime/driver.js";
 import { turnError } from "../runtime/failure.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { Runs } from "./runs.js";
@@ -14,11 +14,10 @@ export function quote(text: string) {
     .replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 }
 
-// Pi 同一 Runtime 可以有多个 provider，自动模式不能换来源。
-function smallModel(runtime: Runtime, session: Session, native?: RuntimeSession) {
-  const provider = (session.config.modelId ?? native?.modelId)?.split("/")[0];
+function smallModel(driver: RuntimeDriver, runtime: Runtime, session: Session, native?: RuntimeSession) {
+  const current = session.config.modelId ?? native?.modelId;
   return (native?.models ?? runtime.models).find(({ id }) => {
-    if (runtime.harness === "pi" && (!provider || !id.startsWith(provider + "/"))) return false;
+    if (driver.canUseAssistModel && !driver.canUseAssistModel(id, current)) return false;
     return /(?:^|[-.])(luna|mini|nano|haiku|flash|lite)(?:[-.]|$)/i.test(id.slice(id.lastIndexOf("/") + 1));
   })?.id;
 }
@@ -39,7 +38,7 @@ export async function generate(runs: Runs, session: Session, setting: AssistMode
   if (setting.mode === "auto" && runtime.discoveryStatus === "discovering") {
     await untilAbort(runs.registry.discover(runtime.id), signal);
   }
-  const model = setting.mode === "model" ? setting.model : smallModel(runtime, session, runs.live.get(session.id)?.native);
+  const model = setting.mode === "model" ? setting.model : smallModel(driver, runtime, session, runs.live.get(session.id)?.native);
   if (!model) return;
   // 原生错误可能回显消息或凭据。建议失败只记录分类，正常取消不记日志。
   function failed(kind: string): undefined {

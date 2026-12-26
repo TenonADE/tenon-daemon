@@ -126,6 +126,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
 
   return {
     harness: "claude", accountId: "default", systemInstructions: true,
+    nativeSuggestions: true,
     async generateAssist({ model, instructions, data, signal, cwd }) {
       const { query } = await sdkFor(signal);
       const abortController = new AbortController();
