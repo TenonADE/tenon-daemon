@@ -323,7 +323,7 @@ export class Runs {
     const requested = this.enabled(session, preference);
     const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
     if (remote && !session.remote?.workspaceProvider && !previous && !remote.remoteExecutionEnabled) {
-      fail("PermissionDenied", "Remote execution is disabled for this Runtime");
+      fail("RemoteExecutionDisabled", "Remote execution is disabled for this Runtime");
     }
     const path = this.workspacePath(session);
     const original = options.project ?? this.projects().find(item => item.id === session.projectId);

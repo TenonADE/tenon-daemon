@@ -51,13 +51,13 @@ export class PeerPlugins {
   }
 
   async target({ peerId, workspaceProvider }: RemoteTarget, runtimeId: string, signal: AbortSignal) {
-    if (!this.peers.online(peerId).features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");
+    if (!this.peers.online(peerId).features.remoteRun) fail("RemotePeerOutdated", "Remote Runs unavailable");
     const { runtimes } = await this.list(signal, peerId);
-    const target = runtimes.find(r => r.runtime.id === runtimeId) ?? fail("RuntimeNotFound", "Unknown remote Runtime");
-    if (target.access === "read-only") fail("PermissionDenied", "Read-only peer");
+    const target = runtimes.find(r => r.runtime.id === runtimeId) ?? fail("RemoteRuntimeUnavailable", "Unknown remote Runtime");
+    if (target.access === "read-only") fail("RemoteReadOnly", "Read-only peer");
     if (!workspaceProvider) {
-      if (target.access !== "full") fail("PermissionDenied", "Remote execution requires full access");
-      if (!target.remoteExecution) fail("RuntimeUnsupported", "Remote execution unavailable");
+      if (target.access !== "full") fail("RemoteFullAccessRequired", "Remote execution requires full access");
+      if (!target.remoteExecution) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
     } else if (!target.workspaceProviders.includes(workspaceProvider)) fail("WorkspaceUnavailable", "Workspace provider unavailable");
     return target;
   }
