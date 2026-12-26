@@ -247,6 +247,32 @@ it("逐级授权，末级拒绝继续委派，根查树，级联取消不唤醒�
   expect(JSON.stringify(await call(tree))).not.toMatch(/"task"|"receipt"/);
 });
 
+it.each(["CancelDelegation", "CancelSession"] as const)("%s 清掉本任务排队的旧回执，保留兄弟任务和取消结果", async type => {
+  const { call, delegate, sessionId, store, driver } = await setup();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  const child = await delegate({ task: "old" });
+  await delegate({ delegationId: "other", task: "keep" });
+  const queued = () => [...store.work.notifications(sessionId, false)].map(n => n.receipt.text);
+  await vi.waitFor(() => expect(queued()).toEqual(["old", "keep"]));
+  if (type === "CancelDelegation") {
+    await call({ type, sessionId, delegationId: "d" });
+  } else {
+    await call({ type: "SendTurn", sessionId: child, text: "wait" });
+    await call({ type, sessionId: child });
+    await vi.waitFor(() => expect(store.work.get(sessionId, "d").receipt?.status).toBe("cancelled"));
+  }
+  await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
+  await vi.waitFor(() => expect(queued()).toEqual([]));
+  const wakes = driver.turns.filter(t => t.text.includes('kind="receipt"'));
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]!.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+    { delegationId: "other", text: "keep" },
+    ...(type === "CancelSession" ? [{ delegationId: "d", revision: 2, status: "cancelled" }] : []),
+  ]);
+  await call({ type: "CancelDelegation", sessionId, delegationId: "other" });
+  expect(store.work.get(sessionId, "other").receipt?.deliveredToTurnId).toBe(wakes[0]!.id);
+});
+
 it("取消指定分支穿过空闲子会话，不影响兄弟分支", async () => {
   const { call, delegate, sessionId, card, driver } = await setup();
   const child = await delegate({ task: "done", notification: "none" });

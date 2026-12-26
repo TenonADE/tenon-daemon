@@ -1583,6 +1583,11 @@ export class Core {
     const launches = [...this.launching.values()].filter(({ command }) => branch.has(command.sessionId) ||
       (command.sessionId === sessionId && command.delegationId === delegationId));
     if (delegationId && !selected && !launches.length) fail("NotFound", "Unknown delegation");
+    // 分支根的上级仍会继续工作。中断前只清这项任务的旧回执，让取消结果照常入队。
+    if (request && start) {
+      const link = selected ?? this.links.incoming(start);
+      if (link) this.store.work.muteReports(link.delegation);
+    }
     const stopping = [...branch].filter(id => !this.cancelling.has(id));
     for (const id of branch) {
       this.cancelling.add(id);
