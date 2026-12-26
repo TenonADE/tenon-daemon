@@ -16,6 +16,7 @@ import { BackgroundChildren, receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
 import { CodexRemote, codexProgram, remoteCommands } from "./remote.js";
 import { Commands } from "./commands.js";
+import { childHistory } from "./history.js";
 
 type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
   interface?: { shortDescription?: string | null } | null }[] }[];
@@ -62,7 +63,7 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   }
 
   return {
-    harness: "codex", accountId: "default", systemInstructions: true,
+    harness: "codex", accountId: "default", systemInstructions: true, childHistory,
     async generateAssist(input) {
       const launch = options.launch ?? launchCodex;
       const env = probeEnv("codex");

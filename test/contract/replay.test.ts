@@ -280,7 +280,9 @@ it.each(files)("离线回放原生事件 %s", async file => {
       expect(child.entities[0]).toMatchObject({ parentSessionId: sessionId, parentItemId: card.id, readOnly: true });
       expect(child.items).toEqual(project(store.events(card.childSessionId, 0, child.cursor)));
       expect(child.items.some(item => item.type === "tool")).toBe(true);
+      expect(card.toolCount).toBe(child.items.filter(item => item.type === "tool").length);
       if (provider === "codex") {
+        expect(card).toMatchObject({ agentName: "first_line", durationMs: 10339 });
         expect(child.entities.slice(1)).toMatchObject([
           { type: "Run", status: "completed" }, { type: "Turn", status: "completed", text: "tenon:item:" + card.id },
         ]);

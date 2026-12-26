@@ -11,6 +11,7 @@ import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
 import { imageReferences } from "../core/session-images.js";
+import { childHistory } from "../core/child-history.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { Updates } from "../update/index.js";
@@ -37,6 +38,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const { output } = transport;
   const send = (message: Message) => {
     if (features.sessionImages) message = imageReferences(message);
+    if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
     logs.protocol("send", message, connectionId);
     return transport.send(message);
   };

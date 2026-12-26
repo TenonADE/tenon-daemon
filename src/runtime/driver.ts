@@ -108,6 +108,8 @@ export interface RemoteHost {
 
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly hostProgram?: HostProgram;
+  /** 旧版没有保存的子助手显示信息。仅读本机已有记录，缺失时省略。 */
+  childHistory?(id: string, result: string): { agentName?: string; durationMs?: number } | undefined;
   readonly cli?: () => string | undefined;
   /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
   readonly systemInstructions?: boolean;
@@ -146,10 +148,10 @@ export type RuntimeEvent =
   | (Route & (
     | { type: "ItemAdded" | "ItemUpdated"; item: RuntimeItem }
     | Payload<ItemDelta | UsageUpdated>
-    | { type: "ChildStarted"; id: string; task?: string; nativeSessionId?: string;
+    | { type: "ChildStarted"; id: string; agentName?: string; task?: string; nativeSessionId?: string;
         /** 原生后台任务在父轮结束后仍会返回只读明细和终稿。 */
         watch?: (signal: AbortSignal) => AsyncIterable<RuntimeEvent> }
-    | { type: "ChildEnded"; id: string; status: EndStatus; task?: string; result?: string; reason?: string }
+    | { type: "ChildEnded"; id: string; status: EndStatus; agentName?: string; durationMs?: number; task?: string; result?: string; reason?: string }
   ));
 
 // 原生回调可以早于工具通知。随请求带上真实工具和子会话路由，内核统一分配 ID。

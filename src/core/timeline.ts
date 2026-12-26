@@ -160,7 +160,7 @@ export class Timeline {
     const task = this.redact(event.task ?? "");
     const card: SubagentItem = {
       type: "subagent", id: parentItemId, turnId: parent.turnId, childSessionId: id,
-      task, status: "running",
+      task, status: "running", agentName: this.redact(event.agentName),
     };
     const turn: Turn = {
       type: "Turn", id: randomUUID(), runId: run.id, status: "running", config: session.config, text: task,
@@ -208,7 +208,8 @@ export class Timeline {
       !task ? "Original subtask text unavailable in native history" : undefined;
     const status = missingResult || (!task && event.status !== "completed") ? "failed" : event.status;
     const reason = this.redact(status === "failed" ? missing ?? event.reason : event.reason);
-    const item = this.redact({ ...card, task, status, reason: missing ?? reason, result: event.result });
+    const item = this.redact({ ...card, task, status, reason: missing ?? reason, result: event.result,
+      agentName: event.agentName ?? card.agentName, durationMs: event.durationMs, toolCount: this.store.toolCount(sessionId) });
     // 空任务不能开启 running 增量流，超帧时仅卡片缺结果，子会话保留实际终态。
     if (!task && !fits(parent.sessionId, { type: "ItemAdded", item: { ...item, startedAt: Date.now() } })) {
       item.status = "failed";

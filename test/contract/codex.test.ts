@@ -711,7 +711,7 @@ it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开�
   expect(store.session(sessionId).background).toBe(true);
   f.children[0]!.send("child");
   await vi.waitFor(() => expect(snapshot().items.filter(i => i.type === "subagent")).toMatchObject([
-    { status: "completed", result: "child result" },
+    { status: "completed", result: "child result", durationMs: 8100, toolCount: 0 },
   ]));
   expect(store.session(sessionId).background).toBeUndefined();
   expect(snapshot().entities.at(-1)).toMatchObject({ status: "running" });
@@ -796,6 +796,7 @@ it("两个原生子线程独立消费同名事件，wait 不重复建卡，回�
   ]));
   for (const [index, card] of cards.entries()) {
     const child = store.snapshot(card.childSessionId);
+    expect(card.toolCount).toBe(1);
     const id = index === 0 ? "first" : "second";
     expect(child.entities[1]).toMatchObject({ nativeSessionId: id, status: "completed" });
     expect(child.items.find(item => item.type === "tool")).toMatchObject({ output: id + "\n", exitCode: 0 });

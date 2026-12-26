@@ -253,6 +253,10 @@ export class RuntimeRegistry {
     }
   }
 
+  childHistory(runtimeId: string, id: string, result: string) {
+    return this.entries.get(runtimeId)?.driver.childHistory?.(id, result);
+  }
+
   hostDriver(harness: string) {
     return Array.from(this.entries.values()).find(entry => entry.driver.harness === harness)?.driver;
   }
