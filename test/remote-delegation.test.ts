@@ -24,7 +24,7 @@ const denied = error("PermissionDenied");
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
-async function setup(mode: PermissionMode = "full-access", boss = false, steer = true) {
+async function setup(mode: PermissionMode = "full-access", boss = false, steer = true, next?: FakeRuntime) {
   const a = tempHome();
   const b = tempHome();
   const repo = join(a, "repo");
@@ -58,7 +58,7 @@ async function setup(mode: PermissionMode = "full-access", boss = false, steer =
     return { daemon, client };
   }
   const startA = async () => {
-    const daemon = await startDaemon({ home: a, drivers: [origin] });
+    const daemon = await startDaemon({ home: a, drivers: next ? [origin, next] : [origin] });
     onTestFinished(() => daemon.close());
     const client = await Client.connect(paths(a).socket);
     onTestFinished(() => client.close());
@@ -1243,4 +1243,38 @@ it("续发消息只能由派出它的会话用委派键发送，授权降为只�
   await expect(message()).rejects.toMatchObject(error("SessionBusy"));
   await enable();
   await vi.waitFor(() => expect(card().delegation.state).toBe("cancelled"));
+});
+
+it("跨机交接沿用原键，审批、发消息、读回执、取消都归新会话", async () => {
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string, holdApprovals: true });
+  const { a, sessionId, client, connect, send, card, origin, driver, target } = await setup("full-access", false, true, next);
+  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  await connect();
+  const { childSessionId } = await send({ task: "wait", notification: "after_turn" });
+  const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
+  const { id } = await client.request({ type: "Handoff", sessionId, toRuntimeId });
+  const mcp = await Client.connect(paths(a).socket, { sessionId: id });
+  const old = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => { mcp.close(); old.close(); });
+  expect(card()).toMatchObject({ takenOverBy: id, delegation: { parentSessionId: sessionId } });
+  const job = { delegationId: "d" };
+  await expect(call(old, sessionId, "send_message", { ...job, text: "lost" })).rejects.toThrow(id);
+  await client.request({ type: "CancelSession", sessionId });
+  expect(await call(mcp, id, "get_delegation_tree", {})).toMatchObject({ delegations: [{ parentSessionId: id, childSessionId }] });
+  await call(mcp, id, "send_message", { ...job, text: "approve" });
+  await vi.waitFor(() => expect(next.turns[0]?.text).toContain('kind="approval"'));
+  const { approvalId } = JSON.parse(next.turns[0]!.text.split("\n").at(-2)!);
+  await call(mcp, id, "approve", { approvalId, reason: "Read in scope" });
+  await vi.waitFor(() => expect(driver.replies).toEqual(["allowOnce"]));
+  await client.request({ type: "SteerTurn", sessionId: id, turnId: next.turns[0]!.id, text: "done" });
+  await vi.waitFor(() => expect(next.turns[1]?.text).toContain('"text":"allowOnce"'));
+  expect(card()).toMatchObject({ takenOverBy: id, receipt: { deliveredToTurnId: next.turns[1]!.id } });
+  expect(await call(mcp, id, "read_session", job)).toMatchObject({ items: [{ text: "allowOnce" }] });
+  expect(origin.turns).toEqual([]);
+  await call(mcp, id, "send_message", { ...job, text: "wait" });
+  await vi.waitFor(() => expect(card().delegation.state).toBe("running"));
+  await call(mcp, id, "cancel", job);
+  await vi.waitFor(() => expect(card().delegation.state).toBe("cancelled"));
+  expect((await target.client.request({ type: "GetSnapshot", sessionId: childSessionId! })).entities.at(-1))
+    .toMatchObject({ status: "cancelled" });
 });

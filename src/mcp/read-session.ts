@@ -1,4 +1,5 @@
-import { clipText, receiptSummary, type DelegationItem, type SessionItem } from "@tenonade/protocol";
+import type { Store } from "../storage/store.js";
+import { clipText, receiptSummary, type DelegationItem, type DelegationPage, type ReadDelegation, type SessionItem } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
 const maxTurns = 5;
@@ -36,6 +37,16 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
     }
     return { ...base, body: JSON.stringify(item), view: item };
   });
+}
+
+// MCP 只能取这一张卡的回执，不能借接手权限读取原会话的其他消息。
+export function readDelegation(store: Store, sessionId: string, { delegationId, revision, cursor, query }: ReadDelegation): DelegationPage {
+  const card = store.work.resolve(sessionId, delegationId) ?? fail("NotFound", "Unknown delegation");
+  const { parentSessionId, childSessionId, targetPeerId } = card.delegation;
+  const item = revision !== undefined && card.receipt?.revision !== revision
+    ? store.delegationRevision(parentSessionId, card.id, revision) : card;
+  return { type: "DelegationPage", localSessionId: targetPeerId ? undefined : childSessionId,
+    ...sessionPage(replyEntries(item), cursor, query) };
 }
 
 export function replyEntries({ delegation, receipt }: DelegationItem): Entry[] {

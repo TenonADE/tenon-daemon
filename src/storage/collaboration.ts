@@ -10,6 +10,7 @@ import type { Attachments } from "./attachments.js";
 
 export interface Notification {
   id: string;
+  parentSessionId: string;
   notification: "steer" | "after_turn";
   receipt: DelegationReceipt;
 }
@@ -31,6 +32,9 @@ export interface Replay {
 
 const cards = `SELECT i.payload, k.command FROM delegation_keys k
   JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id`;
+
+const owned = " JOIN delegation_owners o ON o.session_id = k.session_id AND o.id = k.id";
+const pendingReports = "reports r JOIN delegation_owners o USING(session_id,id) WHERE r.pending IS NOT NULL";
 
 const unfinished = "json_extract(i.payload, '$.delegation.state') NOT IN ('completed', 'failed', 'cancelled')";
 
@@ -72,6 +76,33 @@ export class CollaborationStore {
     return this.find(sessionId, id) ?? fail("NotFound", "Unknown delegation");
   }
 
+  inherited(sessionId: string, id: string) {
+    const row = this.db.prepare("SELECT parent_id FROM delegation_handoffs WHERE session_id = ? AND id = ?").get(sessionId, id);
+    return row && String(row.parent_id);
+  }
+
+  // 仅在工具入口按当前会话解析。内部持久化和用户从原卡片取消始终用原键。
+  resolve(sessionId: string, id: string) {
+    const item = this.find(this.inherited(sessionId, id) ?? sessionId, id);
+    if (item?.takenOverBy && item.takenOverBy !== sessionId) {
+      fail("PermissionDenied", `Task ${id} was taken over by session ${item.takenOverBy}`, item.takenOverBy);
+    }
+    return item;
+  }
+
+  transferable(sessionId: string) {
+    return this.db.prepare(`${cards}${owned} WHERE o.owner = ? AND (${unfinished}
+      OR EXISTS (SELECT 1 FROM reports WHERE session_id = k.session_id AND id = k.id AND pending IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM session_messages WHERE session_id = o.owner AND delegation_id = k.id
+        AND plugin_id IS NULL AND state = 'pending')) ORDER BY k.rowid`).all(sessionId).map(card);
+  }
+
+  takeOver(from: string, to: string, { parentSessionId, id }: Delegation) {
+    this.db.prepare("INSERT INTO delegation_handoffs(session_id,id,parent_id) VALUES (?,?,?)").run(to, id, parentSessionId);
+    this.db.prepare(`UPDATE session_messages SET session_id = ? WHERE session_id = ? AND delegation_id = ?
+      AND plugin_id IS NULL AND state = 'pending'`).run(to, from, id);
+  }
+
   command(sessionId: string, id: string): Delegate {
     const row = this.db.prepare("SELECT command FROM delegation_keys WHERE session_id = ? AND id = ?").get(sessionId, id);
     if (!row) fail("NotFound", "Unknown delegation");
@@ -88,7 +119,7 @@ export class CollaborationStore {
   children(sessionId: string): Delegation[] {
     return this.db.prepare(`SELECT json_extract(i.payload, '$.delegation') AS node
       FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
-      WHERE k.session_id = ? ORDER BY k.rowid`).all(sessionId).map(row => JSON.parse(String(row.node)));
+      ${owned} WHERE o.owner = ? ORDER BY k.rowid`).all(sessionId).map(row => JSON.parse(String(row.node)));
   }
 
   unfinished() {
@@ -179,23 +210,26 @@ export class CollaborationStore {
   // 后台子任务、派出的下级或待送达的消息都会让会话稍后再开一轮。
   hasBackground(sessionId: string) {
     return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND status IN ('pending', 'running')
-        AND json_extract(payload, '$.type') IN ('subagent', 'delegation') AND json_extract(payload, '$.delegation.state') IS NOT 'unknown'
-      UNION ALL SELECT 1 FROM reports WHERE session_id = ? AND pending IS NOT NULL
-      UNION ALL SELECT 1 FROM session_messages WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId, sessionId, sessionId);
+        AND json_extract(payload, '$.type') = 'subagent'
+      UNION ALL SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
+        ${owned} WHERE o.owner = ? AND i.status IN ('pending', 'running') AND json_extract(i.payload, '$.delegation.state') IS NOT 'unknown'
+      UNION ALL SELECT 1 FROM ${pendingReports} AND o.owner = ?
+      UNION ALL SELECT 1 FROM session_messages WHERE session_id = ? AND state = 'pending' LIMIT 1`).get(sessionId, sessionId, sessionId, sessionId);
   }
 
   /** 仍在等用户授权的委派，或还在原生会话里运行的子 agent。 */
   hasPendingWork(sessionId: string) {
-    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND (
-        status IN ('pending', 'running') AND json_extract(payload, '$.type') = 'subagent' OR
-        json_extract(payload, '$.type') = 'delegation' AND json_extract(payload, '$.delegation.state') = 'queued' AND
-        json_extract(payload, '$.delegation.permissionRequest') IS NOT NULL AND
-        json_extract(payload, '$.delegation.permissionRequest.decision') IS NULL) LIMIT 1`).get(sessionId);
+    return !!this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND status IN ('pending', 'running')
+        AND json_extract(payload, '$.type') = 'subagent'
+      UNION ALL SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
+        ${owned} WHERE o.owner = ? AND json_extract(i.payload, '$.delegation.state') = 'queued'
+        AND json_extract(i.payload, '$.delegation.permissionRequest') IS NOT NULL
+        AND json_extract(i.payload, '$.delegation.permissionRequest.decision') IS NULL LIMIT 1`).get(sessionId, sessionId);
   }
 
-  addMessage(sessionId: string, text: string, pluginId?: string, unknown?: Delegation) {
+  addMessage(sessionId: string, text: string, pluginId?: string, delegation?: Delegation) {
     this.db.prepare(`INSERT OR IGNORE INTO session_messages(session_id, plugin_id, text, delegation_id, revision) VALUES (?, ?, ?, ?, ?)`)
-      .run(sessionId, pluginId ?? null, text, unknown?.id ?? null, unknown?.revision ?? null);
+      .run(sessionId, pluginId ?? null, text, delegation?.id ?? null, delegation?.revision ?? null);
   }
 
   trackQuestions(turnId: string, itemId: string) {
@@ -245,7 +279,7 @@ export class CollaborationStore {
       SELECT old.message_id FROM topic_messages old JOIN topic_messages new
         ON new.topic_id = old.topic_id AND new.message_id > old.message_id)`).run(sessionId);
     // 排队期间已恢复联系的委派会照常交回执，不再为它单独唤醒一次。
-    this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending' AND delegation_id IS NOT NULL
+    this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending' AND delegation_id IS NOT NULL AND plugin_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM delegation_keys k JOIN items i ON i.session_id = k.session_id AND i.id = k.item_id
         WHERE k.session_id = session_messages.session_id AND k.id = delegation_id
         AND json_extract(i.payload, '$.delegation.state') = 'unknown')`).run(sessionId);
@@ -260,7 +294,7 @@ export class CollaborationStore {
   }
 
   finishMessage({ messageId }: SessionMessage) {
-    if (this.db.prepare("DELETE FROM session_messages WHERE id = ? AND delegation_id IS NULL").run(messageId).changes) return;
+    if (this.db.prepare("DELETE FROM session_messages WHERE id = ? AND (delegation_id IS NULL OR plugin_id IS NULL)").run(messageId).changes) return;
     this.db.prepare("UPDATE session_messages SET state = 'sent' WHERE id = ?").run(messageId);
   }
 
@@ -270,7 +304,7 @@ export class CollaborationStore {
   }
 
   waitingSessions() {
-    return this.db.prepare(`SELECT session_id FROM reports WHERE pending IS NOT NULL
+    return this.db.prepare(`SELECT o.owner AS session_id FROM ${pendingReports}
       UNION SELECT session_id FROM session_messages WHERE state = 'pending'`).all().map(row => String(row.session_id));
   }
 
@@ -279,17 +313,18 @@ export class CollaborationStore {
       .get(parentSessionId, id, turnId);
   }
 
-  report({ parentSessionId, id, revision }: Delegation, turnId: string, pending?: Notification) {
+  report({ parentSessionId, id, revision }: Delegation, turnId: string, pending?: Omit<Notification, "parentSessionId">) {
     this.db.prepare("INSERT INTO reports(session_id,id,revision,turn_id,pending) VALUES (?,?,?,?,?)")
       .run(parentSessionId, id, revision, turnId, pending ? JSON.stringify(pending) : null);
   }
 
   *notifications(sessionId: string, steerOnly: boolean): Generator<Notification> {
     // 插话不被其它委派的轮后通知挡住。按需读取，放不下的回执留在队列里。
-    const rows = this.db.prepare(`SELECT pending FROM reports WHERE session_id = ? AND pending IS NOT NULL
-      AND (? = 0 OR json_extract(pending, '$.notification') = 'steer') ORDER BY rowid`)
+    const rows = this.db.prepare(`SELECT r.session_id, pending FROM ${pendingReports} AND o.owner = ?
+      AND json_extract(pending, '$.steeringTo') IS NULL
+      AND (? = 0 OR json_extract(pending, '$.notification') = 'steer') ORDER BY r.rowid`)
       .iterate(sessionId, Number(steerOnly));
-    for (const row of rows) yield JSON.parse(String(row.pending));
+    for (const row of rows) yield { ...JSON.parse(String(row.pending)), parentSessionId: String(row.session_id) };
   }
 
   next(sessionId: string, steerOnly: boolean) {
@@ -315,7 +350,8 @@ export class CollaborationStore {
   }
 
   mute(sessionId: string) {
-    this.db.prepare("UPDATE reports SET pending = NULL WHERE session_id = ? AND pending IS NOT NULL").run(sessionId);
+    this.db.prepare(`UPDATE reports SET pending = NULL WHERE rowid IN (
+      SELECT r.rowid FROM ${pendingReports} AND o.owner = ?)`).run(sessionId);
     // 话题的结论是和用户商定的，停止任务时保留待送。
     this.db.prepare(`DELETE FROM session_messages WHERE session_id = ? AND state = 'pending'
       AND NOT EXISTS (SELECT 1 FROM topic_messages WHERE message_id = id)`).run(sessionId);

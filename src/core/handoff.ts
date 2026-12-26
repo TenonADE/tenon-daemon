@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { receiptSummary, type ContextSection, type Handoff, type HandoffPreview, type HistoryMessage, type Request, type Session } from "@tenonade/protocol";
 import type { CollaborationStore } from "../storage/collaboration.js";
+import type { Approvals } from "./approvals.js";
 import { clip, contextTokens } from "./context.js";
 import { checkCancelled } from "./errors.js";
 import { saveOpened } from "./fork.js";
@@ -28,7 +29,7 @@ function shortened(text: string, limit: number) {
 }
 
 // 只看主线工具的结构化字段，不从标题、命令输出或原始参数猜文件。
-function collectActivity(work: CollaborationStore, id: string) {
+function collectActivity(work: CollaborationStore, id: string, pending: Set<string>) {
   const files = new Set<string>(), turns = new Set<string>();
   const active: string[] = [], commands: string[] = [];
   const done: { time: number; line: string }[] = [];
@@ -37,10 +38,11 @@ function collectActivity(work: CollaborationStore, id: string) {
     if (item.turnId) turns.add(item.turnId);
     if (item.type === "compaction" && item.status === "completed") summary ??= item.summary ?? "";
     if (item.type === "delegation") {
-      const { delegation: { id, state }, task, receipt } = item;
+      if (item.takenOverBy && item.takenOverBy !== id) continue;
+      const { delegation: { id: taskId, state }, task, receipt } = item;
       const result = receipt && receiptSummary(receipt).text;
-      const line = `Task ${id} (${state}): ${shortened(task, 120)}` + (result ? " — " + shortened(result, 180) : "");
-      if (item.status === "running" || item.status === "pending") active.push(line);
+      const line = `Task ${taskId} (${state}): ${shortened(task, 120)}` + (result ? " — " + shortened(result, 180) : "");
+      if (pending.has(item.id)) active.push(line);
       else done.push({ time: item.endedAt ?? item.startedAt ?? 0, line });
     }
     if (item.type !== "tool") continue;
@@ -69,7 +71,7 @@ function collectActivity(work: CollaborationStore, id: string) {
 }
 
 function render(sections: ReturnType<typeof section>[], omitted: boolean) {
-  const intro = "Continue from this conversation. Delegated tasks still report to the original session." +
+  const intro = "Continue this conversation. Unfinished tasks and pending receipts now report to you. Use the listed unfinished task IDs as delegationId for send_message, cancel and read_session." +
     (omitted ? " Use read_history for earlier messages." : "");
   const body = sections.map(s => "## " + headings[s.kind] + "\n" + s.text);
   return tenonEvent("handoff", [intro, ...body].join("\n\n")) + "\n";
@@ -121,32 +123,41 @@ export function collectHandoff(work: CollaborationStore, fromSessionId: string) 
   for (const { message } of work.messages(fromSessionId)) {
     if (message.text && !message.text.startsWith("<tenon-event")) prefix.push(message);
   }
-  const sections = collectActivity(work, fromSessionId);
+  const tasks = work.transferable(fromSessionId);
+  const sections = collectActivity(work, fromSessionId, new Set(tasks.map(item => item.id)));
   // 说明、标题、结束标签和正文中的转义都计入总预算。
   const overhead = render([...sections, section("userMessages", []), section("recentMessages", [])], true);
   const history = conversation(prefix, 32_000 - contextTokens(overhead));
   sections.push(...history.sections);
   const prompt = render(sections, !!history.omittedThrough);
   const preview: HandoffPreview = { type: "HandoffPreview", fromSessionId, sections, estimatedTokens: contextTokens(prompt) };
-  return { preview, prefix, replay: { omittedThrough: history.omittedThrough, prompt, sent: false } };
+  return { preview, prefix, tasks, replay: { omittedThrough: history.omittedThrough, prompt, sent: false } };
 }
 
-export async function handoffSession(runs: Runs, request: Request, source: Session, command: Handoff, signal: AbortSignal) {
+export async function handoffSession(runs: Runs, approvals: Approvals, request: Request, source: Session, command: Handoff, signal: AbortSignal) {
   const { id: fromSessionId, projectId, workspaceId, plugins, canDelegate } = source;
   const session: Session = {
     type: "Session", id: randomUUID(), kind: "main", readOnly: false, projectId, workspaceId, plugins, canDelegate,
     runtimeId: command.toRuntimeId, remote: command.remote, config: command.config ?? {}, unattended: false,
   };
   const preference = runs.preference(fromSessionId);
-  const { preview, prefix, replay } = collectHandoff(runs.store.work, fromSessionId);
-  const live = await runs.open(session, signal, { preference, replay, deferCreation: true });
+  const { replay: initial } = collectHandoff(runs.store.work, fromSessionId);
+  const live = await runs.open(session, signal, { preference, replay: initial, deferCreation: true });
   try {
     checkCancelled(signal);
+    // 打开 Runtime 期间任务可能结束或收到回执。按提交时的状态生成清单并一起改原卡。
+    const { preview, prefix, replay, tasks } = collectHandoff(runs.store.work, fromSessionId);
+    const reviews = approvals.prepareHandoff(fromSessionId, session.id, live.approval);
+    const transfers = tasks.map(item => ({
+      sessionId: item.delegation.parentSessionId,
+      drafts: [{ type: "ItemUpdated" as const, item: { ...item, takenOverBy: session.id } }],
+    }));
     saveOpened(runs, request, session, { live, prefix, replay }, [
       { type: "ItemAdded", item: { ...preview, type: "handoff", id: randomUUID(), status: "completed" } },
-    ], [{ sessionId: fromSessionId, drafts: [
+    ], [...transfers, ...reviews.groups, { sessionId: fromSessionId, drafts: [
       { type: "ItemAdded", item: { type: "handoffTo", id: randomUUID(), status: "completed", toSessionId: session.id } },
     ] }], preference);
+    reviews.apply();
     return session;
   } catch (error) {
     await live.native.close();

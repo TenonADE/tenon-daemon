@@ -420,13 +420,19 @@ it("活跃 steer 委派可交接给不支持插话的上级，回执交给新助
   const child = await delegate({ notification: "steer" });
   const moved = await call({ type: "Handoff", sessionId, toRuntimeId: target.id });
   if (moved.type !== "Session") throw new Error();
-  expect(store.work.children(moved.id)).toEqual([]);
-  expect(store.work.children(sessionId).map(d => d.childSessionId)).toContain(child);
+  expect(store.work.children(moved.id)).toMatchObject([{ childSessionId: child }]);
+  expect(store.work.children(sessionId)).toMatchObject([{ id: "done" }]);
+  expect(store.work.get(sessionId, "done").takenOverBy).toBeUndefined();
+  expect(store.work.get(sessionId, "d").takenOverBy).toBe(moved.id);
   const prompt = store.work.replay(moved.id)!.prompt;
   expect(prompt).toContain("Task d (running): wait");
   expect(prompt).toContain("Task done (completed): summary text — summary text");
   await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns.at(-1)!.id, text: "finished" });
   await vi.waitFor(() => expect(next.turns[0]?.text).toContain('"text":"finished"'));
+  expect(next.turns).toHaveLength(1);
+  expect(driver.turns.filter(turn => turn.text.includes('kind="receipt"'))).toHaveLength(1);
+  expect(store.work.get(sessionId, "d")).toMatchObject({ takenOverBy: moved.id,
+    receipt: { deliveredToTurnId: next.turns[0]!.id } });
 });
 
 it("CancelTurn 只中断当前轮，随后 CancelSession 仍能穿过空闲的根", async () => {
@@ -438,4 +444,122 @@ it("CancelTurn 只中断当前轮，随后 CancelSession 仍能穿过空闲的�
   await call({ type: "CancelSession", sessionId });
   await vi.waitFor(() => expect(card().delegation).toMatchObject({ state: "cancelled", revision: 1 }));
   expect(driver.turns).toHaveLength(2);
+});
+
+it("交接打开期间排队的两份回执合并给新对话，原卡只确认一次", async () => {
+  const { registry, delegate, call, sessionId, store, driver } = await setup();
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string });
+  const target = registry.register(next);
+  const open = next.startSession.bind(next);
+  const gate = Promise.withResolvers<void>();
+  vi.spyOn(next, "startSession").mockImplementation(async input => { await gate.promise; return open(input); });
+  const tasks = ["first", "second"];
+  const children = [];
+  for (const delegationId of tasks) children.push(await delegate({ delegationId }));
+  const handoff = call({ type: "Handoff", sessionId, toRuntimeId: target.id });
+  await vi.waitFor(() => expect(next.startSession).toHaveBeenCalledOnce());
+  for (const [i, child] of children.entries()) {
+    await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[i]!.id, text: tasks[i]! });
+  }
+  await vi.waitFor(() => expect([...store.work.notifications(sessionId, false)]).toHaveLength(2));
+  gate.resolve();
+  const moved = await handoff;
+  if (moved.type !== "Session") throw new Error();
+  await vi.waitFor(() => expect(next.turns).toHaveLength(1));
+  expect(next.turns[0]!.text).toMatch(/"text":"first"[^]*"text":"second"/);
+  expect(driver.turns).toHaveLength(2);
+  for (const id of tasks) expect(store.work.get(sessionId, id)).toMatchObject({
+    takenOverBy: moved.id, receipt: { deliveredToTurnId: next.turns[0]!.id },
+  });
+  expect(store.work.waitingSessions()).toEqual([]);
+});
+
+it("连续交接只转当前任务，再派和再次交接独立，原对话取消不波及已交出的任务", async () => {
+  const { registry, delegate, call, sessionId: a, store, runtime } = await setup();
+  const target = registry.register(Object.assign(new FakeRuntime(), { harness: "next" as string }));
+  const move = async (sessionId: string, toRuntimeId = target.id) => {
+    const moved = await call({ type: "Handoff", sessionId, toRuntimeId });
+    if (moved.type !== "Session") throw new Error();
+    return moved.id;
+  };
+  await delegate();
+  const b = await move(a);
+  await expect(delegate({ sessionId: b })).rejects.toMatchObject({ detail: { code: "DelegationConflict" } });
+  await delegate({ sessionId: b, delegationId: "b" });
+  const c = await move(b, runtime.id);
+  await delegate({ delegationId: "late" });
+  await call({ type: "CancelSession", sessionId: a });
+  await vi.waitFor(() => expect(store.work.get(a, "late").delegation.state).toBe("cancelled"));
+  await call({ type: "CancelSession", sessionId: b });
+  expect(store.work.get(a, "d")).toMatchObject({ takenOverBy: c, delegation: { state: "running" } });
+  expect(store.work.get(b, "b")).toMatchObject({ takenOverBy: c, delegation: { state: "running" } });
+  expect(() => store.work.resolve(b, "d")).toThrow(c);
+  expect(store.work.replay(c)?.prompt).toContain("Task d (running)");
+  expect(store.work.replay(c)?.prompt).toContain("Task b (running)");
+  await delegate({ delegationId: "again" });
+  const other = await move(a);
+  expect(store.work.children(other).map(d => d.id)).toEqual(["again"]);
+  expect(store.work.replay(other)?.prompt).not.toContain("Task d (running)");
+  await call({ type: "CancelSession", sessionId: c });
+  await vi.waitFor(() => expect(store.work.children(c).map(d => d.state)).toEqual(["cancelled", "cancelled"]));
+  expect(store.work.get(a, "again").delegation.state).toBe("running");
+  await call({ type: "CancelDelegation", sessionId: a, delegationId: "again" });
+  await vi.waitFor(() => expect(store.work.get(a, "again").delegation.state).toBe("cancelled"));
+});
+
+it("交接事务失败时撤回接手和新会话", async () => {
+  const { registry, delegate, call, sessionId, store } = await setup();
+  const next = registry.register(Object.assign(new FakeRuntime(), { harness: "next" as string }));
+  const child = await delegate();
+  const before = store.snapshot(sessionId);
+  vi.spyOn(store.work, "savePrefix").mockImplementationOnce(() => { throw new Error("write failed"); });
+  await expect(call({ type: "Handoff", sessionId, toRuntimeId: next.id })).rejects.toThrow("write failed");
+  expect(store.snapshot(sessionId)).toEqual(before);
+  expect(store.work.children(sessionId)).toMatchObject([{ childSessionId: child }]);
+  expect(store.listSessions()).toHaveLength(2);
+});
+
+it("交接后重启仍按新会话恢复待送回执，已确认的回执不再排队", async () => {
+  const home = tempHome(), path = join(home, "handoff.db");
+  const project = testProject(home);
+  const first = testCore(new FakeRuntime(), project, path);
+  const { id: sessionId } = await first.create();
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string });
+  const target = first.registry.register(next);
+  const { work } = first.store;
+  const notices = vi.spyOn(work, "notifications").mockImplementation(function* () {});
+  await first.call({ type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: first.runtime.id, canDelegate: false, task: "done" });
+  await vi.waitFor(() => expect(work.waitingSessions()).toEqual([sessionId]));
+  const moved = await first.call({ type: "Handoff", sessionId, toRuntimeId: target.id });
+  if (moved.type !== "Session") throw new Error();
+  expect(work.waitingSessions()).toEqual([moved.id]);
+  await first.core.close();
+  notices.mockRestore();
+  const second = testCore(next, project, path);
+  await vi.waitFor(() => expect(next.turns).toHaveLength(1));
+  expect(next.turns[0]!.text).toContain('"text":"done"');
+  expect(second.store.work.resolve(moved.id, "d")?.receipt?.deliveredToTurnId).toBe(next.turns[0]!.id);
+  expect(second.store.work.waitingSessions()).toEqual([]);
+});
+
+it.each([true, false])("插话确认晚于交接，只有原对话明确拒收才改送新对话，拒收 %s", async refused => {
+  const { core, delegate, call, sessionId, store, registry, driver } = await setup();
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string });
+  const target = registry.register(next);
+  const native = core.runs.live.get(sessionId)!.native;
+  const ack = Promise.withResolvers<void>();
+  const steer = vi.spyOn(native, "steerTurn").mockReturnValueOnce(ack.promise);
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await delegate({ notification: "steer", task: "report" });
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+  const turnId = driver.turns[0]!.id;
+  await call({ type: "SteerTurn", sessionId, turnId, text: "done" });
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  await call({ type: "Handoff", sessionId, toRuntimeId: target.id });
+  expect(next.turns).toEqual([]);
+  if (refused) ack.reject(new RequestError({ type: "CommandError", code: "TurnNotActive", message: "ended" }));
+  else ack.resolve();
+  await vi.waitFor(() => expect(store.work.waitingSessions()).toEqual([]));
+  expect(next.turns).toHaveLength(refused ? 1 : 0);
+  expect(store.work.get(sessionId, "d").receipt?.deliveredToTurnId).toBe(refused ? next.turns[0]!.id : turnId);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
+import { readDelegation } from "../mcp/read-session.js";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
@@ -152,11 +153,11 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
   };
-  const inside = (session: Session) => {
+  const inside = (session: Session, explain = false) => {
     // 总管自己的目录不算负责的项目，但它可以读自己。
     if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
-    return core.links.path(session).includes(sessionId);
+    return store.delegationPath(session, true, explain ? sessionId : undefined).includes(sessionId);
   };
   switch (command.type) {
     case "ListRemoteRuntimes":
@@ -188,9 +189,11 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "ListSessions":
       if (command.projectId && !allowed(command.projectId)) deny();
-      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(inside) };
+      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(session => inside(session)) };
+    case "ReadDelegation": return readDelegation(store, sessionId, command);
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
+      store.work.resolve(sessionId, command.delegationId);
       if (command.sourceProjectId && !allowed(command.sourceProjectId)) deny();
       if (!command.workspaceProvider && remoteIntent(command, core.deviceId)) {
         if (command.fetch || !(command.targetDeviceId || command.targetPeerId)) deny();
@@ -221,32 +224,36 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       if (command.projectId && !allowed(command.projectId)) deny();
       return;
     }
-    case "CancelDelegation":
+    case "CancelDelegation": {
       if (command.sessionId !== sessionId) deny();
-      if (!live.remoteDelegations.has(command.delegationId)) {
-        const item = store.work.find(sessionId, command.delegationId);
+      const item = store.work.resolve(sessionId, command.delegationId);
+      if (!item?.takenOverBy && !live.remoteDelegations.has(command.delegationId)) {
         const pending = core.pendingDelegation(sessionId, command.delegationId);
         if (item?.delegation.targetPeerId || (pending && !pending.workspaceProvider && remoteIntent(pending, core.deviceId))) deny();
       }
       return;
+    }
     case "GetDelegationTree": {
       if (command.sessionId !== sessionId) deny();
       const tree = core.links.tree(parent, core.deviceId);
       tree.delegations = tree.delegations.filter(d => !d.targetPeerId ||
-        (d.parentSessionId === sessionId && live.remoteDelegations.has(d.id)));
+        (d.parentSessionId === sessionId && (live.remoteDelegations.has(d.id) || !!store.work.inherited(sessionId, d.id))));
       return core.remote ? core.remote.merge(tree) : tree;
     }
-    case "SendRemoteMessage":
+    case "SendRemoteMessage": {
       if (command.key.parentSessionId !== sessionId) deny();
+      const item = store.work.resolve(sessionId, command.key.delegationId);
+      if (item) command.key.parentSessionId = item.delegation.parentSessionId;
       return;
+    }
     case "GetSnapshot":
     case "Subscribe":
-      if (!inside(store.session(command.sessionId))) deny();
+      if (!inside(store.session(command.sessionId), true)) deny();
       return;
     case "SendTurn":
     case "SteerTurn":
     case "CancelSession":
-      if (core.links.path(parent).includes(command.sessionId)) {
+      if (store.delegationPath(parent, true).includes(command.sessionId) || core.links.path(parent).includes(command.sessionId)) {
         if (command.type === "CancelSession") deny();
         fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
       }
@@ -257,7 +264,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
           (elsewhere(command.sessionId) || !inside(store.session(command.sessionId)))) {
         return core.reference(live, { type: "ReplyToReference", sessionId: command.sessionId, text: command.text }, signal);
       }
-      if (!inside(store.session(command.sessionId))) deny();
+      if (!inside(store.session(command.sessionId), true)) deny();
       return;
     default: deny();
   }

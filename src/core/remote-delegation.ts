@@ -218,7 +218,7 @@ export class RemoteDelegations {
       if (!ack) return;
       void this.ack(peerId, ack);
       if (event.revision > link.revision && link.item.notification !== "none" && !link.item.delegation.cancelPending) {
-        this.notify(key.parentSessionId);
+        this.notify(link.item.takenOverBy ?? key.parentSessionId);
       }
     } else if (event.type === "RemoteDelegationChanged") {
       if (event.revision > link.revision) fail("ReceiptGap", "Missing remote receipt");
@@ -243,16 +243,18 @@ export class RemoteDelegations {
   }
 
   async merge(tree: DelegationTree) {
-    const edges = tree.delegations.filter(d => d.targetPeerId && (d.childSessionId ||
-      this.runs.store.remote.outbound({ parentSessionId: d.parentSessionId, delegationId: d.id })));
+    const keys = (edge: Delegation) => ({
+      parentSessionId: this.runs.store.work.inherited(edge.parentSessionId, edge.id) ?? edge.parentSessionId, delegationId: edge.id,
+    });
+    const edges = tree.delegations.filter(d => d.targetPeerId && (d.childSessionId || this.runs.store.remote.outbound(keys(d))));
     const subtrees = await Promise.all(edges.map(async edge => {
-      const key = { parentSessionId: edge.parentSessionId, delegationId: edge.id };
+      const key = keys(edge);
       try {
         const sub = await this.peers.request(edge.targetPeerId!, { type: "GetRemoteDelegationTree", key });
         verify(this.runs.store.remote.outbound(key)!, sub.anchor);
         edge.runtimeId = sub.anchor.runtimeId;
         checkDelegationTree(sub);
-        return sub.delegations;
+        return sub.delegations.map(d => ({ ...d, rootSessionId: tree.rootSessionId, depth: d.depth - sub.anchor.depth + edge.depth }));
       } catch (error) {
         // 电脑还连着，只是这个项目的授权已收回：略去它的下级，不影响同一台电脑上的其他任务。
         if (edge.childSessionId && error instanceof RequestError && error.detail.type === "CommandError" &&

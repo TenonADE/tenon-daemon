@@ -497,22 +497,22 @@ tenon mcp --session "$ROOT"
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派，可选 `group` 按名字指定对话分组 |
 | `list_projects` | 仅协调会话可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
-| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时返回该委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
+| `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时由本机 MCP 用 `ReadDelegation` 读取当前负责的委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `ask_questions` | 话题及开启提问卡的普通对话和 Super Agent 主对话，批量提问后立即结束本轮 |
 | `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
-| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
+| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
-有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试、查树和取消限当前 Run 派出的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
+有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）和 `mirrors`（所有在线电脑的 Runtime，`workspaceProviders` 非空才能用 remote hand）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试限当前 Run 派出的委派，查树和取消也允许接手的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
 
 `delegate` 的 `group` 在新任务的项目或它所在的项目分组里找同名的对话分组，有就加入，没有就新建，跨机时两台电脑用同一个 ID。不能进组时照常派出，返回的 `ungroupedReason` 写明原因。派出前会向已连接的电脑查询分组，最多等 5 秒。规则见[协议说明](../protocol/docs/delegation.md#指定对话分组)。
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 766 tokens，开启时 882 tokens，启用了工作区提供者时 933 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 776 tokens，开启时 883 tokens，启用了工作区提供者时 934 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
@@ -593,7 +593,9 @@ tenon injections "$NEXT_ID"
 tenon send "$NEXT_ID" "继续检查"
 ```
 
-普通会话在轮次之间用 `Handoff` 切到新会话。新会话沿用项目、工作区、插件绑定、委派授权和注入偏好，关闭无人值守。目标配置选项与创建会话相同，省略时用目标默认值。原会话只追加 `handoffTo`，原有 Run、委派关系和回执去向不变。总管和话题在原会话更换上下文，省略配置时沿用原配置。
+普通会话在轮次之间用 `Handoff` 切到新会话。新会话沿用项目、工作区、插件绑定、委派授权和注入偏好，关闭无人值守。目标配置选项与创建会话相同，省略时用目标默认值。原会话保留原 Run 并追加 `handoffTo`。未结束的委派和排队中的结果由新会话接手，通知、运行中审批和取消随接手者转移。原任务卡继续更新，`takenOverBy` 指向最后接手的会话，用户仍可从原卡取消。已送达的终态任务、插件消息、话题和交接后新派的任务留在原会话。总管和话题在原会话更换上下文，省略配置时沿用原配置。
+
+接手的委派保留原始父会话、任务 ID 和跨机键。接手过的任务 ID 不能复用，重名时用其他 ID 派发。
 
 `PreviewHandoff` 只整理普通会话的历史。交接时重新整理，首条 `handoff` 展示来源和分段，随下一次普通输入发送一次。总计最多 32,000 估算 token，包含最近对话、更早的用户原话、最近一次压缩的正文（如有）、改过的文件、最近三轮的命令和成败、未结束和最近五个已结束的委派任务。连续交接直接整理各次交接前的原文。
 

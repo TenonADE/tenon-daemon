@@ -58,6 +58,18 @@ const collaboration = `
     session_id TEXT NOT NULL, id TEXT NOT NULL, item_id TEXT NOT NULL, command TEXT NOT NULL,
     PRIMARY KEY (session_id, id), FOREIGN KEY (session_id, item_id) REFERENCES items(session_id, id)
   ) STRICT;
+  -- 接手过的 ID 始终保留，连续交接只认最后一条。原卡片、回执和跨机键仍按 parent_id 定位。
+  CREATE TABLE IF NOT EXISTS delegation_handoffs (
+    session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, parent_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, id), FOREIGN KEY (parent_id, id) REFERENCES delegation_keys(session_id, id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS handoffs_by_origin ON delegation_handoffs(parent_id, id);
+  CREATE VIEW IF NOT EXISTS delegation_owners AS
+    SELECT session_id AS owner, session_id, id FROM delegation_keys k WHERE NOT EXISTS (
+      SELECT 1 FROM delegation_handoffs WHERE parent_id = k.session_id AND id = k.id)
+    UNION ALL
+    SELECT session_id, parent_id, id FROM delegation_handoffs h WHERE rowid = (
+      SELECT max(rowid) FROM delegation_handoffs WHERE parent_id = h.parent_id AND id = h.id);
   CREATE TABLE IF NOT EXISTS reports (
     session_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
     turn_id TEXT NOT NULL, pending TEXT, delivered_to TEXT,

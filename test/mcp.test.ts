@@ -449,19 +449,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(766);
+  const original = await measure(776);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("a0c44897c31dad6f60bcb29b76d071814bb1b255d6ac77f0ba30c34c6631a590");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("94577d86a0d4d47c96964c89d806a5e1a1246484ae4f7a0d5ae8f98b0272873e");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(882);
+  await measure(883);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(882);
+  await measure(883);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(766)).toBe(original);
+  expect(await measure(776)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
@@ -872,4 +872,72 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   }
   expect(await mcp.call("send_message", { delegationId: "check", messageId: "m1", text: "more" })).toEqual({ type: "Ok" });
   expect((await mcp.call("send_message", { delegationId: "gone", text: "x" }, true)).message).toMatch(/messageId: [0-9a-f-]{36}$/);
+});
+
+it("交接后 MCP 只有新会话能发消息、按版本读结果和取消，不能回读原会话", async () => {
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string });
+  const { client, files, runtime, create } = await launch(new FakeRuntime(), next);
+  const { id: sessionId } = await create();
+  const old = await stdio(files.socket, sessionId);
+  const job = { delegationId: "d", task: "wait", canDelegate: false, targetRuntimeId: runtime.id };
+  const { childSessionId } = await old.call("delegate", job);
+  const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
+  const { id } = await client.request({ type: "Handoff", sessionId, toRuntimeId });
+  const owner = await stdio(files.socket, id);
+  expect(await owner.call("delegate", job, true)).toMatchObject({ code: "DelegationConflict" });
+  expect(await owner.call("read_session", { sessionId }, true)).toMatchObject({ code: "PermissionDenied" });
+  for (const args of [{ delegationId: "d" }, { sessionId: childSessionId }]) {
+    for (const tool of ["send_message", "read_session", "cancel"]) {
+      const error = await old.call(tool, tool === "send_message" ? { ...args, text: "wrong" } : args, true);
+      expect(error).toMatchObject({ code: "PermissionDenied", message: expect.stringContaining(id) });
+    }
+  }
+  expect((await owner.call("get_delegation_tree")).delegations).toMatchObject([{ parentSessionId: id, childSessionId }]);
+  expect(await owner.call("send_message", { delegationId: "d", text: "first" })).toEqual({ type: "Ok" });
+  await vi.waitFor(() => expect(next.turns).toHaveLength(1));
+  await owner.call("send_message", { sessionId: childSessionId, text: "second" });
+  await vi.waitFor(() => expect(next.turns).toHaveLength(2));
+  expect((await owner.call("read_session", { delegationId: "d", revision: 1 })).items[0].text).toBe("first");
+  expect((await owner.call("read_session", { delegationId: "d" })).items[0].text).toBe("second");
+  await owner.call("send_message", { delegationId: "d", text: "wait" });
+  await owner.call("cancel", { delegationId: "d" });
+  await vi.waitFor(async () => expect((await owner.call("get_delegation_tree")).delegations[0].state).toBe("cancelled"));
+});
+
+it.each([true, false])("交接过程中子任务申请审批，接手者能使用审批工具 %s", async enabled => {
+  const next = Object.assign(new FakeRuntime(), { harness: "next" as string, holdApprovals: true });
+  next.capabilities.sessionMcp = enabled;
+  const { client, files, runtime, create, driver } = await launch(new FakeRuntime(), next);
+  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  const { id: sessionId } = await create();
+  const old = await stdio(files.socket, sessionId);
+  const { childSessionId } = await old.call("delegate", { delegationId: "d", task: "wait", notification: "none",
+    canDelegate: false, targetRuntimeId: runtime.id });
+  const approval = async () => (await client.request({ type: "GetSnapshot", sessionId: childSessionId })).items.find(i => i.type === "approval");
+  const gate = Promise.withResolvers<void>();
+  const open = next.startSession.bind(next);
+  vi.spyOn(next, "startSession").mockImplementation(async input => { await gate.promise; return open(input); });
+  const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;
+  const handoff = client.request({ type: "Handoff", sessionId, toRuntimeId });
+  await vi.waitFor(() => expect(next.startSession).toHaveBeenCalledOnce());
+  await client.request({ type: "SteerTurn", sessionId: childSessionId, turnId: driver.turns[0]!.id, text: "approve" });
+  await vi.waitFor(async () => expect(await approval()).toMatchObject({ reviewingSession: sessionId }));
+  const approvalId = (await approval())!.id;
+  gate.resolve();
+  const { id } = await handoff;
+  expect((await client.request({ type: "GetDelegationTree", sessionId: id })).delegations)
+    .toMatchObject([{ childSessionId, state: "awaiting_input" }]);
+  if (!enabled) {
+    expect(await approval()).not.toHaveProperty("reviewingSession");
+    expect(next.turns).toEqual([]);
+    await client.request({ type: "DecideApproval", sessionId: childSessionId, approvalId, decision: "deny" });
+    return;
+  }
+  await vi.waitFor(() => expect(next.turns[0]?.text).toContain(approvalId));
+  expect(await approval()).toMatchObject({ reviewingSession: id });
+  const args = { approvalId, reason: "Read in scope" };
+  expect(await old.call("approve", args, true)).toMatchObject({ code: "PermissionDenied", message: expect.stringContaining(id) });
+  const owner = await stdio(files.socket, id);
+  await owner.call("approve", args);
+  expect(await approval()).toMatchObject({ status: "answered", decidedByAgent: { sessionId: id } });
 });
