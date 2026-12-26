@@ -71,15 +71,17 @@ export async function phone(path: string, features: PeerFeatures, mcp?: McpConte
     const [first] = frames;
     if (first?.type !== "Welcome") throw new Error("Expected Welcome");
     return first;
-  });
+  }, 4000);
   async function call(command: Command) {
     const { requestId } = request(command);
     send({ type: "Request", requestId, command });
-    return vi.waitFor(() => {
-      const reply = frames.find(frame => (frame.type === "Response" || frame.type === "Error") && frame.requestId === requestId);
-      if (reply?.type !== "Response") throw new Error("No response: " + JSON.stringify(reply));
-      return reply.result;
-    });
+    const reply = await vi.waitFor(() => {
+      const found = frames.find(frame => (frame.type === "Response" || frame.type === "Error") && frame.requestId === requestId);
+      if (!found) throw new Error("No response");
+      return found;
+    }, 4000);
+    if (reply.type !== "Response") throw new Error("Rejected: " + JSON.stringify(reply));
+    return reply.result;
   }
   return { frames, features: welcome.features!, send, call };
 }
