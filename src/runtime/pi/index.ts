@@ -32,6 +32,8 @@ function remoteArgs(mcp: boolean, instructions = "", resume?: string) {
   if (resume && !file) fail("PiResumeFailed", "Pi session file not found");
   return ["--session-dir", sessions, ...(file ? ["--session", join(sessions, file)] : []),
     "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-approve",
+    // 不加载扩展时，Pi 启动仍会安装 B 用户设置里缺少的包，离线模式才会跳过。登录刷新和模型请求不受影响。
+    "--offline",
     "--tools", ["read", "bash", "edit", "write", ...(mcp ? ["tool_search"] : [])].join(),
     // 空值也要传，否则 Pi 会读 B 用户的 APPEND_SYSTEM.md。
     "--append-system-prompt", instructions, ...extension("remote-extension")];

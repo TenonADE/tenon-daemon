@@ -246,6 +246,13 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
     expect(existsSync(join(place, "started"))).toBe(false);
   });
 
+  it("不安装 B 用户设置里缺少的 Pi 包", async () => {
+    const { installs, open } = await setup();
+    expect((await run((await open()).native, "go").finished).at(-1)).toMatchObject({ status: "completed" });
+    // Pi 查找已装的包时会问一次全局目录，这条只读，不联网。
+    expect(readFileSync(installs, "utf8")).toBe("npm root -g\n");
+  });
+
   it("对话还开着时换 Run，旧占位目录删掉后仍能续接", async () => {
     const { steps, requests, open } = await setup();
     const first = await open(), id = first.native.nativeSessionId;
