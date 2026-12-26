@@ -17,6 +17,8 @@ class RejectedPrompt {
 
 // 返回首条输入是否已记入原生记录，后续插话逐条交给 confirm。
 export type ReadInputs = (confirm: (text: string) => void) => Promise<boolean>;
+export type EncodedImage = { mimeType: string; data: string };
+export type LoadImages = (images: RuntimeImage[]) => Promise<EncodedImage[]>;
 
 // 并发 prompt 的 end_turn 可能先于插话回执返回。按轮合并原生请求，独立确认每次插话。
 export class AcpPrompts {
@@ -32,15 +34,16 @@ export class AcpPrompts {
   private readonly input: string;
 
   constructor(private rpc: Stdio, private sessionId: string, private active: TurnInbox,
-    { text, images }: RuntimeTurn, private readInputs?: ReadInputs) {
+    { text, images }: RuntimeTurn, private readInputs?: ReadInputs,
+    encoded?: EncodedImage[], private loadImages?: LoadImages) {
     this.input = text;
-    this.submit(text, images);
+    this.submit(text, encoded ?? encodeImages(images));
   }
 
-  private submit(text: string, images?: RuntimeImage[], receipt?: Receipt) {
+  private submit(text: string, images: EncodedImage[], receipt?: Receipt) {
     this.outstanding++;
     void this.rpc.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text },
-      ...encodeImages(images).map(image => ({ type: "image", ...image }))] }, 0)
+      ...images.map(image => ({ type: "image", ...image }))] }, 0)
       .then(result => this.active.push({ result }), error => {
         if (!this.rpc.alive) return this.active.push(error);
         // 同一批数据里的用户回显还可能在队列中，按接收顺序核对送达情况。
@@ -50,10 +53,13 @@ export class AcpPrompts {
 
   async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
     signal.throwIfAborted();
+    const encoded = images?.length
+      ? (this.loadImages ? await untilAbort(this.loadImages(images), signal) : encodeImages(images))
+      : [];
     if (!this.outstanding || this.active.cancelled) fail("TurnNotActive", "ACP turn has ended");
     const receipt = { text, ack: Promise.withResolvers<void>() };
     this.receipts.add(receipt);
-    this.submit(text, images, receipt);
+    this.submit(text, encoded, receipt);
     this.timer ??= setInterval(() => this.active.push({ checkDelivery: true }), 150);
     try {
       await untilAbort(receipt.ack.promise, signal);

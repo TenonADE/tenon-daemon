@@ -44,6 +44,7 @@ function descriptor(option: Option, model: Fields): ModelOptionDescriptor[] {
 export interface AcpAccess {
   defaultApproval?: boolean;
   fullAccessFlag?: boolean;
+  disallow?: PermissionMode[];
   notify?: {
     modes: PermissionMode[];
     set(rpc: Stdio, sessionId: string, access: PermissionMode): void;
@@ -117,6 +118,7 @@ export class AcpConfig {
       if (id === "bypassPermissions") modes.set("full-access", id);
     }
     if (this.access.fullAccessFlag) modes.set("full-access", "default");
+    for (const mode of this.access.disallow ?? []) modes.delete(mode);
     return modes;
   }
 
@@ -162,10 +164,13 @@ export class AcpConfig {
     const selected = permissionMode && this.permissions.get(permissionMode);
     if (permissionMode && !selected) this.unsupported(permissionMode);
     if (planMode && !this.capabilities.planMode) this.unsupported();
+    const allowed = new Set(this.permissions.values());
+    const disallowed = (id?: string) => !!this.access.disallow?.length && !!id && !allowed.has(id);
+    const fallback = this.permissions.get("approval-required") ?? "default";
     const reset = this.current.permissionMode || this.current.planMode;
-    if (!selected && !planMode && !reset && !(planMode === false && this.modeId === "plan")) return;
-    const modeId = planMode ? "plan" : this.access.notify ? "default" :
-      selected ?? (planMode === false && this.originalMode === "plan" ? "default" : this.originalMode);
+    if (!selected && !planMode && !reset && !(planMode === false && this.modeId === "plan") && !disallowed(this.modeId)) return;
+    const restored = (planMode === false && this.originalMode === "plan") || disallowed(this.originalMode) ? fallback : this.originalMode;
+    const modeId = planMode ? "plan" : this.access.notify ? "default" : selected ?? restored;
     if (!modeId) fail("InvalidSessionConfig", "ACP did not report its default mode");
     const sessionId = this.sessionId;
     try {

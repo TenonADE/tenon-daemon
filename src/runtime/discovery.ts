@@ -39,6 +39,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
     listRemoteCommands: driver.listRemoteCommands && ((...args) => driver.listRemoteCommands!(...args)),
     listHostedCommands: driver.listHostedCommands && ((...args) => driver.listHostedCommands!(...args)),
     forkSession: driver.forkSession && ((input, point) => driver.forkSession!(input, point)),
+    remoteCapabilities: driver.remoteCapabilities && (runtime => driver.remoteCapabilities!(runtime)),
     openRemote: driver.openRemote && ((input, host, id) => driver.openRemote!(input, host, id)),
     hostProgram: driver.hostProgram && ((cwd, signal) => driver.hostProgram!(cwd, signal)),
     startSession: input => driver.startSession(input),

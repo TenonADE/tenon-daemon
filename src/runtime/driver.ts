@@ -129,6 +129,8 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   listHostedCommands?(skills: ListRemoteCommands["skills"], signal: AbortSignal): Promise<NativeCommand[]>;
   /** 仅在原生创建前无法精确定位时返回 undefined。发出后失败不能再创建。 */
   forkSession?(input: OpenSession, point: NativeFork): Promise<RuntimeSession | undefined>;
+  /** 远端执行时覆盖的能力；返回 false 表示当前版本或状态不支持远程执行。 */
+  remoteCapabilities?(runtime: Runtime): Partial<RuntimeCapabilities> | false;
   /** 仅用 host 访问项目，input.project.path 是空占位目录。 */
   openRemote?(input: OpenSession, host: RemoteHost, resumeId?: string): Promise<RuntimeSession>;
   startSession(input: OpenSession): Promise<RuntimeSession>;

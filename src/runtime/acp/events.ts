@@ -88,7 +88,8 @@ export class AcpItems extends Items {
   private readonly terminals = new Map<string, string>();
   private readonly unknown = new Set<string>();
 
-  constructor(private toolMeta?: string) { super(); }
+  constructor(private toolMeta?: string,
+    private translateTool?: (id: string, update: Fields, before?: RuntimeTool) => RuntimeTool | undefined) { super(); }
 
   get finalText() {
     const reply = this.replyId && this.items.get(this.replyId);
@@ -114,8 +115,11 @@ export class AcpItems extends Items {
       this.segment++;
       this.replyId = undefined;
     }
+    const before = current?.type === "tool" ? current : undefined;
+    const translated = this.translateTool?.(id, update, before);
+    if (translated) return translated;
     const meta = this.toolMeta ? object(object(update._meta)[this.toolMeta]) : undefined;
-    return acpTool(id, update, current?.type === "tool" ? current : undefined, meta);
+    return acpTool(id, update, before, meta);
   }
 
   *read(update: Fields): Generator<RuntimeEvent> {

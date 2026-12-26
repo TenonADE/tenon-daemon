@@ -1,8 +1,10 @@
+import { fail } from "../../core/errors.js";
 import { probeEnv, runCli } from "../discovery.js";
 import type { RuntimeEvent } from "../driver.js";
 import { agyQuota } from "../quota.js";
 import { object, string, type Fields, type Launch } from "../stdio.js";
 import { agyLog, AgyReader } from "./agy-log.js";
+import { AgyRemote, listAgyHostedCommands, listAgyRemoteCommands } from "./agy-remote.js";
 import { AgyChildren } from "./children.js";
 import { atLeast, createAcpDriver, type TurnLog } from "./client.js";
 
@@ -10,26 +12,50 @@ export function agyTurnUsage(meta: Fields) {
   return object(meta.antigravity).turnUsage;
 }
 
+const remoteDeny = ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"];
+
 export function createAgyDriver(command = "agy", launch?: Launch) {
   return createAcpDriver({
     harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
     capabilities: { resume: true, plan: false, contextCompaction: false },
     turnUsage: agyTurnUsage,
-    args(tools) {
-      if (!tools) return ["acp"];
-      const allow = tools.map(name => `mcp(tenon/${name})`);
-      return ["--settings", JSON.stringify({ permissions: { allow } }), "acp"];
+    args(tools, remote, full) {
+      const allow = tools?.map(name => `mcp(tenon/${name})`);
+      if (!remote) {
+        if (!allow?.length) return ["acp"];
+        return ["--settings", JSON.stringify({ permissions: { allow } }), "acp"];
+      }
+      const permissions = {
+        deny: remoteDeny,
+        ...(!full ? { ask: ["mcp(tenon-host/*)"] } : {}),
+        ...(allow?.length ? { allow } : {}),
+      };
+      const settings = {
+        permissions,
+        ...(!full ? { toolPermission: "request-review" } : {}),
+      };
+      return ["--settings", JSON.stringify(settings), "acp", "--agent", "tenon-remote"];
     },
+    remoteCapabilities(runtime) {
+      if (runtime.cliVersion !== undefined && !atLeast(runtime.cliVersion, 6, 4)) return false;
+      return { permissionModes: runtime.capabilities.permissionModes.filter(mode => mode !== "auto") };
+    },
+    listRemoteCommands: listAgyRemoteCommands,
+    listHostedCommands: listAgyHostedCommands,
+    openRemote: (input, host) => AgyRemote.open(input, host),
     async refreshQuota(signal) {
       const { stdout } = await runCli(command, ["usage", "--json"], { signal, env: probeEnv("agy"), timeout: 30_000 });
       return agyQuota(JSON.parse(stdout));
     },
-    initialize(info) {
+    initialize(info, _config, _questionTools, remote) {
       const version = string(object(info.agentInfo).version);
+      if (remote && !atLeast(version, 6, 4)) {
+        fail("RemoteRuntimeUnavailable", "agy 1.6.4 or later is required for remote execution");
+      }
       const native = atLeast(version, 6, 1);
       return {
         version, steer: native, contextCompaction: native, subagents: native,
-        access: { defaultApproval: true, fullAccessFlag: atLeast(version, 5, 9) },
+        access: { defaultApproval: true, fullAccessFlag: atLeast(version, 5, 9), ...(remote ? { disallow: ["auto"] } : {}) },
         forkBoundary: native ? async id => (await agyLog(id))?.stamp : undefined,
         startLog: native ? startLog : undefined,
       };

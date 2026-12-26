@@ -114,6 +114,8 @@ export class RemoteTools {
 
   constructor(private readonly host: RemoteHost, private readonly cwd: string) { this.shell = cwd; }
 
+  get currentCwd() { return this.shell; }
+
   /** 搜索实际落在哪个目录或文件上，权限判断与执行共用。 */
   target(name: string, input: Input) {
     if (name !== "Glob") return resolve(this.cwd, input.file_path ?? input.path ?? ".");
