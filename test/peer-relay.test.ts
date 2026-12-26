@@ -229,7 +229,7 @@ describe.skipIf(!relayBuilt)("两个 daemon 进程和真实 relay", () => {
     expect(elapsed).toBeLessThan(3500);
     b.child.kill("SIGCONT");
     await online();
-    expect(a.routes()).toEqual(["connect:relay", "connect:relay"]);
+    await until(() => expect(a.routes()).toEqual(["connect:relay", "connect:relay"]));
   }, 40_000);
 
   it("A 新 B 旧：经 relay 照常交办，地址变化不推送，重新登记后切到直连，静默时不误断", async () => {
