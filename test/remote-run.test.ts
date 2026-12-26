@@ -190,6 +190,21 @@ it("同一台电脑同一 Runtime 可在镜像和远程执行之间双向交接"
   ]);
 });
 
+it("插件面板在远程执行会话中拿到 A 的工作目录，在镜像会话中打不开", async () => {
+  const driver = new FakeRuntime();
+  const { a, client, remote, targetRuntimeId, create } = await setup(Object.assign(driver, { openRemote: driver.startSession.bind(driver) }));
+  const { peerId } = remote;
+  const path = resolve("test/fixtures/plugins/panels");
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId: "panels", enabled: true });
+  await client.request({ type: "SetRemoteExecution", peerId, runtimeId: targetRuntimeId, enabled: true });
+  const exec = await client.request({ type: "CreateSession", projectId: "work", runtimeId: targetRuntimeId, remote: { peerId } });
+  const openPanel = (sessionId: string) => client.request({ type: "OpenPluginPanel", pluginId: "panels", viewId: "web", sessionId });
+  expect((await openPanel(exec.id)).context).toMatchObject({ projectId: "work", projectRoot: a.home, cwd: a.home });
+  await expect(openPanel((await create()).id)).rejects.toThrow("This view requires a project on this computer");
+});
+
 it("远端准备失败不留下新会话和交接记录", async () => {
   const { a, client, runtimeId, targetRuntimeId, settings, remote, snap } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", projectId: "work", runtimeId });

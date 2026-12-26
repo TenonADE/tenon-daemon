@@ -457,6 +457,8 @@ tenon delegation cancel "$ROOT" verify
 - B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
 - A 在会话的实际工作区启动 Bash，文件和命令均按本机用户权限访问。UTF-8 文件、项目规则包、搜索结果和命令合计输出分别限 8 MiB。每个 Run 最多并行 32 个调用。断线时杀掉命令进程组，写入和执行中的调用报告结果不明，不重试。
 - 搜索优先用 rg。没有 rg 时用 Git 列出已跟踪和未忽略的文件，普通目录用 Node glob 跳过隐藏目录和 `node_modules`。内容搜索使用逐行 JavaScript 正则，跳过超过 8 MiB、不可读或含 NUL 的文件，正则语法和输出路径格式可与 rg 不同。
+- 文件、Git、终端等插件在 A 运行，照常拿到会话的实际工作区。只有镜像会话拿不到目录。
+- 不能使用时返回专门的错误码，见[协议](../protocol/docs/plugins.md#远程执行)。
 
 ### 镜像
 

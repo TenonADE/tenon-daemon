@@ -65,7 +65,7 @@ export class HostedRuns {
     const access = this.plugins.peers.lan.authorize(source, { type: "WatchRemoteRun", runId: command.runId });
     requireMode(access, "full-access", record.permissionMode, record.unattended, runtime);
     requireMode(access, "full-access", permission(runtime, record.config, native), record.unattended, runtime);
-    if (!record.workspaceProvider && access !== "full") fail("PermissionDenied", "Remote execution requires full access");
+    if (!record.workspaceProvider && access !== "full") fail("RemoteFullAccessRequired", "Remote execution requires full access");
     if (record.workspaceProvider && !this.plugins.providers().includes(record.workspaceProvider)) fail("PluginUnavailable", "Provider disabled");
     if (run.lifetime.signal.aborted) fail("Cancelled", "Remote Run closed");
   }
@@ -170,7 +170,7 @@ export class HostedRuns {
       if (mcp) requireCapability(runtime, "sessionMcp");
       if (previous) requireCapability(runtime, "resume");
       if (!workspaceProvider) {
-        if (!driver.openRemote) fail("RuntimeUnsupported", "Remote execution unavailable");
+        if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
         const root = join(dirname(this.runs.config), "remote-runs");
         mkdirSync(root, { recursive: true });
         // 原生历史可能按 cwd 归档。只重建本机记录里已清理的目录，不复用仍被占用的目录。

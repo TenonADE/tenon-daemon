@@ -41,7 +41,9 @@ async function collect<T>(stream: AsyncIterable<T>) {
   return result;
 }
 
-const denied = { detail: { code: "PermissionDenied" } };
+const failed = (code: string) => ({ detail: { code } });
+const denied = failed("PermissionDenied");
+const disabled = failed("RemoteExecutionDisabled");
 async function setup(sessionMcp = true) {
   const { client, daemon, home, runtime } = await launch();
   const driver = new Driver();
@@ -77,10 +79,12 @@ it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已�
   const { client, grant, key, driver, peer, enable, create, home, snap } = await setup();
   const list = async () => (await client.request({ type: "ListRemoteRuntimes" })).runtimes[0];
   expect(await list()).toMatchObject({ remoteExecution: true, remoteExecutionEnabled: false });
-  await expect(create()).rejects.toMatchObject(denied);
+  await expect(create()).rejects.toMatchObject(disabled);
   await expect(peer.request({ type: "SetRemoteExecution", ...key, enabled: true })).rejects.toMatchObject(denied);
+  await grant("read-only");
+  await expect(enable()).rejects.toMatchObject(failed("RemoteReadOnly"));
   await grant("collaborate");
-  await expect(enable()).rejects.toMatchObject(denied);
+  await expect(enable()).rejects.toMatchObject(failed("RemoteFullAccessRequired"));
   await expect(peer.request({ type: "OpenRemoteRun", runId: "other", sessionId: "s", runtimeId: key.runtimeId,
     config: {}, unattended: false, tools: [] })).rejects.toMatchObject(denied);
   await grant("full");
@@ -90,7 +94,7 @@ it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已�
   const { id } = await create();
   const runId = (await snap(id)).entities.find(e => e.type === "Run")!.id;
   await enable(false);
-  await expect(create()).rejects.toMatchObject(denied);
+  await expect(create()).rejects.toMatchObject(disabled);
   await grant("collaborate");
   await vi.waitFor(() => expect(existsSync(driver.cwd)).toBe(false));
   await expect(driver.host.writeFile("closed", "bad")).rejects.toThrow(/disconnected/);
@@ -108,7 +112,7 @@ it("交接到未启用的远程执行目标被拒绝，启用后打开失败也�
   const handoff = { type: "Handoff", sessionId, toRuntimeId: key.runtimeId, remote: { peerId: key.peerId } } as const;
   const before = await snap(sessionId);
   const open = vi.spyOn(driver, "openRemote");
-  await expect(client.request(handoff)).rejects.toMatchObject(denied);
+  await expect(client.request(handoff)).rejects.toMatchObject(disabled);
   expect(open).not.toHaveBeenCalled();
   expect(await snap(sessionId)).toEqual(before);
   await enable();
@@ -141,7 +145,7 @@ it("驱动没有 openRemote 时不开放远程执行，也不改用本地启动"
   const { client, driver, enable, create } = await setup();
   Object.assign(driver, { openRemote: undefined });
   expect((await client.request({ type: "ListRemoteRuntimes" })).runtimes[0]?.remoteExecution).toBe(false);
-  const unsupported = { detail: { code: "RuntimeUnsupported" } };
+  const unsupported = failed("RemoteRuntimeUnavailable");
   await expect(enable()).rejects.toMatchObject(unsupported);
   await expect(create()).rejects.toMatchObject(unsupported);
   expect(driver.started).toEqual([]);
