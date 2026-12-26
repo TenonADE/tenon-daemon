@@ -296,7 +296,7 @@ class PiSession implements RuntimeSession {
             const match = [...this.pending].find(row => row.text === text);
             match?.receipt.resolve(true);
             if (match) this.pending.delete(match);
-          }
+          } else callbacks.inputAccepted?.(true);
           initial = false;
         }
         if (this.children) yield* this.children.read(frame);

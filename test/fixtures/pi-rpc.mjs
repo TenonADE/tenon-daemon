@@ -79,6 +79,7 @@ for await (const frame of frames(process.stdin)) {
     if (message === "native-title") state.sessionName = "Pi title";
     reply({ disposition: "started" });
     user(message);
+    if (process.argv[2] === "receipt-echoed" && message.startsWith('<tenon-event kind="receipt">')) process.exit(1);
     if (message === "wake") {
       finish("primary");
       // Pi 1.11.0 的 triggerTurn 会紧跟在上一条 agent_settled 后自行开轮。

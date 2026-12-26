@@ -95,7 +95,7 @@ function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => v
 it.each([
   ["agy", "receipt-rejected", true], ["grok", "receipt-rejected", true], ["pi", "receipt-rejected", true],
   ["agy", "receipt-executing", false], ["agy", "receipt-logged", false],
-  ["grok", "receipt-error", false], ["pi", "receipt-error", false],
+  ["grok", "receipt-error", false], ["pi", "receipt-error", false], ["pi", "receipt-echoed", false],
 ] as const)("%s 回执唤醒 %s，只有明确拒收才整批重送一次", async (harness, flavor, refused) => {
   const f = fixture(harness, undefined, flavor);
   if (harness === "agy") {
@@ -113,7 +113,9 @@ it.each([
   const delivered = () => ids.map(id => store.work.get(sessionId, id).receipt?.deliveredToTurnId);
   await vi.waitFor(() => expect(pending()).toEqual(ids));
   const native = await f.open();
-  const wake = vi.spyOn(core.runs.live.get(sessionId)!.native, "sendTurn").mockImplementationOnce(native.sendTurn.bind(native));
+  const parent = core.runs.live.get(sessionId)!.native;
+  Object.defineProperty(parent, "alive", { get: () => native.alive });
+  const wake = vi.spyOn(parent, "sendTurn").mockImplementationOnce(native.sendTurn.bind(native));
   await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
   await vi.waitFor(() => expect(core.runs.live.has(sessionId)).toBe(false));
   const first = wake.mock.calls[0]![0];
