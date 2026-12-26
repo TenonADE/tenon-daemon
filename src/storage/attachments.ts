@@ -1,9 +1,10 @@
 import {
   appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync,
 } from "node:fs";
+import { hash, randomUUID } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { Attachment, AttachmentData, AttachmentUpload, UploadAttachment } from "@tenonade/protocol";
+import type { Attachment, AttachmentData, AttachmentUpload, ToolItem, UploadAttachment } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { privateDirectory } from "../paths.js";
 import type { RuntimeImage } from "../runtime/driver.js";
@@ -83,6 +84,27 @@ export class Attachments {
     renameSync(partial, this.path(attachment));
     this.db.prepare("INSERT INTO attachments(id, payload) VALUES (?, ?)").run(id, JSON.stringify(attachment));
     return { type: "AttachmentUpload", received, attachment };
+  }
+
+  /** 大图放进已有的私有附件存储，事件只记引用。名称把图片绑定到产生它的会话和工具。 */
+  preserveImages(sessionId: string, item: ToolItem): ToolItem {
+    return { ...item, content: item.content.map((block, index) => {
+      if (block.type !== "ref" || !/^data:image\/(png|webp|jpe?g|gif);base64,/i.test(block.uri)) return block;
+      const data = block.uri.slice(block.uri.indexOf(",") + 1);
+      const size = Buffer.byteLength(data, "base64");
+      if (!size || size > 20 * 1024 * 1024) return block;
+      const name = hash("sha256", JSON.stringify([sessionId, item.id, index]));
+      const attachment = this.upload({ type: "UploadAttachment", attachmentId: randomUUID(), name, data, size, offset: 0 }).attachment;
+      if (!attachment) return block;
+      this.markSent([attachment]);
+      return { ...block, uri: "tenon-image:stored:" + attachment.id, title: block.title === block.uri ? "image" : block.title };
+    }) };
+  }
+
+  storedImage(sessionId: string, itemId: string, index: number, id: string) {
+    const image = this.find(id);
+    if (!image || image.name !== hash("sha256", JSON.stringify([sessionId, itemId, index]))) fail("NotFound", "Unknown tool image");
+    return this.bytes(this.path(image), 0, image.size);
   }
 
   read(id: string, offset = 0): AttachmentData {

@@ -1,12 +1,15 @@
-import { randomBytes } from "node:crypto";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { historicalImage } from "../src/runtime/codex/history.js";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PhotonImage } from "@silvia-odwyer/photon-node";
 import type { ReadSessionImage, SessionImageData, SessionItem, ToolItem } from "@tenonade/protocol";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { imageReferences } from "../src/core/session-images.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../src/peers/features.js";
 import { launch, phone } from "./socket.js";
+import { imageVersion } from "../src/storage/image-version.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
 
@@ -20,7 +23,7 @@ function picture() {
 async function setup(harness = "codex") {
   const project = testProject();
   const driver = Object.assign(new FakeRuntime(), { harness });
-  const { call, store, create, core } = testCore(driver, project);
+  const { call, store, create, core } = testCore(driver, project, join(tempHome(), "session-test.sqlite"));
   const { id: sessionId } = await create();
   const read = (options: Partial<ReadSessionImage>) => call({ type: "ReadSessionImage", sessionId, ...options }) as Promise<SessionImageData>;
   const add = async (path: string, extra: Partial<ToolItem> = {}) => {
@@ -28,7 +31,7 @@ async function setup(harness = "codex") {
     if (turn.type !== "Turn") throw new Error("Expected turn");
     await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
     const item: ToolItem = { type: "tool", id: turn.id + ":view", turnId: turn.id, kind: "read", title: "image_view",
-      locations: [{ path }], rawInput: path, status: "completed", content: [], ...extra };
+      locations: [{ path }], rawInput: path, imageVersion: imageVersion(path), status: "completed", content: [], ...extra };
     store.commit(sessionId, [{ type: "ItemAdded", item }]);
     return item;
   };
@@ -102,6 +105,61 @@ it("不接受其他驱动同名工具冒充 Codex，内嵌图在快照和事件�
   const target = { itemId: item.id, contentIndex: 0 };
   const thumb = await read(target);
   expect((await read({ ...target, version: thumb.version })).data).toBe(bytes.toString("base64"));
+});
+
+it("旧 Codex 图片只按本机已登记线程、事件 ID、路径和对应的原生输出回读", async () => {
+  const root = tempHome();
+  vi.stubEnv("CODEX_HOME", root);
+  vi.stubEnv("CODEX_SQLITE_HOME", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const thread = randomUUID();
+  mkdirSync(join(root, "sessions"));
+  const path = join(root, "sessions", "rollout-test-" + thread + ".jsonl");
+  const db = new DatabaseSync(join(root, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT, agent_path TEXT)");
+  db.prepare("INSERT INTO threads VALUES (?, ?, null)").run(thread, path);
+  db.close();
+  const call = (call_id: string) => ({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id } });
+  const image = (id: string) => ({ type: "event_msg", payload: { type: "item_completed", thread_id: thread,
+    item: { type: "ImageView", id, path: "file:///tmp/" + id + ".png" } } });
+  const result = (call_id: string, urls: string[]) => ({ type: "response_item", payload: { type: "custom_tool_call_output", call_id,
+    output: urls.map(image_url => ({ type: "input_image", image_url })) } });
+  const input = "data:image/png;base64,";
+  writeFileSync(path, [{ type: "session_meta", payload: { id: thread } }, call("one"), image("first"), image("second"),
+    result("one", [input + "YQ==", input + "Yg=="]), call("two"), image("third"), result("other", [input + "Yw=="])]
+    .map(item => JSON.stringify(item)).join("\n"));
+  const read = (id: string, file = id, native = thread) => historicalImage(native, id, "/tmp/" + file + ".png", new AbortController().signal);
+  expect((await read("second"))?.toString()).toBe("b");
+  expect(await read("first", "second")).toBeUndefined();
+  expect(await read("first", "first", randomUUID())).toBeUndefined();
+  expect(await read("third")).toBeUndefined();
+});
+
+it("大于事件上限的内嵌图写库前保存，历史消息仍能分段还原", async () => {
+  const { read, add, store, sessionId } = await setup("claude");
+  const bytes = Buffer.concat([picture(), Buffer.alloc(100_000)]);
+  const uri = "data:image/png;base64," + bytes.toString("base64");
+  const item = await add("work.png", { title: "Read", content: [{ type: "ref", uri, title: "work.png", mimeType: "image/png" }] });
+  const saved = store.item(sessionId, item.id);
+  expect(saved).toMatchObject({ content: [{ type: "ref", uri: expect.stringMatching(/^tenon-image:stored:/) }] });
+  const target = { itemId: item.id, contentIndex: 0 };
+  const { version } = await read(target);
+  const first = await read({ ...target, version, offset: 0 });
+  const last = await read({ ...target, version, offset: 512 * 1024 });
+  expect(Buffer.concat([Buffer.from(first.data, "base64"), Buffer.from(last.data, "base64")]).equals(bytes)).toBe(true);
+});
+
+it("整体替换父目录不能使旧文件继承目录外图片的授权", async () => {
+  const { read, add } = await setup();
+  const root = tempHome();
+  for (const dir of ["old", "other"]) {
+    mkdirSync(join(root, dir));
+    writeFileSync(join(root, dir, "same.png"), picture());
+  }
+  const { id: itemId } = await add(join(root, "old", "same.png"));
+  renameSync(join(root, "old"), join(root, "previous"));
+  renameSync(join(root, "other"), join(root, "old"));
+  await expect(read({ itemId })).rejects.toMatchObject({ detail: { code: "ImageChanged" } });
 });
 
 it("MCP 不能协商用户取图能力", async () => {

@@ -4,12 +4,8 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "engines": {
-    "node": "24.x"
-  },
-  "bin": {
-    "tenon": "dist/cli.js"
-  },
+  "engines": { "node": "24.x" },
+  "bin": { "tenon": "dist/cli.js" },
   "scripts": {
     "lint": "oxlint src test",
     "test": "vitest run",

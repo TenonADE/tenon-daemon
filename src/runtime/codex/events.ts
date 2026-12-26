@@ -1,4 +1,5 @@
 import type { DiffContent, ItemStatus, PlanStep } from "@tenonade/protocol";
+import { imageVersion } from "../../storage/image-version.js";
 import { turnError } from "../failure.js";
 import { turnDiff, unifiedDiff } from "../diff.js";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
@@ -247,7 +248,8 @@ export class CodexItems extends Items {
         yield this.put(webSearch(id, item, state));
         break;
       case "imageView":
-        yield this.put({ ...tool(id, "read", "image_view", item.path, state), locations: [{ path: idOf(item.path) }] });
+        yield this.put({ ...tool(id, "read", "image_view", item.path, state), locations: [{ path: idOf(item.path) }],
+          ...(state === "completed" && { imageVersion: imageVersion(item.path) }) });
         break;
       case "contextCompaction":
         yield this.put({ type: "compaction", id, status: state });

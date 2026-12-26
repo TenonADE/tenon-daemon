@@ -1,8 +1,10 @@
 import { hash } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat as fileStat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Message, ReadSessionImage, SessionImageData, SessionItem, ToolItem } from "@tenonade/protocol";
+import { historicalImage } from "../runtime/codex/history.js";
+import { versionOf } from "../storage/image-version.js";
 import { attachmentChunk, mimeType } from "../storage/attachments.js";
 import { dimensions } from "../storage/avatars.js";
 import type { Core } from "./core.js";
@@ -12,11 +14,14 @@ import { thumbnail } from "./thumbnail.js";
 const maxBytes = 20 * 1024 * 1024;
 const embedded = /^data:image\/(?:png|gif|webp|jpe?g);base64,/i;
 
-/** 只改协商了按需取图的用户连接。数据库和旧端保留原始工具内容。 */
+const stored = /^tenon-image:stored:([a-f0-9-]{36})$/;
+const imageUri = (uri: string) => embedded.test(uri) || stored.test(uri);
+
+/** 只改协商了按需取图的用户连接。不改动原始记录。 */
 function withoutImages(item: SessionItem): SessionItem {
-  if (item.type !== "tool" || !item.content.some(b => b.type === "ref" && embedded.test(b.uri))) return item;
+  if (item.type !== "tool" || !item.content.some(b => b.type === "ref" && imageUri(b.uri))) return item;
   return { ...item, content: item.content.map((block, index) =>
-    block.type === "ref" && embedded.test(block.uri)
+    block.type === "ref" && imageUri(block.uri)
       ? { ...block, uri: "tenon-image:" + index, title: block.title === block.uri ? "image" : block.title } : block) };
 }
 
@@ -28,10 +33,6 @@ export function imageReferences(frame: Message): Message {
     return { ...frame, event: { ...frame.event, item: withoutImages(frame.event.item) } };
   }
   return frame;
-}
-
-function versionOf(stat: BigIntStats) {
-  return hash("sha256", [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join("/"));
 }
 
 function changed(): never {
@@ -75,7 +76,15 @@ async function preview(bytes: Buffer, version: string, signal: AbortSignal) {
 function trustedView(core: Core, sessionId: string, tool: ToolItem) {
   if (tool.title !== "image_view" || tool.locations.length !== 1 || tool.rawInput !== tool.locations[0]?.path) return false;
   const run = core.store.turnRun(sessionId, tool.turnId);
-  return !!run && !run.peerId && core.registry.get(run.runtimeId).runtime.harness === "codex";
+  return run && !run.peerId && core.registry.get(run.runtimeId).runtime.harness === "codex" ? run : undefined;
+}
+
+function imageBytes(bytes: Buffer, command: ReadSessionImage, signal: AbortSignal) {
+  const version = hash("sha256", bytes);
+  checkVersion(command, version, bytes.length);
+  const offset = command.offset ?? 0;
+  return command.version ? part(bytes.subarray(offset, offset + attachmentChunk), imageType(bytes), version, bytes.length, offset)
+    : preview(bytes, version, signal);
 }
 
 function outsideRoot(root: string, target: string) {
@@ -95,18 +104,24 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     if (item?.type !== "tool" || item.status !== "completed" || path !== undefined) fail("PermissionDenied", "No completed image read");
     if (contentIndex !== undefined) {
       const block = item.content[contentIndex];
-      if (block?.type !== "ref" || !embedded.test(block.uri)) fail("NotFound", "No embedded image");
-      const bytes = Buffer.from(block.uri.slice(block.uri.indexOf(",") + 1), "base64");
-      const version = hash("sha256", bytes);
-      checkVersion(command, version, bytes.length);
-      return command.version ? part(bytes.subarray(offset, offset + attachmentChunk), imageType(bytes), version, bytes.length, offset)
-        : preview(bytes, version, signal);
+      if (block?.type !== "ref" || !imageUri(block.uri)) fail("NotFound", "No embedded image");
+      const storedId = stored.exec(block.uri)?.[1];
+      const bytes = storedId ? core.store.attachments.storedImage(sessionId, itemId, contentIndex, storedId) :
+        Buffer.from(block.uri.slice(block.uri.indexOf(",") + 1), "base64");
+      return imageBytes(bytes, command, signal);
     }
     if (item.kind !== "read" || item.locations.length !== 1) fail("PermissionDenied", "Not an image read");
     tool = item;
     path = item.locations[0]!.path;
   }
   if (!path || path.includes("\0")) fail("InvalidArguments", "Missing path");
+  const native = tool && trustedView(core, sessionId, tool);
+  if (native && !tool!.imageVersion) {
+    const id = tool!.id.slice(tool!.turnId.length + 1);
+    const bytes = await historicalImage(native.nativeSessionId, id, path, signal).catch(() => undefined);
+    checkCancelled(signal);
+    if (bytes) return imageBytes(bytes, command, signal);
+  }
   const cwd = core.runs.projectRoot(owner);
   const candidate = resolve(cwd, path);
   if (!tool && outsideRoot(cwd, candidate)) {
@@ -114,12 +129,11 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
   }
   try {
     const [root, target] = await Promise.all([realpath(cwd), realpath(candidate)]);
-    const readAt = tool?.endedAt ?? tool?.startedAt;
     const outside = outsideRoot(root, target);
     if (outside) {
       // macOS 将 /var、/tmp 映射到 /private。除系统别名外不接受目录外的链接重定向。
       const expected = process.platform === "darwin" && /^\/(tmp|var)\//.test(candidate) ? "/private" + candidate : candidate;
-      if (!tool || !isAbsolute(path) || expected !== target || !readAt || !trustedView(core, sessionId, tool)) {
+      if (!native || !tool?.imageVersion || !isAbsolute(path) || expected !== target) {
         fail("PermissionDenied", "Image outside session directory");
       }
     }
@@ -127,8 +141,9 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     try {
       const stat = await file.stat({ bigint: true });
       if (!stat.isFile() || await realpath(candidate) !== target) fail("PermissionDenied", "Not a regular image file");
-      if (outside && Number(stat.ctimeMs) > readAt!) changed();
       const size = Number(stat.size), version = versionOf(stat);
+      if (versionOf(await fileStat(target, { bigint: true })) !== version) changed();
+      if (native && tool?.imageVersion && tool.imageVersion !== version) changed();
       checkVersion(command, version, size);
       const length = command.version ? Math.min(attachmentChunk, size - offset) : size;
       const bytes = Buffer.alloc(length);
