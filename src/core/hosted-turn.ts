@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   canResolveRemoteCallback, type RemoteCallback, type RemoteRunEvent, type RemoteRunData, type ResolveRemoteCallback,
-  type RemoteToolCall, type ToolItem,
+  type RemoteToolCall,
 } from "@tenonade/protocol";
 import { compactDiff } from "../runtime/diff.js";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../runtime/driver.js";
-import { shorten } from "../storage/segments.js";
 import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
 
@@ -141,9 +140,8 @@ export class HostedTurn {
         this.emit({ type: "PlanModeExited", permissionMode });
       },
       backgroundTool: item => {
-        // 命令可能已有大量输出，放不下一帧时只留末尾，避免断开整个 Run。
         const report = (item: RuntimeTool) => {
-          this.emit({ type: "BackgroundTool", item: shorten({ ...item, turnId: this.turn.id }, maxFrameBytes - 4096) as ToolItem });
+          this.emit({ type: "BackgroundTool", item: { ...item, turnId: this.turn.id } });
         };
         report(item);
         return report;

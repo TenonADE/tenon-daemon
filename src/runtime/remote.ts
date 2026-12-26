@@ -1,9 +1,10 @@
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import {
-  type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
+  decodeMessage, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
   type RemoteRunData, type RemoteRunEvent, type RemoteRunInput, type RemoteRuntime, type ResolveRemoteCallback,
   type SessionConfig, type StreamEnd,
 } from "@tenonade/protocol";
+import { isRunOutput } from "../wire.js";
 import { Client } from "../api/client.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { HostExecutor } from "../peers/host-executor.js";
@@ -73,6 +74,7 @@ class Inbox<T> {
   }
 }
 
+type RunEvent = RemoteRunEvent & { data: Exclude<RemoteRunData, { type: "OutputChunk" }> };
 type ChildEvent = RuntimeEvent | RemoteCallback | RemoteCallbackCancelled;
 type BackgroundData = Extract<RemoteRunData, { type: "BackgroundTool" | "BackgroundChanged" | "Continued" }>;
 
@@ -87,8 +89,9 @@ class RemoteSession implements RuntimeSession {
   background = false;
   readonly stoppableBackground;
   onBackgroundChange?: () => void;
+  private partial?: { turnId: string; route?: string; text: string };
   /** late 是 TurnEnded 之后、本轮读完之前到达的事件。 */
-  private active?: { id: string; inbox: Inbox<RemoteRunEvent>; late?: RemoteRunEvent[] };
+  private active?: { id: string; inbox: Inbox<RunEvent>; late?: RunEvent[] };
   private next = Promise.withResolvers<string | undefined>();
   private readonly jobs = new Map<string, { item: RuntimeTool; finish: (item: RuntimeTool) => void }>();
   private readonly children = new Map<string, Inbox<ChildEvent>>();
@@ -108,6 +111,7 @@ class RemoteSession implements RuntimeSession {
   private lost = () => {
     if (!this.alive) return;
     this.alive = false;
+    this.partial = undefined;
     this.client.off("peerStream", this.receive);
     this.client.off("close", this.lost);
     this.active?.inbox.close();
@@ -155,11 +159,31 @@ class RemoteSession implements RuntimeSession {
     if (frame.type === "StreamEnd") return this.lost();
     const { event } = frame;
     if (event.type !== "RemoteRunEvent" || event.runId !== this.command.runId) return void this.close();
-    this.dispatch(event);
+    const { turnId, route } = event;
+    let { data } = event;
+    const part = this.partial;
+    if (part && (part.turnId !== turnId || part.route !== route || data.type !== "OutputChunk")) return void this.close();
+    if (data.type === "OutputChunk") {
+      const text = (part?.text ?? "") + data.text;
+      if (!data.last) {
+        this.partial = { turnId, route, text };
+        return this.client.credit(this.streamId, 1);
+      }
+      this.partial = undefined;
+      // 收齐后按原事件校验，再由本机统一脱敏、分段和入库。
+      try {
+        const full = decodeMessage({ ...frame, event: { ...event, data: JSON.parse(text) } });
+        if (full?.type !== "PeerStreamData" || full.event.type !== "RemoteRunEvent" || !isRunOutput(full.event.data)) {
+          return void this.close();
+        }
+        data = full.event.data;
+      } catch { return void this.close(); }
+    }
+    this.dispatch({ ...event, data });
     this.client.credit(this.streamId, 1);
   };
 
-  private dispatch(event: RemoteRunEvent) {
+  private dispatch(event: RunEvent) {
     const { data, route, turnId } = event;
     const id = data.type === "ChildEnded" ? data.id : route;
     const key = JSON.stringify([turnId, id]);
@@ -275,7 +299,7 @@ class RemoteSession implements RuntimeSession {
 
   async *sendTurn({ images, continues, ...turn }: RuntimeTurn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive) throw new Error("Remote Run disconnected");
-    const inbox = new Inbox<RemoteRunEvent>();
+    const inbox = new Inbox<RunEvent>();
     const active: NonNullable<typeof this.active> = this.active = { id: turn.id, inbox };
     this.next.resolve(undefined);
     this.next = Promise.withResolvers();
