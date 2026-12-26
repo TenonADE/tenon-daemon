@@ -386,3 +386,27 @@ it.each([
   await new Promise(resolve => setTimeout(resolve, 2500));
   expect(attempts).toBe(1);
 });
+
+it("运行中强杀 daemon，同目录重启后重发 requestId 不会再次调用模型", async () => {
+  const home = tempHome();
+  writePrivateJson(paths(home).config, { projects: [{ id: "work", path: home }], instructions: { base: false } });
+  const first = await startProcess(home);
+  const { runtimes: [runtime] } = await first.client.request({ type: "ListRuntimes" });
+  const { id: sessionId } = await first.client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime!.id });
+  const command = { type: "SendTurn", sessionId, text: "wait" } as const;
+  const turns = async (client: Client) => (await client.request({ type: "GetSnapshot", sessionId })).entities.filter(e => e.type === "Turn");
+  const original = await first.client.request(command, "send-once");
+  await until(async () => expect((await first.control("status")).turns).toEqual(["wait"]));
+  expect(await turns(first.client)).toMatchObject([{ id: original.id, status: "running" }]);
+  const exit = once(first.child, "exit");
+  first.child.kill("SIGKILL");
+  expect(await exit).toEqual([null, "SIGKILL"]);
+
+  const second = await startProcess(home);
+  expect(readFileSync(paths(home).pid, "utf8").split("\n")[0]).toBe(String(second.child.pid));
+  const failed = [{ id: original.id, status: "failed", reason: "Daemon interrupted" }];
+  expect(await turns(second.client)).toMatchObject(failed);
+  expect(await second.client.request(command, "send-once")).toEqual(original);
+  expect(await turns(second.client)).toMatchObject(failed);
+  expect(await second.control("status")).toEqual({ opening: 0, turns: [] });
+}, 15_000);
