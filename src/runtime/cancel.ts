@@ -22,7 +22,7 @@ export class CancelDeadline {
 }
 
 // 独占进程用 detached 启动，工具另建进程组时还要按父子关系找出后代。共享的 Codex 不走这里。
-export function killTree(child: ChildProcess) {
+export function killTree(child: ChildProcess, keepRoot = false) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   // 只在强制取消时取一次快照，先处理后代，避免父进程退出后失去归属关系。
   const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 300 });
@@ -40,6 +40,7 @@ export function killTree(child: ChildProcess) {
   for (const pid of [...descendants].reverse()) {
     try { process.kill(pid, "SIGKILL"); } catch { /* 已经退出。 */ }
   }
+  if (keepRoot) return;
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch {

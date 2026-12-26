@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, isAbsolute, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -191,6 +191,8 @@ export class HostedRuns {
         config, unattended, readOnly: false, canDelegate: false };
       const beforePlan = previous?.permissionMode;
       const input: OpenSession = { session, signal, project,
+        ...(!workspaceProvider && { remoteModel: runtime.defaultModelId, remoteHome: join(dirname(this.runs.config),
+          "remote-history", hash("sha256", JSON.stringify([source, sessionId, runtimeId]))) }),
         questionTools: tools.some(tool => tool.name === "ask_questions")
           ? tools.filter(tool => tool.name === "ask_questions" || tool.name === "submit_topic").map(tool => tool.name) : undefined,
         permissionBeforePlan: config.planMode && !config.permissionMode && beforePlan !== "runtime-default" ? beforePlan : undefined,

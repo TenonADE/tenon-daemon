@@ -13,12 +13,14 @@ import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions }
 import { Continuations } from "../continuations.js";
 import { BackgroundChildren, receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
+import { CodexRemote, codexProgram } from "./remote.js";
 import { Commands } from "./commands.js";
 
 type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
   interface?: { shortDescription?: string | null } | null }[] }[];
 
 interface Options {
+  binary?: string;
   launch?: (env?: NodeJS.ProcessEnv, cwd?: string) => ChildProcessWithoutNullStreams;
 }
 
@@ -34,7 +36,7 @@ function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
 }
 
 export function localCodexDrivers(path?: string): RuntimeDriver[] {
-  return [localDriver("codex", binary => createCodexDriver({ launch: (env, cwd) => launchCodex(env, cwd, binary) }), path)];
+  return [localDriver("codex", binary => createCodexDriver({ binary, launch: (env, cwd) => launchCodex(env, cwd, binary) }), path)];
 }
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
@@ -119,6 +121,28 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       const session = await create().open(input, undefined, point);
       return session && register(session);
     },
+    hostProgram: codexProgram(options.binary),
+    async openRemote(input, host, threadId) {
+      if (threadId) await sessions.get(threadId)?.close();
+      const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
+      let remote: CodexRemote | undefined;
+      try {
+        remote = await CodexRemote.open({ ...input, signal: deadline }, host, options.binary ?? "codex");
+        const signal = AbortSignal.any([deadline, remote.signal]);
+        const runtime = new CodexRuntime(options, undefined, { remote, cwd: input.project.path });
+        return register(await runtime.open({ ...input, signal }, threadId));
+      } catch (error) {
+        remote?.close();
+        input.signal.throwIfAborted();
+        const message = error instanceof Error ? error.message : String(error);
+        if (deadline.aborted || message.endsWith(": timed out")) {
+          fail("CodexRemoteStartTimeout", "Remote Codex startup timed out. Check the connection and both Codex CLI installations.");
+        }
+        // RemoteHostReply 只传消息。仅还原驱动声明的错误码，其他错误保留原文。
+        const tagged = /^(CodexRemoteCliMissing|CodexRemoteAuthStorageUnsupported|CodexRemotePermissionUnsupported): (.+)$/s.exec(message);
+        fail(tagged?.[1] ?? "CodexRemoteFailed", tagged?.[2] ?? message);
+      }
+    },
     startSession: input => open(input),
     async resumeSession(input, threadId) {
       try {
@@ -141,8 +165,12 @@ class CodexRuntime {
   private readonly totals = new Map<string, string>();
   private opening = 0;
 
-  constructor(options: Options, env?: NodeJS.ProcessEnv) {
-    this.server = new AppServer((options.launch ?? launchCodex)(env), message => {
+  private readonly remote?: CodexRemote;
+
+  constructor(options: Options, env?: NodeJS.ProcessEnv, binding?: { remote: CodexRemote; cwd: string }) {
+    this.remote = binding?.remote;
+    const child = binding ? binding.remote.launch(binding.cwd) : (options.launch ?? launchCodex)(env);
+    this.server = new AppServer(child, message => {
       const { params, method } = message;
       const { session } = this;
       // 额度回报属于整个 app-server，原生通知没有 threadId。
@@ -172,7 +200,11 @@ class CodexRuntime {
         for (const child of ids) if (child !== session.nativeSessionId) this.children.add(child);
         session.receive(message);
       } else if (message.id !== undefined) this.server.reject(message.id, "Unknown Codex thread");
-    }, error => this.session?.receive(error));
+    }, error => {
+      this.session?.receive(error);
+      this.remote?.close();
+    });
+    this.remote?.signal.addEventListener("abort", () => this.server.terminate(), { once: true });
   }
 
   get alive() { return this.server.alive; }
@@ -203,15 +235,17 @@ class CodexRuntime {
 
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
   open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
-  async open({ signal, project, additionalDirectories, mcpServers, reportQuota, instructions, questionTools, session: { config, runtimeId } }: OpenSession,
-    resumeId?: string, fork?: NativeFork) {
+  async open(input: OpenSession, resumeId?: string, fork?: NativeFork) {
+    const { signal, project, additionalDirectories, mcpServers, reportQuota, instructions, questionTools, session: { config, runtimeId } } = input;
+    const { remote } = this;
     this.opening++;
     try {
       await untilAbort(this.server.ready, signal);
       signal.throwIfAborted();
+      if (remote) await untilAbort(remote.attach(this.server, signal), signal);
       // 请求参数会整个替换用户配置里的 developer_instructions，合并后再传。
-      const native = instructions && fields((await untilAbort(this.server.request("config/read",
-        { cwd: project.path, includeLayers: false }), signal)).config);
+      const native = instructions && (remote?.params.config ?? fields((await untilAbort(this.server.request("config/read",
+        { cwd: project.path, includeLayers: false }), signal)).config));
       const servers = questionTools && mcpServers?.tenon ? {
         ...mcpServers, tenon: { ...mcpServers.tenon, tools: Object.fromEntries(
           questionTools.map(name => [name, { approval_mode: "approve" }]),
@@ -220,7 +254,9 @@ class CodexRuntime {
       const params = {
         cwd: project.path,
         ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
-        ...(servers || questionTools ? { config: {
+        ...remote?.params,
+        ...(remote || servers || questionTools ? { config: {
+          ...remote?.params.config,
           ...(servers && { mcp_servers: servers }),
           ...(questionTools && { "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false }),
         } } : {}),
@@ -238,11 +274,12 @@ class CodexRuntime {
       }
       // 0.177.4 的 start_listener 在 macOS 上同步注册技能目录监听，可能卡住 thread/start 十几秒。
       // 仅新建时延后选择环境。ThreadSettingsUpdateParams 只给 cwd 会选回该目录的默认环境。
-      const deferEnvironment = !fork && resumeId === undefined && this.server.slowSkillsWatcher;
+      const deferEnvironment = !remote && !fork && resumeId === undefined && this.server.slowSkillsWatcher;
+      const environments = remote?.environments ?? (deferEnvironment ? [] : undefined);
       const request = fork ? this.server.request("thread/fork", {
         ...params, threadId: fork.nativeSessionId, lastTurnId: fork.boundaryId, deferGoalContinuation: true,
       }) : resumeId === undefined
-        ? this.server.request("thread/start", deferEnvironment ? { ...params, environments: [] } : params)
+        ? this.server.request("thread/start", { ...params, environments })
         : this.server.resume({ ...params, threadId: resumeId, excludeTurns: true });
       const result = await untilAbort(request, signal);
       const id = idOf(fields(result.thread).id);
@@ -253,7 +290,8 @@ class CodexRuntime {
         }
       }
       if (resumeId !== undefined && id !== resumeId) throw new Error("Codex thread/resume returned a different thread ID");
-      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config, additionalDirectories);
+      if (remote) await untilAbort(remote.verify(this.server, result, input, !!resumeId), signal);
+      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config, additionalDirectories, remote?.defaults);
       checkSettings(runtimeId, config, result);
       if (deferEnvironment) {
         await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);
@@ -265,7 +303,7 @@ class CodexRuntime {
       }
       await settings.apply(config, signal);
       signal.throwIfAborted();
-      const session = new CodexSession(this.server, id, settings, reportQuota);
+      const session = new CodexSession(this.server, id, settings, reportQuota, remote);
       session.title = string(fields(result.thread).name);
       return this.session = session;
     } finally {
@@ -310,6 +348,7 @@ class CodexSession implements RuntimeSession {
     readonly nativeSessionId: string,
     private settings: ThreadConfig,
     readonly reportQuota: OpenSession["reportQuota"],
+    private remote?: CodexRemote,
   ) {
     this.commands = new Commands(server, nativeSessionId, () => this.changed());
   }
@@ -367,8 +406,9 @@ class CodexSession implements RuntimeSession {
   async *sendTurn(turn: Readonly<RuntimeTurn>, callbacks: TurnCallbacks) {
     if (!this.alive || this.active) throw new Error("Codex session closed or busy");
     const next = this.next.take(turn.continues);
-    const active = this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks, this.settings.turnOptions,
-      this.commands, () => { this.retired = true; }, this.children, next?.id);
+    const active = this.active = new CodexTurn(this.server, this.nativeSessionId, turn, callbacks,
+      { ...this.settings.turnOptions, environments: this.remote?.environments },
+      this.commands, () => { this.retired = true; }, this.children, next?.id, this.remote?.host);
     for (const message of next?.frames ?? []) active.receive(message);
     try {
       yield* active.events();
@@ -406,6 +446,7 @@ class CodexSession implements RuntimeSession {
       active.receive(new Error("Codex session closed"));
     }
     this.clear(true);
+    this.remote?.close();
     await this.server.close();
     this.closed?.();
   }

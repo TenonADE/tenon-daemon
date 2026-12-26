@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import { fail, notDelivered } from "../../core/errors.js";
-import type { RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import type { RemoteHost, RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
 import { turnError } from "../failure.js";
@@ -15,8 +15,11 @@ import { CodexItems, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
-function input(text: string, images: RuntimeImage[] = []) {
-  return [{ type: "text", text, text_elements: [] }, ...images.map(({ path }) => ({ type: "localImage", path }))];
+async function input(text: string, images: RuntimeImage[] = [], host?: RemoteHost) {
+  const attachments = await Promise.all(images.map(async ({ path, mimeType }) => host
+    ? { type: "image", url: "data:" + mimeType + ";base64," + (await host.readBinary(path)).toString("base64") }
+    : { type: "localImage", path }));
+  return [{ type: "text", text, text_elements: [] }, ...attachments];
 }
 
 // 只认 app-server 明确未提交的响应。入队后也可能丢失内部回执，不能把任意 RPC 错误都转成排队。
@@ -61,6 +64,7 @@ export class CodexTurn {
     private retire: () => void,
     private background: BackgroundChildren,
     continuation?: string,
+    private host?: RemoteHost,
   ) {
     this.children = new Children(server, threadId);
     this.started = continuation ? Promise.resolve(continuation) : untilAbort(this.start(options), this.deadline.signal);
@@ -68,9 +72,10 @@ export class CodexTurn {
 
   private async start(options: Fields) {
     await this.commands.drain();
+    const content = await input(this.turn.text, this.turn.images, this.host);
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
     const result = await this.server.request("turn/start", {
-      threadId: this.threadId, clientUserMessageId: this.turn.id, input: input(this.turn.text, this.turn.images), ...options,
+      threadId: this.threadId, clientUserMessageId: this.turn.id, input: content, ...options,
     }).catch(error => {
       // 只认 app-server 返回的 RPC 错误。超时或缺少回包不能证明拒收。
       if (error.cause instanceof Error && typeof object(error.cause.cause).code === "number") this.callbacks.inputAccepted?.(false);
@@ -100,7 +105,7 @@ export class CodexTurn {
     try {
       // 轮次可能先结束。回显缺失只在 RPC 成功后才表示送达不明。
       const result = await untilAbort(this.server.request("turn/steer", {
-        threadId, expectedTurnId, clientUserMessageId, input: input(text, images),
+        threadId, expectedTurnId, clientUserMessageId, input: await input(text, images, this.host),
       }).catch(steerError), signal);
       if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
       if (!await untilAbort(receipt.promise, signal)) throw new Error("Codex steer was not delivered");
@@ -126,6 +131,11 @@ export class CodexTurn {
     await untilAbort(this.cancelling, signal);
   }
 
+  // 远端子线程从发起审批时就持有请求，转入后台不改变归属。
+  private requestsFor(thread: string) {
+    return this.host ? this.children.threads.get(thread)?.requests ?? this.requests : this.requests;
+  }
+
   private *handleRequest(message: Incoming, lane: CodexItems): Generator<RuntimeEvent> {
     const { method, params, id } = message;
     if (id === undefined) return;
@@ -136,25 +146,26 @@ export class CodexTurn {
       this.server.reject(id, "Unsupported Codex request");
       return;
     }
-    if (this.requests.has(id)) return;
+    const requests = this.requestsFor(idOf(params.threadId));
+    if (requests.has(id)) return;
     const call = mcp ? tool("elicitation:" + id, "other", "MCP · " + String(params.serverName ?? "Codex"), null, "pending") :
       lane.callbackTool(method, params);
     if (!mcp && !lane.items.has(call.id)) yield lane.put(call);
     const controller = new AbortController();
-    this.requests.set(id, controller);
+    requests.set(id, controller);
     const signal = AbortSignal.any([this.callbacks.signal, controller.signal]);
     // 不等待用户回调，保持中断、撤回通知和其他线程可用。
     const work = mcp ? elicit(params, call, this.callbacks, signal, { route: lane.route, synthetic: true }) :
       permissions ? requestPermissions(params, call, this.callbacks, signal, lane.route) :
       question ? ask(params.questions, call, this.callbacks, signal, lane.route) :
-      approve(method, params, call, this.callbacks, signal, lane.route);
+      approve(method, params, call, this.callbacks, signal, lane.route, !!this.host);
     void work.then(result => {
-      if (this.ended || signal.aborted) return;
+      if (signal.aborted) return;
       if (question) this.answered(params);
       this.server.reply(id, result);
     }, () => {
-      if (!this.ended && !controller.signal.aborted) this.server.reject(id, "Request cancelled");
-    }).finally(() => this.requests.delete(id));
+      if (!controller.signal.aborted) this.server.reject(id, "Request cancelled");
+    }).finally(() => requests.delete(id));
   }
 
   private answered(params: Incoming["params"], failed = false) {
@@ -197,7 +208,7 @@ export class CodexTurn {
         const { id, method, params } = message;
         if (method === "serverRequest/resolved") {
           const requestId = params.requestId;
-          if (typeof requestId === "number" || typeof requestId === "string") this.requests.get(requestId)?.abort();
+          if (typeof requestId === "number" || typeof requestId === "string") this.requestsFor(String(params.threadId)).get(requestId)?.abort();
           continue;
         }
         if (method === "thread/started") {
@@ -215,8 +226,9 @@ export class CodexTurn {
           continue;
         }
         if (method === "thread/closed") {
-          if (child) continue;
-          throw new Error("Codex thread closed");
+          if (!child) throw new Error("Codex thread closed");
+          if (this.host) child.status ??= "failed";
+          continue;
         }
         const lane = child?.lane ?? this.root;
         if (method === "turn/started" && child) child.turnId = idOf(fields(params.turn).id);
@@ -293,8 +305,9 @@ export class CodexTurn {
       this.deadline.stop();
       this.ended = true;
       this.controller.close();
-      for await (const message of this.inbox) this.late.push(message);
       for (const pending of this.requests.values()) pending.abort();
+      this.children.cancelRequests(!this.cancelling && end.status === "completed");
+      for await (const message of this.inbox) this.late.push(message);
       for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
     // 回显后可能紧接 turn/completed，先结算已经提交的答案，再关闭提问工具。
@@ -312,7 +325,9 @@ export class CodexTurn {
         this.root.items.delete(id);
       }
     }
-    yield* this.children.finish(end.status, this.background);
+    // 父轮返回后仍由原轮的回调处理远端子线程审批。
+    yield* this.children.finish(end.status, this.background,
+      this.host ? (message, lane) => this.handleRequest(message, lane) : undefined);
     yield* this.root.finish(end.status);
     yield { ...end, finalText: this.root.final ?? "" };
   }

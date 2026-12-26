@@ -19,7 +19,7 @@ const modes = {
 
 export const permissionModes = Object.keys(modes) as PermissionMode[];
 
-function policy(mode: PermissionMode, writableRoots: string[] = []) {
+export function policy(mode: PermissionMode, writableRoots: string[] = []) {
   const { approvalPolicy, approvalsReviewer, sandbox } = modes[mode];
   const sandboxPolicy = sandbox === "danger-full-access" ? { type: "dangerFullAccess" } :
     sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : {
@@ -151,10 +151,11 @@ export class ThreadConfig {
 
   constructor(
     private server: AppServer, private runtimeId: string, private threadId: string,
-    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[],
+    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[], defaults?: Fields,
   ) {
     this.current = { modelId: config.modelId, permissionMode: config.permissionMode };
-    if (!config.modelId && !config.permissionMode) this.defaults = original;
+    if (defaults) this.defaults = defaults;
+    else if (!config.modelId && !config.permissionMode) this.defaults = original;
   }
 
   private async readDefaults() {

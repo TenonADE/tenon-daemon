@@ -253,6 +253,10 @@ export class RuntimeRegistry {
     }
   }
 
+  hostProgram(harness: string) {
+    return Array.from(this.entries.values()).find(entry => entry.driver.harness === harness)?.driver.hostProgram;
+  }
+
   get(id: string) {
     return this.entries.get(id) ?? fail("RuntimeNotFound", `Unknown runtime: ${id}`);
   }

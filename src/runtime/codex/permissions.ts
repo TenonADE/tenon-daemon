@@ -61,10 +61,12 @@ function grant(proposal: unknown): ApprovalGrant | undefined {
 }
 
 export async function approve(
-  method: string, params: Fields, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string,
+  method: string, params: Fields, tool: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal, route?: string, remote = false,
 ) {
   const patch = method === "item/fileChange/requestApproval";
   const proposals = offered(params, patch);
+  // 原生持久授权会写进 B 的隔离目录，无法成为 A 的规则。
+  if (remote) proposals.delete("allowAlways");
   const [first, ...rest] = proposals.keys();
   if (!first) throw new Error("No supported approval decisions");
   const diffs = patch ? toolDiffs(tool) : undefined;
