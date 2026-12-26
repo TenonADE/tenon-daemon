@@ -1220,7 +1220,7 @@ export class Core {
 
   private attached(sessionId: string, ids?: string[]): UserMessageItem["attachments"] {
     if (!ids) return;
-    if (this.store.session(sessionId).remote) fail("AttachmentUnsupported", "Attachments unavailable for remote runs");
+    if (this.store.session(sessionId).remote?.workspaceProvider) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     const [first, ...rest] = this.store.attachments.resolve(ids);
     return [first!, ...rest];
   }

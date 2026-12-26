@@ -49,6 +49,14 @@ export function textDiff(path: string, oldText: string, newText: string): DiffCo
   return content;
 }
 
+/** 单个文件改动前后的差异，before 为 null 表示新建。改动过大没有比较完时返回 undefined，行数和正文都不可信。 */
+export function changeDiff(path: string, before: string | null, after: string): DiffContent | undefined {
+  const { oldText: _old, newText: _new, ...diff } = before === null ? fileDiff(path, "", after) : textDiff(path, before, after);
+  if (diff.truncated) return;
+  // 整文件正文已在分段里。空的 oldText 只用来标明这是新文件。
+  return before === null ? { ...diff, oldText: "" } : diff;
+}
+
 export function toolDiffs({ content }: Pick<ToolItem, "content">) {
   const diffs = content.filter(block => block.type === "diff");
   return diffs.length ? diffs : undefined;

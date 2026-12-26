@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { hash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PeerAccess, Turn } from "@tenonade/protocol";
@@ -201,6 +202,30 @@ it("无 rg 时按 Git 忽略规则搜索，跳过大文件和失效链接", asyn
   } finally { vi.unstubAllEnvs(); }
 });
 
+it("按二进制读取、解析符号链接，搜索支持文件、计数和上下文，规则支持通配符", async () => {
+  const { driver, create, home, enable } = await setup();
+  await enable();
+  await create();
+  const { host } = driver;
+  const bytes = Buffer.alloc(300_000, 0xff), dir = join(home, "find");
+  mkdirSync(join(dir, "real/rules"), { recursive: true });
+  writeFileSync(join(dir, "a.bin"), bytes);
+  writeFileSync(join(dir, "real/rules/a.md"), "one\ntwo\nthree\n");
+  symlinkSync("real", join(dir, "link"));
+  symlinkSync("nowhere", join(dir, "dangling"));
+  expect(bytes.equals(await host.readBinary("find/a.bin"))).toBe(true);
+  truncateSync(join(dir, "a.bin"), 8 * 1024 * 1024 + 1);
+  await expect(host.readBinary("find/a.bin")).rejects.toThrow(/8 MiB/);
+  const real = realpathSync(join(dir, "real"));
+  expect(await host.resolve("find/link/new/file")).toBe(join(real, "new/file"));
+  await expect(host.resolve("find/dangling")).rejects.toThrow();
+  const path = "find/real/rules/a.md";
+  expect(await host.grep({ pattern: "two", path: "find/real", output: "files" })).toBe(path + "\n");
+  expect(await host.grep({ pattern: "t", path, output: "count" })).toBe(path + ":2\n");
+  expect(await host.grep({ pattern: "two", path, before: 1 })).toContain(path + "-1-one");
+  expect((await host.project(["find/real/rules/**/*.md"], [])).files).toEqual({ [path]: "one\ntwo\nthree\n" });
+});
+
 it("rg 返回 2 时保留已有结果，没有结果才报错", async () => {
   const { driver, create, enable } = await setup();
   await enable();
@@ -302,6 +327,22 @@ it("断线杀掉 A 命令的整个进程组，旧 host 失效，续接重建空�
   expect(readdirSync(driver.cwd)).toEqual([]);
 });
 
+it("写入前在 A 核对原内容，经不同路径并发写同一文件也只成功一次", async () => {
+  const { home, driver, create, enable } = await setup();
+  await enable();
+  await create();
+  const { host } = driver, file = join(home, "checked");
+  writeFileSync(file, "old");
+  symlinkSync("checked", join(home, "alias"));
+  const old = hash("sha256", "old"), changed = /changed since it was read/;
+  await expect(host.writeFile("checked", "new")).rejects.toThrow(changed);
+  await expect(host.writeFile("absent", "new", old)).rejects.toThrow(changed);
+  expect(existsSync(join(home, "absent"))).toBe(false);
+  const results = await Promise.allSettled(["checked", "alias", "checked"].map((path, i) => host.writeFile(path, "new" + i, old)));
+  expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected", "rejected"]);
+  expect(readFileSync(file, "utf8")).toBe("new" + results.findIndex(result => result.status === "fulfilled"));
+});
+
 it("分块写入中途断线报告结果不明，未收齐的内容不落盘", async () => {
   const { home, driver, create, enable, peer } = await setup();
   await enable();
@@ -326,7 +367,7 @@ it("开始落盘后断线仍写完原文件，保留符号链接和权限", asyn
     peer.close();
     return writing;
   });
-  await expect(driver.host.writeFile("link", text)).rejects.toThrow(/disconnected/);
+  await expect(driver.host.writeFile("link", text, hash("sha256", "old"))).rejects.toThrow(/disconnected/);
   await vi.waitFor(() => expect(statSync(file).size).toBe(text.length));
   expect(readFileSync(file, "utf8")).toBe(text);
   expect(statSync(file).mode & 0o777).toBe(0o700);

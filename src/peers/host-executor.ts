@@ -1,19 +1,51 @@
 import { spawn } from "node:child_process";
-import { glob, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join, matchesGlob, relative, resolve } from "node:path";
+import { hash } from "node:crypto";
+import { glob, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
+import { inside } from "../runtime/remote-tools.js";
 import { executable } from "../runtime/stdio.js";
 import { git } from "../workspaces/git.js";
 import { byteLimit, chunkSize, tooLarge } from "./remote-host.js";
 
 type Reply = (data: RemoteHostData) => void;
 
-async function read(path: string, signal: AbortSignal) {
+async function read(path: string, signal: AbortSignal, encoding: BufferEncoding = "utf8") {
   const info = await stat(path);
   if (!info.isFile()) throw new Error("Expected a regular file");
   if (info.size > byteLimit) throw new Error(tooLarge);
-  return readFile(path, { encoding: "utf8", signal });
+  return readFile(path, { encoding, signal });
+}
+
+// 要新建的文件按最近存在的上级目录判断。悬空链接无法确定目标，不猜。
+async function real(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || await lstat(path).catch(() => undefined)) throw error;
+    return join(await real(dirname(path)), basename(path));
+  }
+}
+
+const writing = new Map<string, Promise<void>>();
+
+/** 同一文件的核对和写入依次进行，不同会话也一样。path 已解析符号链接。 */
+async function replace(path: string, text: string, expected: string | undefined, signal: AbortSignal) {
+  const previous = writing.get(path);
+  const current = (async () => {
+    await previous?.catch(() => {});
+    const changed = new Error("File has changed since it was read. Read it again before writing to it.");
+    const before = await readFile(path).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if ((before && hash("sha256", before)) !== expected) throw changed;
+    signal.throwIfAborted();
+    // 打开文件会截断原内容。开始写入后即使断线也要写完。
+    await writeFile(path, text, { flag: before ? "w" : "wx" }).catch(error => { throw error.code === "EEXIST" ? changed : error; });
+  })();
+  writing.set(path, current);
+  try { await current; } finally { if (writing.get(path) === current) writing.delete(path); }
 }
 
 /** A 端的授权只存在于打开 Run 的这条连接上，cwd 由 A 在打开时固定。 */
@@ -76,34 +108,43 @@ export class HostExecutor {
   private async execute(input: Exclude<RemoteHostInput, { type: "cancel" }>, signal: AbortSignal, reply: Reply) {
     const { cwd } = this;
     let bytes = 0;
-    const output = (text: string, stream?: "stdout" | "stderr", path?: string) => {
-      bytes += Buffer.byteLength(text);
-      if (bytes > byteLimit) throw new Error(tooLarge);
+    const send = (text: string, stream?: "stdout" | "stderr", path?: string) => {
       for (let i = 0; i < text.length || !i; i += chunkSize) {
         reply({ type: "chunk", text: text.slice(i, i + chunkSize), stream, path });
       }
     };
+    const output: typeof send = (text, ...rest) => {
+      bytes += Buffer.byteLength(text);
+      if (bytes > byteLimit) throw new Error(tooLarge);
+      send(text, ...rest);
+    };
     switch (input.type) {
-      case "read": output(await read(resolve(cwd, input.path), signal)); break;
+      // 文件大小已在读取前检查，不按 base64 之后的长度再算一次。
+      case "read": send(await read(resolve(cwd, input.path), signal, input.encoding)); break;
+      case "resolve": send(await real(resolve(cwd, input.path))); break;
       case "write": {
-        const file = resolve(cwd, input.path);
+        const file = await real(resolve(cwd, input.path));
         await mkdir(dirname(file), { recursive: true });
-        signal.throwIfAborted();
-        // 打开文件会截断原内容。开始写入后即使断线也要写完。
-        await writeFile(file, input.text);
+        await replace(file, input.text, input.expected, signal);
         break;
       }
       case "project": {
-        const files = new Set(input.rules);
-        for (const dir of input.skillDirs) {
-          for await (const file of glob("*/SKILL.md", { cwd: resolve(cwd, dir) })) {
-            files.add(join(dir, file));
-            if (files.size > 512) throw new Error("Project exceeds 512 files");
+        const files = new Map<string, boolean>(), root = await realpath(cwd);
+        for (const [patterns, limited] of [[input.rules, false], [input.skillDirs.map(dir => join(dir, "*/SKILL.md")), false], [input.inside ?? [], true]] as const) {
+          for (const pattern of patterns) {
+            for await (const file of pattern.includes("*") ? glob(pattern, { cwd }) : [pattern]) {
+              if (!files.has(file)) files.set(file, limited);
+              if (files.size > 512) throw new Error("Project exceeds 512 files");
+            }
           }
         }
-        for (const path of files) {
-          try { output(await read(resolve(cwd, path), signal), undefined, path); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        for (const [path, limited] of files) {
+          // 规则里的引用可能指向目录或读不了的文件，与缺失一样省略。
+          const file = await realpath(resolve(cwd, path)).catch(() => undefined);
+          if (!file || limited && !inside(root, file)) continue;
+          const text = await read(file, signal).catch(() => undefined);
+          signal.throwIfAborted();
+          if (text !== undefined) output(text, undefined, path);
         }
         return reply({ type: "done", cwd, platform: process.platform });
       }
@@ -119,7 +160,10 @@ export class HostExecutor {
         }
         const args = input.type === "glob" ? ["--files", "-g", input.pattern] :
           ["-nH", "--no-heading", "--color=never", ...(input.ignoreCase ? ["-i"] : []),
-            ...(input.glob ? ["-g", input.glob] : []), "-e", input.pattern];
+            ...(input.glob ? ["-g", input.glob] : []), ...(input.fileType ? ["-t", input.fileType] : []),
+            ...(input.output === "files" ? ["-l"] : input.output === "count" ? ["-c"] : []),
+            ...(input.before ? ["-B", String(input.before)] : []), ...(input.after ? ["-A", String(input.after)] : []),
+            ...(input.onlyMatching ? ["-o"] : []), ...(input.multiline ? ["-U", "--multiline-dotall"] : []), "-e", input.pattern];
         let error = "";
         const exit = await run(cwd, rg, [...args, "--", input.path ?? "."], signal, (text, stream) => {
           if (stream === "stderr") error = (error + text).slice(0, 4096);
@@ -134,6 +178,9 @@ export class HostExecutor {
 
 // 没有 rg 时由 Git 处理忽略规则，普通目录跳过隐藏目录和依赖。
 async function fallback(cwd: string, input: HostGlob | HostGrep, signal: AbortSignal) {
+  if (input.type === "grep" && (input.fileType || input.before || input.after || input.onlyMatching || input.multiline)) {
+    throw new Error("This search option needs ripgrep (rg) on the project computer");
+  }
   const root = resolve(cwd, input.path ?? ".");
   const pattern = input.type === "grep" && new RegExp(input.pattern, input.ignoreCase ? "i" : "");
   const filter = input.type === "grep" ? input.glob : input.pattern;
@@ -151,7 +198,7 @@ async function fallback(cwd: string, input: HostGlob | HostGrep, signal: AbortSi
     signal.throwIfAborted();
     const file = resolve(root, name);
     const path = relative(cwd, file);
-    if (filter && !matchesGlob(name || path, filter.includes("/") ? filter : "**/" + filter)) continue;
+    if (filter && !matchesGlob(path.startsWith("..") ? file : path, filter.includes("/") ? filter : "**/" + filter)) continue;
     if (!pattern) {
       const info = await stat(file).catch(() => undefined);
       if (info?.isFile() && info.size <= byteLimit) add(path);
@@ -159,11 +206,10 @@ async function fallback(cwd: string, input: HostGlob | HostGrep, signal: AbortSi
       const text = await read(file, signal).catch(() => undefined);
       signal.throwIfAborted();
       if (text === undefined || text.includes("\0")) continue;
-      let number = 0;
-      for (const line of text.split("\n")) {
-        number++;
-        if (pattern.test(line)) add(path + ":" + number + ":" + line);
-      }
+      const { output } = input as HostGrep;
+      const lines = text.split("\n").flatMap((line, i) => pattern.test(line) ? [path + ":" + (i + 1) + ":" + line] : []);
+      if (!output) lines.forEach(add);
+      else if (lines.length) add(output === "files" ? path : path + ":" + lines.length);
     }
   }
   return result;

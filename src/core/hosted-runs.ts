@@ -152,6 +152,7 @@ export class HostedRuns {
     const { store, registry } = this.runs;
     const { runId, sessionId, runtimeId, workspaceKey, workspaceProvider, config, unattended, tools, resumeRunId } = command;
     const id = key(source, runId);
+    if (workspaceProvider && command.attachments) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     const previous = resumeRunId ? store.hosted(source, resumeRunId) : undefined;
     if (resumeRunId && (!previous || previous.sessionId !== sessionId || previous.runtimeId !== runtimeId ||
         previous.workspaceProvider !== workspaceProvider || previous.workspaceKey !== workspaceKey)) {
@@ -193,6 +194,7 @@ export class HostedRuns {
         questionTools: tools.some(tool => tool.name === "ask_questions")
           ? tools.filter(tool => tool.name === "ask_questions" || tool.name === "submit_topic").map(tool => tool.name) : undefined,
         permissionBeforePlan: config.planMode && !config.permissionMode && beforePlan !== "runtime-default" ? beforePlan : undefined,
+        attachments: command.attachments,
         mcpServers: mcp ? this.runs.servers(["--remote-run", token]) : undefined,
         reportQuota: registry.quotaReporter(runtimeId) };
       const listed = Promise.withResolvers<void>();
@@ -312,6 +314,8 @@ export class HostedRuns {
       return { type: "Ok" };
     }
     if (!run.streamId) fail("StreamNotFound", "Watch Run before sending input");
+    // 镜像会话没有 host，A 的路径会被当成本机文件。
+    if ("images" in input && input.images && run.record.workspaceProvider) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     if (input.type === "configure" || input.type === "send") {
       if (active && input.type === "configure" && isDeepStrictEqual(input.config, run.record.config)) {
         this.save(run, input.config, input.unattended);
@@ -341,7 +345,7 @@ export class HostedRuns {
         const push = (event: RemoteRunEvent) => {
           if (run.streamId && !run.lifetime.signal.aborted) streams.pushRun(run.streamId, event);
         };
-        const current = run.latest = run.active = new HostedTurn(turn, push, run.lifetime.signal, run.watching, run.pending);
+        const current = run.latest = run.active = new HostedTurn({ ...turn, images: input.images }, push, run.lifetime.signal, run.watching, run.pending);
         void current.drive(native, mode => {
           if (run.active !== current || run.lifetime.signal.aborted) return;
           const { config, unattended } = run.record;
@@ -360,7 +364,7 @@ export class HostedRuns {
       if (active?.turn.id !== input.turnId) fail("TurnNotActive", "Unknown active turn");
       if (input.type === "steer") {
         requireCapability(runtime, "steer", native);
-        await native.steerTurn!(input.turnId, input.text, signal);
+        await native.steerTurn!(input.turnId, input.text, signal, input.images);
       } else {
         await native.cancelTurn(input.turnId, signal);
         active.cancel();

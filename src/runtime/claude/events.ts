@@ -167,7 +167,7 @@ export class TurnOutput {
   private compacted = false;
 
   constructor(private readonly api: ClaudeSdk, private readonly sessionId: string, private readonly cwd: string,
-    private readonly forkPoint?: TurnCallbacks["forkPoint"]) {}
+    private readonly forkPoint?: TurnCallbacks["forkPoint"], private readonly projectDir = cwd) {}
 
   routeFor(toolId: string, agentId?: string) {
     const owner = this.owners.get(toolId);
@@ -281,7 +281,7 @@ export class TurnOutput {
             const status = steps.length && steps.every(step => step.status === "completed") ? "completed" : "running";
             yield lane.put({ type: "plan", id: "todos", steps, status });
           } else {
-            const call = claudeTool(toolId, name, input, this.cwd);
+            const call = claudeTool(toolId, name, input, this.projectDir);
             yield lane.put(call);
             const plan = exitPlan(call);
             if (plan) yield lane.put(plan);

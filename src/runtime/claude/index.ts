@@ -2,9 +2,6 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
@@ -12,7 +9,7 @@ import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { logging } from "../../logging/index.js";
 import { CancelDeadline, killTree } from "../cancel.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import type { OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { localDriver, probeEnv } from "../discovery.js";
 import { elicit } from "../elicitation.js";
 import { encodeImages } from "../images.js";
@@ -21,6 +18,7 @@ import { turnError } from "../failure.js";
 import { claudeQuota, unixMillis } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
+import { ClaudeRemote, userSettings } from "./remote.js";
 import { loadClaudeSdk, type ClaudeSdk } from "./sdk.js";
 
 export function localClaudeDrivers(path?: string): RuntimeDriver[] {
@@ -58,12 +56,8 @@ function catalog(models: ModelInfo[], fast: boolean, defaults: { modelId?: strin
 
 /** 清单里的 default 行不看用户设置，设了模型时以设置为准。别名和完整 ID 都换成清单里的那一项。 */
 function defaultModel(models: ModelInfo[]) {
-  let model = process.env.ANTHROPIC_MODEL;
-  try {
-    const file = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json");
-    const settings = JSON.parse(readFileSync(file, "utf8"));
-    model = settings.env?.ANTHROPIC_MODEL ?? model ?? settings.model;
-  } catch { /* 没有设置文件时用清单的默认值。 */ }
+  const settings = userSettings();
+  const model = settings.env?.ANTHROPIC_MODEL ?? process.env.ANTHROPIC_MODEL ?? settings.model;
   const id = model && model !== "default" ? model : models.find(row => row.value === "default")?.resolvedModel;
   const rows = models.filter(row => row.value !== "default");
   return id && (rows.find(row => row.value === id) ?? rows.find(row => row.resolvedModel === id))?.value;
@@ -97,7 +91,7 @@ const builtins = new Set(["compact", "context", "usage", "init", "code-review", 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   const sdkFor = (signal: AbortSignal) => withSignal(signal, () => loadClaudeSdk(pathToClaudeCodeExecutable));
 
-  async function open({ project, additionalDirectories, signal, session: requested, questionTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string) {
+  async function open({ project, additionalDirectories, signal, session: requested, questionTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string, host?: RemoteHost) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -108,9 +102,10 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         const info = await withSignal(deadline, () => api.getSessionInfo(resume, { dir: cwd }));
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
+      const remote = host && await withSignal(deadline, () => ClaudeRemote.open(host, cwd, attachments));
       session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), questionTools,
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories,
-        requested.forkedFrom?.method === "native" && requested.titleSource !== "user");
+        requested.forkedFrom?.method === "native" && requested.titleSource !== "user", remote);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -229,7 +224,8 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       return open(input, fork.sessionId);
     },
     startSession: input => open(input),
-    resumeSession: open,
+    resumeSession: (input, id) => open(input, id),
+    openRemote: (input, host, resumeId) => open(input, resumeId, host),
   };
 }
 
@@ -325,7 +321,7 @@ class ClaudeSession implements RuntimeSession {
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
     private readonly instructions?: string, private readonly additionalDirectories?: string[],
-    private readonly untitledFork = false,
+    private readonly untitledFork = false, private readonly remote?: ClaudeRemote,
   ) {}
 
   get alive() {
@@ -355,6 +351,7 @@ class ClaudeSession implements RuntimeSession {
       if (sdk === this.sdk) this.setBackground(false);
       throw error;
     });
+    if (this.remote && !result.done) result.value = this.remote.frame(result.value);
     if (sdk === this.sdk) {
       if (result.done) this.setBackground(false);
       else if (result.value.type === "system" && result.value.subtype === "background_tasks_changed") {
@@ -463,14 +460,15 @@ class ClaudeSession implements RuntimeSession {
         const { callbacks, done, output } = active;
         const signal = AbortSignal.any([callbacks.signal, done.signal, args[2].signal]);
         const route = output.routeFor(args[2].toolUseID, args[2].agentID);
-        const result = await requestTool(callbacks, signal, args, this.cwd, route);
+        const ask = (...call: typeof args) => requestTool(callbacks, signal, call, this.remote?.cwd ?? this.cwd, route, this.remote?.preview);
+        const result = await (this.remote ? this.remote.permit(args, ask) : ask(...args));
         if (args[0] === "ExitPlanMode" && !route && result.behavior === "allow") {
           await this.exitPlanMode(callbacks, signal);
         }
         return result;
       },
     };
-    const sdk: ClaudeQuery = this.api.query({ prompt: input, options });
+    const sdk: ClaudeQuery = this.api.query({ prompt: input, options: this.remote?.options(options) ?? options });
     try {
       const init = await withSignal(signal, () => sdk.initializationResult());
       logging.getStore()?.frame("claude", init);
@@ -571,10 +569,14 @@ class ClaudeSession implements RuntimeSession {
     this.config = config;
   }
 
-  private send(text: string, uuid: ReturnType<typeof randomUUID>, images: RuntimeImage[] | undefined, steer = false) {
+  private encode(images?: RuntimeImage[]) {
+    return this.remote && images ? this.remote.images(images) : images && encodeImages(images);
+  }
+
+  private send(text: string, uuid: ReturnType<typeof randomUUID>, images?: ReturnType<typeof encodeImages>, steer = false) {
     this.input.write({
       type: "user", uuid, session_id: this.nativeSessionId, parent_tool_use_id: null,
-      message: { role: "user", content: images ? [{ type: "text", text }, ...encodeImages(images).map(({ mimeType, data }) => ({
+      message: { role: "user", content: images ? [{ type: "text", text }, ...images.map(({ mimeType, data }) => ({
         type: "image" as const, source: { type: "base64" as const, media_type: mimeType as "image/png", data },
       }))] : text },
       ...(steer ? { priority: "next" } : {}),
@@ -585,7 +587,7 @@ class ClaudeSession implements RuntimeSession {
     if (!this.alive || this.active) throw new Error("Claude session unavailable");
     this.idle?.stop.abort();
     this.suggestion = undefined;
-    const output = new TurnOutput(this.api, this.nativeSessionId, this.cwd, callbacks.forkPoint);
+    const output = new TurnOutput(this.api, this.nativeSessionId, this.cwd, callbacks.forkPoint, this.remote?.cwd);
     const active: ActiveTurn = {
       id: turn.id, promptId: randomUUID(), callbacks, output, done: new AbortController(), steers: new Map(),
       deadline: new CancelDeadline(),
@@ -598,7 +600,7 @@ class ClaudeSession implements RuntimeSession {
     let reset: number | undefined;
     try {
       if (!turn.continues) {
-        this.send(turn.text, active.promptId, turn.images);
+        this.send(turn.text, active.promptId, await this.encode(turn.images));
         callbacks.forkPoint?.(active.promptId, "input");
       }
       // 按轮读取，同一 query 留给下一轮。for-await 的 break 会关闭原生进程。
@@ -694,10 +696,12 @@ class ClaudeSession implements RuntimeSession {
     const active = this.current(turnId);
     if (active.interrupt) fail("TurnNotActive", "Claude turn is stopping");
     const uuid = randomUUID();
-    await withSignal(AbortSignal.any([signal, active.done.signal]), () => {
+    await withSignal(AbortSignal.any([signal, active.done.signal]), async () => {
+      const encoded = await this.encode(images);
+      active.done.signal.throwIfAborted();
       const ack = Promise.withResolvers<void>();
       active.steers.set(uuid, ack);
-      this.send(text, uuid, images, true);
+      this.send(text, uuid, encoded, true);
       return ack.promise;
     });
   }

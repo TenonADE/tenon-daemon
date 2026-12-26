@@ -39,6 +39,7 @@ export function todoSteps(input: unknown): PlanStep[] {
 
 function editContent(call: RuntimeTool, raw: Record<string, unknown>): ToolContent[] {
   const path = String(raw.filePath ?? call.locations[0]?.path ?? "");
+  if (raw.diff) return [raw.diff as ToolContent];
   if (!path) return [];
   if (Array.isArray(raw.structuredPatch) && raw.structuredPatch.length) {
     return [patchDiff(path, raw.structuredPatch as Patch[])];
