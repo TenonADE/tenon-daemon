@@ -6,7 +6,7 @@ export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false,
+  remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
@@ -108,6 +108,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     command.type === "ResolveDelegationTarget" && command.head ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
+  if (!features.sessionImages && command.type === "ReadSessionImage") fail("PeerUnsupported", "Session images unavailable");
   if (!features.attachments && (command.type === "UploadAttachment" || command.type === "ReadAttachment" ||
       message?.attachments)) {
     fail("PeerUnsupported", "Upgrade the daemon to support attachments");

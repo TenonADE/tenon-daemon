@@ -519,6 +519,13 @@ export class Store {
     fail("NotFound", "Unknown revision");
   }
 
+  turnRun(sessionId: string, turnId: string) {
+    const row = this.db.prepare("SELECT r.payload FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = ? AND t.id = ?")
+      .get(sessionId, turnId);
+    const run = row && entity(row);
+    return run?.type === "Run" ? run : undefined;
+  }
+
   item(sessionId: string, id: string) {
     const row = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND id = ?").get(sessionId, id);
     return row && decodeItem(JSON.parse(String(row.payload)));
