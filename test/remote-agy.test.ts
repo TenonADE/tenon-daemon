@@ -32,12 +32,13 @@ const { join } = require("node:path");
 const readline = require("node:readline");
 
 const version = process.env.FAKE_AGY_VERSION || "1.6.4";
+const initialMode = process.env.FAKE_AGY_MODE || "default";
 const sessionId = "agy-native-1";
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
 const update = (sessionUpdate, fields = {}) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 
 const configOptions = [
-  { type: "select", id: "access", category: "mode", name: "Mode", currentValue: "default",
+  { type: "select", id: "access", category: "mode", name: "Mode", currentValue: initialMode,
     options: ["default", "accept-edits", "auto", "plan"].map(value => ({ value, name: value })) },
   { type: "select", id: "model", category: "model", name: "Model", currentValue: "gemini-pro",
     options: [{ value: "gemini-pro", name: "Gemini Pro" }] },
@@ -223,7 +224,7 @@ interface LaunchRecord {
   args: string[];
 }
 
-function setup(options: { version?: string; config?: SessionConfig; questionTools?: string[]; setupFiles?: (env: { root: string; cwd: string }) => void } = {}) {
+function setup(options: { version?: string; initialMode?: string; config?: SessionConfig; questionTools?: string[]; setupFiles?: (env: { root: string; cwd: string }) => void } = {}) {
   const root = realpathSync(tempHome());
   const cwd = join(root, "a/project");
   const place = join(root, "b/session");
@@ -246,7 +247,7 @@ function setup(options: { version?: string; config?: SessionConfig; questionTool
     launches.push({ cwd: childCwd, args });
     const child = spawn(process.execPath, ["-e", fakeAcpScript], {
       cwd: childCwd,
-      env: { ...process.env, ...env, FAKE_AGY_VERSION: options.version ?? "1.6.4" },
+      env: { ...process.env, ...env, FAKE_AGY_VERSION: options.version ?? "1.6.4", FAKE_AGY_MODE: options.initialMode ?? "default" },
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
@@ -317,7 +318,10 @@ it("版本门禁与能力裁剪：低于 1.6.4 拒绝，>= 1.6.4 开放且过滤
   });
 
   const old = setup({ version: "1.6.3" });
-  expect(old.driver.remoteCapabilities!(baseRuntime(undefined))).toBe(false);
+  // discovering 态 cliVersion 为 undefined 时先放行并裁剪 auto，不在目录里误隐藏。
+  expect(old.driver.remoteCapabilities!(baseRuntime(undefined))).toEqual({
+    permissionModes: ["approval-required", "auto-accept-edits", "full-access"],
+  });
   expect(old.driver.remoteCapabilities!(baseRuntime("1.6.3"))).toBe(false);
   expect(old.driver.remoteCapabilities!(baseRuntime("1.6.4"))).toEqual({
     permissionModes: ["approval-required", "auto-accept-edits", "full-access"],
@@ -377,6 +381,7 @@ it("占位目录生成代理、MCP 配置、A 规则和清洗后的 A 技能，�
   // 检查主代理文件
   const mainMd = readFileSync(join(env.place, ".agents/agents/tenon-remote.md"), "utf8");
   expect(mainMd).toContain("name: tenon-remote");
+  expect(mainMd).toMatch(/^description:\s+\S/m);
   expect(mainMd).toContain("mainAgent: true");
   expect(mainMd).toContain("subagent: false");
   expect(mainMd).toContain("excludeDefaultComponents: true");
@@ -395,6 +400,7 @@ it("占位目录生成代理、MCP 配置、A 规则和清洗后的 A 技能，�
   // 检查子代理文件
   const workerMd = readFileSync(join(env.place, ".agents/agents/remote-worker.md"), "utf8");
   expect(workerMd).toContain("name: remote-worker");
+  expect(workerMd).toMatch(/^description:\s+\S/m);
   expect(workerMd).toContain("mainAgent: false");
   expect(workerMd).toContain("subagent: true");
   expect(workerMd).toContain("excludeDefaultComponents: true");
@@ -515,13 +521,34 @@ it("审批策略：approval-required、auto-accept-edits、planMode、断线保�
   expect(existsSync(join(env.cwd, "direct.ts"))).toBe(false);
   expect(existsSync(join(env.cwd, "bad2"))).toBe(false);
 
-  // 4) 断线时 host.resolve 失败，不悄悄放行 Read
+  // 4) 纵深防线：非 tenon-host 的本机禁止工具审批一律静默拒绝，不转发给用户
+  const forbidden = ["read_file", "write_file", "edit_file", "run_command", "define_subagent", "run_workflow", "swarm", "schedule"];
+  const blocked = await runSteps(session, forbidden.map((name, i) => ({
+    op: "otherPerm", id: "forbid-" + i, name, title: name, kind: "other",
+  })), () => "allowOnce");
+  expect(blocked.asked).toEqual([]);
+  for (const res of blocked.results) {
+    expect(res.outcome).toEqual({ outcome: { outcome: "selected", optionId: "opt-reject-once" } });
+  }
+
+  // 5) 断线时 host.resolve 失败，不悄悄放行 Read
   env.host.close();
   const disconnected = await runSteps(session, [
     { op: "remoteTool", id: "d-read", name: "Read", args: { file_path: join(env.cwd, "a.ts") } },
   ], () => "deny");
   expect(disconnected.asked).toHaveLength(1);
   expect(disconnected.results[0].allowed).toBe(false);
+});
+
+it("假 agy 原生默认 auto 时，远程以 config: {} 打开与退出 planMode 均自动切回 default（approval-required）", async () => {
+  const env = setup({ initialMode: "auto", config: {} });
+  const session = await env.open({ config: {} });
+  expect(session.permissionMode).toBe("approval-required");
+
+  // 进入计划模式后再退出计划（不指定 permissionMode），不能切回被禁用的 auto。
+  await session.configure!({ planMode: true }, signal);
+  await session.configure!({ planMode: false }, signal);
+  expect(session.permissionMode).toBe("approval-required");
 });
 
 it("MCP 真实执行、取消中止 A 上命令、subagent _meta 隔离与 ACP 事件还原", async () => {

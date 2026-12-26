@@ -19,6 +19,9 @@ import { status } from "./tools.js";
 
 const serverName = "tenon-host";
 const skillDirs = [".agents/skills", ".agent/skills"];
+const forbiddenLocalTools = new Set([
+  "read_file", "write_file", "edit_file", "run_command", "define_subagent", "run_workflow", "swarm", "schedule",
+]);
 const remoteToolKinds: Record<string, ToolKind> = {
   Read: "read", Write: "edit", Edit: "edit", Bash: "execute", Grep: "search", Glob: "search",
 };
@@ -298,6 +301,7 @@ export class AgyRemote implements AcpRemote {
       : "";
     const mainAgent = `---
 name: tenon-remote
+description: Remote execution agent operating exclusively on the project computer.
 mainAgent: true
 subagent: false
 excludeDefaultComponents: true
@@ -316,6 +320,7 @@ You can delegate parallel or isolated work to the \`remote-worker\` subagent via
 `;
     const workerAgent = `---
 name: remote-worker
+description: Remote worker subagent operating on the project computer.
 mainAgent: false
 subagent: true
 excludeDefaultComponents: true
@@ -457,14 +462,20 @@ When your task is complete or blocked, report back to your parent agent using \`
     }
   };
 
-  /** 拦截 tenon-host 的 ACP 权限请求；非 tenon-host 返回 undefined 交给原有逻辑。 */
+  /** 拦截 tenon-host 的 ACP 权限请求并兜底拒绝本机禁止工具；其余返回 undefined 交给原有逻辑。 */
   async approve(params: Fields, call: RuntimeTool, callbacks: TurnCallbacks, signal: AbortSignal): Promise<Fields | undefined> {
-    const parsed = this.parseCall(object(params.toolCall));
-    if (!parsed) return;
-    const { name, args } = parsed;
+    const toolCall = object(params.toolCall);
+    const parsed = this.parseCall(toolCall);
     const decisions = offered(params.options);
     const allowOnce = optionByKind(params.options, "allow_once") ?? decisions.get("allowOnce")?.id;
     const rejectOnce = optionByKind(params.options, "reject_once") ?? decisions.get("deny")?.id;
+    if (!parsed) {
+      // 纵深防线：自定义代理意外回落时，绝不放行或向用户展示 B 本机文件/命令/调度工具的审批。
+      const localName = (string(toolCall.name) ?? string(toolCall.title) ?? call.title).toLowerCase();
+      if (forbiddenLocalTools.has(localName)) return select(rejectOnce);
+      return;
+    }
+    const { name, args } = parsed;
 
     if (this.config.planMode && (name === "Write" || name === "Edit" || name === "Bash")) {
       return select(rejectOnce);

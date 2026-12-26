@@ -29,7 +29,7 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
       return ["--settings", JSON.stringify({ permissions }), "acp", "--agent", "tenon-remote"];
     },
     remoteCapabilities(runtime) {
-      if (!atLeast(runtime.cliVersion, 6, 4)) return false;
+      if (runtime.cliVersion !== undefined && !atLeast(runtime.cliVersion, 6, 4)) return false;
       return { permissionModes: runtime.capabilities.permissionModes.filter(mode => mode !== "auto") };
     },
     listRemoteCommands: listAgyRemoteCommands,
