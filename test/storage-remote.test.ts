@@ -249,6 +249,18 @@ it("A 末步失败不推进水位，分片按序恢复，重传从首片开始�
   expect(next.highWater(parent.id)).toBe(cursor + 1);
 });
 
+it("准备唤醒时取消了远端委派，整批撤回不能重新排入已取消的回执", () => {
+  const a = open();
+  queue(a);
+  a.remote.receive(target, { type: "RemoteReceipt", key, revision: 1, turnId: "t", changeSeq: 3,
+    receipt: { revision: 1, turnId: "t", status: "completed", text: "done" } });
+  const notice = a.work.next(parent.id, false)!;
+  a.remote.requestCancel(cancel);
+  expect(() => a.work.acknowledge(parent.id, notice, "wake")).toThrow("no longer pending");
+  a.work.reopen(parent.id, notice, "wake");
+  expect(a.work.next(parent.id, false)).toBeUndefined();
+});
+
 it("跨两轮补推与 ACK 独立于变化水位和真实送达，旧 ACK 不覆盖新状态", () => {
   const a = open();
   const path = join(tempHome(), "ack.db");

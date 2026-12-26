@@ -241,9 +241,9 @@ it("总管忙时排了两份回执，按版本读回各自的全文，不受事�
   await wait(async () => expect((await card(root)).delegation.revision).toBe(2));
   expect(wakes()).toEqual([]);
   await finish(root, "burst");
-  await settled(2);
+  await settled(1);
   expect(wakes()[0]).toMatch(/"revision":1.*"summary":"first"/);
-  expect(wakes()[1]).toMatch(/"revision":2.*"summary":"full two"/);
+  expect(wakes()[0]).toMatch(/"revision":2.*"summary":"full two"/);
   expect((await snap(root)).cursor).toBeGreaterThan(5000);
   const read = (args: object) => mcp(root, "read_session", args);
   expect((await read({ delegationId: "d", revision: 1 })).items).toMatchObject([{ revision: 1, text: "full one" }]);
@@ -278,10 +278,12 @@ it("重启后补发未送达的回执和插件提醒，再次重启不重复。�
   const first = await again();
   const sent = () => driver.texts.filter(text => text.includes("check the queue"));
   await wait(() => {
-    expect(wakes()).toHaveLength(2);
+    expect(wakes()).toHaveLength(1);
     expect(sent()).toHaveLength(1);
   });
-  expect(wakes().join()).toContain("ready before restart");
+  expect(wakes()[0]).toContain("ready before restart");
+  expect(wakes()[0]).toContain('"delegationId":"running"');
+  expect((await first.card(root)).receipt?.deliveredToTurnId).toBe((await first.card(root, "running")).receipt?.deliveredToTurnId);
   expect((await first.card(root, "running")).receipt).toMatchObject({ status: "cancelled", reason: "Daemon stopped",
     deliveredToTurnId: expect.any(String) });
   expect(turns(await first.snap(other))).toHaveLength(1);
@@ -290,7 +292,7 @@ it("重启后补发未送达的回执和插件提醒，再次重启不重复。�
   const second = await again();
   await wait(async () => expect((await second.snap(root)).items.length).toBeGreaterThan(0));
   await new Promise(resolve => setTimeout(resolve, 200));
-  expect([wakes().length, sent().length]).toEqual([2, 1]);
+  expect([wakes().length, sent().length]).toEqual([1, 1]);
 });
 
 it("提醒轮中途崩溃，重启后按原来那一轮补发一次截取的摘要", async () => {

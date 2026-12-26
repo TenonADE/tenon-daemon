@@ -37,7 +37,6 @@ export async function changeRun(
   const refresh = current ? (references && !current.references) || runs.toolsChanged(session, current) ||
     ((requireTools || current.tools !== "unavailable") && (current.tools === "on") !== tools) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
-  if (handoff && store.work.hasActiveSteer(id) && !target.capabilities.steer) requireCapability(target, "steer");
   const drafts: NewEvent[] = [];
   let live: LiveRun | undefined;
   let replay: Omit<Replay, "runId"> | undefined;
@@ -76,7 +75,6 @@ export async function changeRun(
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
       live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references });
     }
-    if (handoff && live && store.work.hasActiveSteer(id)) requireCapability(target, "steer", live.native);
     checkCancelled(signal);
     if (store.session(id).unattended !== origin.unattended) fail("SessionBusy", "Unattended mode changed during Run setup");
     const groups = [{ sessionId: id, drafts }];

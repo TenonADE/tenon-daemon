@@ -88,27 +88,88 @@ it("上级忙时两轮回执都排队，父轮结束后按序送达，旧版不�
   expect(driver.turns).toHaveLength(3);
   expect(card().receipt?.deliveredToTurnId).toBeUndefined();
   await call({ type: "SteerTurn", sessionId, text: "go", turnId: driver.turns[0]!.id });
-  await vi.waitFor(() => expect(driver.turns).toHaveLength(5));
-  expect(driver.turns[3]?.text).toContain('"text":"one"');
-  expect(driver.turns[4]?.text).toContain('"text":"two"');
-  expect(card().receipt?.deliveredToTurnId).toBe(driver.turns[4]?.id);
+  await vi.waitFor(() => expect(driver.turns).toHaveLength(4));
+  expect(driver.turns[3]?.text).toMatch(/"text":"one"[^]*"text":"two"/);
+  expect(card().receipt).toMatchObject({ revision: 2, text: "two", deliveredToTurnId: driver.turns[3]!.id });
   expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage")).toHaveLength(2);
 });
 
-it("steer 仅凭原生确认标记目标轮次，能力不足在登记前拒绝", async () => {
+it("steer 仅凭原生确认标记目标轮次", async () => {
   const { call, delegate, driver, sessionId, card, store } = await setup();
   await call({ type: "SendTurn", sessionId, text: "wait" });
   await delegate({ task: "ack", notification: "steer" });
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBe(driver.turns[0]!.id));
   expect(driver.turns).toHaveLength(2);
   expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage")).toHaveLength(1);
-  const other = new FakeRuntime();
-  other.capabilities.steer = false;
-  const blocked = await setup(other);
-  await expect(blocked.delegate({ notification: "steer" })).rejects.toMatchObject({
-    detail: { type: "UnsupportedCapability", capability: "steer" },
+});
+
+it("上级不能插话时等当前轮自然结束，steer 与轮后回执只唤醒一次", async () => {
+  const driver = new FakeRuntime();
+  driver.capabilities.steer = false;
+  const { call, delegate, sessionId, store, logger, core } = await setup(driver);
+  const warn = vi.spyOn(logger, "warn");
+  const steer = vi.spyOn(core.runs.live.get(sessionId)!.native, "steerTurn");
+  await call({ type: "SendTurn", sessionId, text: "approve" });
+  await delegate({ task: "first", notification: "steer" });
+  await delegate({ task: "second", delegationId: "other" });
+  const receipts = () => ["d", "other"].map(id => store.work.get(sessionId, id).receipt);
+  await vi.waitFor(() => expect(receipts().map(r => r?.text)).toEqual(["first", "second"]));
+  expect(receipts().every(r => !r?.deliveredToTurnId)).toBe(true);
+  expect(driver.turns).toHaveLength(3);
+  expect(steer).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+  const approvalId = store.snapshot(sessionId).items.find(i => i.type === "approval")!.id;
+  await call({ type: "DecideApproval", sessionId, approvalId, decision: "allowOnce" });
+  await vi.waitFor(() => expect(receipts().every(r => r?.deliveredToTurnId)).toBe(true));
+  expect(driver.turns).toHaveLength(4);
+  const wake = driver.turns[3]!;
+  expect(wake.text.match(/<tenon-event/g)).toHaveLength(1);
+  expect(wake.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+    { delegationId: "d", text: "first" }, { delegationId: "other", text: "second" },
+  ]);
+  expect(receipts().map(r => r?.deliveredToTurnId)).toEqual([wake.id, wake.id]);
+});
+
+it("上级未回应即拒收整批，所有卡片恢复待送，下次唤醒重送一次", async () => {
+  const { call, delegate, sessionId, driver, store, core } = await setup();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  const ids = ["first", "second"];
+  for (const id of ids) await delegate({ delegationId: id, task: id });
+  const pending = () => [...store.work.notifications(sessionId, false)].map(n => n.id);
+  const delivered = () => ids.map(id => store.work.get(sessionId, id).receipt?.deliveredToTurnId);
+  await vi.waitFor(() => expect(pending()).toEqual(ids));
+  const native = core.runs.live.get(sessionId)!.native;
+  const reject = vi.spyOn(native, "sendTurn").mockImplementationOnce(async function* (turn, callbacks) {
+    driver.turns.push(turn);
+    yield { type: "UsageUpdated", inputTokens: 1, outputTokens: 0 };
+    callbacks.inputAccepted?.(false);
+    yield { type: "TurnEnded", status: "failed", reason: "Rejected" };
   });
-  expect(blocked.cards()).toEqual([]);
+  await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
+  await vi.waitFor(() => expect(core.runs.live.has(sessionId)).toBe(false));
+  expect(reject).toHaveBeenCalledOnce();
+  expect(pending()).toEqual(ids);
+  expect(delivered()).toEqual([undefined, undefined]);
+  await call({ type: "SendTurn", sessionId, text: "resume" });
+  await vi.waitFor(() => expect(pending()).toEqual([]));
+  const wakes = driver.turns.filter(t => t.text.includes('kind="receipt"'));
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]!.text).toBe(wakes[0]!.text);
+  expect(delivered()).toEqual([wakes[1]!.id, wakes[1]!.id]);
+});
+
+it("轮后回执按 UTF-8 字节分批，放不下的一份完整留给下一轮", async () => {
+  const { call, delegate, sessionId, driver, store } = await setup();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  const tasks = ["甲".repeat(24000), "two", "🦊".repeat(18000)];
+  for (const [i, task] of tasks.entries()) await delegate({ delegationId: String(i), task });
+  await vi.waitFor(() => expect([...store.work.notifications(sessionId, false)]).toHaveLength(3));
+  await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
+  await vi.waitFor(() => expect(store.work.next(sessionId, false)).toBeUndefined());
+  const wakes = driver.turns.slice(4);
+  expect(wakes.map(t => t.text.split("\n").slice(2, -1).map(line => JSON.parse(line).text)))
+    .toEqual([tasks.slice(0, 2), tasks.slice(2)]);
+  expect(wakes.every(t => Buffer.byteLength(t.text) <= 128 * 1024)).toBe(true);
 });
 
 it.each([true, false])("回执插话失败，只有明确拒绝才重发，明确拒绝 %s", async refused => {
@@ -317,17 +378,16 @@ it("受托会话交接后保留上游、更新目标，下一轮回执沿用原 
   expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt">'))).toHaveLength(2);
 });
 
-it("活跃 steer 委派的上级交接前检查目标能力", async () => {
-  const { delegate, call, registry, sessionId } = await setup();
+it("活跃 steer 委派可交接给不支持插话的上级，回执交给新助手", async () => {
+  const { delegate, call, registry, sessionId, driver } = await setup();
   const next = new FakeRuntime();
   Object.assign(next, { harness: "next" });
   next.capabilities.steer = false;
   const target = registry.register(next);
-  await delegate({ notification: "steer" });
-  await expect(call({ type: "Handoff", sessionId, toRuntimeId: target.id })).rejects.toMatchObject({
-    detail: { type: "UnsupportedCapability", capability: "steer", runtimeId: target.id },
-  });
-  expect(next.started).toEqual([]);
+  const child = await delegate({ notification: "steer" });
+  await call({ type: "Handoff", sessionId, toRuntimeId: target.id });
+  await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[0]!.id, text: "finished" });
+  await vi.waitFor(() => expect(next.turns[0]?.text).toContain('"text":"finished"'));
 });
 
 it("CancelTurn 只中断当前轮，随后 CancelSession 仍能穿过空闲的根", async () => {

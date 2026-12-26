@@ -30,19 +30,25 @@ export function update(item: DelegationItem): NewEvent {
   return { type: "ItemUpdated", item };
 }
 
-export function notificationText({ id, receipt }: Notification) {
+const receiptLimit = 128 * 1024;
+
+function notificationBody({ id, receipt }: Notification) {
   if (receipt.summary) {
     const { submitted, text, ...result } = receipt.summary;
     const { revision, status, reason } = receipt;
-    return tenonEvent("receipt", JSON.stringify({ delegationId: id, revision, status,
+    return JSON.stringify({ delegationId: id, revision, status,
       ...(reason && { reason: clipText(reason, 300) }), ...result, summary: text }) +
       (submitted ? "" : "\nNo result was submitted. This summary is cut from the last reply.") +
-      "\nFull reply: read_session with this delegationId and revision.");
+      "\nFull reply: read_session with this delegationId and revision.";
   }
   const data = JSON.stringify({ delegationId: id, ...receipt });
-  if (Buffer.byteLength(data) < 128 * 1024) return tenonEvent("receipt", data);
-  return tenonEvent("receipt", JSON.stringify({ delegationId: id, revision: receipt.revision, status: receipt.status,
-    permissionMode: receipt.permissionMode, note: "Reply too long. See this revision of the delegation for the full reply." }));
+  if (Buffer.byteLength(data) < receiptLimit) return data;
+  return JSON.stringify({ delegationId: id, revision: receipt.revision, status: receipt.status,
+    permissionMode: receipt.permissionMode, note: "Reply too long. See this revision of the delegation for the full reply." });
+}
+
+export function notificationText(notice: Notification) {
+  return tenonEvent("receipt", notificationBody(notice));
 }
 
 export async function openDelegated(runs: Runs, child: Session, runtime: Runtime,
@@ -231,6 +237,33 @@ export class Delegations {
       this.treeChanged(parentSessionId);
     });
     return pending && parentSessionId;
+  }
+
+  notifications(sessionId: string, steerOnly: boolean) {
+    const { work } = this.store;
+    if (steerOnly) {
+      const notice = work.next(sessionId, true);
+      return notice && { notices: [notice], text: notificationText(notice) };
+    }
+    const notices: Notification[] = [], bodies: string[] = [];
+    const wrapper = Buffer.byteLength(tenonEvent("receipt", ""));
+    let bytes = wrapper;
+    for (const notice of work.notifications(sessionId, false)) {
+      const body = notificationBody(notice);
+      // 算上标签转义和分隔换行。首份始终按原有的单份规则送达。
+      bytes += Buffer.byteLength(tenonEvent("receipt", body)) - wrapper + (notices.length ? 1 : 0);
+      if (notices.length && bytes > receiptLimit) break;
+      notices.push(notice);
+      bodies.push(body);
+    }
+    if (notices.length) return { notices, text: tenonEvent("receipt", bodies.join("\n")) };
+  }
+
+  acknowledge(sessionId: string, notices: Notification[], turnId: string) {
+    const drafts = notices.flatMap(notice => this.delivered(sessionId, notice, turnId));
+    this.store.commitBatch([{ sessionId, drafts }], undefined, () => {
+      for (const notice of notices) this.store.work.acknowledge(sessionId, notice, turnId);
+    });
   }
 
   // 省略 turnId 时撤销送达标记。

@@ -24,7 +24,7 @@ const denied = error("PermissionDenied");
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
 
-async function setup(mode: PermissionMode = "full-access", boss = false) {
+async function setup(mode: PermissionMode = "full-access", boss = false, steer = true) {
   const a = tempHome();
   const b = tempHome();
   const repo = join(a, "repo");
@@ -42,6 +42,7 @@ async function setup(mode: PermissionMode = "full-access", boss = false) {
   setLan(paths(b).config, true);
   const driver = new FakeRuntime();
   const origin = new FakeRuntime();
+  origin.capabilities.steer = steer;
   for (const fake of [driver, origin]) fake.capabilities.permissionModes.push("full-access");
   const pi = Object.assign(new FakeRuntime(), { harness: "pi" as string });
   pi.capabilities.permissionModes = ["full-access"];
@@ -369,7 +370,7 @@ it("目录过滤已换路径的项目，按仓库匹配也不泄露其名称或�
   }
 });
 
-it("首轮后保持订阅，父会话忙时两轮都先确认，空闲才逐版送达", async () => {
+it("首轮后保持订阅，父会话忙时两轮都先确认，空闲合并送达", async () => {
   const { connect, send, target, client, db, card, key, sessionId, origin } = await setup();
   await connect();
   const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
@@ -381,11 +382,26 @@ it("首轮后保持订阅，父会话忙时两轮都先确认，空闲才逐版�
   expect(db.listSessions()).toHaveLength(1);
   await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "go" });
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
-  expect(origin.turns.slice(1).map(t => JSON.parse(t.text.split("\n")[2]!))).toMatchObject([
+  expect(origin.turns).toHaveLength(2);
+  expect(origin.turns[1]!.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
     { revision: 1, text: "one" }, { revision: 2, text: "two" },
   ]);
   expect(db.remote.delivery(key, 1)?.deliveredToTurnId).toBe(origin.turns[1]!.id);
-  expect(db.remote.delivery(key, 2)?.deliveredToTurnId).toBe(origin.turns[2]!.id);
+  expect(db.remote.delivery(key, 2)?.deliveredToTurnId).toBe(origin.turns[1]!.id);
+});
+
+it("跨机发起端不能插话时仍能派发 steer，轮末再交回执", async () => {
+  const { connect, send, client, sessionId, origin, card, db, key } = await setup("full-access", false, false);
+  await connect();
+  const turn = await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await send({ notification: "steer", task: "late" });
+  expect(db.remote.outbound(key)).toMatchObject({ request: { notification: "after_turn" }, item: { notification: "steer" } });
+  await vi.waitFor(() => expect(db.remote.delivery(key, 1)).toMatchObject({ acked: true, deliveredToTurnId: undefined }));
+  expect(origin.turns).toHaveLength(1);
+  await client.request({ type: "CancelTurn", sessionId, turnId: turn.id });
+  await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
+  expect(card().receipt?.deliveredToTurnId).toBe(origin.turns[1]!.id);
+  expect(origin.turns[1]!.text).toContain('"text":"late"');
 });
 
 it("steer 使用父轮原生凭据，none 只传元数据，回执不跨过直接父会话", async () => {
