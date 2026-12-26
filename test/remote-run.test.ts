@@ -10,6 +10,7 @@ import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../src/runtime/driver.js";
 import { Continuations } from "../src/runtime/continuations.js";
+import { Runs } from "../src/core/runs.js";
 import { fileDiff } from "../src/runtime/diff.js";
 import { tool } from "../src/runtime/items.js";
 import { useCli } from "./cli.js";
@@ -77,7 +78,7 @@ async function setup(driver = new FakeRuntime()) {
 }
 
 it("远程草稿和会话共用清单，未启用、降权、读取失败或离线时仍有本机命令", async () => {
-  const { client, remote, targetRuntimeId: runtimeId, grant, driver, peer, create, start, connect } = await setup();
+  const { client, remote, targetRuntimeId: runtimeId, runtimeId: sourceRuntimeId, grant, driver, peer, create, start, connect } = await setup();
   const path = sessionProbe(true, "extra", { commands: [{ name: "docs", description: "Docs", prompt: "Write docs" }] });
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
@@ -96,6 +97,12 @@ it("远程草稿和会话共用清单，未启用、降权、读取失败或离�
   const { id: sessionId } = await create();
   const existing = () => client.request({ type: "ListCommands", sessionId });
   expect(await existing()).toEqual(draft);
+  // 准备换助手时用会话的实际工作目录，列所选助手的命令。
+  const { id: local } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: sourceRuntimeId, config: {} });
+  const root = vi.spyOn(Runs.prototype, "projectRoot").mockReturnValue(tempHome());
+  expect(await client.request({ type: "ListCommands", sessionId: local, runtimeId, remote })).toEqual(draft);
+  expect(listHostedCommands).toHaveBeenCalledTimes(3);
+  root.mockRestore();
   await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: false });
   await expect(existing()).resolves.toMatchObject(fallback);
   await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: true });
@@ -104,7 +111,7 @@ it("远程草稿和会话共用清单，未启用、降权、读取失败或离�
   await expect(list()).resolves.toMatchObject(fallback);
   await connect(false);
   await expect(existing()).resolves.toMatchObject(fallback);
-  expect(listHostedCommands).toHaveBeenCalledTimes(2);
+  expect(listHostedCommands).toHaveBeenCalledTimes(3);
 });
 
 it("远端 Run 明确拒收唤醒输入，发起端恢复待送回执", async () => {

@@ -22,7 +22,8 @@ export class InputCommands {
 
   async list({ sessionId, projectId, runtimeId, remote }: ListCommands, signal: AbortSignal): Promise<CommandList> {
     const session = sessionId === undefined ? undefined : this.runs.store.session(sessionId);
-    const runtime = session?.runtimeId ?? runtimeId;
+    // 准备换助手时用会话的工作目录和所选的助手。
+    const runtime = runtimeId ?? session?.runtimeId;
     const cwd = session ? this.runs.projectRoot(session)
       // 不选项目的任务在数据目录下另建私有目录，此时还没有创建。
       : projectId === undefined ? undefined
@@ -32,7 +33,7 @@ export class InputCommands {
     if (!runtime) return { type: "CommandList", commands };
     try {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-      const target = session ? session.remote : remote;
+      const target = runtimeId ? remote : session?.remote;
       const found = target ? this.remote(target, runtime, cwd, deadline)
         : this.discover(runtime, cwd ?? dirname(this.runs.config));
       commands.push(...await untilAbort(found, deadline));
