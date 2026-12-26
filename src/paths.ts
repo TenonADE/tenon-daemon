@@ -287,6 +287,17 @@ export function setLan(file: string, enabled: boolean, port?: number) {
   return config.lan;
 }
 
+export function readDirectAssist(file: string): boolean {
+  return readConfig(file).directAssist === true;
+}
+
+export function setDirectAssist(file: string, enabled: boolean) {
+  const config = readConfig(file);
+  config.directAssist = enabled;
+  writePrivateJson(file, config);
+  return enabled;
+}
+
 export function readRelay(file: string): { enabled: boolean; url?: string } {
   const value = readConfig(file).relay ?? {};
   const { enabled = false, url } = value;

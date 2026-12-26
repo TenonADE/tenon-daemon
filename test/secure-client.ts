@@ -9,7 +9,7 @@ import { request } from "./helpers.js";
 type Target = { pairingLink: string } | { trustedHost: { deviceId: string; publicKey: Uint8Array } };
 
 /** 已配对客户端的一侧，在打开的 WebSocket 或 DataChannel 上完成握手。 */
-export async function secureClient(ws: MessageSocket, device: Device, target: Target, key: Uint8Array) {
+export async function secureClient(ws: MessageSocket, device: Device, target: Target, key: Uint8Array, clientId = "desktop") {
   const closed = new Promise<void>(resolve => ws.once("close", resolve));
   const ready = Promise.withResolvers<void>();
   const frames = new EventEmitter<{ frame: [Message]; end: [] }>();
@@ -21,7 +21,7 @@ export async function secureClient(ws: MessageSocket, device: Device, target: Ta
       return () => ws.off("message", receive);
     },
   }, {
-    role: "client", clientId: "desktop", name: "Workstation", staticSecretKey: key, ...target,
+    role: "client", clientId, name: "Workstation", staticSecretKey: key, ...target,
     onReady: () => ready.resolve(),
     onError: error => { ready.reject(error); ws.close(); },
     onFrame: bytes => frames.emit("frame", decodeFrame(bytes)!),

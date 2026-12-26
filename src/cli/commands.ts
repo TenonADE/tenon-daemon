@@ -9,7 +9,7 @@ import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugi
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject } from "../core/remote-projects.js";
-import { addProject, baseInstructions, paths, readLan, readProjects, readRelay, setLan, setRelay } from "../paths.js";
+import { addProject, baseInstructions, paths, readDirectAssist, readLan, readProjects, readRelay, setDirectAssist, setLan, setRelay } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { projectList, repository } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection, tokenInput } from "./input.js";
@@ -151,6 +151,23 @@ export function program() {
   lan.command("enable").option("--port <N>", "Listening port").action(({ port }) => configure(true, port));
   lan.command("disable").action(() => configure(false));
   lan.command("status").action(() => configure());
+
+  const directAssist = cli.command("direct-assist");
+  for (const op of ["status", "enable", "disable"]) {
+    directAssist.command(op).action(async () => {
+      const enabled = op === "enable";
+      try {
+        return await withClient(async client => {
+          const { type: _type, ...status } = await client.request(op === "status"
+            ? { type: "GetDirectAssist" } : { type: "SetDirectAssist", enabled });
+          return status;
+        });
+      } catch (error) {
+        if (!offline(error)) throw error;
+        print({ enabled: op === "status" ? readDirectAssist(paths().config) : setDirectAssist(paths().config, enabled) });
+      }
+    });
+  }
 
   const relay = cli.command("relay").description("Let phones and other computers connect through your own relay");
   const configureRelay = async (change?: Omit<SetRelay, "type">) => {

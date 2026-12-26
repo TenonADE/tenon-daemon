@@ -13,7 +13,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
-  directChannel: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
+  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -21,7 +21,7 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, peerRelay: true, sessionOrganization: true,
+  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
   projectAvatars: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
@@ -50,6 +50,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to load sessions in pages");
   }
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
+  if ((command.type === "GetDirectAssist" || command.type === "SetDirectAssist") && !features.directAssist) {
+    fail("PeerUnsupported", "Upgrade the daemon to manage direct assist");
+  }
   if ((command.type === "GetRelayStatus" || command.type === "SetRelay") && !features.relayControl) {
     fail("PeerUnsupported", "Upgrade the daemon to use a relay");
   }

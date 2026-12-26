@@ -29,7 +29,7 @@ export interface MessageSocket {
 }
 
 /** 局域网、relay 和 WebRTC 直连共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
-export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels) {
+export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels, user?: string) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -49,8 +49,9 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
     },
   }, {
     role: "host", deviceId: access.device.id, name: access.device.name, staticSecretKey: access.secretKey,
-    pairing: access.pairing,
-    isTrusted: peer => !!access.authenticate(peer),
+    // DataChannel 只允许发起协商的那台已配对设备，不能借它提交新邀请。
+    pairing: user === undefined ? access.pairing : undefined,
+    isTrusted: peer => user === undefined ? !!access.authenticate(peer) : access.matchesUser(peer, user),
     onReady(peer) {
       const caller = access.authenticate(peer);
       if (!caller) return ws.terminate();

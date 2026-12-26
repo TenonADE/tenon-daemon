@@ -935,6 +935,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   const peerId = Buffer.from(parsePairingLink(link).publicKey).toString("base64url");
   const local: Command[] = [
     { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "GetLanStatus" }, { type: "SetLanEnabled", enabled: false },
+    { type: "GetDirectAssist" }, { type: "SetDirectAssist", enabled: true },
     { type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }, { type: "CreatePairingOffer" },
     { type: "ListTrustedClients" }, { type: "RevokeTrustedClient", clientId: "desktop" },
     { type: "GetPeerIdentity" }, { type: "PairPeer", link }, { type: "ListPeers" },
@@ -973,7 +974,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   } satisfies Record<string, Command["type"][]>;
   const schema = JSON.parse(readFileSync("../protocol/schema/v1/commands.schema.json", "utf8"));
   expect(Object.values(access).flat().sort()).toEqual(schema.oneOf.map(({ $ref }: { $ref: string }) => basename($ref)).sort());
-  const negotiated = ["GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay"];
+  const negotiated = ["GetDirectAssist", "SetDirectAssist", "GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay"];
   // 配对用户只能切换内置插件。
   for (const command of [...local, { type: "SetPluginEnabled", pluginId: "probe", enabled: true } as const]) {
     const code = negotiated.includes(command.type) ? "PeerUnsupported" : "Forbidden";
