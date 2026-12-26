@@ -39,7 +39,7 @@ async function launch() {
   onTestFinished(() => daemon.close());
   const local = await Client.connect(files.socket);
   onTestFinished(() => local.close());
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   onTestFinished(() => { vi.useRealTimers(); });
   const { lan } = daemon.peers;
   const { secretKey } = generateKeyPair();
@@ -81,6 +81,25 @@ it("Welcome 之后立即收到与邀请相同的地址和 relay，routeId 不进
   expect(await (await connect()).next()).toEqual(expected);
   await vi.waitUntil(() => logRecords(home, "test").some(row => row.type === "HostRoutes"));
   for (const kind of ["daily", "test"] as const) expect(JSON.stringify(logRecords(home, kind))).not.toContain(relay!.routeId);
+});
+
+it("只改变地址归属时仍会推送，关闭监听时清除 Tailscale 地址", async () => {
+  const { local, lan, connect } = await launch();
+  const client = await connect();
+  const original = await client.next();
+  const interfaces = networkInterfaces();
+  interfaces.tailscale0 = interfaces.en0!.splice(-1);
+  const tailscaleAddress = "100.101.102.103:" + lan.config.port;
+  expect(await local.request({ type: "GetLanStatus" })).toMatchObject({ tailscaleAddress });
+  expect(await client.next()).toEqual({ ...original, tailscaleAddress });
+  network("192.168.1.8", "100.101.102.103");
+  vi.advanceTimersByTime(30_000);
+  expect(await client.next()).toEqual(original);
+  vi.mocked(networkInterfaces).mockReturnValue(interfaces);
+  vi.advanceTimersByTime(30_000);
+  expect(await client.next()).toEqual({ ...original, tailscaleAddress });
+  expect(await local.request({ type: "SetLanEnabled", enabled: false })).not.toHaveProperty("tailscaleAddress");
+  expect(await client.next()).toEqual(at(lan.config.port));
 });
 
 it("relay 开关和换地址时发送，重复设置和停下重试时不发", async () => {

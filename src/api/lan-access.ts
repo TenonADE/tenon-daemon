@@ -12,7 +12,7 @@ import {
   type paths, privateDirectory, readLan, readProjects, readRelay, readRelayToken, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
-import { isProxyAddress } from "./network.js";
+import { detectTailscale, isProxyAddress } from "./network.js";
 
 type Binding = {
   identity: PeerIdentity;
@@ -35,6 +35,9 @@ export class LanAccess {
   relay;
   /** relay 告诉的公网 IPv4，只放在内存里。控制连接断开时保留，已接通的手机仍可能协商直连。 */
   stunAddress?: string;
+  private tailscaleIp?: string;
+  private detecting?: Promise<boolean>;
+  private lastCheck = 0;
   private key?: Uint8Array;
   private host?: PeerIdentity;
   private offer?: PairingOffer;
@@ -91,12 +94,25 @@ export class LanAccess {
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
+  /** 多台设备同时检查时仅查询一次。识别失败不影响已有直连。 */
+  async refreshTailscale() {
+    if (this.tailscaleIp && Date.now() - this.lastCheck < 2000) return false;
+    return this.detecting ??= detectTailscale().then(ip => {
+      this.lastCheck = Date.now();
+      if (ip === this.tailscaleIp) return false;
+      this.tailscaleIp = ip;
+      return true;
+    }).finally(() => { this.detecting = undefined; });
+  }
+
   /** 其他设备可以用来连接的途径，邀请和推送共用。邀请不带 stunAddress。 */
   get routes(): HostRoutes {
     const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
       .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address))
       .map(item => `${item.address}:${this.config.port}`);
-    return { type: "HostRoutes", addresses, relay: this.relayRoute };
+    const known = this.tailscaleIp && this.config.enabled ? this.tailscaleIp + ":" + this.config.port : undefined;
+    const tailscaleAddress = known && addresses.includes(known) ? known : undefined;
+    return { type: "HostRoutes", addresses, tailscaleAddress, relay: this.relayRoute };
   }
 
   private get relayRoute() {
@@ -110,7 +126,7 @@ export class LanAccess {
 
   request(command: GetLanStatus | CreatePairingOffer | ListTrustedClients | RevokeTrustedClient): CommandResult {
     switch (command.type) {
-      case "GetLanStatus": return { type: "LanStatus", ...this.config };
+      case "GetLanStatus": return { type: "LanStatus", ...this.config, tailscaleAddress: this.routes.tailscaleAddress };
       case "CreatePairingOffer": {
         const { addresses, relay } = this.routes;
         if (!this.config.enabled && !relay) {

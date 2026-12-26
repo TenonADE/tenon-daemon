@@ -5,7 +5,7 @@ import { generateKeyPair } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import WebSocket from "ws";
 import { Client } from "../src/api/client.js";
-import { parseNetstat, parseProcRoute, physicalAddress, resolvesToProxy } from "../src/api/network.js";
+import { detectTailscale, parseNetstat, parseProcRoute, physicalAddress, resolvesToProxy } from "../src/api/network.js";
 import { startDaemon } from "../src/api/server.js";
 import { paths, setLan } from "../src/paths.js";
 import { clientFeatures } from "../src/peers/features.js";
@@ -24,6 +24,16 @@ function interfaces(addresses: Record<string, string>) {
 }
 
 const lan = { lo0: "127.0.0.1", en0: "192.168.0.5", utun0: "100.98.160.76" };
+it("只把 Tailscale 专用网卡或经本机确认的 utun 地址标为 Tailscale", async () => {
+  const lookupIp = vi.fn(async () => lan.utun0);
+  expect(await detectTailscale(interfaces({ en0: lan.utun0 }), lookupIp)).toBeUndefined();
+  expect(await detectTailscale(interfaces({ tailscale0: lan.utun0 }), lookupIp)).toBe(lan.utun0);
+  expect(lookupIp).not.toHaveBeenCalled();
+  expect(await detectTailscale(interfaces(lan), lookupIp)).toBe(lan.utun0);
+  expect(await detectTailscale(interfaces(lan), async () => lan.en0)).toBeUndefined();
+  expect(await detectTailscale(interfaces(lan), async () => undefined)).toBeUndefined();
+});
+
 const header = "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\n";
 
 it("macOS 上只有虚拟网卡接管默认路由时才返回物理网卡的地址", () => {
