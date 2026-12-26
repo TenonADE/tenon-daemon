@@ -13,6 +13,7 @@ import { fail, RequestError } from "../../core/errors.js";
 import { logging } from "../../logging/index.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import { allowedNames, allowsTenonCall } from "../tenon-tools.js";
 import { localDriver, probeEnv } from "../discovery.js";
 import { elicit } from "../elicitation.js";
 import { encodeImages } from "../images.js";
@@ -121,7 +122,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     }
   }
 
-  async function open({ project, additionalDirectories, signal, session: requested, questionTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string, host?: RemoteHost) {
+  async function open({ project, additionalDirectories, signal, session: requested, tenonTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string, host?: RemoteHost) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -133,7 +134,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (info?.sessionId !== resume) throw new Error("No Claude history for this project");
       }
       const remote = host && await withSignal(deadline, () => ClaudeRemote.open(host, cwd, attachments));
-      session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), questionTools,
+      session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), tenonTools,
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories,
         requested.forkedFrom?.method === "native" && requested.titleSource !== "user", remote);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
@@ -346,7 +347,7 @@ class ClaudeSession implements RuntimeSession {
 
   constructor(
     private readonly api: ClaudeSdk, readonly nativeSessionId: string, private readonly runtimeId: string, private readonly cwd: string,
-    private readonly binary: string, private hasHistory: boolean, private readonly questionTools: string[] | undefined, private readonly promptSuggestions: boolean,
+    private readonly binary: string, private hasHistory: boolean, private readonly tenonTools: string[] | undefined, private readonly promptSuggestions: boolean,
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
     private readonly instructions?: string, private readonly additionalDirectories?: string[],
@@ -457,13 +458,13 @@ class ClaudeSession implements RuntimeSession {
       } : {}),
       ...(this.hasHistory ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       settingSources: ["user", "project", "local"],
-      ...(this.questionTools && { disallowedTools: ["AskUserQuestion"] }),
+      ...(this.tenonTools?.includes("ask_questions") && { disallowedTools: ["AskUserQuestion"] }),
       // 是否实际给建议由 Claude 的用户设置、环境变量及额度决定。
       promptSuggestions: this.promptSuggestions,
       // 规则里以 // 开头表示绝对路径。只放行读取，不扩大可写范围。
       ...(this.attachments || this.servers ? { allowedTools: [
         ...(this.attachments ? [`Read(/${this.attachments}/**)`] : []),
-        ...(this.servers?.tenon ? (this.questionTools ?? ["submit_result"]).map(name => "mcp__tenon__" + name) : []),
+        ...(this.servers?.tenon ? (allowedNames(this.tenonTools) ?? []).map(name => "mcp__tenon__" + name) : []),
       ] } : {}),
       systemPrompt: { type: "preset", preset: "claude_code", append: this.instructions },
       ...(mode ? { permissionMode: mode } : {}),
@@ -488,6 +489,11 @@ class ClaudeSession implements RuntimeSession {
         if (!active || active.interrupt) throw new Error("No active Claude turn");
         const { callbacks, done, output } = active;
         const signal = AbortSignal.any([callbacks.signal, done.signal, args[2].signal]);
+        const prefix = "mcp__tenon__";
+        if (!signal.aborted && this.servers?.tenon && args[0].startsWith(prefix) &&
+          allowsTenonCall(this.tenonTools, args[0].slice(prefix.length), args[1])) {
+          return { behavior: "allow", updatedInput: args[1] };
+        }
         const route = output.routeFor(args[2].toolUseID, args[2].agentID);
         const ask = (...call: typeof args) => requestTool(callbacks, signal, call, this.remote?.cwd ?? this.cwd, route, this.remote?.preview);
         const result = await (this.remote ? this.remote.permit(args, ask) : ask(...args));

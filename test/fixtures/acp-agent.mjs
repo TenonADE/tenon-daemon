@@ -210,6 +210,14 @@ for await (const frame of frames(process.stdin)) {
         output: [...Buffer.from("输出\n")], exit_code: 0, current_dir: "/workspace",
       } });
       end();
+    } else if (input.startsWith("mcp-permission:")) {
+      const { server, tool, args, name, always } = JSON.parse(input.slice("mcp-permission:".length));
+      send({ id, method: "session/request_permission", params: { sessionId,
+        toolCall: { toolCallId: "file", kind: "execute", name: name ?? "call_mcp_tool", title: "MCP Tool " + tool,
+          rawInput: { ServerName: server, ToolName: tool, Arguments: args ?? {} } },
+        options: [{ optionId: "allow", kind: always ? "allow_always" : "allow_once", name: "Allow" },
+          { optionId: "deny", kind: "reject_once", name: "Deny" }],
+      } });
     } else if (input === "approval" || input === "withdraw") {
       // 审批先于工具，且沿用对向的请求 ID。
       send({ id, method: "session/request_permission", params: { sessionId,

@@ -247,7 +247,39 @@ it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，
   }));
 });
 
-it.each(["agy", "grok"])("%s 只有话题给两个 tenon 工具声明免审批，重开时保留", async harness => {
+it("agy 仍请求批准时只放行本次注册的 Tenon 工具，不接受同名工具、仿冒命令和持久授权", async () => {
+  const f = fixture("agy");
+  const input = { ...f.input, mcpServers, tenonTools: ["ask_questions", "submit_topic", "read_session", "memory_list", "memory_search", "memory_item", "task", "session_reference"] };
+  const native = await f.driver.startSession(input);
+  onTestFinished(() => native.close());
+  const ask = async (tool: string, extra = {}) => {
+    const text = "mcp-permission:" + JSON.stringify({ server: "tenon", tool, ...extra });
+    const prompt = vi.fn(async () => "deny" as const);
+    const turn = { type: "Turn" as const, id: randomUUID(), runId: "run", config: {}, status: "running" as const, text };
+    for await (const _ of native.sendTurn(turn, { signal: input.signal, requestPermission: prompt, askQuestion: vi.fn() })) { /* 读完本轮 */ }
+    return prompt.mock.calls.length;
+  };
+  expect(await ask("ask_questions")).toBe(0);
+  expect(await ask("submit_topic")).toBe(0);
+  expect(await ask("read_session")).toBe(0);
+  expect(await ask("memory_search")).toBe(0);
+  expect(await ask("memory_list")).toBe(0);
+  expect(await ask("memory_item", { args: { op: "read" } })).toBe(0);
+  expect(await ask("memory_item", { args: { op: "delete" } })).toBe(1);
+  expect(await ask("task", { args: JSON.stringify({ op: "list" }) })).toBe(0);
+  expect(await ask("task", { args: { op: "close" } })).toBe(1);
+  expect(await ask("session_reference", { args: { sessionId: "s" } })).toBe(0);
+  expect(await ask("session_reference", { args: { sessionId: "s", text: "reply" } })).toBe(1);
+  expect(await ask("ask_questions", { server: "third-party" })).toBe(1);
+  expect(await ask("ask_questions", { name: "run_command" })).toBe(1);
+  expect(await ask("ask_questions", { always: true })).toBe(1);
+  expect(await ask("submit_result")).toBe(1);
+  expect(await ask("approve")).toBe(1);
+  expect(await ask("delegate")).toBe(1);
+  expect(f.frames.flatMap(frame => frame.result ? [frame.result] : [])).toContainEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+});
+
+it.each(["agy", "grok"])("%s 按本轮清单声明提问和交回免审批，重开时保留", async harness => {
   const f = fixture(harness);
   const input = { ...f.input, mcpServers: { ...mcpServers, other: mcpServers.tenon } };
   const plain = harness === "agy" ? ["acp"] : ["agent", "stdio"];
@@ -256,11 +288,11 @@ it.each(["agy", "grok"])("%s 只有话题给两个 tenon 工具声明免审批�
     : ["--allow", "MCPTool(tenon__ask_questions)", "--allow", "MCPTool(tenon__submit_topic)", "agent", "--no-leader", "stdio"];
   await (await f.driver.startSession(input)).close();
   await (await f.driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } })).close();
-  const local = await f.driver.startSession({ ...input, questionTools: ["ask_questions", "submit_topic"] });
+  const local = await f.driver.startSession({ ...input, tenonTools: ["ask_questions", "submit_topic"] });
   if (harness === "agy") await local.configure!({ permissionMode: "full-access" }, input.signal);
   await local.close();
-  await (await f.driver.resumeSession!({ ...input, questionTools: ["ask_questions", "submit_topic"] }, "native")).close();
-  await (await f.driver.startSession({ ...input, questionTools: ["ask_questions"] })).close();
+  await (await f.driver.resumeSession!({ ...input, tenonTools: ["ask_questions", "submit_topic"] }, "native")).close();
+  await (await f.driver.startSession({ ...input, tenonTools: ["ask_questions"] })).close();
   const cards = harness === "agy" ? ["--settings", JSON.stringify({ permissions: { allow: ["mcp(tenon/ask_questions)"] } }), "acp"]
     : ["--allow", "MCPTool(tenon__ask_questions)", "agent", "--no-leader", "stdio"];
   expect(f.launches.map(l => l.args)).toEqual([plain, plain, topic,
@@ -1062,7 +1094,7 @@ it("Grok 新建时用 _meta.rules 送说明，与权限同传，续接沿用原�
   const access = { autoMode: false, yoloMode: true };
   expect(f.sent("session/new")[0]!.params).toMatchObject({ _meta: { ...access, rules: "Tenon rules" } });
   expect((f.sent("session/resume")[0]!.params as Fields)._meta).toEqual(access);
-  const topic = { ...input, questionTools: ["ask_questions", "submit_topic"] };
+  const topic = { ...input, tenonTools: ["ask_questions", "submit_topic"] };
   await (await f.driver.startSession(topic)).close();
   await (await f.driver.resumeSession!(topic, "native")).close();
   for (const method of ["session/new", "session/resume"]) {

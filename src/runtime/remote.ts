@@ -20,7 +20,7 @@ export class RemoteDriver implements RuntimeDriver {
 
   constructor({ runtime }: RemoteRuntime, private readonly peers: PeerManager,
     private readonly socket: string,
-    private readonly runId: string, private readonly tools: OpenRemoteRun["tools"],
+    private readonly runId: string, private readonly tools: OpenRemoteRun["tools"], private readonly builtinPluginTools: string[],
     private readonly resumeRunId?: string, private readonly program?: HostProgram) {
     this.harness = runtime.harness;
     this.accountId = runtime.accountId;
@@ -35,7 +35,7 @@ export class RemoteDriver implements RuntimeDriver {
     const { id: sessionId, runtimeId, config, unattended = false } = session;
     const { runId, tools } = this;
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,
-      runId, resumeRunId, tools, attachments };
+      runId, resumeRunId, tools, attachments, ...(this.builtinPluginTools.length && { builtinPluginTools: this.builtinPluginTools }) };
     // 对方把 Run 绑定在打开它的连接上，之后一直用这一条。
     const client = this.peers.online(peerId);
     const release = client.hold();

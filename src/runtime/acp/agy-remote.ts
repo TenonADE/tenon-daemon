@@ -176,7 +176,7 @@ export class AgyRemote implements AcpRemote {
     private readonly socketPath: string,
     private readonly server: NetServer,
     config: SessionConfig,
-    private readonly questionTools?: string[],
+    private readonly tenonTools?: string[],
     private readonly attachments?: string,
   ) {
     this.config = config;
@@ -185,7 +185,7 @@ export class AgyRemote implements AcpRemote {
   }
 
   static async open(input: OpenSession, host: RemoteHost): Promise<AgyRemote> {
-    const { signal, session, questionTools, attachments } = input;
+    const { signal, session, tenonTools, attachments } = input;
     signal.throwIfAborted();
     const first = await untilAbort(host.project([], skillDirs), signal);
     const { cwd, platform } = first;
@@ -235,7 +235,7 @@ export class AgyRemote implements AcpRemote {
       throw error;
     }
     return new AgyRemote(host, cwd, platform, rules, skills, socketDir, socketPath, server,
-      session.config, questionTools, attachments);
+      session.config, tenonTools, attachments);
   }
 
   private attach(socket: Socket) {
@@ -345,7 +345,7 @@ export class AgyRemote implements AcpRemote {
     this.rawPlace = place;
     this.place = realpathSync(place);
     const mainTools = ["invoke_subagent", "manage_subagents", "send_message", "update_steps", "search_web",
-      ...(this.questionTools?.length ? [] : ["ask_question"])];
+      ...(this.tenonTools?.includes("ask_questions") ? [] : ["ask_question"])];
     const rulesSection = this.rules.length
       ? "\n\n# Project rules\n\n" + this.rules.map(({ path, text }) => `Contents of ${path} (project instructions):\n\n${text}`).join("\n\n")
       : "";

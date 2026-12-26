@@ -259,7 +259,7 @@ interface LaunchRecord {
   args: string[];
 }
 
-function setup(options: { version?: string; initialMode?: string; config?: SessionConfig; questionTools?: string[]; setupFiles?: (env: { root: string; cwd: string }) => void } = {}) {
+function setup(options: { version?: string; initialMode?: string; config?: SessionConfig; tenonTools?: string[]; setupFiles?: (env: { root: string; cwd: string }) => void } = {}) {
   const root = realpathSync(tempHome());
   const cwd = join(root, "a/project");
   const place = join(root, "b/session");
@@ -295,14 +295,14 @@ function setup(options: { version?: string; initialMode?: string; config?: Sessi
 
   const driver = createAgyDriver("agy", launch);
 
-  const open = async (override: Partial<{ config: SessionConfig; place: string; resumeId: string; questionTools: string[]; mcpServers: OpenSession["mcpServers"] }> = {}) => {
+  const open = async (override: Partial<{ config: SessionConfig; place: string; resumeId: string; tenonTools: string[]; mcpServers: OpenSession["mcpServers"] }> = {}) => {
     const targetPlace = override.place ?? place;
     mkdirSync(targetPlace, { recursive: true });
     const input: OpenSession = {
       signal,
       attachments,
-      questionTools: override.questionTools ?? options.questionTools,
-      mcpServers: override.mcpServers ?? ((override.questionTools ?? options.questionTools) ? { tenon: { command: "tenon", args: [], env: {} } } : undefined),
+      tenonTools: override.tenonTools ?? options.tenonTools,
+      mcpServers: override.mcpServers ?? ((override.tenonTools ?? options.tenonTools) ? { tenon: { command: "tenon", args: [], env: {} } } : undefined),
       project: { type: "Project", id: "p", name: "p", path: targetPlace, deviceId: "b" },
       session: {
         type: "Session", id: randomUUID(), projectId: "p", runtimeId: "agy", kind: "main",
@@ -381,7 +381,7 @@ it("版本门禁与能力裁剪：低于 1.6.4 拒绝，>= 1.6.4 开放且过滤
 
 it("占位目录生成代理、MCP 配置、A 规则和清洗后的 A 技能，且启动参数禁本地工具", async () => {
   const env = setup({
-    questionTools: ["ask_questions"],
+    tenonTools: ["ask_questions"],
     setupFiles: ({ root, cwd }) => {
       put(join(root, "a/AGENTS.md"), "PARENT-AGENTS @./secret.md");
       put(join(root, "a/secret.md"), "DO-NOT-EXPAND");
@@ -429,7 +429,7 @@ it("占位目录生成代理、MCP 配置、A 规则和清洗后的 A 技能，�
   expect(mainMd).not.toContain("MODEL-ONLY-RULE");
   expect(mainMd).not.toContain("DO-NOT-EXPAND");
 
-  // 未传 questionTools 时包含 ask_question
+  // 未传 tenonTools 时包含 ask_question
   const plainEnv = setup();
   await plainEnv.open();
   expect(readFileSync(join(plainEnv.place, ".agents/agents/tenon-remote.md"), "utf8")).toContain("\"ask_question\"");
