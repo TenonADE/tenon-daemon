@@ -75,6 +75,8 @@ export class HostProxy implements RemoteHost {
   }
 
   readFile(path: string) { return this.text({ type: "read", path }); }
+  async readBinary(path: string) { return Buffer.from(await this.text({ type: "read", path, encoding: "base64" }), "base64"); }
+  resolve(path: string) { return this.text({ type: "resolve", path }); }
   async writeFile(path: string, text: string) { await this.text({ type: "write", path, text, offset: 0, last: true }); }
   glob(pattern: string, path?: string) { return this.text({ type: "glob", pattern, path }); }
   grep(input: Omit<HostGrep, "type">) { return this.text({ ...input, type: "grep" }); }

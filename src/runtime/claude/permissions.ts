@@ -58,7 +58,7 @@ function describeGrant(updates: PermissionUpdate[], decision: ApprovalGrant["dec
 
 export async function requestTool(
   callbacks: TurnCallbacks, signal: AbortSignal, [name, input, options]: Parameters<CanUseTool>,
-  cwd: string, route?: string,
+  cwd: string, route?: string, preview?: Parameters<typeof pendingDiff>[3],
 ): Promise<PermissionResult> {
   const { toolUseID } = options;
   const tool = claudeTool(toolUseID, name, input, cwd);
@@ -87,7 +87,7 @@ export async function requestTool(
   const decisions: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
   if (updates) decisions.push(extended);
   decisions.push("deny", "cancel");
-  const diff = await withSignal(signal, () => pendingDiff(name, input, cwd));
+  const diff = await withSignal(signal, () => pendingDiff(name, input, cwd, preview));
   const plan = exitPlan(tool);
   const description = typeof input.description === "string" && input.description.trim().split("\n")[0];
   const summary = description || options.description?.trim() || options.displayName || (tool.command ? "Run command" : name);

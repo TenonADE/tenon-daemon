@@ -3,7 +3,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { DiffContent } from "@tenonade/protocol";
 import { maxFrameBytes } from "../../wire.js";
-import { fileDiff, textDiff } from "../diff.js";
+import { changeDiff } from "../diff.js";
 import { object } from "./tools.js";
 
 function inside(root: string, path: string) {
@@ -56,18 +56,14 @@ function apply(text: string, edits: unknown[]): string | undefined {
 }
 
 /** 批准 Write、Edit、MultiEdit 后将要做的改动。算不准时返回 undefined，由题面显示原始输入。 */
-export async function pendingDiff(name: string, input: unknown, cwd: string): Promise<DiffContent | undefined> {
+export async function pendingDiff(name: string, input: unknown, cwd: string, read = current): Promise<DiffContent | undefined> {
   const args = object(input);
   if (!["Write", "Edit", "MultiEdit"].includes(name) || typeof args.file_path !== "string") return;
   const path = resolve(cwd, args.file_path);
-  const before = await current(cwd, path);
+  const before = await read(cwd, path);
   if (before === undefined) return;
   const after = name === "Write" ? args.content :
     apply(before ?? "", name === "Edit" ? [args] : Array.isArray(args.edits) ? args.edits : [undefined]);
   if (typeof after !== "string" || before === after) return;
-  const { oldText: _old, newText: _new, ...diff } = before === null ? fileDiff(path, "", after) : textDiff(path, before, after);
-  // 改动过大没有比较完，行数和正文都不可信。
-  if (diff.truncated) return;
-  // 整文件正文已在分段里。空的 oldText 只用来标明这是新文件。
-  return before === null ? { ...diff, oldText: "" } : diff;
+  return changeDiff(path, before, after);
 }

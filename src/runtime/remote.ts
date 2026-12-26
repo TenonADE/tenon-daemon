@@ -2,7 +2,7 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import {
   type DelegationPermissionMode, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
   type RemoteRunEvent, type RemoteRunInput, type RemoteRuntime, type ResolveRemoteCallback,
-  type SessionConfig, type StreamEnd, type Turn,
+  type SessionConfig, type StreamEnd,
 } from "@tenonade/protocol";
 import type { WorkspacePrepareResult } from "@tenonade/protocol/plugin-rpc";
 import { activity } from "../core/plugin-sessions.js";
@@ -15,7 +15,7 @@ import type { PeerManager } from "../peers/manager.js";
 import { questionLimits } from "../mcp/tools.js";
 import { validateTool } from "../plugins/tools.js";
 import type { PluginHost } from "../plugins/host.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeSession, TurnCallbacks } from "./driver.js";
+import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "./driver.js";
 
 export class RemoteDriver implements RuntimeDriver {
   readonly harness;
@@ -36,7 +36,7 @@ export class RemoteDriver implements RuntimeDriver {
   startSession(input: OpenSession) { return this.open(input); }
   resumeSession(input: OpenSession) { return this.open(input, this.resumeRunId); }
 
-  private async open({ session, project, signal }: OpenSession, resumeRunId?: string) {
+  private async open({ session, project, signal, attachments }: OpenSession, resumeRunId?: string) {
     const { peerId, workspaceProvider } = session.remote!;
     const { id: sessionId, runtimeId, config, unattended = false } = session;
     const { runId, tools, target: { access, runtime } } = this;
@@ -58,7 +58,8 @@ export class RemoteDriver implements RuntimeDriver {
       if (this.plugins.running(workspaceProvider).rpc !== rpc) fail("PluginUnavailable", "Provider changed");
     }
     const command: OpenRemoteRun = { type: "OpenRemoteRun", sessionId, runtimeId, config, unattended,
-      workspaceKey, workspaceProvider, runId, resumeRunId, tools };
+      workspaceKey, workspaceProvider, runId, resumeRunId, tools,
+      attachments: workspaceProvider ? undefined : attachments };
     // 准备期间可能换了途径。对方把 Run 绑定在打开它的连接上，之后一直用这一条。
     const client = this.peers.online(peerId);
     const release = client.hold();
@@ -168,8 +169,8 @@ class RemoteSession implements RuntimeSession {
     this.command.config = config;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal) {
-    await this.input({ type: "steer", turnId, text }, signal);
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+    await this.input({ type: "steer", turnId, text, images }, signal);
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
@@ -241,12 +242,12 @@ class RemoteSession implements RuntimeSession {
     }
   }
 
-  async *sendTurn(turn: Turn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
+  async *sendTurn({ images, ...turn }: RuntimeTurn, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
     if (!this.alive) throw new Error("Remote Run disconnected");
     const inbox = new Inbox<RemoteRunEvent>();
     this.active = { id: turn.id, inbox };
     try {
-      await this.input({ type: "send", turn });
+      await this.input({ type: "send", turn, images });
       for await (const { data, route, turnId } of inbox.stream) {
         switch (data.type) {
           case "Callback": this.callback(data, route, callbacks); break;

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   canResolveRemoteCallback, type RemoteCallback, type RemoteRunEvent, type RemoteRunData, type ResolveRemoteCallback,
-  type Turn, type RemoteToolCall,
+  type RemoteToolCall,
 } from "@tenonade/protocol";
 import { compactDiff } from "../runtime/diff.js";
-import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import type { Approval, Question, RuntimeEvent, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../runtime/driver.js";
 import { maxFrameBytes } from "../wire.js";
 import { fail } from "./errors.js";
 
@@ -16,7 +16,7 @@ export class HostedTurn {
   private readonly children = new Map<string, AbortSignal>();
   private finished = false;
 
-  constructor(readonly turn: Turn, private readonly push: (event: RemoteRunEvent) => void,
+  constructor(readonly turn: RuntimeTurn, private readonly push: (event: RemoteRunEvent) => void,
     private readonly lifetime: AbortSignal, private readonly watching: Set<string>,
     private readonly pending = new Map<string, Pending>()) {}
 

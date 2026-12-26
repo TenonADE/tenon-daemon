@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PeerAccess, Turn } from "@tenonade/protocol";
@@ -199,6 +199,30 @@ it("无 rg 时按 Git 忽略规则搜索，跳过大文件和失效链接", asyn
     expect(await driver.host.grep({ pattern: "needle", path: "repo" })).toBe("repo/ok.ts:1:needle\n");
     expect(await driver.host.glob("*.ts", "repo")).toBe("repo/ok.ts\n");
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("按二进制读取、解析符号链接，搜索支持文件、计数和上下文，规则支持通配符", async () => {
+  const { driver, create, home, enable } = await setup();
+  await enable();
+  await create();
+  const { host } = driver;
+  const bytes = Buffer.alloc(300_000, 0xff), dir = join(home, "find");
+  mkdirSync(join(dir, "real/rules"), { recursive: true });
+  writeFileSync(join(dir, "a.bin"), bytes);
+  writeFileSync(join(dir, "real/rules/a.md"), "one\ntwo\nthree\n");
+  symlinkSync("real", join(dir, "link"));
+  symlinkSync("nowhere", join(dir, "dangling"));
+  expect(bytes.equals(await host.readBinary("find/a.bin"))).toBe(true);
+  truncateSync(join(dir, "a.bin"), 8 * 1024 * 1024 + 1);
+  await expect(host.readBinary("find/a.bin")).rejects.toThrow(/8 MiB/);
+  const real = realpathSync(join(dir, "real"));
+  expect(await host.resolve("find/link/new/file")).toBe(join(real, "new/file"));
+  await expect(host.resolve("find/dangling")).rejects.toThrow();
+  const path = "find/real/rules/a.md";
+  expect(await host.grep({ pattern: "two", path: "find/real", output: "files" })).toBe(path + "\n");
+  expect(await host.grep({ pattern: "t", path, output: "count" })).toBe(path + ":2\n");
+  expect(await host.grep({ pattern: "two", path, before: 1 })).toContain(path + "-1-one");
+  expect((await host.project(["find/real/rules/**/*.md"], [])).files).toEqual({ [path]: "one\ntwo\nthree\n" });
 });
 
 it("rg 返回 2 时保留已有结果，没有结果才报错", async () => {

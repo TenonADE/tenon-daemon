@@ -69,16 +69,20 @@ export type AssistResult = string | { kind: TurnError["kind"] | "isolation_faile
 /** text 用原生写法，放在消息开头就能执行。 */
 export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumentHint"> & { source: "runtime" | "skill"; text: string };
 
-/** 路径相对 A 的会话工作目录，也可传绝对路径。文件及输出均为 UTF-8。 */
+/** 路径相对 A 的会话工作目录，也可传绝对路径。除 readBinary 外，文件及输出均为 UTF-8。 */
 export interface RemoteHost {
   readFile(path: string): Promise<string>;
+  readBinary(path: string): Promise<Buffer>;
+  /** 解析符号链接后的绝对路径，文件可以还不存在。用于判断是否在项目内。 */
+  resolve(path: string): Promise<string>;
   writeFile(path: string, text: string): Promise<void>;
+  /** pattern 含 / 时相对会话工作目录，path 只缩小搜索范围。 */
   glob(pattern: string, path?: string): Promise<string>;
   grep(input: Omit<HostGrep, "type">): Promise<string>;
   /** id 在并行命令中唯一。迭代到 exit 为止，提前退出会取消命令。 */
   exec(id: string, command: string, timeoutMs?: number): AsyncIterable<HostChunk | HostExit>;
   cancel(id: string): void;
-  /** 一次取指定规则文件和技能目录下的 SKILL.md，缺失的文件省略。 */
+  /** 一次取指定规则文件和技能目录下的 SKILL.md，缺失的文件省略。规则路径可含通配符。 */
   project(rules: string[], skillDirs: string[]): Promise<{
     cwd: string; platform: string; files: Record<string, string>;
   }>;
