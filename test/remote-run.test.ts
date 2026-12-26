@@ -94,6 +94,24 @@ it("远端 Run 明确拒收唤醒输入，发起端恢复待送回执", async ()
   expect((await receipt())?.deliveredToTurnId).toBe((await snap(sessionId)).entities.findLast(e => e.type === "Turn")!.id);
 });
 
+it("轮次结束后才到的接收确认不会关掉远端 Run", async () => {
+  const { create, start, done, send } = await setup();
+  const { id: sessionId } = await create();
+  const native: RuntimeSession = await start.mock.results[0]!.value;
+  const sendTurn = native.sendTurn.bind(native);
+  let accepted: ((value: boolean) => void) | undefined;
+  native.sendTurn = (turn, callbacks) => {
+    accepted ??= callbacks.inputAccepted;
+    return sendTurn(turn, callbacks);
+  };
+  await send(sessionId, "first");
+  await done(sessionId, 1);
+  accepted!(true);
+  await send(sessionId, "second");
+  await done(sessionId, 2);
+  expect(start).toHaveBeenCalledOnce();
+});
+
 it("镜像普通对话只按来源电脑的开关启用提问，执行端不放行交回", async () => {
   const { client, create, start, b, driver, send, done } = await setup();
   await b.request({ type: "SetInstructionSettings", questionCards: true });
