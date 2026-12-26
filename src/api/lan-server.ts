@@ -158,6 +158,8 @@ export async function startLan(peers: PeerManager, serve: (ws: MessageSocket) =>
   async function change({ enabled, port }: SetLanEnabled): Promise<LanStatus> {
     const current = access.config;
     if (enabled === !!listener && (port === undefined || port === current.port)) return { type: "LanStatus", ...current };
+    // 一起推送网卡和所属信息，避免刚开监听时先发一份缺少标记的地址。
+    if (enabled) await access.refreshTailscale();
     // 先占新端口，再原子写配置。两步都成功才替换旧监听，不碰出站连接。
     const number = port ?? initialPort ?? current.port;
     const next = enabled ? await listen(peers, serve, logs, number, bind?.host).catch(error => {

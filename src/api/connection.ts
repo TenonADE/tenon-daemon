@@ -94,11 +94,18 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   }
   let routesTimer: NodeJS.Timeout | undefined;
   let sentRoutes: string | undefined;
+  async function refreshTailscale() {
+    if (lan.config.enabled && await lan.refreshTailscale()) peers.emit("routes");
+  }
+  function checkRoutes() {
+    sendRoutes();
+    void refreshTailscale();
+  }
   function sendRoutes() {
     if (!output.writable) return;
     try {
       const { routes } = lan;
-      const content = JSON.stringify([routes.addresses.toSorted(), routes.relay]);
+      const content = JSON.stringify([routes.addresses.toSorted(), routes.relay, routes.tailscaleAddress]);
       if (content === sentRoutes) return;
       sentRoutes = content;
       send(routes);
@@ -248,7 +255,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           caller.stop();
           return { type: "Ok" };
         }
-        if (command.type === "SetLanEnabled") return caller.setLan(command);
+        if (command.type === "SetLanEnabled" || command.type === "GetLanStatus") {
+          if (command.type === "SetLanEnabled") await caller.setLan(command);
+          await refreshTailscale();
+          return lan.request({ type: "GetLanStatus" });
+        }
         if (command.type === "GetRelayStatus") return caller.relay.status();
         if (command.type === "SetRelay") return caller.relay.set(command);
         return lan.request(command);
@@ -374,9 +385,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }, silenceLimit);
       }
       if (features.hostRoutes) {
-        sendRoutes();
+        checkRoutes();
         peers.on("routes", sendRoutes);
-        routesTimer = setInterval(sendRoutes, routesInterval);
+        routesTimer = setInterval(checkRoutes, routesInterval);
       }
       logger.info({ connectionId, role: mcp ? "mcp" : local ? "local" : "sourcePeerId" in caller ? "peer" : "user" }, "Connected");
       return;

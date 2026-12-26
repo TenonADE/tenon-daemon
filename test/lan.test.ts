@@ -76,9 +76,11 @@ it.each([
 
 it("配对只用一次，信任与主机密钥重启保留，撤销断开所有连接并拒绝重连", async () => {
   const { daemon, local, pair, dial, files, port, start } = await launchLan();
-  expect(await local.request({ type: "GetLanStatus" })).toEqual({ type: "LanStatus", enabled: true, port });
+  const status = await local.request({ type: "GetLanStatus" });
+  expect(status).toMatchObject({ type: "LanStatus", enabled: true, port });
   const { link } = await pair();
   const { publicKey, addresses } = parsePairingLink(link);
+  if (status.tailscaleAddress) expect(addresses).toContain(status.tailscaleAddress);
   expect(addresses).toEqual(Object.values(networkInterfaces()).flatMap(items => items ?? [])
     .filter(item => item.family === "IPv4" && !item.internal).map(item => `${item.address}:${port}`));
   await expect(dial(publicKey)).rejects.toMatchObject({ reason: "unknown_client" });

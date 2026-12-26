@@ -9,6 +9,34 @@ export function isProxyAddress(address: string) {
   return /^198\.1[89]\./.test(address);
 }
 
+// macOS 的 utun 和 100.64/10 都可能属于其他 VPN。只接受本机 Tailscale 报告、且仍在网卡上的地址。
+async function tailscaleIp() {
+  for (const path of ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]) {
+    try {
+      const { stdout } = await promisify(execFile)(path, ["ip", "-4"], {
+        env: { ...process.env, TAILSCALE_BE_CLI: "1", TERM: "dumb" }, timeout: 1200, maxBuffer: 4096,
+      });
+      return stdout.trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    }
+  }
+}
+
+export async function detectTailscale(interfaces = networkInterfaces(), lookupIp = tailscaleIp) {
+  const candidates: string[] = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
+    for (const { family, internal, address } of entries ?? []) {
+      if (family !== "IPv4" || internal || isProxyAddress(address)) continue;
+      if (name === "tailscale0") return address;
+      if (/^utun\d+$/.test(name)) candidates.push(address);
+    }
+  }
+  if (!candidates.length) return;
+  const ip = await lookupIp();
+  if (ip && candidates.includes(ip)) return ip;
+}
+
 type DefaultRoute = { name: string; primary: boolean };
 
 /** 解析 macOS 的 netstat -rn -f inet。带 I 标记的路由只供绑定了该网卡的连接使用，不是系统的默认路由。 */
