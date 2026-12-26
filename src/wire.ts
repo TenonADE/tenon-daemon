@@ -1,7 +1,12 @@
-import type { Message } from "@tenonade/protocol";
+import type { Message, RemoteRunData } from "@tenonade/protocol";
 import { fail } from "./core/errors.js";
 
 export const maxFrameBytes = 1024 * 1024;
+
+export function isRunOutput(data: RemoteRunData) {
+  return data.type === "ItemAdded" || data.type === "ItemUpdated" || data.type === "ItemDelta" ||
+    data.type === "BackgroundTool" || data.type === "ChildStarted" || data.type === "ChildEnded" || data.type === "TurnEnded";
+}
 
 export function encodeFrame(message: Message): string {
   const line = JSON.stringify(message);

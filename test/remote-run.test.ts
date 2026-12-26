@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { OpenRemoteRun, PeerAccess, RemoteRunEvent, Turn } from "@tenonade/protocol";
+import { applyItemDelta, type OpenRemoteRun, type PeerAccess, type RemoteRunEvent, type SessionItem, type Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
@@ -10,6 +10,7 @@ import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../src/runtime/driver.js";
 import { Continuations } from "../src/runtime/continuations.js";
+import { fileDiff } from "../src/runtime/diff.js";
 import { tool } from "../src/runtime/items.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -500,12 +501,71 @@ it("后台命令跨轮显示为运行中，结束后更新结果，续写自动�
   expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false });
 });
 
-it("后台命令的结果超过单帧上限时只留末尾，不断开 Run", async () => {
-  const { id, items, complete, done } = await withBackground();
-  complete("x".repeat(2 * 1024 * 1024) + "finished");
-  await done(id, 2);
-  const [item] = await items("tool");
-  expect(item).toMatchObject({ status: "completed", output: expect.stringMatching(/x{1000}finished$/) });
+const largeOutput = "started\n" + '🦊中文\n"\\'.repeat(80_000) + "结束";
+
+// 快照可能只留末尾，按客户端收到的日志还原全文。
+async function replay(client: Client, id: string, turns = 1) {
+  const stream = await subscribe(client, id, 0);
+  stream.credit(64);
+  const items = new Map<string, SessionItem>();
+  while (turns) {
+    const event = await stream.event();
+    if (event.type === "ItemAdded" || event.type === "ItemUpdated") items.set(event.item.id, event.item);
+    if (event.type === "ItemDelta") items.set(event.itemId, applyItemDelta(items.get(event.itemId)!, event));
+    if (event.type === "TurnEnded") {
+      expect(event.status).toBe("completed");
+      turns--;
+    }
+  }
+  return [...items.values()];
+}
+
+it("超帧的前台命令保留全文，大改动按本机规则只留路径和计数", async () => {
+  const { create, start, send, client } = await setup();
+  const { id } = await create();
+  const native = await start.mock.results[0]!.value;
+  native.sendTurn = async function* (): AsyncIterable<RuntimeEvent> {
+    yield { type: "ItemAdded", item: { ...tool("cmd", "execute", "cat", null, "completed"),
+      command: "cat", output: largeOutput, exitCode: 0 } };
+    yield { type: "ItemAdded", item: { ...tool("edit", "edit", "write", null, "completed"),
+      content: [fileDiff("大文件", "", largeOutput)] } };
+    yield { type: "TurnEnded", status: "completed" };
+  };
+  await send(id, "large");
+  const items = await replay(client, id);
+  expect(items.filter(i => i.type === "tool")).toMatchObject([
+    { status: "completed", output: largeOutput, exitCode: 0 },
+    { content: [{ path: "大文件", truncated: true, additions: 80_002, hunks: [] }] },
+  ]);
+});
+
+it("子 agent 的超帧增量、终稿和父会话结果都能完整回放", async () => {
+  const { create, start, send, client } = await setup();
+  const { id } = await create();
+  const native = await start.mock.results[0]!.value;
+  const route = "child";
+  native.sendTurn = async function* (): AsyncIterable<RuntimeEvent> {
+    // 任务、增量和终稿合计超过初始的 32 帧额度。
+    yield { type: "ChildStarted", id: route, task: largeOutput };
+    yield { type: "ItemAdded", route, item: { type: "agentMessage", id: "m", text: "", status: "running" } };
+    yield { type: "ItemDelta", route, itemId: "m", field: "text", delta: largeOutput };
+    yield { type: "ItemUpdated", route, item: { type: "agentMessage", id: "m", text: largeOutput + "。", status: "completed" } };
+    yield { type: "ChildEnded", id: route, result: largeOutput, status: "completed" };
+    yield { type: "TurnEnded", status: "completed", finalText: largeOutput };
+  };
+  await send(id, "child");
+  const child = (await replay(client, id)).find(i => i.type === "subagent")!;
+  expect(child).toMatchObject({ status: "completed", task: largeOutput, result: largeOutput });
+  expect((await replay(client, child.childSessionId)).at(-1)).toMatchObject({ text: largeOutput + "。", status: "completed" });
+});
+
+it("超帧的后台命令保留开头和完整结果，随后正常续写", async () => {
+  const { id, client, items, complete } = await withBackground();
+  expect(await items("tool")).toMatchObject([{ status: "running", output: "started\n" }]);
+  complete(largeOutput);
+  const result = (await replay(client, id, 2)).find(i => i.type === "tool")!;
+  expect(result.output?.startsWith("started\n")).toBe(true);
+  expect(result).toMatchObject({ status: "completed", output: largeOutput, exitCode: 0 });
 });
 
 it("续写期间的审批在 A 上回答，取消后停下，不影响下一条消息", async () => {

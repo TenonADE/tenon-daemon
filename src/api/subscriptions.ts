@@ -11,7 +11,7 @@ import type { PluginHost } from "../plugins/host.js";
 import type { RuntimeRegistry } from "../runtime/registry.js";
 import { changed } from "../storage/remote.js";
 import type { Store } from "../storage/store.js";
-import { encodeFrame, maxFrameBytes } from "../wire.js";
+import { encodeFrame, isRunOutput, maxFrameBytes } from "../wire.js";
 import type { FrameSink } from "./frames.js";
 
 interface Stream {
@@ -51,13 +51,26 @@ function* peerFrames(streamId: string, event: PeerEvent): Generator<PeerEvent> {
   const { receipt, ...base } = event;
   const { text, status } = receipt;
   yield { ...base, receipt: { ...receipt, text: "", partial: true } };
-  // 每个 UTF-16 码元 JSON 转义后至多 6 字节，不拆开代理对。
-  for (let start = 0, seq = 1; start < text.length; seq++) {
+  let seq = 0;
+  for (const part of textChunks(text)) {
+    yield { ...base, delta: { type: "ItemDelta", seq: ++seq, field: "result", sessionId: base.key.parentSessionId,
+      itemId: base.key.delegationId, delta: part.text, endStatus: part.last ? status : undefined } };
+  }
+}
+
+// 每个 UTF-16 码元 JSON 转义后至多 6 字节，不拆开代理对。
+function* textChunks(text: string) {
+  for (let start = 0; start < text.length;) {
     let end = Math.min(start + 128 * 1024, text.length);
     if (text.codePointAt(end - 1)! > 0xffff) end--;
-    yield { ...base, delta: { type: "ItemDelta", seq, field: "result", sessionId: base.key.parentSessionId,
-      itemId: base.key.delegationId, delta: text.slice(start, end), endStatus: end === text.length ? status : undefined } };
+    yield { text: text.slice(start, end), last: end === text.length };
     start = end;
+  }
+}
+
+function* outputFrames({ data, ...base }: RemoteRunEvent): Generator<RemoteRunEvent, void> {
+  for (const part of textChunks(JSON.stringify(data))) {
+    yield { ...base, data: { type: "OutputChunk", ...part } };
   }
 }
 
@@ -70,7 +83,7 @@ const maxPanelBacklog = 256;
 export class Subscriptions {
   private readonly streams = new Map<string, Stream>();
   private readonly peerStreams = new Map<string, PeerStream>();
-  private readonly runs = new Map<string, { credit: number; pending: RemoteRunEvent[]; dispose: () => void }>();
+  private readonly runs = new Map<string, { credit: number; pending: RemoteRunEvent[]; chunks?: Generator<RemoteRunEvent, void>; dispose: () => void }>();
   private readonly panels = new Map<string, PanelStream>();
   private readonly runtimeUpdates = new Map<string, Runtime>();
   private readonly pluginUpdates = new Map<string, PluginUpdated | PluginViewChanged>();
@@ -373,13 +386,24 @@ export class Subscriptions {
 
   private flush() {
     for (const [streamId, stream] of this.runs) {
-      while (stream.credit && stream.pending.length) {
+      while (stream.credit && (stream.chunks || stream.pending.length)) {
         if (this.sink.output.writableNeedDrain) return;
-        stream.credit--;
+        const event = stream.chunks ? stream.chunks.next().value : stream.pending.shift();
+        if (!event) {
+          stream.chunks = undefined;
+          continue;
+        }
         try {
-          if (!this.sink.send({ type: "PeerStreamData", streamId, event: stream.pending.shift()! })) return;
+          const ready = this.sink.send({ type: "PeerStreamData", streamId, event });
+          stream.credit--;
+          if (!ready) return;
         } catch (error) {
           if (!isFrameTooLarge(error)) throw error;
+          // 同一条输出发完再取下一条，每段按帧扣 credit。
+          if (isRunOutput(event.data)) {
+            stream.chunks = outputFrames(event);
+            continue;
+          }
           this.end(streamId);
           break;
         }
