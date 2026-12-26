@@ -221,7 +221,7 @@ it("B 的设置、规则和内置文件工具都不加载，只保留登录环�
   onTestFinished(() => { vi.unstubAllEnvs(); });
   put(join(config, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://gateway" }, apiKeyHelper: "key", hooks: { Stop: [] }, enabledPlugins: { x: true }, permissions: { allow: ["Bash"] } }));
   const { options, place, rpc } = await remote();
-  expect(options).toMatchObject({ cwd: place, settingSources: ["project"], strictMcpConfig: true, promptSuggestions: false, allowedTools: ["mcp__tenon__submit_result"],
+  expect(options).toMatchObject({ cwd: place, settingSources: ["project"], strictMcpConfig: true, promptSuggestions: false, allowedTools: [],
     env: { ANTHROPIC_BASE_URL: "http://gateway", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, toolAliases: { Bash: "mcp__host__Bash", Read: "mcp__host__Read" } });
   expect(options.settings).toEqual({ apiKeyHelper: "key", autoMemoryEnabled: false, disableSkillShellExecution: true, plansDirectory: "plans",
     permissions: { deny: ["Read(//?*/**)", "Read(//?*)"] } });

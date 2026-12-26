@@ -1,6 +1,8 @@
 import { fail } from "../../core/errors.js";
 import { probeEnv, runCli } from "../discovery.js";
 import type { RuntimeEvent } from "../driver.js";
+import { allowsTenonCall } from "../tenon-tools.js";
+import { offered } from "./dialogs.js";
 import { agyQuota } from "../quota.js";
 import { object, string, type Fields, type Launch } from "../stdio.js";
 import { agyLog, AgyReader } from "./agy-log.js";
@@ -19,6 +21,19 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
     harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
     capabilities: { resume: true, plan: false, contextCompaction: false },
     turnUsage: agyTurnUsage,
+    // agy 仍可能在启动规则命中后发来 ACP 请求。只处理自己的 MCP 包装和本次许可。
+    allowTenon(params, tools) {
+      const call = object(params.toolCall);
+      const raw = object(call.rawInput);
+      if (call.name !== "call_mcp_tool" || raw.ServerName !== "tenon" || typeof raw.ToolName !== "string") return;
+      let args = raw.Arguments;
+      if (typeof args === "string") {
+        try { args = JSON.parse(args); } catch { return; }
+      }
+      if (!allowsTenonCall(tools, raw.ToolName, args)) return;
+      const once = offered(params.options).get("allowOnce");
+      if (once) return { outcome: { outcome: "selected", optionId: once.id } };
+    },
     args(tools, remote, full) {
       const allow = tools?.map(name => `mcp(tenon/${name})`);
       if (!remote) {
@@ -47,7 +62,7 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
       const { stdout } = await runCli(command, ["usage", "--json"], { signal, env: probeEnv("agy"), timeout: 30_000 });
       return agyQuota(JSON.parse(stdout));
     },
-    initialize(info, _config, _questionTools, remote) {
+    initialize(info, _config, _tenonTools, remote) {
       const version = string(object(info.agentInfo).version);
       if (remote && !atLeast(version, 6, 4)) {
         fail("RemoteRuntimeUnavailable", "agy 1.6.4 or later is required for remote execution");

@@ -44,14 +44,14 @@ export function createGrokDriver(command = "grok", launch?: Launch) {
     toolMeta: "x.ai/tool",
     args(tools) {
       // --allow 必须放在 agent 前。共享进程不接受本次启动的权限规则。
-      if (!tools) return ["agent", "stdio"];
+      if (!tools?.length) return ["agent", "stdio"];
       return [...tools.flatMap(name => ["--allow", `MCPTool(tenon__${name})`]), "agent", "--no-leader", "stdio"];
     },
     notifications: {
       method: "_x.ai/session_notification", status: grokStatus, updates: grokUpdates,
       title: "session_summary_generated", readTitle: grokTitle,
     },
-    initialize(info, config, questionTools) {
+    initialize(info, config, tenonTools) {
       const version = string(object(info._meta).agentVersion);
       const permissions = atLeast(version, 0, 92);
       const subagents = atLeast(version, 0, 116);
@@ -60,7 +60,7 @@ export function createGrokDriver(command = "grok", launch?: Launch) {
       return {
         version, subagents, background: subagents ? GrokBackground : undefined,
         meta: {
-          ...(permissions && questionTools ? { askUserQuestion: false } : {}),
+          ...(permissions && tenonTools?.includes("ask_questions") ? { askUserQuestion: false } : {}),
           ...(access ? { autoMode: access === "auto", yoloMode: access === "full-access" } : {}),
         },
         access: permissions ? { notify: {

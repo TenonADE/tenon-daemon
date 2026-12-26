@@ -156,11 +156,12 @@ it("远端普通对话只按来源电脑的开关启用提问，执行端不放�
   const { client, create, start, b, driver, send, done } = await setup();
   await b.request({ type: "SetInstructionSettings", questionCards: true });
   await create();
-  expect(start.mock.lastCall![0].questionTools).toBeUndefined();
+  const queries = ["list_runtimes", "list_sessions", "read_session", "get_delegation_tree"];
+  expect(start.mock.lastCall![0].tenonTools).toEqual(queries);
   await b.request({ type: "SetInstructionSettings", questionCards: false });
   await client.request({ type: "SetInstructionSettings", questionCards: true });
   const { id } = await create();
-  expect(start.mock.lastCall![0].questionTools).toEqual(["ask_questions"]);
+  expect(start.mock.lastCall![0].tenonTools).toEqual([...queries, "ask_questions"]);
   await send(id, "hello");
   await done(id);
   expect(driver.turns.at(-1)?.text).toContain("Use ask_questions");

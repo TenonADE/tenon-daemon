@@ -23,8 +23,8 @@ export interface OpenSession {
   /** 用户附件的保存目录，原生端应能直接读取，不另行审批。 */
   readonly attachments?: string;
   readonly session: Readonly<Session>;
-  /** 采用提问卡时，本次 Run 免审批的提问和交回工具。 */
-  readonly questionTools?: string[];
+  /** 本次 Run 已注册的 Tenon 免审批候选。读写混合的工具还须核对参数。 */
+  readonly tenonTools?: string[];
   readonly reportQuota?: (windows: QuotaWindow[]) => void;
   readonly project: Readonly<Project>;
   /** 工作目录之外可写的目录。只在原生端按目录限制写入时有用，不改变权限档位。 */

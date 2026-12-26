@@ -11,6 +11,7 @@ import type { Subscriptions } from "../api/subscriptions.js";
 import type { PeerHandler } from "../peers/manager.js";
 import { HostProxy } from "../peers/remote-host.js";
 import type { OpenSession, RuntimeDriver, RuntimeSession } from "../runtime/driver.js";
+import { trustedTools } from "../runtime/tenon-tools.js";
 import { requireCapability, requireConfig } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { HostedRecord } from "../storage/store.js";
@@ -172,8 +173,7 @@ export class HostedRuns {
       const input: OpenSession = { session, signal, project,
         remoteModel: runtime.defaultModelId, remoteHome: join(dirname(this.runs.config),
           "remote-history", hash("sha256", JSON.stringify([source, sessionId, runtimeId]))),
-        questionTools: tools.some(tool => tool.name === "ask_questions")
-          ? tools.filter(tool => tool.name === "ask_questions" || tool.name === "submit_topic").map(tool => tool.name) : undefined,
+        tenonTools: trustedTools(tools, command.builtinPluginTools),
         permissionBeforePlan: config.planMode && !config.permissionMode && beforePlan !== "runtime-default" ? beforePlan : undefined,
         attachments: command.attachments,
         mcpServers: mcp ? this.runs.servers(["--remote-run", token]) : undefined,

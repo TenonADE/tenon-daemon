@@ -947,18 +947,18 @@ it("Claude 会话的 stdio MCP 仅随 initialize 传递，允许 ToolSearch 延�
   });
   const options = () => vi.mocked(query).mock.calls.at(-1)![0].options!;
   expect(options()).not.toHaveProperty("disallowedTools");
-  expect(options().allowedTools).toEqual(["mcp__tenon__submit_result"]);
+  expect(options().allowedTools).toEqual([]);
   await session.close();
-  for (const questionTools of [["ask_questions"], ["ask_questions", "submit_topic"]]) {
+  for (const tenonTools of [["ask_questions"], ["ask_questions", "submit_topic"]]) {
     init.mockResolvedValueOnce({ mcp_servers_applied: true });
-    const topic = await driver.startSession({ ...input, questionTools, mcpServers: { tenon: server, other: server } });
+    const topic = await driver.startSession({ ...input, tenonTools, mcpServers: { tenon: server, other: server } });
     expect(options().disallowedTools).toEqual(["AskUserQuestion"]);
-    expect(options().allowedTools).toEqual(questionTools.map(name => "mcp__tenon__" + name));
+    expect(options().allowedTools).toEqual(tenonTools.map(name => "mcp__tenon__" + name));
     await topic.close();
   }
   init.mockResolvedValueOnce({ mcp_servers_applied: true });
   const main = await driver.startSession({ ...input, session: { ...input.session, plugins: [{ pluginId: "super-agent" }] } });
-  expect(options().allowedTools).toEqual(["mcp__tenon__submit_result"]);
+  expect(options().allowedTools).toEqual([]);
   await main.close();
   init.mockResolvedValueOnce({ mcp_servers_applied: false });
   await expect(driver.startSession(input)).rejects.toMatchObject({ detail: { capability: "sessionMcp" } });

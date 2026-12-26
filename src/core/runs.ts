@@ -7,6 +7,7 @@ import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
 import { agentApproval, baseInstructions, instructionSettings, paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
+import { trustedTools } from "../runtime/tenon-tools.js";
 import { RemoteDriver } from "../runtime/remote.js";
 import type { PeerRuntimes } from "../peers/runtimes.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, RuntimeTurn } from "../runtime/driver.js";
@@ -337,15 +338,19 @@ export class Runs {
     const mcp = (requested || required || submits) && available;
     const id = randomUUID();
     const approval = requested && this.approvalEnabled(session);
+    const registered = mcp ? [
+      ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
+      ...pluginTools.flatMap(p => p.contributes.session!.tools!),
+    ] : [];
+    const builtinPluginTools = this.toolPlugins(session).filter(info => info.builtin && pluginTools.includes(info.manifest))
+      .flatMap(info => info.manifest.contributes.session!.tools!.map(t => t.name));
     const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.remotes!.peers,
-      paths(dirname(this.config)).socket, id, mcp ? [
-        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
-        ...pluginTools.flatMap(p => p.contributes.session!.tools!),
-      ] : [], previous?.id, this.registry.hostDriver(runtime.harness)?.hostProgram) : this.registry.get(session.runtimeId).driver;
+      paths(dirname(this.config)).socket, id, registered, builtinPluginTools, previous?.id,
+      this.registry.hostDriver(runtime.harness)?.hostProgram) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
     const input: OpenSession = { session, project, signal,
-      questionTools: topicOf ? ["ask_questions", "submit_topic"] : questionCards ? ["ask_questions"] : undefined,
+      tenonTools: trustedTools(registered, builtinPluginTools),
       ...(!remote && managed.coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
       attachments: this.store.attachments.root,
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
@@ -378,7 +383,7 @@ export class Runs {
           this.preparing.delete(id);
           available = false;
           instructions = this.openInstructions(session, driver, false, false, false, false, previous);
-          native = await open({ ...input, instructions: join(instructions.system) || undefined, mcpServers: undefined });
+          native = await open({ ...input, instructions: join(instructions.system) || undefined, mcpServers: undefined, tenonTools: undefined });
         }
       }
       checkCancelled(signal);

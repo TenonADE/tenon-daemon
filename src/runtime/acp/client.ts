@@ -13,6 +13,7 @@ import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch 
 import { AcpPrompts, type ReadInputs } from "./prompts.js";
 import { AcpConfig, type AcpAccess } from "./config.js";
 import { elicit } from "../elicitation.js";
+import { allowedNames } from "../tenon-tools.js";
 import { approve, cancelled } from "./dialogs.js";
 import { AcpItems, AcpUsage, endOfPrompt, type End } from "./events.js";
 
@@ -73,7 +74,8 @@ interface Options {
   listRemoteCommands?: RuntimeDriver["listRemoteCommands"];
   listHostedCommands?: RuntimeDriver["listHostedCommands"];
   openRemote?(input: OpenSession, host: RemoteHost): Promise<AcpRemote>;
-  initialize?(info: Fields, config: SessionConfig, questionTools?: string[], remote?: boolean): Features;
+  allowTenon?(params: Fields, tools: string[]): Fields | undefined;
+  initialize?(info: Fields, config: SessionConfig, tenonTools?: string[], remote?: boolean): Features;
   notifications?: {
     method: string;
     status: Set<string>;
@@ -132,13 +134,13 @@ function readCommands(frame: Fields) {
 }
 
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
-  { resume, fork, discover, mcpServers, instructions, additionalDirectories, questionTools, remote }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "questionTools">> &
+  { resume, fork, discover, mcpServers, instructions, additionalDirectories, tenonTools, remote }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "tenonTools">> &
     { resume?: string; fork?: NativeFork; discover?: boolean; remote?: AcpRemote } = {}) {
   signal.throwIfAborted();
   remote?.prepare(cwd);
   const { harness, command, args, launch } = options;
   const full = fullAccess(options, config);
-  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? questionTools : undefined, !!remote, full);
+  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? allowedNames(tenonTools) : undefined, !!remote, full);
   if (full) argv.push(options.fullAccessFlag!);
   const env = discover ? probeEnv(harness) : undefined;
   const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
@@ -156,7 +158,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
-    const features: Features = options.initialize ? options.initialize(info, config, questionTools, !!remote)
+    const features: Features = options.initialize ? options.initialize(info, config, tenonTools, !!remote)
       : { version: string(object(info.agentInfo).version) };
     const { version, subagents = false, steer = false, contextCompaction = false } = features;
     const forkBoundary = sessions.fork ? features.forkBoundary : undefined;
@@ -187,7 +189,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     await settings.apply(config, signal);
     remote?.setConfig({ ...config, permissionMode: config.permissionMode ?? settings.permissionMode });
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, commands, full, features, mcpServers, additionalDirectories, questionTools,
+    return { rpc, id: id ?? "", settings, commands, full, features, mcpServers, additionalDirectories, tenonTools,
       close: Boolean(sessions.close), capabilities: {
         imageInput: object(agent.promptCapabilities).image === true, fork: !!forkBoundary, resume: Boolean(load),
         steer, contextCompaction, subagents, subSessions: subagents,
@@ -223,9 +225,9 @@ export function createAcpDriver(options: Options): RuntimeDriver {
     nativeRemoteExec: false, subSessions: false, subagents: false, fork: false, contextCompaction: true,
     imageInput: false, permissionModes: [], ...options.capabilities,
   };
-  async function open({ project, session, questionTools, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
+  async function open({ project, session, tenonTools, signal, mcpServers, instructions, additionalDirectories }: OpenSession, resume?: string, fork?: NativeFork) {
     const connection = await connect(options, project.path, session.runtimeId, session.config, signal, {
-      resume, mcpServers, fork, instructions, additionalDirectories, questionTools,
+      resume, mcpServers, fork, instructions, additionalDirectories, tenonTools,
     });
     return new AcpSession(connection, options, project.path, session.runtimeId);
   }
@@ -259,7 +261,7 @@ export function createAcpDriver(options: Options): RuntimeDriver {
       const remote = await options.openRemote!(input, host);
       try {
         const connection = await connect(options, input.project.path, input.session.runtimeId, input.session.config, input.signal, {
-          resume: resumeId, mcpServers: input.mcpServers, questionTools: input.questionTools, remote,
+          resume: resumeId, mcpServers: input.mcpServers, tenonTools: input.tenonTools, remote,
         });
         return new AcpSession(connection, options, input.project.path, input.session.runtimeId, remote);
       } catch (error) {
@@ -365,7 +367,7 @@ class AcpSession implements RuntimeSession {
     const previous = this.connection;
     this.connection = await connect(this.options, this.cwd, this.runtimeId, config, signal, {
       resume: previous.id, mcpServers: previous.mcpServers, additionalDirectories: previous.additionalDirectories,
-      questionTools: previous.questionTools, remote: this.remote,
+      tenonTools: previous.tenonTools, remote: this.remote,
     });
     this.listen();
     await disconnect(previous);
@@ -449,7 +451,9 @@ class AcpSession implements RuntimeSession {
           else {
             request.addEventListener("abort", cancel, { once: true });
             const work = permission
-              ? (async () => (await this.remote?.approve(params, call, callbacks, request)) ?? approve(params, call, callbacks, request))()
+              ? (async () => (await this.remote?.approve(params, call, callbacks, request))
+                ?? (this.connection.mcpServers?.tenon && this.connection.tenonTools && this.options.allowTenon?.(params, this.connection.tenonTools))
+                ?? approve(params, call, callbacks, request))()
               : elicit(params, call, callbacks, request, { source: this.options.harness, synthetic: !params.toolCallId });
             void work.then(reply, cancel);
           }

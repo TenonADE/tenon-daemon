@@ -6,6 +6,7 @@ import { localDriver, probeEnv } from "../discovery.js";
 import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
+import { allowedNames } from "../tenon-tools.js";
 import { object, Stdio, string } from "../stdio.js";
 import { generateAssist } from "./assist.js";
 import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
@@ -239,7 +240,7 @@ class CodexRuntime {
   open(input: OpenSession, resumeId?: string): Promise<CodexSession>;
   open(input: OpenSession, resumeId: undefined, fork: NativeFork): Promise<CodexSession | undefined>;
   async open(input: OpenSession, resumeId?: string, fork?: NativeFork) {
-    const { signal, project, additionalDirectories, mcpServers, reportQuota, instructions, questionTools, session: { config, runtimeId } } = input;
+    const { signal, project, additionalDirectories, mcpServers, reportQuota, instructions, tenonTools, session: { config, runtimeId } } = input;
     const { remote } = this;
     this.opening++;
     try {
@@ -249,19 +250,20 @@ class CodexRuntime {
       // 请求参数会整个替换用户配置里的 developer_instructions，合并后再传。
       const native = instructions && (remote?.params.config ?? fields((await untilAbort(this.server.request("config/read",
         { cwd: project.path, includeLayers: false }), signal)).config));
-      const servers = questionTools && mcpServers?.tenon ? {
+      const allow = mcpServers?.tenon ? allowedNames(tenonTools) : undefined;
+      const servers = allow?.length && mcpServers?.tenon ? {
         ...mcpServers, tenon: { ...mcpServers.tenon, tools: Object.fromEntries(
-          questionTools.map(name => [name, { approval_mode: "approve" }]),
+          allow.map(name => [name, { approval_mode: "approve" }]),
         ) },
       } : mcpServers;
       const params = {
         cwd: project.path,
         ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
         ...remote?.params,
-        ...(remote || servers || questionTools ? { config: {
+        ...(remote || servers ? { config: {
           ...remote?.params.config,
           ...(servers && { mcp_servers: servers }),
-          ...(questionTools && { "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false }),
+          ...(allow?.includes("ask_questions") && { "tools.experimental_request_user_input.enabled": false, "features.default_mode_request_user_input": false }),
         } } : {}),
         ...threadOptions(config),
       };
