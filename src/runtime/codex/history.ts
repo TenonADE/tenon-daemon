@@ -14,12 +14,14 @@ export function agentName(path: unknown) {
 }
 
 /** 只查本机已登记的原生线程。索引缺失、版本不匹配时不猜测记录文件。 */
-function threadRecord(id: string) {
+function threadRecord(id: string, withName = false) {
   if (!/^[a-f0-9-]{36}$/i.test(id)) return;
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(join(process.env.CODEX_SQLITE_HOME || home(), "state_5.sqlite"), { readOnly: true });
-    const row = db.prepare("SELECT rollout_path, agent_path FROM threads WHERE id = ?").get(id);
+    // 旧索引只有记录路径，回读图片时不能要求它支持子助手名称。
+    const fields = withName ? "rollout_path, agent_path" : "rollout_path";
+    const row = db.prepare(`SELECT ${fields} FROM threads WHERE id = ?`).get(id);
     if (typeof row?.rollout_path === "string") return { path: row.rollout_path, agentName: agentName(row.agent_path) };
   } catch { /* 原生端没有这份索引。 */ }
   finally { db?.close(); }
@@ -38,7 +40,7 @@ export function duration(value: unknown) {
 
 /** 老卡片的时间常常是父轮收尾时刻。只看末段，终稿一致才采用原生用时，不读整份历史。 */
 export function childHistory(id: string, result: string) {
-  const record = threadRecord(id);
+  const record = threadRecord(id, true);
   if (!record) return;
   const info = { agentName: record.agentName };
   let fd: number | undefined;

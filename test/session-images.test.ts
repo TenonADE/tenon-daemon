@@ -116,8 +116,8 @@ it("旧 Codex 图片只按本机已登记线程、事件 ID、路径和对应的
   mkdirSync(join(root, "sessions"));
   const path = join(root, "sessions", "rollout-test-" + thread + ".jsonl");
   const db = new DatabaseSync(join(root, "state_5.sqlite"));
-  db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT, agent_path TEXT)");
-  db.prepare("INSERT INTO threads VALUES (?, ?, null)").run(thread, path);
+  db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT)");
+  db.prepare("INSERT INTO threads VALUES (?, ?)").run(thread, path);
   db.close();
   const call = (call_id: string) => ({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id } });
   const image = (id: string) => ({ type: "event_msg", payload: { type: "item_completed", thread_id: thread,
