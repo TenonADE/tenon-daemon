@@ -19,13 +19,17 @@ export class AppServer extends Stdio {
   readonly ready: Promise<void>;
   cliVersion?: string;
   slowSkillsWatcher = false;
+  invalidRules = false;
 
   constructor(child: ChildProcessWithoutNullStreams, incoming: (message: Incoming) => void, disconnected: (error: Error) => void) {
     super(child, "Codex");
     this.disconnected = disconnected;
     this.incoming = ({ id, method, params }) => {
       if (id !== undefined && typeof id !== "number" && typeof id !== "string") throw new Error("Invalid Codex request ID");
-      incoming({ method: String(method), id, params: fields(params ?? {}) });
+      const data = fields(params ?? {});
+      // 解析失败时原生仍允许开线程，但会把整个规则集丢掉。
+      if (method === "configWarning" && (/rules/i.test(String(data.summary)) || String(data.path).endsWith(".rules"))) this.invalidRules = true;
+      incoming({ method: String(method), id, params: data });
     };
     this.ready = this.request("initialize", {
       clientInfo: { name: "tenon-daemon", title: "Tenon", version: "0.1.0" },

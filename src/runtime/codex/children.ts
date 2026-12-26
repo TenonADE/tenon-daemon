@@ -4,7 +4,10 @@ import { ReadableStream, type ReadableStreamDefaultController } from "node:strea
 import { CodexItems, turnEnded } from "./events.js";
 import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
+type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
+
 interface Child {
+  request?: Request;
   lane: CodexItems;
   parent?: string;
   task?: string;
@@ -36,11 +39,17 @@ export class BackgroundChildren {
     this.pending.set(id, child);
   }
 
-  receive({ method, params, id: request }: Incoming) {
+  receive(message: Incoming) {
+    const { method, params, id: request } = message;
     const id = String(params.threadId);
     const child = this.pending.get(id);
-    if (!child || request !== undefined) return false;
+    if (!child) return false;
     const { lane, stream } = child;
+    if (request !== undefined) {
+      if (!child.request || params.turnId !== child.turnId) return false;
+      for (const event of child.request(message, lane)) stream?.enqueue(event);
+      return true;
+    }
     if (method === "turn/completed" || method === "thread/closed") {
       const turn = method === "turn/completed" && fields(params.turn);
       if (turn && turn.id !== child.turnId) return false;
@@ -164,11 +173,12 @@ export class Children {
     }
   }
 
-  async *finish(end: EndStatus, background: BackgroundChildren): AsyncGenerator<RuntimeEvent> {
+  async *finish(end: EndStatus, background: BackgroundChildren, request?: Request): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
       child.task ||= child.lane.task;
       child.result = child.lane.final ?? child.result;
       if (end === "completed" && child.turnId && !child.status) {
+        child.request = request;
         background.add(id, child);
         continue;
       }

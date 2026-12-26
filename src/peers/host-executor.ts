@@ -1,9 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { hash } from "node:crypto";
 import { glob, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
 import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
+import { killTree } from "../runtime/cancel.js";
+import type { HostProgram } from "../runtime/driver.js";
 import { inside } from "../runtime/remote-tools.js";
 import { executable } from "../runtime/stdio.js";
 import { git } from "../workspaces/git.js";
@@ -55,9 +57,17 @@ export class HostExecutor {
   private readonly writes = new Map<string, { path: string; text: string }>();
   private readonly calls = new Map<string, AbortController>();
 
-  constructor(private readonly client: Client, private readonly runId: string, private readonly cwd: string) {
+  private process?: { id: string; child: ChildProcessWithoutNullStreams };
+
+  constructor(private readonly client: Client, private readonly runId: string, private readonly cwd: string,
+    private readonly program?: HostProgram, private readonly attachments?: string) {
     client.on("hostCall", this.receive);
     client.once("close", this.close);
+  }
+
+  interrupt() {
+    // 人工审批启动的命令有时没有原生进程 ID，取消后清理执行器仍在运行的后代。
+    if (this.process) killTree(this.process.child, true);
   }
 
   close = () => {
@@ -77,7 +87,15 @@ export class HostExecutor {
       if (this.lifetime.signal.aborted) return;
       void this.client.request({ type: "RemoteHostReply", runId, callId, data }).catch(this.close);
     };
-    if (!this.ready && input.type !== "project") {
+    if (input.type === "stdin") {
+      if (this.process?.id !== callId) return reply({ type: "error", message: "Unknown remote process" });
+      this.process.child.stdin.write(Buffer.from(input.text, "base64"));
+      return;
+    }
+    if (this.program && input.type !== "process" && !(input.type === "read" && this.attachments && input.encoding === "base64")) {
+      return reply({ type: "error", message: "Driver only permits its declared process and attachments" });
+    }
+    if (!this.ready && input.type !== "project" && input.type !== "process") {
       return reply({ type: "error", message: "Remote Run not ready" });
     }
     if (this.calls.has(callId) || this.calls.size + this.writes.size >= 32 && !this.writes.has(callId)) {
@@ -100,12 +118,46 @@ export class HostExecutor {
     const controller = new AbortController();
     this.calls.set(callId, controller);
     const signal = AbortSignal.any([this.lifetime.signal, controller.signal]);
-    void this.execute(input, signal, reply).catch(error => {
+    const job = input.type === "process" ? this.start(callId, signal, reply) : this.execute(input, signal, reply);
+    void job.catch(error => {
       reply({ type: "error", message: String(error.message).slice(0, 4096) });
     }).finally(() => this.calls.delete(callId));
   };
 
-  private async execute(input: Exclude<RemoteHostInput, { type: "cancel" }>, signal: AbortSignal, reply: Reply) {
+  private async start(id: string, signal: AbortSignal, reply: Reply) {
+    if (!this.program || this.process || this.calls.size !== 1) throw new Error("Remote program not available on the project computer");
+    const { file, args, info } = await this.program(this.cwd, signal);
+    signal.throwIfAborted();
+    if (Buffer.byteLength(info) > byteLimit) throw new Error(tooLarge);
+    const child = spawn(file, args, { cwd: this.cwd, detached: true });
+    this.process = { id, child };
+    const stop = () => killTree(child);
+    signal.addEventListener("abort", stop, { once: true });
+    child.stderr.resume();
+    child.stdin.on("error", stop);
+    child.stdout.on("error", stop);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("spawn", () => {
+          for (let i = 0; i < info.length; i += chunkSize) reply({ type: "chunk", text: info.slice(i, i + chunkSize) });
+          reply({ type: "ready" });
+          child.stdout.on("data", (data: Buffer) => {
+            const text = data.toString("base64");
+            for (let i = 0; i < text.length; i += chunkSize) reply({ type: "chunk", text: text.slice(i, i + chunkSize) });
+          });
+        });
+        child.once("exit", code => {
+          reply({ type: "exit", code: code ?? undefined, cancelled: signal.aborted, timedOut: false });
+          resolve();
+        });
+      });
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  private async execute(input: Exclude<RemoteHostInput, { type: "cancel" | "process" | "stdin" }>, signal: AbortSignal, reply: Reply) {
     const { cwd } = this;
     let bytes = 0;
     const send = (text: string, stream?: "stdout" | "stderr", path?: string) => {
@@ -120,7 +172,12 @@ export class HostExecutor {
     };
     switch (input.type) {
       // 文件大小已在读取前检查，不按 base64 之后的长度再算一次。
-      case "read": send(await read(resolve(cwd, input.path), signal, input.encoding)); break;
+      case "read": {
+        const path = this.program ? await realpath(resolve(cwd, input.path)) : resolve(cwd, input.path);
+        if (this.program && !inside(await realpath(this.attachments!), path)) throw new Error("Invalid attachment");
+        send(await read(path, signal, input.encoding));
+        break;
+      }
       case "resolve": send(await real(resolve(cwd, input.path))); break;
       case "write": {
         const file = await real(resolve(cwd, input.path));

@@ -17,6 +17,9 @@ export type RuntimeTurn = Turn & { images?: RuntimeImage[];
   continues?: true };
 
 export interface OpenSession {
+  /** 远程执行的本机历史目录，按来源、会话和运行时隔离，跨 Run 保留。 */
+  readonly remoteHome?: string;
+  readonly remoteModel?: string;
   /** 用户附件的保存目录，原生端应能直接读取，不另行审批。 */
   readonly attachments?: string;
   readonly session: Readonly<Session>;
@@ -69,8 +72,19 @@ export type AssistResult = string | { kind: TurnError["kind"] | "isolation_faile
 /** text 用原生写法，放在消息开头就能执行。 */
 export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumentHint"> & { source: "runtime" | "skill"; text: string };
 
+/** A 端驱动固定程序及参数。关联同一 Run 的 B 端只能读写标准流。 */
+export type HostProgram = (cwd: string, signal: AbortSignal) => Promise<{ file: string; args: string[]; info: string }>;
+
+export interface RemoteProcess {
+  info: string;
+  stdout: AsyncIterable<Buffer>;
+  write(data: Buffer): void;
+  close(): void;
+}
+
 /** 路径相对 A 的会话工作目录，也可传绝对路径。除 readBinary 外，文件及输出均为 UTF-8。 */
 export interface RemoteHost {
+  openProcess?(signal: AbortSignal): Promise<RemoteProcess>;
   readFile(path: string): Promise<string>;
   readBinary(path: string): Promise<Buffer>;
   /** 解析符号链接后的绝对路径，文件可以还不存在。用于判断是否在项目内。 */
@@ -91,6 +105,7 @@ export interface RemoteHost {
 }
 
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
+  readonly hostProgram?: HostProgram;
   readonly cli?: () => string | undefined;
   /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
   readonly systemInstructions?: boolean;

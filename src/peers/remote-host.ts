@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import { decodeMessage, type HostGrep, type RemoteHostCall, type RemoteHostData, type RemoteHostInput } from "@tenonade/protocol";
-import type { RemoteHost } from "../runtime/driver.js";
+import type { RemoteHost, RemoteProcess } from "../runtime/driver.js";
 
 // 即使每个 UTF-16 单元都编码成六字节的 JSON 转义，仍留有帧头空间。
 export const chunkSize = 128 * 1024;
@@ -34,7 +34,7 @@ export class HostProxy implements RemoteHost {
     if (data.type === "error") entry.stream.error(new Error(data.message));
     else {
       entry.stream.enqueue(data);
-      if (data.type === "chunk") return;
+      if (data.type === "chunk" || data.type === "ready") return;
       entry.stream.close();
     }
     this.pending.delete(id);
@@ -65,6 +65,46 @@ export class HostProxy implements RemoteHost {
       yield* result;
     } finally {
       this.pending.delete(callId);
+    }
+  }
+
+  async openProcess(signal: AbortSignal): Promise<RemoteProcess> {
+    const id = randomUUID();
+    const close = () => {
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      pending.stream.error(new Error("Remote process closed"));
+      this.push(id, { type: "cancel" });
+    };
+    signal.throwIfAborted();
+    signal.addEventListener("abort", close, { once: true });
+    const frames = this.request({ type: "process" }, id);
+    async function* stdout() {
+      for await (const frame of frames) {
+        if (frame.type !== "chunk") throw new Error("Remote process exited");
+        yield Buffer.from(frame.text, "base64");
+      }
+    }
+    try {
+      let info = "";
+      for (;;) {
+        const { value: frame } = await frames.next();
+        if (frame?.type === "ready") break;
+        if (frame?.type !== "chunk") throw new Error("Remote process failed to start");
+        info += frame.text;
+        if (info.length > byteLimit) throw new Error(tooLarge);
+      }
+      return { info, stdout: stdout(), close, write: data => {
+        if (!this.pending.has(id)) throw new Error("Remote process disconnected");
+        const text = data.toString("base64");
+        for (let i = 0; i < text.length; i += chunkSize) this.push(id, { type: "stdin", text: text.slice(i, i + chunkSize) });
+      } };
+    } catch (error) {
+      close();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", close);
     }
   }
 

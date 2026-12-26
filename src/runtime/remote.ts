@@ -15,7 +15,7 @@ import type { PeerManager } from "../peers/manager.js";
 import { questionLimits } from "../mcp/tools.js";
 import { validateTool } from "../plugins/tools.js";
 import type { PluginHost } from "../plugins/host.js";
-import type { OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "./driver.js";
+import type { HostProgram, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "./driver.js";
 
 export class RemoteDriver implements RuntimeDriver {
   readonly harness;
@@ -26,7 +26,7 @@ export class RemoteDriver implements RuntimeDriver {
     private readonly plugins: PluginHost, private readonly socket: string,
     private readonly runId: string, private readonly tools: OpenRemoteRun["tools"],
     private readonly resumeRunId?: string, private readonly ceiling: DelegationPermissionMode = "full-access",
-    private readonly deferCreation = false) {
+    private readonly deferCreation = false, private readonly program?: HostProgram) {
     const { runtime } = target;
     this.harness = runtime.harness;
     this.accountId = runtime.accountId;
@@ -63,7 +63,7 @@ export class RemoteDriver implements RuntimeDriver {
     // 准备期间可能换了途径。对方把 Run 绑定在打开它的连接上，之后一直用这一条。
     const client = this.peers.online(peerId);
     const release = client.hold();
-    const host = workspaceProvider ? undefined : new HostExecutor(client, runId, project.path);
+    const host = workspaceProvider ? undefined : new HostExecutor(client, runId, project.path, this.program, attachments);
     const dispose = () => {
       host?.close();
       release();
@@ -75,7 +75,7 @@ export class RemoteDriver implements RuntimeDriver {
       const { streamId } = await client.request({ type: "WatchRemoteRun", runId }, undefined, signal);
       checkCancelled(signal);
       if (host) host.ready = true;
-      return new RemoteSession(client, dispose, streamId, command, opened, this.socket);
+      return new RemoteSession(client, dispose, streamId, command, opened, this.socket, host);
     } catch (error) {
       host?.close();
       await client.request({ type: "RemoteRunInput", runId, input: { type: "close" } }).catch(() => {});
@@ -111,7 +111,7 @@ class RemoteSession implements RuntimeSession {
   private readonly received = new Set<string>();
 
   constructor(private readonly client: Client, private readonly release: () => void, private readonly streamId: string, private readonly command: OpenRemoteRun,
-    opened: RemoteRun, private readonly socket: string) {
+    opened: RemoteRun, private readonly socket: string, private readonly host?: HostExecutor) {
     this.nativeSessionId = opened.nativeSessionId;
     this.permissionMode = opened.permissionMode === "runtime-default" ? undefined : opened.permissionMode;
     client.on("peerStream", this.receive);
@@ -174,7 +174,8 @@ class RemoteSession implements RuntimeSession {
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
-    await this.input({ type: "cancel", turnId }, signal);
+    try { await this.input({ type: "cancel", turnId }, signal); }
+    finally { this.host?.interrupt(); }
   }
 
   async close() {
