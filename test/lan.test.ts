@@ -929,3 +929,55 @@ it("配对用户独立协商总管设置，旧连接只能读取", async () => {
   expect(await user.call(command)).toMatchObject({ result: session });
   expect(await old.call({ type: "ListSessions" })).toMatchObject({ result: { sessions: [session] } });
 });
+
+it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机命令", async () => {
+  const { dial, pair } = await launchLan();
+  const { link } = await pair();
+  const user = await dial(link);
+  await user.hello(clientFeatures);
+  const peerId = Buffer.from(parsePairingLink(link).publicKey).toString("base64url");
+  const local: Command[] = [
+    { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "GetLanStatus" }, { type: "SetLanEnabled", enabled: false },
+    { type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }, { type: "CreatePairingOffer" },
+    { type: "ListTrustedClients" }, { type: "RevokeTrustedClient", clientId: "desktop" },
+    { type: "GetPeerIdentity" }, { type: "PairPeer", link }, { type: "ListPeers" },
+    { type: "RegisterPeerTarget", peerId, deviceId: "lab", name: "Lab", addresses: ["127.0.0.1:1"], pairedClientId: "desktop" },
+    { type: "SetPeerEnabled", peerId, enabled: false }, { type: "GetPeerGrant", peerId },
+    { type: "SetPeerGrant", peerId, enabled: true }, { type: "ForgetPeer", peerId },
+    { type: "InspectPlugin", path: "probe" }, { type: "InstallPlugin", path: "probe", digest: "test" },
+    { type: "RemovePlugin", pluginId: "probe" },
+  ];
+  // 按允许的来源组合分组。会话范围、项目授权等限制仍适用。
+  const access = {
+    local: local.map(c => c.type),
+    paired: ["OpenDirectChannel", "BindDelegationPeer"],
+    agent: ["ProposeTopics", "SubmitTopic", "AskQuestions", "ReadReference", "ReplyToReference", "DecideAgentApproval",
+      "SubmitResult", "CallPluginTool"],
+    peer: ["ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "GetRemoteDelegation",
+      "AckRemoteReceipt", "DecideRemoteApproval", "CancelRemoteDelegation", "GetRemoteDelegationTree", "OpenRemoteRun",
+      "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback", "PluginRequest", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
+    peerAgent: ["ListPeerSessions", "SendRemoteMessage"],
+    all: ["ListRemoteRuntimes", "Unsubscribe"],
+    localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",
+      "Subscribe", "GetSnapshot", "Delegate", "CancelDelegation", "GetDelegationTree", "GetSessionInjections",
+      "ListDelegationTargets", "ListRemoteProjects", "ListPlugins"],
+    localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
+      "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
+      "RefreshRuntime", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ForkSession", "OpenTopic",
+      "SetUnattended", "UpdateSession", "UploadAttachment", "ReadAttachment", "CancelTurn", "DecideApproval", "AnswerQuestion",
+      "Handoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
+      "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",
+      "SetAssistSettings", "ListUsageRequests", "SummarizeUsage", "RefreshContext", "GetContextStatus", "GetContextSettings",
+      "SetContextSettings", "GetInstructionSettings", "SetInstructionSettings", "SuggestInput", "ListCommands",
+      "SetPluginEnabled", "GetPluginView", "GetPluginAsset", "OpenPluginPanel", "PluginPanelMessage", "ClosePluginPanel",
+      "InvokePluginAction", "SetSessionPlugins"],
+  } satisfies Record<string, Command["type"][]>;
+  const schema = JSON.parse(readFileSync("../protocol/schema/v1/commands.schema.json", "utf8"));
+  expect(Object.values(access).flat().sort()).toEqual(schema.oneOf.map(({ $ref }: { $ref: string }) => basename($ref)).sort());
+  const negotiated = ["GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay"];
+  // 配对用户只能切换内置插件。
+  for (const command of [...local, { type: "SetPluginEnabled", pluginId: "probe", enabled: true } as const]) {
+    const code = negotiated.includes(command.type) ? "PeerUnsupported" : "Forbidden";
+    expect(await user.call(command), command.type).toMatchObject({ type: "Error", error: { code } });
+  }
+});
