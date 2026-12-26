@@ -341,7 +341,7 @@ export class Runs {
       paths(dirname(this.config)).socket, id, mcp ? [
         ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
-      ] : [], previous?.id, this.registry.hostProgram(runtime.harness)) : this.registry.get(session.runtimeId).driver;
+      ] : [], previous?.id, this.registry.hostDriver(runtime.harness)?.hostProgram) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
     const input: OpenSession = { session, project, signal,

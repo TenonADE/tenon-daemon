@@ -20,7 +20,7 @@ const isolated = [...quiet, "-c", "project_root_markers=[]", ...[
 ].flatMap(name => ["--disable", name])];
 
 // config/read 可能含服务凭据，不能进入原生帧日志。
-async function probe(file: string, signal: AbortSignal, read: (server: AppServer) => Promise<Fields>) {
+async function probe<T>(file: string, signal: AbortSignal, read: (server: AppServer) => Promise<T>) {
   const server = logging.exit(() => new AppServer(spawn(file, ["app-server", "--stdio", ...quiet]), () => {}, () => {}));
   try {
     await untilAbort(server.ready, signal);
@@ -28,6 +28,23 @@ async function probe(file: string, signal: AbortSignal, read: (server: AppServer
   } finally {
     await server.close();
   }
+}
+
+async function projectSkills(server: AppServer, cwd: string) {
+  const { data } = await server.request("skills/list", { cwds: [cwd] });
+  if (!Array.isArray(data)) throw new Error("Codex could not read the project skills");
+  return data.flatMap(row => row.skills).filter(skill => skill.enabled && skill.scope === "repo");
+}
+
+export function remoteCommands(file: string, cwd: string, signal: AbortSignal) {
+  return probe(file, signal, async server => {
+    const skills = (await projectSkills(server, cwd)).filter(s => /\/\.(agents|codex)\/skills\//.test(s.path));
+    // .codex 的额外目录靠说明加载，不能用本机的路径链接消歧。
+    return skills.filter(s => skills.filter(other => other.name === s.name).length === 1)
+      .map(({ name, description, shortDescription, interface: ui }) => ({
+        source: "skill" as const, name, text: "$" + name, description: ui?.shortDescription ?? shortDescription ?? description,
+      }));
+  });
 }
 
 function unsupported(name: string): never {
@@ -57,10 +74,7 @@ export function codexProgram(binary?: string): HostProgram {
       const shell = Object.entries(object(c.shell_environment_policy)).filter(([key, value]) => key !== "set" && value != null);
       if (shell.length) project.shell_environment_policy = Object.fromEntries(shell);
       // 远程环境原生发现 .agents/skills，但 .codex/skills 的根目录取自 B 的占位路径。
-      const { data } = await server.request("skills/list", { cwds: [cwd] });
-      if (!Array.isArray(data)) throw new Error("Codex could not read the project skills");
-      const skills = data.flatMap(row => row.skills).filter(skill => skill.enabled && skill.scope === "repo" &&
-        skill.path.includes("/.codex/skills/"));
+      const skills = (await projectSkills(server, cwd)).filter(skill => skill.path.includes("/.codex/skills/"));
       if (skills.length) {
         const catalog = skills.map(skill => "- $" + skill.name + " (" + skill.path + "): " + skill.description);
         project.developer_instructions = [project.developer_instructions,

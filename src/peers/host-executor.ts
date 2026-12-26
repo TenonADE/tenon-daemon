@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { hash } from "node:crypto";
 import { glob, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, matchesGlob, relative, resolve } from "node:path";
-import type { HostGlob, HostGrep, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
+import type { HostGlob, HostGrep, HostProject, RemoteHostCall, RemoteHostData, RemoteHostInput } from "@tenonade/protocol";
 import type { Client } from "../api/client.js";
 import { killTree, processes } from "../runtime/cancel.js";
 import type { HostProgram } from "../runtime/driver.js";
@@ -18,6 +18,35 @@ async function read(path: string, signal: AbortSignal, encoding: BufferEncoding 
   if (!info.isFile()) throw new Error("Expected a regular file");
   if (info.size > byteLimit) throw new Error(tooLarge);
   return readFile(path, { encoding, signal });
+}
+
+export async function projectFiles(cwd: string, input: Omit<HostProject, "type">, signal: AbortSignal) {
+  const result: Record<string, string> = Object.create(null);
+  let bytes = 0;
+  const files = new Map<string, boolean>(), root = await realpath(cwd);
+  // glob 不进入符号链接，而技能目录常是链接，所以逐个列出。
+  const skills = await Promise.all(input.skillDirs.map(dir => readdir(resolve(cwd, dir))
+    .then(names => names.map(name => join(dir, name, "SKILL.md")), () => [])));
+  for (const [patterns, limited] of [[input.rules, false], [skills.flat(), false], [input.inside ?? [], true]] as const) {
+    for (const pattern of patterns) {
+      for await (const file of pattern.includes("*") ? glob(pattern, { cwd }) : [pattern]) {
+        if (!files.has(file)) files.set(file, limited);
+        if (files.size > 512) throw new Error("Project exceeds 512 files");
+      }
+    }
+  }
+  for (const [path, limited] of files) {
+    // 规则里的引用可能指向目录或读不了的文件，与缺失一样省略。
+    const file = await realpath(resolve(cwd, path)).catch(() => undefined);
+    if (!file || limited && !inside(root, file)) continue;
+    const text = await read(file, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (text === undefined) continue;
+    bytes += Buffer.byteLength(text);
+    if (bytes > byteLimit) throw new Error(tooLarge);
+    result[path] = text;
+  }
+  return result;
 }
 
 // 要新建的文件按最近存在的上级目录判断。悬空链接无法确定目标，不猜。
@@ -192,26 +221,8 @@ export class HostExecutor {
         break;
       }
       case "project": {
-        const files = new Map<string, boolean>(), root = await realpath(cwd);
-        // glob 不进入符号链接，而技能目录常是链接，所以逐个列出。
-        const skills = await Promise.all(input.skillDirs.map(dir => readdir(resolve(cwd, dir))
-          .then(names => names.map(name => join(dir, name, "SKILL.md")), () => [])));
-        for (const [patterns, limited] of [[input.rules, false], [skills.flat(), false], [input.inside ?? [], true]] as const) {
-          for (const pattern of patterns) {
-            for await (const file of pattern.includes("*") ? glob(pattern, { cwd }) : [pattern]) {
-              if (!files.has(file)) files.set(file, limited);
-              if (files.size > 512) throw new Error("Project exceeds 512 files");
-            }
-          }
-        }
-        for (const [path, limited] of files) {
-          // 规则里的引用可能指向目录或读不了的文件，与缺失一样省略。
-          const file = await realpath(resolve(cwd, path)).catch(() => undefined);
-          if (!file || limited && !inside(root, file)) continue;
-          const text = await read(file, signal).catch(() => undefined);
-          signal.throwIfAborted();
-          if (text !== undefined) output(text, undefined, path);
-        }
+        const files = await projectFiles(cwd, input, signal);
+        for (const [path, text] of Object.entries(files)) send(text, undefined, path);
         return reply({ type: "done", cwd, platform: process.platform });
       }
       case "exec": {

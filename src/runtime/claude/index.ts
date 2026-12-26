@@ -3,6 +3,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
@@ -18,7 +21,8 @@ import { turnError } from "../failure.js";
 import { claudeQuota, unixMillis } from "../quota.js";
 import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
-import { ClaudeRemote, userSettings } from "./remote.js";
+import { projectFiles } from "../../peers/host-executor.js";
+import { ClaudeRemote, remoteOptions, safeSkill, userSettings } from "./remote.js";
 import { loadClaudeSdk, type ClaudeSdk } from "./sdk.js";
 
 export function localClaudeDrivers(path?: string): RuntimeDriver[] {
@@ -90,6 +94,32 @@ const builtins = new Set(["compact", "context", "usage", "init", "code-review", 
 
 export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): RuntimeDriver {
   const sdkFor = (signal: AbortSignal) => withSignal(signal, () => loadClaudeSdk(pathToClaudeCodeExecutable));
+
+  async function listCommands(cwd: string, signal: AbortSignal, remote = false) {
+    const { query } = await sdkFor(signal);
+    const prompt = new PassThrough({ objectMode: true });
+    const options: Options = {
+      pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), persistSession: false,
+      settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, settingsDelivery: "initialize",
+    };
+    const sdk = query({ prompt, options: remote ? remoteOptions(options) : options });
+    try {
+      const result = await withSignal(signal, () => sdk.initializationResult());
+      logging.getStore()?.frame("claude", result);
+      const { commands } = result;
+      return (commands as ClaudeCommand[]).filter(({ name, builtin }) => !builtin || builtins.has(name))
+        .map(({ name, builtin, description, descriptionEnding, menuDescription, argumentHint }) => ({
+          source: builtin ? "runtime" as const : "skill" as const, name, text: "/" + name, argumentHint: argumentHint || undefined,
+          // 结尾的“(user)”等来源标记已经由分组表示。
+          description: menuDescription || (descriptionEnding && description.endsWith(descriptionEnding)
+            ? description.slice(0, -descriptionEnding.length) : description),
+        }));
+    } finally {
+      prompt.end();
+      if (remote) await sdk.return();
+      else void drainDiscovery(sdk, signal);
+    }
+  }
 
   async function open({ project, additionalDirectories, signal, session: requested, questionTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string, host?: RemoteHost) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
@@ -187,27 +217,26 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         else void drainDiscovery(sdk, signal);
       }
     },
-    async listCommands(cwd, signal) {
-      const { query } = await sdkFor(signal);
-      const prompt = new PassThrough({ objectMode: true });
-      const sdk = query({ prompt, options: {
-        pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), persistSession: false,
-        settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, settingsDelivery: "initialize",
-      } });
+    listCommands,
+    async listRemoteCommands(cwd, signal, query) {
+      const files = cwd ? await projectFiles(cwd, { rules: [], skillDirs: [".claude/skills"] }, signal) : {};
+      return query(Object.entries(files).map(([path, text]) => ({
+        name: basename(dirname(path)), header: safeSkill(text).match(/^---\n[^]*?\n---\n/)?.[0] ?? "",
+      })));
+    },
+    async listHostedCommands(skills, signal) {
+      const cwd = await mkdtemp(join(tmpdir(), "tenon-claude-"));
       try {
-        const result = await withSignal(signal, () => sdk.initializationResult());
-        logging.getStore()?.frame("claude", result);
-        const { commands } = result;
-        return (commands as ClaudeCommand[]).filter(({ name, builtin }) => !builtin || builtins.has(name))
-          .map(({ name, builtin, description, descriptionEnding, menuDescription, argumentHint }) => ({
-            source: builtin ? "runtime" as const : "skill" as const, name, text: "/" + name, argumentHint: argumentHint || undefined,
-            // 结尾的“(user)”等来源标记已经由分组表示。
-            description: menuDescription || (descriptionEnding && description.endsWith(descriptionEnding)
-              ? description.slice(0, -descriptionEnding.length) : description),
-          }));
+        for (const { name, header } of skills) {
+          signal.throwIfAborted();
+          if (name === "." || name === ".." || basename(name) !== name) continue;
+          const dir = join(cwd, ".claude/skills", name);
+          await mkdir(dir, { recursive: true });
+          await writeFile(join(dir, "SKILL.md"), safeSkill(header) + "\n" + name);
+        }
+        return await listCommands(cwd, signal, true);
       } finally {
-        prompt.end();
-        void drainDiscovery(sdk, signal);
+        await rm(cwd, { recursive: true, force: true });
       }
     },
     async forkSession(input, { nativeSessionId, boundaryId }) {

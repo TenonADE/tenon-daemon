@@ -13,7 +13,7 @@ import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions }
 import { Continuations } from "../continuations.js";
 import { BackgroundChildren, receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
-import { CodexRemote, codexProgram } from "./remote.js";
+import { CodexRemote, codexProgram, remoteCommands } from "./remote.js";
 import { Commands } from "./commands.js";
 
 type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
@@ -122,6 +122,9 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       return session && register(session);
     },
     hostProgram: codexProgram(options.binary),
+    async listRemoteCommands(cwd, signal) {
+      return cwd ? remoteCommands(options.binary ?? "codex", cwd, signal) : [];
+    },
     async openRemote(input, host, threadId) {
       if (threadId) await sessions.get(threadId)?.close();
       const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);

@@ -29,6 +29,25 @@ export function userSettings(): Settings {
   } catch { return {}; }
 }
 
+export function remoteOptions(base: Options): Options {
+  const user = userSettings();
+  const { apiKeyHelper, awsAuthRefresh, awsCredentialExport, model, effortLevel } = user;
+  return {
+    ...base, additionalDirectories: undefined,
+    // B 的规则、插件、hook 和 MCP 都不加载，只保留登录和默认模型。
+    settingSources: ["project"], strictMcpConfig: true, promptSuggestions: false,
+    env: { ...(base.env ?? process.env), ...user.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", MAX_MCP_OUTPUT_TOKENS: "200000" },
+    settings: {
+      ...Object.fromEntries(Object.entries({ apiKeyHelper, awsAuthRefresh, awsCredentialExport, model, effortLevel }).filter(([, value]) => value)),
+      ...base.settings as Settings, autoMemoryEnabled: false, disableSkillShellExecution: true, plansDirectory: "plans",
+      // @ 引用由 CLI 直接读 B 的文件。写成 //** 会连远程工具一起拒绝。
+      permissions: { deny: ["Read(//?*/**)", "Read(//?*)"] },
+    },
+    settingsDelivery: "initialize",
+    tools: builtins,
+  };
+}
+
 const ruleNote = "<system-reminder>\nProject rules that apply to this file.";
 
 interface Rule { path: string; text: string; globs?: string[] }
@@ -157,8 +176,6 @@ The environment section describes a different computer that only runs you. Its w
   }
 
   options(base: Options): Options {
-    const user = userSettings();
-    const { apiKeyHelper, awsAuthRefresh, awsCredentialExport, model, effortLevel } = user;
     const context = this.where + "\n\n" + this.rules.filter(rule => !rule.globs).map(describe).join("\n\n");
     const parts = Array.from({ length: Math.ceil(context.length / hookLimit) }, (_, i) => context.slice(i * hookLimit, (i + 1) * hookLimit));
     const hook = (run: (input: HookInput) => Promise<object | undefined>): { hooks: HookCallback[] } => ({
@@ -169,18 +186,7 @@ The environment section describes a different computer that only runs you. Its w
     });
     const { append } = base.systemPrompt as { append?: string };
     return {
-      ...base, additionalDirectories: undefined,
-      // B 的规则、插件、hook 和 MCP 都不加载，只保留登录和默认模型。
-      settingSources: ["project"], strictMcpConfig: true, promptSuggestions: false,
-      env: { ...process.env, ...user.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", MAX_MCP_OUTPUT_TOKENS: "200000" },
-      settings: {
-        ...Object.fromEntries(Object.entries({ apiKeyHelper, awsAuthRefresh, awsCredentialExport, model, effortLevel }).filter(([, value]) => value)),
-        ...base.settings as Settings, autoMemoryEnabled: false, disableSkillShellExecution: true, plansDirectory: "plans",
-        // @ 引用由 CLI 直接读 B 的文件。写成 //** 会连远程工具一起拒绝。
-        permissions: { deny: ["Read(//?*/**)", "Read(//?*)"] },
-      },
-      settingsDelivery: "initialize",
-      tools: builtins,
+      ...remoteOptions(base),
       toolAliases: Object.fromEntries(remoteTools.map(({ name }) => [name, prefix + name])),
       allowedTools: base.allowedTools?.filter(name => name.startsWith("mcp__tenon__")),
       mcpServers: { ...base.mcpServers, host: this.server() },

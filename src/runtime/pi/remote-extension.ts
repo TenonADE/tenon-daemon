@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createBashToolDefinition, createEditToolDefinition, createMcpExtension, createReadToolDefinition,
   createToolSearchExtension, createWriteToolDefinition, parseFrontmatter, type Pi, type Skill, type Tool } from "@earendil-works/pi-coding-agent";
-import type { HostChunk, HostExit } from "@tenonade/protocol";
+import type { HostChunk, HostExit, ListRemoteCommands } from "@tenonade/protocol";
+import { projectSkills } from "./skills.js";
 import type { HostCall, HostReply } from "./remote.js";
 
 type Call = HostCall extends infer T ? T extends { id: string } ? Omit<T, "id"> : never : never;
@@ -100,26 +101,30 @@ function findContext(files: Files, dirs: string[], repo?: string) {
     .map(path => ({ path, content: files[path]!.replace(/^\uFEFF/, "") }));
 }
 
-function findSkills(files: Files, dirs: string[]) {
+function findSkills(entries: { path: string; text: string }[]) {
   const skills = new Map<string, Skill>();
-  const roots = Object.keys(files).filter(path => basename(path) === "SKILL.md").map(path => dirname(path) + "/");
-  for (const dir of dirs) {
-    for (const filePath of Object.keys(files).filter(path => path.startsWith(dir + "/")).sort()) {
-      const baseDir = dirname(filePath);
-      // 技能目录里面的 SKILL.md 是它的附件。
-      if (roots.some(root => baseDir.startsWith(root))) continue;
-      try {
-        const { name = basename(baseDir), description, "disable-model-invocation": manual } = parseFrontmatter(files[filePath]!).frontmatter;
-        if (typeof description !== "string" || !description.trim() || skills.has(String(name))) continue;
-        skills.set(String(name), { name: String(name), description, filePath, baseDir, disableModelInvocation: manual === true });
-      } catch { /* 与 Pi 相同，跳过格式错误的技能。 */ }
-    }
+  for (const { path: filePath, text } of entries) {
+    const baseDir = dirname(filePath);
+    try {
+      const { name = basename(baseDir), description, "disable-model-invocation": manual } = parseFrontmatter(text).frontmatter;
+      if (typeof description !== "string" || !description.trim() || skills.has(String(name))) continue;
+      skills.set(String(name), { name: String(name), description, filePath, baseDir, disableModelInvocation: manual === true });
+    } catch { /* 与 Pi 相同，跳过格式错误的技能。 */ }
   }
   return skills;
 }
 
 /** 由 pi --extension 加载。同名工具替换内置工具，只换底层操作，名称、参数和返回格式都来自 Pi。 */
 export default async function register(pi: Pi) {
+  if (process.env.TENON_PI_LIST_COMMANDS) {
+    // 只用 Pi 自己的解析器，不注册工具，不读取本机技能。
+    process.once("message", (headers: ListRemoteCommands["skills"]) => {
+      const skills = findSkills(headers.map(({ name, header }) => ({ path: join(name, "SKILL.md"), text: header })));
+      process.send!([...skills.values()].map(({ name, description }) => ({ name, description })));
+    });
+    process.send!("ready");
+    return;
+  }
   process.on("message", (reply: HostReply) => {
     const entry = pending.get(reply.id);
     if (reply.type === "part") entry?.part?.(reply.part);
@@ -131,14 +136,9 @@ export default async function register(pi: Pi) {
   const project = async (rules: string[], skillDirs: string[]) =>
     await request({ type: "project", rules, skillDirs }) as { cwd: string; files: Files };
   const { cwd } = await project([], []);
-  const dirs = [cwd];
-  while (dirname(dirs[0]!) !== dirs[0]) dirs.unshift(dirname(dirs[0]!));
-  const { files } = await project(dirs.flatMap(dir => [...contextNames, ".git", ".git/HEAD"].map(name => join(dir, name))), []);
-  const repo = dirs.findLast(dir => join(dir, ".git") in files || join(dir, ".git/HEAD") in files);
+  const { entries, files, dirs, repo } = await projectSkills(cwd, project, contextNames);
   const contextFiles = findContext(files, dirs, repo);
-  // 不在仓库里时只看项目目录，免得把 A 用户主目录的技能当成项目的。
-  const skillDirs = [join(cwd, ".pi/skills"), ...dirs.slice(repo ? dirs.indexOf(repo) : -1).reverse().map(dir => join(dir, ".agents/skills"))];
-  const skills = findSkills((await project([join(cwd, ".pi/skills/*.md"), ...skillDirs.map(dir => join(dir, "**/SKILL.md"))], skillDirs)).files, skillDirs);
+  const skills = findSkills(entries);
 
   const replace = (create: () => Tool, note = "") => {
     const tool = create();

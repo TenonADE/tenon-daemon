@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "n
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
@@ -17,6 +17,8 @@ import { Continuations } from "../continuations.js";
 import { PiItems, PiUsage } from "./events.js";
 import { forkPi } from "./fork.js";
 import { hasSubagents, PiChildren } from "./children.js";
+import { projectFiles } from "../../peers/host-executor.js";
+import { projectSkills } from "./skills.js";
 import { serveHost } from "./remote.js";
 
 const extension = (name: string) => ["--extension", fileURLToPath(new URL(`./${name}.js`, import.meta.url))];
@@ -168,6 +170,38 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
           .map(({ name, description }) => ({ source: "skill" as const, name, text: "/" + name, description }));
       } finally {
         await rpc.close();
+      }
+    },
+    async listRemoteCommands(cwd, signal, query) {
+      if (!cwd) return [];
+      const { entries } = await projectSkills(cwd, async (rules, skillDirs) => ({ files: await projectFiles(cwd, { rules, skillDirs }, signal) }));
+      const headers = entries.flatMap(({ path, text }) => {
+        const header = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").match(/^---\n[^]*?\n---/)?.[0];
+        return header ? [{ name: basename(dirname(path)), header }] : [];
+      });
+      return headers.length ? query(headers) : [];
+    },
+    async listHostedCommands(skills, signal) {
+      const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
+      let rpc: Stdio | undefined;
+      try {
+        const listed = Promise.withResolvers<{ name: string; description: string }[]>();
+        rpc = start(cwd, ["--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
+          "--no-context-files", "--no-themes", "--offline", ...extension("remote-extension")],
+        { ...probeEnv("pi"), TENON_PI_LIST_COMMANDS: "1" }, child => {
+          child.on("message", result => {
+            if (result === "ready") child.send(skills, err => { if (err) listed.reject(err); });
+            else if (Array.isArray(result)) listed.resolve(result);
+          });
+        });
+        rpc.disconnected = () => listed.reject(new Error("Pi failed to list skills"));
+        const commands = await untilAbort(listed.promise, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        return commands.filter(({ name }) => /^\S+$/.test(name)).map(({ name, description }) => ({
+          source: "skill", name: "skill:" + name, text: "/skill:" + name, description,
+        }));
+      } finally {
+        await rpc?.close();
+        await rm(cwd, { recursive: true, force: true });
       }
     },
     forkSession: (input, point) => open(input, point.nativeSessionId, point),

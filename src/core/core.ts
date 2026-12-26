@@ -155,7 +155,7 @@ export class Core {
       const remote = this.remote;
       peers.handleRequest = (...args) => {
         switch (args[1].command.type) {
-          case "ListRemoteRuntimes": case "WatchRemoteRun":
+          case "ListRemoteRuntimes": case "ListRemoteCommands": case "WatchRemoteRun":
           case "RemoteHostReply": case "OpenRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": return hosted.handle(...args);
           default: return remote.handleRequest(...args);
         }
