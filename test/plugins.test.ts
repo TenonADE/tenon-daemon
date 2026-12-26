@@ -83,6 +83,15 @@ it("拒绝同名动作和同一动作内重名的字段", async () => {
   await expect(inspect()).rejects.toThrow("Duplicate");
 });
 
+it("插件工具不能占用内置工具名", async () => {
+  const { manifest, save, inspect } = await setup();
+  for (const name of ["delegate", "approve", "read_history", "list_projects", "session_reference"]) {
+    manifest.contributes.session = { tools: [{ name, description: "x", inputSchema: { type: "object" } }] };
+    save();
+    await expect(inspect()).rejects.toThrow("Duplicate tool name: " + name);
+  }
+});
+
 it("链接入口在启用前被替换到目录外时拒绝运行，移除保留源目录", async () => {
   const { path, manifest, install, client } = await setup();
   await install(true);
