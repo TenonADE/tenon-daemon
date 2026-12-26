@@ -6,18 +6,16 @@ import type { Core } from "./core.js";
 import type { ActiveTurn } from "./runs.js";
 
 export function bound(session: Session, pluginId: string) {
-  return session.plugins?.find(p => p.pluginId === pluginId) ??
-    (session.remote?.workspaceProvider === pluginId ? { pluginId } : undefined);
+  return session.plugins?.find(p => p.pluginId === pluginId);
 }
 
-/** 插件看到的任务和目录只由宿主填写。子会话沿用上级任务的工作目录。镜像任务的文件在别的电脑上，没有本机目录。 */
+/** 插件看到的任务和目录只由宿主填写。子会话沿用上级任务的工作目录。 */
 export function pluginContext({ store, runs }: Core,
   { sessionId, projectId, locale }: Pick<OpenPluginPanel, "sessionId" | "projectId" | "locale">): PluginContext {
   if (sessionId) {
     let owner = store.session(sessionId);
     while (owner.parentSessionId) owner = store.session(owner.parentSessionId);
     projectId = owner.projectId;
-    if (owner.remote?.workspaceProvider) return { sessionId, projectId, locale };
     const projectRoot = runs.projects().find(project => project.id === projectId)?.path;
     return { sessionId, projectId, projectRoot, cwd: runs.projectRoot(owner), locale };
   }
@@ -69,7 +67,7 @@ export async function readSession(core: Core, pluginId: string, command: GetSnap
 }
 
 export async function activity<T>(store: Store, sessionId: string, pluginId: string, phase: PluginActivityItem["phase"],
-  signal: AbortSignal, call: (progress: (message: string) => void) => Promise<T>, turnId?: string) {
+  signal: AbortSignal, call: (progress: (message: string) => void) => Promise<T>, turnId: string) {
   const item: PluginActivityItem = { type: "pluginActivity", id: randomUUID(), pluginId, phase, turnId, status: "running" };
   store.commit(sessionId, [{ type: "ItemAdded", item }]);
   const update = () => store.commit(sessionId, [{ type: "ItemUpdated", item }]);
@@ -104,5 +102,5 @@ export async function runHooks(core: Core, active: ActiveTurn, plugins: PluginMa
     if (controller.signal.aborted || (failure && !status)) break;
   }
   if (controller.signal.aborted) return { type: "TurnEnded" as const, status: "cancelled" as const };
-  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: status && core.store.session(sessionId).remote ? "Model finished but writeback is incomplete. Do not rerun. " + failure : failure };
+  if (failure) return { type: "TurnEnded" as const, status: "failed" as const, error: { kind: "plugin" as const }, reason: failure };
 }

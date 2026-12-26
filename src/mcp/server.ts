@@ -9,7 +9,7 @@ import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, sessionEntries, sessionPage } from "./read-session.js";
-import { definitions, mainSource, mirrorSource, questionLimits, remoteSource } from "./tools.js";
+import { definitions, mainSource, questionLimits, remoteSource } from "./tools.js";
 
 export async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
@@ -101,7 +101,7 @@ async function catalog(client: Client, sessionId: string) {
   const { topics } = client.features;
   const main = topics ? items.find(item => item.source.startsWith(mainSource))?.source.slice(mainSource.length) : undefined;
   const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
-    items.some(item => item.source === remoteSource), items.some(item => item.source === mirrorSource),
+    items.some(item => item.source === remoteSource),
     client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
     items.some(item => item.source === "tenon" && item.name === "session_reference"),
@@ -151,16 +151,13 @@ export async function call(client: Client, sessionId: string, name: string, args
       }
       const elsewhere = parseRemoteProject(args.projectId);
       if (elsewhere) {
-        if (args.workspaceProvider !== undefined || args.targetPeerId !== undefined && args.targetPeerId !== elsewhere.peerId) {
-          fail("InvalidArguments", "This project is on another computer. Omit workspaceProvider and targetPeerId");
+        if (args.targetPeerId !== undefined && args.targetPeerId !== elsewhere.peerId) {
+          fail("InvalidArguments", "This project is on another computer. Omit targetPeerId");
         }
         Object.assign(fields, { targetPeerId: elsewhere.peerId, projectId: elsewhere.projectId });
       }
       const remote = !!elsewhere || args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
-      if (args.workspaceProvider !== undefined && (args.targetPeerId === undefined || baseRef !== undefined || args.sourceProjectId !== undefined)) {
-        fail("InvalidArguments", "Remote hand needs targetPeerId and a local projectId, without baseRef or sourceProjectId");
-      }
-      const command = { type: "Delegate", sessionId, ...fields, ...(remote && !args.workspaceProvider && { fetch: false }) };
+      const command = { type: "Delegate", sessionId, ...fields, ...(remote && { fetch: false }) };
       // 界面把这种链接显示成带实时状态的标签。
       const delegate = async (value: unknown) => ({ ...await send(value), link: "tenon://delegation/" + encodeURIComponent(String(args.delegationId)) });
       if (baseRef === undefined) return delegate(command);
@@ -190,10 +187,6 @@ export async function call(client: Client, sessionId: string, name: string, args
       const targets = { type: "ListDelegationTargets", sessionId, sourceProjectId: args.sourceProjectId } as const;
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
       if (!args.includeRemote) return send({ type: "ListRuntimes" });
-      if (builtins.some(t => t.name === "list_projects" || Object.hasOwn(t.inputSchema.properties, "workspaceProvider"))) {
-        const [result, mirrors] = await Promise.all([client.request(targets), client.request({ type: "ListRemoteRuntimes" })]);
-        return { ...result, mirrors: mirrors.runtimes };
-      }
       return send(targets);
     }
     case "list_sessions": {

@@ -114,7 +114,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
     const result = await ready.promise;
     if (ws.readyState !== WebSocket.OPEN) throw new DialError("TargetOffline");
     const { features } = result.client;
-    if ("pairingLink" in target ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) {
+    if ("pairingLink" in target ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun) {
       fail("PeerUnsupported", "Upgrade the peer daemon to support remote delegation");
     }
     if (features.heartbeat) {

@@ -453,7 +453,7 @@ it.each(["", "   ", '""', "甲\n乙", "a\rb", "a\u2028b", "🦊".repeat(201)])("
   expect(info).toHaveBeenCalledExactlyOnceWith({ kind: "empty_result" }, "Input suggestion generation failed");
 });
 
-it.each(["进行中", "失败", "取消", "插件唤醒", "只读", "受托", "无用户文字", "无回复", "关闭", "镜像"] as const)(
+it.each(["进行中", "失败", "取消", "插件唤醒", "只读", "受托", "无用户文字", "无回复", "关闭", "远程执行"] as const)(
   "%s 时不生成输入建议", async kind => {
     const { core, call, store, native, sessionId, driver, pull, send } = await suggestionCase();
     if (kind === "关闭") await call({ type: "SetAssistSettings", suggestion: { mode: "off" } });
@@ -461,12 +461,12 @@ it.each(["进行中", "失败", "取消", "插件唤醒", "只读", "受托", "�
       yield { type: "TurnEnded", status: kind === "失败" ? "failed" : kind === "取消" ? "cancelled" : "completed" };
     };
     let turnId = await send(kind === "进行中" ? "wait" : "first");
-    if (kind === "只读" || kind === "受托" || kind === "镜像") {
+    if (kind === "只读" || kind === "受托" || kind === "远程执行") {
       const session = store.session(sessionId);
       if (kind === "只读") Object.assign(session, { kind: "subagent", readOnly: true, canDelegate: false,
         parentSessionId: "parent", parentItemId: "task" });
       if (kind === "受托") session.delegatedFrom = { sessionId: "parent", delegationId: "d" };
-      if (kind === "镜像") session.remote = { peerId: "NOQtSvXvlKB6OoQgG4idTNGnQ8snsRtqEEOKj-uOWEc", workspaceProvider: "remote-hand" };
+      if (kind === "远程执行") session.remote = { peerId: "NOQtSvXvlKB6OoQgG4idTNGnQ8snsRtqEEOKj-uOWEc" };
       store.commit(sessionId, [{ type: "SessionUpdated", session }]);
     }
     if (kind === "插件唤醒" || kind === "无用户文字") {

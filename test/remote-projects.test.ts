@@ -108,6 +108,7 @@ it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区�
     { id: id(solo.id), name: solo.name, computer: boss.plugins![0]!.remoteProjects![0].computer }]);
   const { targets } = await tool("list_runtimes", { projectId: id(solo.id) });
   expect(targets).toMatchObject([{ peerId, projectId: solo.id, runtime: { id: runtimeId } }]);
+  expect((await tool("list_runtimes", { includeRemote: true })).peers).toMatchObject([{ peerId, state: "online" }]);
   writeFileSync(join(path, "draft.txt"), "uncommitted");
   const edge = await tool("delegate", { delegationId: "d", projectId: id(solo.id), targetRuntimeId: runtimeId, task: "check", canDelegate: false });
   const value = git(path, "rev-parse", "HEAD");

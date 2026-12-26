@@ -76,8 +76,7 @@ function awaitsUser(item?: SessionItem) {
   }
 }
 
-export type HostedRecord = Pick<OpenRemoteRun,
-  "sessionId" | "runtimeId" | "workspaceProvider" | "workspaceKey" | "config" | "unattended"> &
+export type HostedRecord = Pick<OpenRemoteRun, "sessionId" | "runtimeId" | "config" | "unattended"> &
   Pick<RemoteRun, "nativeSessionId" | "permissionMode"> & { cwd: string };
 
 const localParent = (session: Session) =>

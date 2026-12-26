@@ -88,9 +88,8 @@ async function openFork(runs: Runs, session: Session, sessionId: string, at: For
 export function saveOpened(runs: Runs, request: Request, session: Session, { live, prefix = [], replay }: Opened,
   drafts: NewEvent[] = [], others: { sessionId: string; drafts: NewEvent[] }[] = [], preference = true) {
   const { store } = runs;
-  store.keepListFields(session);
   store.commitBatch([{ sessionId: session.id, drafts: [
-    { type: store.highWater(session.id) ? "SessionUpdated" : "SessionCreated", session }, { type: "RunStarted", run: live.run }, ...drafts,
+    { type: "SessionCreated", session }, { type: "RunStarted", run: live.run }, ...drafts,
   ] }, ...others], { request, result: session }, () => {
     store.work.setTools(session.id, preference);
     store.work.savePrefix(session.id, prefix);

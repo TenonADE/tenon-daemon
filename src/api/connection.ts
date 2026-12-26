@@ -207,7 +207,6 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
             const grant = lan.setGrant(command);
             core.hosted?.recheck(command.peerId);
             core.remote?.recheck(command.peerId);
-            if (!grant.enabled || grant.access !== "full") core.runs.channels?.revoke(command.peerId);
             return grant;
           }
           case "ForgetPeer":
@@ -342,7 +341,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       };
       features = negotiatePeerFeatures(offered, message.features);
       if ("sourcePeerId" in caller) {
-        if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.pluginPeer) return reject("PeerUnsupported");
+        if (!supportsRemoteDelegation(features) && !features.remoteRun) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
         // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
         try {

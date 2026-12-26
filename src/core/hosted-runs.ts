@@ -1,18 +1,15 @@
 import { hash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, isAbsolute, relative, sep } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
   CallPluginTool, CommandResult, OpenRemoteRun, RemoteRunEvent, Runtime, Session, SessionConfig,
 } from "@tenonade/protocol";
-import type { WorkspaceResolveResult } from "@tenonade/protocol/plugin-rpc";
 import type { FrameSink } from "../api/frames.js";
+import type { LanAccess } from "../api/lan-access.js";
 import type { Subscriptions } from "../api/subscriptions.js";
-import { requireMode } from "../peers/authorization.js";
-import { quotaPrefix } from "../peers/features.js";
 import type { PeerHandler } from "../peers/manager.js";
 import { HostProxy } from "../peers/remote-host.js";
-import type { PeerPlugins } from "../peers/plugins.js";
 import type { OpenSession, RuntimeSession } from "../runtime/driver.js";
 import { requireCapability, requireConfig } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
@@ -54,29 +51,24 @@ export class HostedRuns {
   private readonly closing = new Set<Promise<void>>();
   private readonly mcp = new Map<string, { tools: OpenRemoteRun["tools"]; ready: () => void; run?: Hosted }>();
 
-  constructor(private readonly runs: Runs, private readonly plugins: PeerPlugins) {}
+  constructor(private readonly runs: Runs, private readonly lan: LanAccess) {}
 
   get busy() {
     return !!this.opening.size || [...this.live.values()].some(run => run.active || run.configuring || run.watching.size);
   }
 
   private authorize(run: Hosted) {
-    const { source, command, native, record, runtime } = run;
-    const access = this.plugins.peers.lan.authorize(source, { type: "WatchRemoteRun", runId: command.runId });
-    requireMode(access, "full-access", record.permissionMode, record.unattended, runtime);
-    requireMode(access, "full-access", permission(runtime, record.config, native), record.unattended, runtime);
-    if (!record.workspaceProvider && access !== "full") fail("RemoteFullAccessRequired", "Remote execution requires full access");
-    if (record.workspaceProvider && !this.plugins.providers().includes(record.workspaceProvider)) fail("PluginUnavailable", "Provider disabled");
+    this.lan.authorize(run.source, run.command);
     if (run.lifetime.signal.aborted) fail("Cancelled", "Remote Run closed");
   }
 
-  recheck(source?: string) {
+  recheck(source: string) {
     // 降权可能发生在驱动还在等待项目规则时，此时尚无 live 记录。
-    if (source && this.plugins.peers.lan.grant(source).access !== "full") {
+    if (this.lan.grant(source).access !== "full") {
       for (const entry of this.hosts.values()) if (entry.source === source) entry.host.close();
     }
     for (const run of this.live.values()) {
-      if (source && run.source !== source) continue;
+      if (run.source !== source) continue;
       try { this.authorize(run); } catch { void this.stop(run); }
     }
   }
@@ -105,7 +97,7 @@ export class HostedRuns {
       }
     };
     const job = close().finally(() => {
-      if (!command.workspaceProvider) rmSync(run.record.cwd, { recursive: true, force: true });
+      rmSync(run.record.cwd, { recursive: true, force: true });
     }).catch(() => {}).finally(() => this.closing.delete(job));
     this.closing.add(job);
     return job;
@@ -132,33 +124,14 @@ export class HostedRuns {
     return { type: "PluginToolResult", text: JSON.stringify(result) };
   }
 
-  private async resolve(sourcePeerId: string, { workspaceKey, workspaceProvider }: OpenRemoteRun, signal: AbortSignal) {
-    if (!workspaceProvider || !workspaceKey || isAbsolute(workspaceKey)) fail("PermissionDenied", "Expected a workspace key");
-    const { rpc, manifest, dataDir } = this.runs.plugins.running(workspaceProvider);
-    if (!manifest.contributes.workspaceProvider) fail("PermissionDenied", "Not a workspace provider");
-    try {
-      const { cwd } = await rpc.request({ method: "workspace.resolve", params: { sourcePeerId, workspaceKey } }, signal) as WorkspaceResolveResult;
-      const path = realpathSync(cwd);
-      const rel = relative(realpathSync(dataDir), path);
-      if (isAbsolute(cwd) && rel && rel !== ".." && !rel.startsWith(".." + sep) && statSync(path).isDirectory()) return path;
-    } catch {
-      checkCancelled(signal);
-      fail("WorkspaceUnavailable", "Cannot resolve remote workspace");
-    }
-    fail("PermissionDenied", "Workspace outside provider data directory");
-  }
-
   private async open(source: string, command: OpenRemoteRun, signal: AbortSignal, sink: FrameSink, streams: Subscriptions) {
     const { store, registry } = this.runs;
-    const { runId, sessionId, runtimeId, workspaceKey, workspaceProvider, config, unattended, tools, resumeRunId } = command;
+    const { runId, sessionId, runtimeId, config, unattended, tools, resumeRunId } = command;
     const id = key(source, runId);
-    if (workspaceProvider && command.attachments) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     const previous = resumeRunId ? store.hosted(source, resumeRunId) : undefined;
-    if (resumeRunId && (!previous || previous.sessionId !== sessionId || previous.runtimeId !== runtimeId ||
-        previous.workspaceProvider !== workspaceProvider || previous.workspaceKey !== workspaceKey)) {
+    if (resumeRunId && (!previous || previous.sessionId !== sessionId || previous.runtimeId !== runtimeId)) {
       fail("PermissionDenied", "Invalid Run to resume");
     }
-    const { lan } = this.plugins.peers;
     const token = randomUUID();
     let native: RuntimeSession | undefined;
     let placeholder: string | undefined;
@@ -166,33 +139,28 @@ export class HostedRuns {
       const runtime = await untilAbort(registry.discover(runtimeId), signal);
       const { driver } = registry.get(runtimeId);
       requireConfig(runtime, config);
-      const mcp = !!workspaceProvider || !!tools.length;
+      const mcp = !!tools.length;
       if (mcp) requireCapability(runtime, "sessionMcp");
       if (previous) requireCapability(runtime, "resume");
-      if (!workspaceProvider) {
-        if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
-        const root = join(dirname(this.runs.config), "remote-runs");
-        mkdirSync(root, { recursive: true });
-        // 原生历史可能按 cwd 归档。只重建本机记录里已清理的目录，不复用仍被占用的目录。
-        if (previous && !existsSync(previous.cwd)) {
-          mkdirSync(previous.cwd, { mode: 0o700 });
-          placeholder = previous.cwd;
-        } else placeholder = mkdtempSync(join(root, "session-"));
-      }
-      const cwd = placeholder ?? await this.resolve(source, command, signal);
-      if (workspaceProvider && previous && previous.cwd !== cwd) fail("PermissionDenied", "Workspace changed");
+      if (!driver.openRemote) fail("RemoteRuntimeUnavailable", "Remote execution unavailable");
+      const root = join(dirname(this.runs.config), "remote-runs");
+      mkdirSync(root, { recursive: true });
+      // 原生历史可能按 cwd 归档。只重建本机记录里已清理的目录，不复用仍被占用的目录。
+      if (previous && !existsSync(previous.cwd)) {
+        mkdirSync(previous.cwd, { mode: 0o700 });
+        placeholder = previous.cwd;
+      } else placeholder = mkdtempSync(join(root, "session-"));
+      const cwd = placeholder;
       checkCancelled(signal);
-      // 工作区解析期间可能降权。启动前按最新机器档核对原生默认值和续接记录。
-      const access = lan.authorize(source, command);
-      requireMode(access, "full-access", permission(runtime, config), unattended, runtime);
-      if (previous) requireMode(access, "full-access", previous.permissionMode, previous.unattended, runtime);
-      const project = { type: "Project" as const, id: token, name: workspaceProvider ?? "Remote", path: cwd, deviceId: runtime.deviceId };
+      // 探测 Runtime 期间可能降权。
+      this.lan.authorize(source, command);
+      const project = { type: "Project" as const, id: token, name: "Remote", path: cwd, deviceId: runtime.deviceId };
       const session: Session = { type: "Session", kind: "main", id: sessionId, projectId: token, runtimeId,
         config, unattended, readOnly: false, canDelegate: false };
       const beforePlan = previous?.permissionMode;
       const input: OpenSession = { session, signal, project,
-        ...(!workspaceProvider && { remoteModel: runtime.defaultModelId, remoteHome: join(dirname(this.runs.config),
-          "remote-history", hash("sha256", JSON.stringify([source, sessionId, runtimeId]))) }),
+        remoteModel: runtime.defaultModelId, remoteHome: join(dirname(this.runs.config),
+          "remote-history", hash("sha256", JSON.stringify([source, sessionId, runtimeId]))),
         questionTools: tools.some(tool => tool.name === "ask_questions")
           ? tools.filter(tool => tool.name === "ask_questions" || tool.name === "submit_topic").map(tool => tool.name) : undefined,
         permissionBeforePlan: config.planMode && !config.permissionMode && beforePlan !== "runtime-default" ? beforePlan : undefined,
@@ -201,20 +169,16 @@ export class HostedRuns {
         reportQuota: registry.quotaReporter(runtimeId) };
       const listed = Promise.withResolvers<void>();
       this.mcp.set(token, { tools, ready: listed.resolve });
-      if (workspaceProvider) {
-        native = previous ? await driver.resumeSession!(input, previous.nativeSessionId) : await driver.startSession(input);
-      } else {
-        const host = new HostProxy(runId, call => {
-          lan.authorize(source, command);
-          if (!sink.output.writable) throw new Error("Remote Run disconnected");
-          sink.send(call);
-        });
-        this.hosts.set(id, { streams, host, source });
-        const abort = () => host.close();
-        signal.addEventListener("abort", abort, { once: true });
-        try { native = await driver.openRemote!(input, host, previous?.nativeSessionId); }
-        finally { signal.removeEventListener("abort", abort); }
-      }
+      const host = new HostProxy(runId, call => {
+        this.lan.authorize(source, command);
+        if (!sink.output.writable) throw new Error("Remote Run disconnected");
+        sink.send(call);
+      });
+      this.hosts.set(id, { streams, host, source });
+      const abort = () => host.close();
+      signal.addEventListener("abort", abort, { once: true });
+      try { native = await driver.openRemote(input, host, previous?.nativeSessionId); }
+      finally { signal.removeEventListener("abort", abort); }
       if (!native.nativeSessionId || (previous && previous.nativeSessionId !== native.nativeSessionId)) {
         fail("InvalidRuntime", "Missing or changed native session ID");
       }
@@ -230,7 +194,7 @@ export class HostedRuns {
       checkCancelled(signal);
       const nativeSessionId = native.nativeSessionId;
       const permissionMode = permission(runtime, config, native);
-      const record = { sessionId, runtimeId, workspaceProvider, workspaceKey, cwd, config, unattended, nativeSessionId, permissionMode };
+      const record = { sessionId, runtimeId, cwd, config, unattended, nativeSessionId, permissionMode };
       const run: Hosted = { command, source, record, runtime, native, token, streams, sink, watching: new Set(), pending: new Map(),
         lifetime: new AbortController(), disconnected: () => { void this.stop(run); } };
       this.authorize(run);
@@ -254,27 +218,14 @@ export class HostedRuns {
     this.runs.store.saveHosted(run.source, run.command.runId, run.record);
   }
 
-  readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command, requestId }, signal, sink, streams) => {
-    const { plugins } = this;
+  readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command }, signal, sink, streams) => {
     switch (command.type) {
       case "ListRemoteRuntimes": {
         const { registry } = this.runs;
-        const listed = requestId.startsWith(quotaPrefix) ? await registry.listForDelegation() : registry.list();
-        const peerId = plugins.peers.lan.identity.peerId;
-        const workspaceProviders = plugins.providers();
-        const runtimes = listed.map(runtime => ({ runtime, access, peerId,
-          remoteExecution: !!registry.get(runtime.id).driver.openRemote,
-          workspaceProviders: access === "read-only" || !runtime.capabilities.sessionMcp ? [] : workspaceProviders }));
+        const { peerId } = this.lan.identity;
+        const runtimes = registry.list().map(runtime => ({ runtime, access, peerId,
+          remoteExecution: !!registry.get(runtime.id).driver.openRemote }));
         return { type: "RemoteRuntimes", runtimes };
-      }
-      case "PluginRequest": {
-        try {
-          const { payload } = await plugins.request(command.pluginId, source, command.payload, signal, true);
-          return { type: "PluginResponse", payload };
-        } catch (error) {
-          if (error instanceof RequestError) throw error;
-          fail("PluginError", (error as Error).message);
-        }
       }
       case "RemoteHostReply": {
         const entry = this.hosts.get(key(source, command.runId));
@@ -316,8 +267,6 @@ export class HostedRuns {
       return { type: "Ok" };
     }
     if (!run.streamId) fail("StreamNotFound", "Watch Run before sending input");
-    // 镜像会话没有 host，A 的路径会被当成本机文件。
-    if ("images" in input && input.images && run.record.workspaceProvider) fail("AttachmentUnsupported", "Attachments unavailable for mirrored runs");
     if (input.type === "configure" || input.type === "send") {
       if (active && input.type === "configure" && isDeepStrictEqual(input.config, run.record.config)) {
         this.save(run, input.config, input.unattended);

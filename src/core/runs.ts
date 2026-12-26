@@ -7,10 +7,8 @@ import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
 import { agentApproval, baseInstructions, instructionSettings, paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
-import { requireMode } from "../peers/authorization.js";
-import { permission } from "./delegation.js";
 import { RemoteDriver } from "../runtime/remote.js";
-import type { PeerPlugins } from "../peers/plugins.js";
+import type { PeerRuntimes } from "../peers/runtimes.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeSession, RuntimeTurn } from "../runtime/driver.js";
 import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
@@ -73,7 +71,7 @@ export interface LiveRun {
 
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
-  requireTools?: boolean; references?: boolean; deferCreation?: boolean;
+  requireTools?: boolean; references?: boolean;
 };
 
 /** agent 提交的内容会存进其他会话。屏蔽密文可能让文字变长，重新截到协议上限。 */
@@ -96,28 +94,16 @@ export class Runs {
     readonly config: string,
     readonly plugins: PluginHost,
     public resolveWorkspace?: WorkspaceResolver,
-    readonly channels?: PeerPlugins,
+    readonly remotes?: PeerRuntimes,
   ) {}
 
   private remoteEnabled() {
-    return !!this.channels?.peers.list().some(peer => peer.outboundEnabled);
+    return !!this.remotes?.peers.list().some(peer => peer.outboundEnabled);
   }
 
   async target(remote: NonNullable<Session["remote"]>, runtimeId: string, signal: AbortSignal) {
-    if (!this.channels) fail("PeerUnsupported", "Remote Runs unavailable");
-    return this.channels.target(remote, runtimeId, signal);
-  }
-
-  checkMirror(session: Session, runtime: Runtime, native?: RuntimeSession) {
-    if (!session.remote || !session.delegatedFrom) return;
-    const parent = this.store.session(session.delegatedFrom.sessionId);
-    const origin = this.live.get(parent.id);
-    const parentMode = origin ? permission(origin.runtime, parent.config, origin.native) :
-      parent.remote ? parent.config.permissionMode ?? "runtime-default" :
-      permission(this.registry.get(parent.runtimeId).runtime, parent.config);
-    const ceiling = session.delegatedFrom.authorizedMode ?? parentMode;
-    requireMode("full", ceiling, permission(runtime, session.config, native), !!session.unattended, runtime);
-    return ceiling;
+    if (!this.remotes) fail("PeerUnsupported", "Remote Runs unavailable");
+    return this.remotes.target(remote, runtimeId, signal);
   }
 
   async discover(session: Session, signal: AbortSignal) {
@@ -294,7 +280,7 @@ export class Runs {
     const enabled = loaded && delegationToolsEnabled(session, global, preference);
     const approval = enabled && this.approvalEnabled(session);
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
-      enabled && this.remoteEnabled(), enabled && this.channels?.available(), approval,
+      enabled && this.remoteEnabled(), enabled && approval,
       this.scope(session).coordinator, references, submits, session.topicOf, questionCards);
     for (const { manifest } of this.toolPlugins(session)) {
       for (const item of pluginInjections(manifest)) {
@@ -322,7 +308,7 @@ export class Runs {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
     const requested = this.enabled(session, preference);
     const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
-    if (remote && !session.remote?.workspaceProvider && !previous && !remote.remoteExecutionEnabled) {
+    if (remote && !previous && !remote.remoteExecutionEnabled) {
       fail("RemoteExecutionDisabled", "Remote execution is disabled for this Runtime");
     }
     const path = this.workspacePath(session);
@@ -340,23 +326,22 @@ export class Runs {
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = remote?.runtime ?? options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
     requireConfig(runtime, session.config);
-    const ceiling = this.checkMirror(session, runtime);
     checkCancelled(signal);
     if (previous) requireCapability(runtime, "resume");
     let available = runtime.capabilities.sessionMcp;
     const questionCards = this.questionCards(session) && (!!topicOf || available);
-    const required = !!session.remote?.workspaceProvider || options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || questionCards || references;
+    const required = options.requireTools || !!replay?.omittedThrough || pluginTools.length > 0 || coordinator || questionCards || references;
     if (required) requireCapability(runtime, "sessionMcp");
     // 不支持会话 MCP 的 Runtime 仍可受托，由内核截取最后回复。
     const submits = !!session.delegatedFrom?.submitResult;
     const mcp = (requested || required || submits) && available;
     const id = randomUUID();
     const approval = requested && this.approvalEnabled(session);
-    const driver: RuntimeDriver = remote ? new RemoteDriver(this.store, remote, this.channels!.peers, this.plugins,
+    const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.remotes!.peers,
       paths(dirname(this.config)).socket, id, mcp ? [
-        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), this.channels?.available(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
+        ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
         ...pluginTools.flatMap(p => p.contributes.session!.tools!),
-      ] : [], previous?.id, ceiling, options.deferCreation, this.registry.hostProgram(runtime.harness)) : this.registry.get(session.runtimeId).driver;
+      ] : [], previous?.id, this.registry.hostProgram(runtime.harness)) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
     const input: OpenSession = { session, project, signal,
@@ -401,7 +386,6 @@ export class Runs {
         fail("InvalidRuntime", "Missing or changed native session ID");
       }
       requireConfig(runtime, session.config, native);
-      this.checkMirror(session, runtime, native);
       if (native.capabilities?.sessionMcp === false) available = false;
       if (available && listed && driver.waitForMcpTools) {
         // ACP 和 Pi 可能接受参数却忽略服务。只认当前 Run 的 stdio 门面实际请求过的清单。

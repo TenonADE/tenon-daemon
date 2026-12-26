@@ -247,7 +247,7 @@ it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，
   }));
 });
 
-it.each(["agy", "grok"])("%s 只有本机与镜像话题给两个 tenon 工具声明免审批，重开时保留", async harness => {
+it.each(["agy", "grok"])("%s 只有话题给两个 tenon 工具声明免审批，重开时保留", async harness => {
   const f = fixture(harness);
   const input = { ...f.input, mcpServers: { ...mcpServers, other: mcpServers.tenon } };
   const plain = harness === "agy" ? ["acp"] : ["agent", "stdio"];

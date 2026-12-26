@@ -6,7 +6,7 @@ export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, pluginPeer: true, agentApproval: true, sessionCollaboration: true, attachments: false,
+  remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
@@ -31,7 +31,7 @@ export function remoteIntent(command: Command, deviceId?: string) {
 
 export function peerCommand(command: Command) {
   switch (command.type) {
-    case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": case "PluginRequest":
+    case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
@@ -153,13 +153,8 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     if (!features.pluginPanels) fail("PeerUnsupported", "Upgrade the daemon to support plugin panels");
     return;
   }
-  if (command.type === "PluginRequest") {
-    if (!features.pluginPeer) fail("PeerUnsupported", "Peer plugin channel unavailable");
-    return;
-  }
   if (["GetRemoteExecution", "SetRemoteExecution", "RemoteHostReply", "ListRemoteRuntimes", "OpenRemoteRun", "WatchRemoteRun", "RemoteRunInput", "ResolveRemoteCallback"].includes(command.type)
-      || ((command.type === "CreateSession" || command.type === "Handoff") && command.remote)
-      || (command.type === "Delegate" && command.workspaceProvider)) {
+      || ((command.type === "CreateSession" || command.type === "Handoff") && command.remote)) {
     if (!features.remoteRun) fail("PeerUnsupported", "Remote Runs unavailable");
     if (command.type !== "CreateSession") return;
   }

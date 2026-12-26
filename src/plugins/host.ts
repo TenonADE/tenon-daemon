@@ -81,11 +81,11 @@ export class PluginHost extends EventEmitter<{
       const previous = saved.find(info => info.builtin && info.manifest.id === id);
       // 按需启动的插件不注入、不占进程，默认启用。
       const enabled = previous?.enabled ?? !!manifest.activation;
-      const { session, coordinator, workspaceProvider } = manifest.contributes;
-      const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true, peer: previous?.peer ?? false,
+      const { session, coordinator } = manifest.contributes;
+      const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true,
         status: enabled ? "starting" : "disabled",
-        // 协调角色和工作区提供者各有绑定方式，其余会话工具才能对所有会话生效。
-        ...(session && !coordinator && !workspaceProvider && { autoBind: enabled && !!previous?.autoBind }) };
+        // 协调角色另有绑定方式，其余会话工具才能对所有会话生效。
+        ...(session && !coordinator && { autoBind: enabled && !!previous?.autoBind }) };
       this.plugins.set(id, create(info));
     }
   }
@@ -120,9 +120,6 @@ export class PluginHost extends EventEmitter<{
       if (projectIds?.some(id => id !== home && !this.selectable("project", id))) fail("InvalidPlugin", "Select registered projects");
       return info.manifest;
     });
-    if (manifests.some(manifest => manifest.contributes.workspaceProvider)) {
-      fail("InvalidPlugin", "Workspace providers can only be selected through remote.workspaceProvider");
-    }
     if (new Set(manifests).size !== bindings.length) fail("InvalidPlugin", "Duplicate plugin binding");
     checkTools(manifests);
   }
@@ -151,7 +148,6 @@ export class PluginHost extends EventEmitter<{
 
   enabled(session: Session) {
     const ids = new Set(session.plugins?.map(p => p.pluginId));
-    if (session.remote?.workspaceProvider) ids.add(session.remote.workspaceProvider);
     for (const { info } of this.plugins.values()) if (info.autoBind) ids.add(info.manifest.id);
     return [...ids].flatMap(pluginId => {
       const plugin = this.plugins.get(pluginId);
@@ -178,7 +174,7 @@ export class PluginHost extends EventEmitter<{
       if (this.plugins.has(id)) fail("AlreadyExists", "Plugin already installed");
       // 没有登记的目录是因不兼容而跳过的旧安装。链接安装只删链接。
       rmSync(target, { recursive: true, force: true });
-      const plugin = create({ type: "PluginInfo", manifest, enabled: false, peer: false, status: "disabled" });
+      const plugin = create({ type: "PluginInfo", manifest, enabled: false, status: "disabled" });
       const { info } = plugin;
       renameSync(staged, target);
       try {
@@ -193,15 +189,12 @@ export class PluginHost extends EventEmitter<{
     });
   }
 
-  async setEnabled({ pluginId, enabled, peer, autoBind }: SetPluginEnabled) {
+  async setEnabled({ pluginId, enabled, autoBind }: SetPluginEnabled) {
     const plugin = this.get(pluginId);
     const { info: old } = plugin;
-    const channel = !!old.manifest.contributes.peer;
-    if (peer && !channel) fail("Forbidden", "Plugin does not declare peer");
     if (autoBind && old.autoBind === undefined) fail("Forbidden", "Plugin cannot apply to all sessions");
     const start = enabled && !plugin.rpc;
-    const opening = !!old.builtin && enabled && !old.enabled && channel;
-    const info = { ...old, enabled, peer: peer ?? (opening || old.peer),
+    const info = { ...old, enabled,
       ...(old.autoBind !== undefined && { autoBind: enabled && (autoBind ?? old.autoBind) }) };
     if (!enabled || start) {
       info.status = !enabled ? "disabled" : info.manifest.activation ? "idle" : "starting";
@@ -384,7 +377,7 @@ export class PluginHost extends EventEmitter<{
   running(pluginId: string) {
     const { rpc, info } = this.get(pluginId);
     if (!rpc || info.status !== "running") fail("PluginUnavailable", info.error ?? "Plugin is not running");
-    return { rpc, manifest: info.manifest, peer: info.peer, dataDir: join(this.data, pluginId) };
+    return { rpc, manifest: info.manifest };
   }
 
   async view({ pluginId, viewId, subscribe }: GetPluginView, context: PluginContext, signal: AbortSignal): Promise<PluginView> {

@@ -142,7 +142,7 @@ export async function handoffSession(runs: Runs, approvals: Approvals, request: 
   };
   const preference = runs.preference(fromSessionId);
   const { replay: initial } = collectHandoff(runs.store.work, fromSessionId);
-  const live = await runs.open(session, signal, { preference, replay: initial, deferCreation: true });
+  const live = await runs.open(session, signal, { preference, replay: initial });
   try {
     checkCancelled(signal);
     // 打开 Runtime 期间任务可能结束或收到回执。按提交时的状态生成清单并一起改原卡。

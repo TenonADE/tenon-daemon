@@ -47,7 +47,6 @@ it("预览只读，估算逐项取整，拒绝未知贡献和目录变化，安�
   writeFileSync(join(path, manifest.entry),
     'import { writeFileSync } from "node:fs"; writeFileSync(' + JSON.stringify(mark) + ', "");');
   const tool = { name: "echo", description: "💬", inputSchema: { type: "object" as const } };
-  delete manifest.contributes.peer;
   manifest.contributes.session = { instructions: "一二三💬", tools: [tool, { ...tool, name: "test" }] };
   save();
   const { digest, estimatedTokens } = await inspect();
@@ -63,13 +62,12 @@ it("预览只读，估算逐项取整，拒绝未知贡献和目录变化，安�
   await expect(client.request(request)).rejects.toThrow(/additional properties/);
   Reflect.deleteProperty(manifest.contributes, "unknown");
   save();
-  expect(await install()).toMatchObject({ manifest, enabled: false, peer: false, status: "disabled" });
+  expect(await install()).toMatchObject({ manifest, enabled: false, status: "disabled" });
   expect(existsSync(mark)).toBe(false);
   expect(existsSync(data)).toBe(false);
   unlinkSync(join(path, manifest.entry));
   expect(existsSync(join(installed, manifest.entry))).toBe(true);
   await expect(client.request(view)).rejects.toMatchObject({ detail: { code: "PluginUnavailable" } });
-  await expect(client.request({ ...enable, peer: true })).rejects.toMatchObject({ detail: { code: "Forbidden" } });
 });
 
 it("拒绝同名动作和同一动作内重名的字段", async () => {
@@ -83,6 +81,15 @@ it("拒绝同名动作和同一动作内重名的字段", async () => {
   echo.fields.push(echo.fields[0]!);
   save();
   await expect(inspect()).rejects.toThrow("Duplicate");
+});
+
+it("插件工具不能占用内置工具名", async () => {
+  const { manifest, save, inspect } = await setup();
+  for (const name of ["delegate", "approve", "read_history", "list_projects", "session_reference"]) {
+    manifest.contributes.session = { tools: [{ name, description: "x", inputSchema: { type: "object" } }] };
+    save();
+    await expect(inspect()).rejects.toThrow("Duplicate tool name: " + name);
+  }
 });
 
 it("链接入口在启用前被替换到目录外时拒绝运行，移除保留源目录", async () => {

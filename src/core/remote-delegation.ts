@@ -61,7 +61,7 @@ function superseded(cancelId: string, d: Delegation) {
 }
 
 function missingProject(): never {
-  fail("RemoteProjectMissing", "No matching project. Install remote hand to sync and register the project");
+  fail("RemoteProjectMissing", "No matching project. Register the project on that computer first");
 }
 
 export class RemoteDelegations {

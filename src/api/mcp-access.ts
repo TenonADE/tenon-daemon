@@ -145,8 +145,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (!live.approval || !runs.approvalEnabled(parent)) deny();
     return core.approvals.decide(parent, command);
   }
-  const quotaRequestId = command.type === "ListDelegationTargets" || command.type === "ListRemoteRuntimes"
-    ? quotaPrefix + randomUUID() : undefined;
+  const quotaRequestId = command.type === "ListDelegationTargets" ? quotaPrefix + randomUUID() : undefined;
   const matches = async (peerId?: string, sourceProjectId?: string) => {
     if (sourceProjectId && !allowed(sourceProjectId)) deny();
     const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId, sourceProjectId }, signal, true, quotaRequestId);
@@ -160,9 +159,6 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return store.delegationPath(session, true, explain ? sessionId : undefined).includes(sessionId);
   };
   switch (command.type) {
-    case "ListRemoteRuntimes":
-      if (!runs.channels || !(runs.channels.available() || scope.coordinator) || core.links.checkPath(parent, core.deviceId).inbound) deny();
-      return runs.channels.list(signal, undefined, quotaRequestId);
     case "ListDelegationTargets": {
       if (command.sessionId !== sessionId) deny();
       if (command.projectId) {
@@ -195,7 +191,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       if (command.sessionId !== sessionId) deny();
       store.work.resolve(sessionId, command.delegationId);
       if (command.sourceProjectId && !allowed(command.sourceProjectId)) deny();
-      if (!command.workspaceProvider && remoteIntent(command, core.deviceId)) {
+      if (remoteIntent(command, core.deviceId)) {
         if (command.fetch || !(command.targetDeviceId || command.targetPeerId)) deny();
         const { delegationId, projectId, targetDeviceId, targetRuntimeId } = command;
         // 本 Run 已派出的键直接走内核查重，离线重试也不再解析项目或基线。
@@ -229,7 +225,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       const item = store.work.resolve(sessionId, command.delegationId);
       if (!item?.takenOverBy && !live.remoteDelegations.has(command.delegationId)) {
         const pending = core.pendingDelegation(sessionId, command.delegationId);
-        if (item?.delegation.targetPeerId || (pending && !pending.workspaceProvider && remoteIntent(pending, core.deviceId))) deny();
+        if (item?.delegation.targetPeerId || (pending && remoteIntent(pending, core.deviceId))) deny();
       }
       return;
     }

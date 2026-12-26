@@ -122,7 +122,7 @@ export class Approvals {
     if (!this.pending.delete(review.approvalId)) return;
     if (!review.remote) return this.runs.live.get(review.childId)?.active?.dialogs.escalate(review.approvalId);
     const { peerId, itemId, key } = review.remote;
-    void this.runs.channels!.peers.request(peerId, { type: "DecideRemoteApproval", key, approvalId: itemId, decision: "escalate" })
+    void this.runs.remotes!.peers.request(peerId, { type: "DecideRemoteApproval", key, approvalId: itemId, decision: "escalate" })
       .catch(err => this.logger.warn({ err, key }, "Remote approval escalation failed"));
   }
 
@@ -149,7 +149,7 @@ export class Approvals {
             ref.itemId === itemId && ref.sessionId === review.childId && ref.agentReviewable)) {
         fail("NotPending", "Remote approval is no longer pending");
       }
-      return this.runs.channels!.peers.request(peerId, { ...command, type: "DecideRemoteApproval", key, approvalId: itemId })
+      return this.runs.remotes!.peers.request(peerId, { ...command, type: "DecideRemoteApproval", key, approvalId: itemId })
         .then(result => { this.pending.delete(approvalId); return result; });
     }
     const child = this.runs.store.session(review.childId);

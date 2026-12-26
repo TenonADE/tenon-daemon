@@ -235,8 +235,8 @@ it("话题不能委派，可提问、交回和只读主对话", async () => {
   await send(main.id, "主对话说过的话");
   const topic = await open();
   const plain = { type: "Delegate", sessionId: topic.id, delegationId: "d", targetRuntimeId: runtime.id, canDelegate: false, task: "do" } as const;
-  // 本机、跨机和镜像三种委派。
-  for (const target of [{}, { targetPeerId: "B".repeat(42) + "A" }, { targetPeerId: "B".repeat(42) + "A", workspaceProvider: "boss" }]) {
+  // 本机和跨机委派。
+  for (const target of [{}, { targetPeerId: "B".repeat(42) + "A" }]) {
     await expect(client.request({ ...plain, ...target })).rejects.toMatchObject(error("DelegationNotAllowed"));
   }
   await expect(client.request({ type: "SetDelegationTools", sessionId: topic.id, enabled: true })).rejects.toMatchObject(error("DelegationNotAllowed"));
