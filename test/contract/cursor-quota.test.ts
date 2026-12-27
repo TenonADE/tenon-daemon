@@ -71,7 +71,7 @@ it.each([
   platform.mockReturnValue(os);
   vi.stubEnv(env, "/settings");
   readFile.mockResolvedValue(JSON.stringify({ accessToken: token }));
-  http.mockResolvedValue(Response.json({ billingCycleEnd, planUsage: { apiPercentUsed: 100 } }));
+  http.mockResolvedValue(Response.json({ billingCycleEnd, planUsage: { apiPercentUsed: 120 } }));
   expect(await refreshCursorQuota(signal)).toMatchObject([{ id: "cursor:api", usedRatio: 1, resetsAt: 1800000000000 }]);
   expect(readFile).toHaveBeenCalledExactlyOnceWith(join("/settings", dir, "auth.json"), { encoding: "utf8", signal });
   expect(security).not.toHaveBeenCalled();

@@ -79,8 +79,8 @@ export async function refreshCursorQuota(signal: AbortSignal): Promise<QuotaWind
   ] as const) {
     if (typeof value !== "number" && !(typeof value === "string" && value.trim())) continue;
     const percent = Number(value);
-    if (percent >= 0 && percent <= 100) {
-      windows.push({ id, label, usedRatio: percent / 100, resetsAt, updatedAt, source: "query" });
+    if (percent >= 0) {
+      windows.push({ id, label, usedRatio: Math.min(percent / 100, 1), resetsAt, updatedAt, source: "query" });
     }
   }
   return windows;
