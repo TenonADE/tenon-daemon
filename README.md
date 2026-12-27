@@ -773,6 +773,8 @@ tenon usage summary --by model --since "$SINCE_MS"
 
 `tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。
 
+Cursor 套餐查询只读取 Cursor CLI 的登录凭据（macOS 钥匙串，其他平台 `auth.json`），不续期、不写回。仅返回接口提供的总用量、Auto、API（第三方模型）百分比和重置时间。
+
 Tenon 只在后台探测、版本和登录检查、额度查询、更新检查和独立命名时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
 
 `Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。

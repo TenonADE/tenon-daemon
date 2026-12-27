@@ -7,6 +7,8 @@ Runtime driver design, capability checks and Unix socket safeguards are
 adapted for Tenon from agent-sdk-types.ts, provider.ts and owner-ipc.ts.
 The shared stdio transport and bounded line reader are based on
 app-server-transport.ts and provider-line-reader.ts.
+Cursor CLI credential lookup and usage mapping are based on
+plugins/cursor-usage-source/server/usage.ts.
 
 t3code (https://github.com/pingdotgg/t3code)
 The event transaction, replay and adapter contract semantics are based on
