@@ -1,4 +1,4 @@
-import type { Delegate, PermissionMode } from "@tenonade/protocol";
+import type { Delegate, Partner, PermissionMode } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
@@ -136,4 +136,46 @@ it.each(["allowOnce", "deny"] as const)("交接后仍从原卡授权创建，结
   expect((await client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({
     takenOverBy: id, delegation: { state: decision === "deny" ? "cancelled" : "completed" },
   });
+});
+
+it("等授权期间改或删搭档，重启后同意仍按派出时的配置和提示词启动，卡片里没有提示词", async () => {
+  const { client, daemon, command, allow, sessionId, otherId, runtimeId, start, pi } = await setup();
+  const saved: Partner = { id: "p", name: "审查", runtimeId: command.targetRuntimeId, instructions: "旧提示词",
+    config: { modelId: "demo", options: { effort: "high" } } };
+  const ids = ["edited", "moved", "removed"];
+  for (const id of ids) {
+    await client.request({ type: "SavePartner", partner: { ...saved, id, name: id } });
+    const job = { ...command, delegationId: id, partnerId: id };
+    expect((await client.request(job)).state).toBe("queued");
+  }
+  await client.request({ type: "SavePartner", partner: { ...saved, id: "edited", name: "改名", instructions: "新提示词", config: {} } });
+  await client.request({ type: "SavePartner", partner: { ...saved, id: "moved", name: "moved", runtimeId: otherId } });
+  await client.request({ type: "RemovePartner", partnerId: "removed" });
+  await daemon.close();
+
+  const resumed = await start();
+  for (const id of ids) {
+    // 重试仍对得上原请求。
+    expect((await resumed.client.request({ ...command, delegationId: id, partnerId: id })).state).toBe("queued");
+    const edge = await resumed.client.request({ ...allow, delegationId: id });
+    expect(edge).toMatchObject({ state: "running", runtimeId: command.targetRuntimeId, partner: { id, name: id } });
+    const { entities } = await resumed.client.request({ type: "GetSnapshot", sessionId: edge.childSessionId! });
+    expect(entities.find(e => e.type === "Session")).toMatchObject({ config: saved.config, partner: { id, name: id, instructions: "旧提示词" } });
+  }
+  expect(pi.started).toHaveLength(3);
+  expect(JSON.stringify(await resumed.client.request({ type: "GetSnapshot", sessionId }))).not.toContain("提示词");
+  await expect(resumed.client.request({ ...command, targetRuntimeId: runtimeId, delegationId: "late", partnerId: "removed" }))
+    .rejects.toMatchObject({ detail: { code: "NotFound" } });
+});
+
+it("不能委派的会话 @ 搭档后派活，等授权时删掉搭档，同意后照常启动", async () => {
+  const { client, command, allow, runtimeId } = await setup();
+  const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId, projectId: "a", canDelegate: false, config: { permissionMode: "auto" } });
+  await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: command.targetRuntimeId, config: {} } });
+  await client.request({ type: "SendTurn", sessionId, text: "hello", partners: [{ id: "p", name: "审查" }] });
+  const job = { ...command, sessionId, partnerId: "p" };
+  expect((await client.request(job)).state).toBe("queued");
+  await client.request({ type: "RemovePartner", partnerId: "p" });
+  await expect(client.request({ ...job, delegationId: "late" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  expect(await client.request({ ...allow, sessionId })).toMatchObject({ state: "running", canDelegate: false });
 });

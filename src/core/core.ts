@@ -606,7 +606,7 @@ export class Core {
     // 运行中不能更换工具清单。两类工具都没有时在送达前拒绝，客户端会排到下一轮。
     const byTools = this.runs.available(this.store.session(sessionId), live) !== "off";
     if (mentions && !live.references && !byTools) fail("TurnBusy", "This turn cannot read mentioned sessions. Send it as the next turn");
-    const partners = this.partnerMentions(command);
+    const { partners, details } = this.partnerMentions(command);
     if (partners && live.tools === "unavailable") {
       throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
     }
@@ -616,7 +616,7 @@ export class Core {
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
     const text = [input,
       mentions && tenonEvent("references", JSON.stringify(mentions) + (live.references ? "" : "\n" + steerReferences)),
-      partners && tenonEvent("partners", JSON.stringify(partners.map(p => p.name)) + "\n" + partnerPrompt)].filter(part => part !== undefined).join("\n\n");
+      partners && tenonEvent("partners", details + "\n" + partnerPrompt)].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
     const { turn } = active;
@@ -782,7 +782,7 @@ export class Core {
     const removed = new Set(before.map(remoteProjectId).filter(id => !kept.has(id)));
     for (const edge of this.store.work.children(session.id)) {
       if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
-      const job = this.store.work.command(edge.parentSessionId, edge.id);
+      const job = this.store.work.command(edge.parentSessionId, edge.id).command;
       if (edge.targetPeerId && !job.sourceProjectId && job.projectId) {
         const id = remoteProjectId({ peerId: edge.targetPeerId, projectId: job.projectId });
         if (removed.has(id)) this.cancelPending(edge);
@@ -872,7 +872,7 @@ export class Core {
     const item = work.get(sessionId, delegationId);
     const ask = item.delegation.permissionRequest;
     if (!ask || ask.decision || item.delegation.state !== "queued") fail("NotPending", "No pending delegation authorization");
-    const command = work.command(sessionId, delegationId);
+    const { command } = work.command(sessionId, delegationId);
     const next = transition(item, decision === "deny" ? "cancelled" : "queued", {
       permissionRequest: { ...ask, decision },
     });
@@ -936,10 +936,11 @@ export class Core {
   }
 
   private async launch(parent: Session, request: Delegate, signal: AbortSignal, prior?: DelegationItem) {
-    const partner = this.partner(request);
+    // 用户授权后沿用派出时的搭档，之后修改或删除都不影响。
+    const partner = prior ? this.store.work.command(request.sessionId, request.delegationId).partner : this.partner(request);
     const command = partner ? { ...request, config: partnerConfig(partner, request.config) } : request;
     const { targetRuntimeId, targetDeviceId, task } = command;
-    if (!parent.canDelegate) this.runs.requirePartner(parent, request);
+    if (!parent.canDelegate && !prior) this.runs.requirePartner(parent, request);
     const { path, inbound } = this.links.checkPath(parent, this.deviceId, true);
     const remote = remoteIntent(command, this.deviceId);
     if (remote && inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
@@ -1096,14 +1097,13 @@ export class Core {
   }
 
   /** 名字以本机保存的为准，不采用客户端传来的。 */
-  private partnerMentions({ partners }: SendTurn | SteerTurn): Turn["partners"] {
-    if (!partners) return;
+  private partnerMentions(command: SendTurn | SteerTurn): { partners?: Turn["partners"]; details: string } {
+    if (!command.partners) return { details: "" };
     const saved = readPartners(this.runs.config);
-    const [first, ...rest] = partners.map(({ id }) => {
-      const { name } = saved.find(p => p.id === id) ?? fail("NotFound", "Unknown partner");
-      return { id, name };
-    });
-    return [first!, ...rest];
+    const mentioned = command.partners.map(({ id }) => saved.find(p => p.id === id) ?? fail("NotFound", "Unknown partner"));
+    const [first, ...rest] = mentioned.map(({ id, name }) => ({ id, name }));
+    // 描述和提示词只随这条消息给模型，不写进消息条目。
+    return { partners: [first!, ...rest], details: JSON.stringify(mentioned.map(({ name, description, instructions }) => ({ name, description, instructions }))) };
   }
 
   // 同一轮可以多次提交，后一次整体覆盖前一次。
@@ -1125,7 +1125,7 @@ export class Core {
     return this.exclusive(sessionId, signal, async operation => {
       const session = this.store.session(sessionId);
       const mentions = this.mentions(command);
-      const partners = this.partnerMentions(command);
+      const { partners, details } = this.partnerMentions(command);
       const added = partners?.map(p => p.id);
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
@@ -1227,7 +1227,7 @@ export class Core {
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
         const prompt = [input, mentions && tenonEvent("references", JSON.stringify(mentions)),
-          partners && tenonEvent("partners", JSON.stringify(partners.map(p => p.name)))].filter(part => part !== undefined).join("\n\n");
+          partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
           !!reply || byUser, receipts ?? message, opener);

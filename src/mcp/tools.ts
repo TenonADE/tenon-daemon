@@ -26,7 +26,7 @@ function delegation(remote: boolean, coordinator = false, topic = false) {
       ...(remote && { targetDeviceId: string, targetPeerId: string, baseRef: string }), ...source,
       notification: { type: "string", enum: ["after_turn", "steer", "none"] },
     }, ["delegationId", "canDelegate", "task"]),
-    tool("list_runtimes", "List devices, models and capabilities. Check permission modes before delegating. Prefer ample quota when delegating, but treat it as advisory. partners: presets the user made. Prefer one whose description fits the task." +
+    tool("list_runtimes", "List devices, models and capabilities. Check permission modes before delegating. Prefer ample quota when delegating, but treat it as advisory. partners: presets the user made. Prefer one whose description fits the task. Read its instructions first. The child gets them, so do not repeat them." +
       (remote ? coordinator ? " includeRemote returns peers (state) and targets (projects matching sourceProjectId). projectId: targets for a project on another computer." : " includeRemote finds matches for this project." : ""),
       remote ? { includeRemote: { type: "boolean" }, ...source, ...(coordinator && { projectId: string }) } : {}),
     tool("list_sessions", "List visible project sessions." + (remote && coordinator ? " For a project on another computer: its recent sessions, read-only." : "") +

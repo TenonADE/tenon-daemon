@@ -181,7 +181,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     case "ListRuntimes":
       return core.registry.listForDelegation().then(runtimes => ({ type: "ListRuntimesResult", runtimes }));
     case "ListPartners":
-      return { type: "PartnerList", partners: (tools === "on" ? readPartners(runs.config) : runs.mentioned(parent)).map(({ instructions: _own, ...partner }) => partner) };
+      return { type: "PartnerList", partners: tools === "on" ? readPartners(runs.config) : runs.mentioned(parent) };
     case "Unsubscribe": return;
     case "ListPeerSessions": {
       const { peerId, projectId } = command;
@@ -191,7 +191,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "ListSessions":
       if (command.projectId && !allowed(command.projectId)) deny();
-      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator || parent.topicOf ? undefined : parent.projectId)).filter(session => inside(session, { read: true })) };
+      // 同一搭档可能派过多次，列表里不重复带提示词，要看用 ListPartners。
+      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator || parent.topicOf ? undefined : parent.projectId))
+        .filter(session => inside(session, { read: true })).map(({ partner, ...session }) => ({ ...session, ...(partner && { partner: { id: partner.id, name: partner.name } }) })) };
     case "ReadDelegation": return readDelegation(store, sessionId, command);
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();

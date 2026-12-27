@@ -1,14 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Command, Delegate, Partner } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { RequestError } from "../src/core/errors.js";
 import { call as callTool } from "../src/mcp/server.js";
-import { readPartners } from "../src/paths.js";
+import { readPartners, savePartner } from "../src/paths.js";
 import { clientFeatures, requireFeatures } from "../src/peers/features.js";
+import { encodeFrame } from "../src/wire.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { testCore, testProject } from "./helpers.js";
+import { tempHome, testCore, testProject } from "./helpers.js";
 import { launch } from "./socket.js";
 
 const text = "只看不改，按严重程度列出问题。";
@@ -108,8 +110,8 @@ async function mention(session: { canDelegate?: boolean; delegationTools?: boole
   const resume = vi.spyOn(driver, "resumeSession");
   const daemon = await launch(driver, ...others);
   const { client, runtime, files } = daemon;
-  for (const [id, name] of [["p", "审查"], ["q", "测试"]] as const) {
-    await client.request({ type: "SavePartner", partner: { id, name, runtimeId: runtime.id, config: {} } });
+  for (const partner of [{ id: "p", name: "审查" }, { id: "q", name: "测试", description: "跑测试", instructions: text }]) {
+    await client.request({ type: "SavePartner", partner: { ...partner, runtimeId: runtime.id, config: {} } });
   }
   const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", ...session });
   const as = async (id = sessionId) => {
@@ -166,13 +168,15 @@ it.each([["不能继续委派", { canDelegate: false }, true], ["按会话关闭
 it("原本就有委派工具的会话不重开、不收窄，只多一段说明", async () => {
   const c = await mention({});
   const before = await c.injections();
-  await c.send({ partners });
+  await c.send({ partners: [...partners, { id: "q", name: "测试" }] });
+  // 描述和提示词随消息给模型，没填的省略。
+  expect(c.driver.turns.at(-1)!.text).toContain(`\n[{"name":"审查"},{"name":"测试","description":"跑测试","instructions":"${text}"}]\n`);
   expect(c.driver.started).toHaveLength(1);
   expect(c.driver.resumed).toEqual([]);
   const after = await c.injections();
   expect(after).toMatchObject({ delegationToolsEnabled: true });
   expect(after).not.toHaveProperty("partnerToolsEnabled");
-  expect(after.items).toEqual([...before.items, { source: "tenon", name: "partnerMentions", kind: "prompt", estimatedTokens: 90 }]);
+  expect(after.items).toEqual([...before.items, { source: "tenon", name: "partnerMentions", kind: "prompt", estimatedTokens: 105 }]);
   expect(await c.tool("delegate", { ...c.job, partner: "测试", canDelegate: true })).toMatchObject({ partner: { name: "测试" } });
 });
 
@@ -226,7 +230,7 @@ it("正在回复且没有委派工具时引导返回 TurnBusy，已有工具时�
   await expect(c.tool("delegate", { ...c.job, partner: "测试" })).rejects.toMatchObject(denied("NotFound"));
   lost.mockResolvedValueOnce(undefined);
   await steer(id, { partners: q });
-  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners">\n.*\n\["测试"\]\nWhen the user asks a mentioned partner/);
+  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners">\n.*\n\[\{"name":"测试","description":"跑测试","instructions":"[^\n]+"\}\]\nWhen the user asks a mentioned partner/);
   expect(await c.tool("delegate", { ...c.job, partner: "测试" })).toMatchObject({ partner: { name: "测试" } });
   const { items } = await c.client.request({ type: "GetSnapshot", sessionId: c.sessionId });
   expect(items.filter(i => i.type === "userMessage").at(-1)).toMatchObject({ text: "x", partners: q });
@@ -267,4 +271,40 @@ it("对端不支持搭档时，带 @ 的消息和引导都不发出", () => {
     expect(() => requireFeatures(command, { ...clientFeatures, partners: false })).toThrow("partners");
     expect(() => requireFeatures(command, clientFeatures)).not.toThrow();
   }
+});
+
+it("会话里的 Agent 从搭档列表看提示词，对话列表不重复带，也不能保存或删除搭档", async () => {
+  const { runtime, files, client, create } = await launch();
+  const partner: Partner = { id: "p", name: "审查", runtimeId: runtime.id, config: {}, instructions: text };
+  await client.request({ type: "SavePartner", partner });
+  const { id: sessionId } = await create();
+  const agent = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => agent.close());
+  expect((await agent.request({ type: "ListPartners" })).partners).toEqual([partner]);
+  const { childSessionId } = await agent.request({ type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtime.id, partnerId: "p",
+    canDelegate: false, task: "wait", notification: "none" });
+  const listed = async (from: Client) => (await from.request({ type: "ListSessions" })).sessions.find(s => s.id === childSessionId)?.partner;
+  expect(await listed(agent)).toEqual({ id: "p", name: "审查" });
+  expect(await listed(client)).toEqual({ id: "p", name: "审查", instructions: text });
+  for (const command of [{ type: "SavePartner", partner }, { type: "RemovePartner", partnerId: "p" }] satisfies Command[]) {
+    await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  }
+});
+
+it("搭档写满也装得进一帧，超过数量或配置过大时不保存", () => {
+  const file = join(tempHome(), "config.json");
+  // 控制字符在 JSON 里占 6 字节，是最长的写法。
+  const long = (size: number, end = "") => "\u0001".repeat(size - end.length) + end;
+  const partner = (index: number): Partner => ({ id: long(64, "-" + index), name: long(40, "-" + index), runtimeId: "r",
+    config: { modelId: "m".repeat(8000) }, description: long(300), instructions: long(4000) });
+  let list = savePartner(file, partner(0));
+  for (let i = 1; i < 30; i++) list = savePartner(file, partner(i));
+  expect(list.partners).toHaveLength(30);
+  encodeFrame({ type: "Response", requestId: randomUUID(), result: list });
+  encodeFrame({ type: "PartnersUpdated", partners: list.partners });
+
+  expect(() => savePartner(file, partner(30))).toThrow("30 partners");
+  expect(() => savePartner(file, { ...partner(0), config: { modelId: "m".repeat(9000) } })).toThrow("8 KiB");
+  expect(readPartners(file)).toEqual(list.partners);
+  expect(savePartner(file, { ...partner(0), name: "改名" }).partners).toHaveLength(30);
 });
