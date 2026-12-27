@@ -426,9 +426,20 @@ it("Pi 只在指定的进程加载会话扩展，续接时注册本次服务并�
   for (const { servers } of f.launches) {
     vi.stubEnv("TENON_PI_MCP_SERVERS", servers);
     const registerMcpServer = vi.fn();
-    registerMcp({ registerMcpServer });
+    const on = vi.fn();
+    registerMcp({ registerMcpServer, on });
     expect(registerMcpServer).toHaveBeenCalledExactlyOnceWith("tenon", { ...mcpServers.tenon, exposure: "deferred" });
     expect(process.env.TENON_PI_MCP_SERVERS).toBeUndefined();
+    // Responses 请求缺少 strict 时，可选参数会变成必填。已有的取值、其他工具和其他格式不改。
+    const [event, handler] = on.mock.lastCall!;
+    expect(event).toBe("before_provider_request");
+    const parameters = { type: "object", required: ["text"] };
+    const tenon = { type: "function", name: "mcp__tenon__send_message", parameters };
+    const others = [{ ...tenon, strict: true }, { ...tenon, name: "bash" }, { type: "function", function: tenon }];
+    const payload = JSON.parse(JSON.stringify({ tools: [tenon, ...others] }));
+    handler({ payload });
+    expect(payload.tools).toEqual([{ ...tenon, strict: false }, ...others]);
+    expect(() => handler({ payload: {} })).not.toThrow();
   }
 });
 
