@@ -1,19 +1,20 @@
 import { logging } from "../logging/index.js";
 import { supportsRemoteDelegation, type RegisterPeerTarget } from "@tenonade/protocol";
 import {
-  ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel, type HostPeer,
+  ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel, parsePairingLink, type DirectTransport, type HostPeer,
 } from "@tenonade/protocol/connection";
 import WebSocket from "ws";
+import { dialDirect } from "../api/direct-client.js";
 import { Client } from "../api/client.js";
 import { decodeFrame } from "../api/frames.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { encodeFrame } from "../wire.js";
 import { keyId } from "./keys.js";
 
-type Target = { pairingLink: string } | { trustedHost: { publicKey: Uint8Array } };
+type Target = { pairingLink: string } | { trustedHost: { publicKey: Uint8Array; deviceId?: string } };
 export type Routes = Pick<RegisterPeerTarget, "addresses" | "relay">;
 /** 经 relay 连接时没有 address。 */
-export type Connection = { host: HostPeer; client: Client; address?: string };
+export type Connection = { host: HostPeer; client: Client; address?: string; webrtc?: boolean };
 
 function failure(code: string) {
   return new RequestError({ type: "CommandError", code, message: code });
@@ -46,10 +47,16 @@ function open(url: string, handshakeTimeout: number, address?: string, protocols
   return { ws, address, opened, closed };
 }
 
-type Candidate = ReturnType<typeof open>;
+type Candidate = { ws: WebSocket | DirectTransport; address?: string; closed: Promise<number> };
+
+function rejected(cause: ConnectionRejected) {
+  const codes = { unknown_client: "PeerIdentityMismatch", version: "PeerUnsupported",
+    pairing_expired: "PairingExpired", pairing_used: "PairingUsed" };
+  return failure(codes[cause.reason]);
+}
 
 /** 在已打开的连接上完成加密握手和能力协商。 */
-async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Array, name: string, target: Target) {
+async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Array, name: string, target: Target, pairing: boolean) {
   const logs = logging.getStore();
   const connectionId = logs?.nextConnection();
   const ready = Promise.withResolvers<{ host: HostPeer; client: Client }>();
@@ -60,7 +67,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
   let ping: NodeJS.Timeout | undefined;
   let silence: NodeJS.Timeout | undefined;
   let proving = false;
-  const channel = new SecureChannel({
+  const channel = new SecureChannel(ws instanceof WebSocket ? {
     send: bytes => ws.send(bytes),
     onMessage(receive) {
       function message(data: Buffer, binary: boolean) {
@@ -70,7 +77,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
       ws.on("message", message);
       return () => ws.off("message", message);
     },
-  }, {
+  } : ws, {
     role: "client", staticSecretKey: secretKey, name, clientId: keyId(secretKey), ...target,
     onReady(host) {
       proving = false;
@@ -89,11 +96,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
       client!.receive(message);
     },
     onError(cause) {
-      if (cause instanceof ConnectionRejected) {
-        const codes = { unknown_client: "PeerIdentityMismatch", version: "PeerUnsupported",
-          pairing_expired: "PairingExpired", pairing_used: "PairingUsed" };
-        ready.reject(failure(codes[cause.reason]));
-      }
+      if (cause instanceof ConnectionRejected) ready.reject(rejected(cause));
       terminate();
     },
   });
@@ -114,14 +117,14 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
     const result = await ready.promise;
     if (ws.readyState !== WebSocket.OPEN) throw new DialError("TargetOffline");
     const { features } = result.client;
-    if ("pairingLink" in target ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun) {
+    if (pairing ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun) {
       fail("PeerUnsupported", "Upgrade the peer daemon to support remote delegation");
     }
     if (features.heartbeat) {
       // 时限由协议规定，见 ../protocol/docs/compatibility.md 的“心跳”。心跳不写日志，所以不经过 Client。
       ping = setInterval(() => channel.sendFrame(Buffer.from(encodeFrame({ type: "Ping" }))), 15_000);
       silence = setTimeout(terminate, 45_000);
-    } else {
+    } else if (ws instanceof WebSocket) {
       let alive = true;
       ws.on("pong", () => { alive = true; });
       ping = setInterval(() => {
@@ -139,57 +142,85 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
   }
 }
 
-/**
- * 同时连接所有地址和 relay，按打开的先后逐个握手，返回第一条完成的连接。
- * 握手不能并行：邀请只能用一次，后到的会被当成重复使用。
- */
+/** 已知地址可并发打开，邀请握手必须串行。信令和数据连接都等前一条路径失败。 */
 export async function connectPeer({ addresses, relay }: Routes, secretKey: Uint8Array, name: string, target: Target,
   signal: AbortSignal): Promise<Connection> {
   checkCancelled(signal);
+  const pairing = "pairingLink" in target;
   const candidates = [...new Set(addresses)].map(address => open("ws://" + address, 3000, address));
-  let relayPause = 0;
-  if (relay) {
-    // relay 最多等对方 10 秒，之后才给出原因。
-    const candidate = open(relay.url + "/client", 15_000, undefined, ["tenon-relay.v1", relay.routeId]);
-    candidates.push(candidate);
-    const { logger } = logging.getStore() ?? {};
-    void candidate.closed.then(code => {
-      logger?.info({ code }, "Peer relay connection closed");
-      if (code === 429) relayPause = 60_000;
-      if (code === 4406) relayPause = Infinity;
-    });
-  }
-  const terminate = () => { for (const { ws } of candidates) ws.terminate(); };
-  signal.addEventListener("abort", terminate, { once: true });
-  const done = Promise.withResolvers<Connection>();
-  let settled = false;
   let code = "TargetOffline";
-  let turn = Promise.resolve();
-
-  async function attempt(candidate: Candidate) {
-    if (settled) return;
-    try {
-      const connected = await handshake(candidate, secretKey, name, target);
-      settled = true;
-      candidates.splice(candidates.indexOf(candidate), 1);
-      done.resolve({ ...connected, address: candidate.address });
-    } catch (cause) {
-      if (!(cause instanceof DialError)) {
-        settled = true;
-        done.reject(cause);
-      } else if (cause.code === "PeerIdentityMismatch") code = cause.code;
-    }
+  let winner: Candidate["ws"] | undefined;
+  let current: Candidate["ws"] | undefined;
+  function terminate() {
+    for (const { ws } of candidates) if (ws !== winner) ws.terminate();
+    if (current && current !== winner) current.terminate();
   }
-  void Promise.all(candidates.map(async candidate => {
-    if (await candidate.opened) await (turn = turn.then(() => attempt(candidate)));
-  })).then(() => done.reject(new DialError(code, relayPause)));
-
+  signal.addEventListener("abort", terminate, { once: true });
   try {
-    const connection = await done.promise;
-    if (signal.aborted) connection.client.close();
-    return connection;
+    const waiting = new Set(candidates);
+    while (waiting.size) {
+      const candidate = await Promise.race([...waiting].map(async c => ({ c, ok: await c.opened })));
+      const { c, ok } = candidate;
+      waiting.delete(c);
+      if (!ok) continue;
+      try {
+        const connected = await handshake(c, secretKey, name, target, pairing);
+        winner = c.ws;
+        return { ...connected, address: c.address };
+      } catch (error) {
+        if (!(error instanceof DialError)) throw error;
+        if (error.code === "PeerIdentityMismatch") code = error.code;
+      }
+    }
+    if (!relay) throw new DialError(code);
+    checkCancelled(signal);
+    const rtc = await dialDirect(relay, { staticSecretKey: secretKey, name, clientId: keyId(secretKey) }, target,
+      host => { target = { trustedHost: host }; }, signal).catch(error => {
+        if (error instanceof ConnectionRejected) throw rejected(error);
+        if (error instanceof Error && error.message === "RelayLimited") throw new DialError("TargetOffline", 60_000);
+        throw error;
+      });
+    if (rtc) {
+      current = rtc;
+      checkCancelled(signal);
+      try {
+        const connected = await handshake({ ws: rtc, closed: rtc.closed }, secretKey, name, target, pairing);
+        winner = rtc;
+        return { ...connected, webrtc: true };
+      } catch (error) {
+        if (!(error instanceof DialError)) throw error;
+      }
+    }
+
+    const fallback = async (identity: Target) => {
+      checkCancelled(signal);
+      const c = open(relay.url + "/client", 15_000, undefined, ["tenon-relay.v1", relay.routeId]);
+      current = c.ws;
+      try {
+        if (!await c.opened) throw new DialError(code);
+        const connected = await handshake(c, secretKey, name, identity, pairing);
+        winner = c.ws;
+        return connected;
+      } catch (error) {
+        if (!(error instanceof DialError)) throw error;
+        const status = await c.closed;
+        throw new DialError(error.code, status === 429 ? 60_000 : status === 4406 ? Infinity : 0);
+      }
+    };
+    try {
+      return await fallback(target);
+    } catch (error) {
+      // 主机可能已记住配对，但信令回复在途中丢失。只准用原身份核对，不能给新设备重放邀请。
+      if ("pairingLink" in target && error instanceof RequestError &&
+        error.detail.type === "CommandError" && error.detail.code === "PairingUsed") {
+        const { deviceId, publicKey } = parsePairingLink(target.pairingLink);
+        try { return await fallback({ trustedHost: { deviceId, publicKey } }); } catch { /* 保留原来的明确拒绝。 */ }
+      }
+      throw error;
+    }
   } finally {
     signal.removeEventListener("abort", terminate);
+    if (signal.aborted) winner = undefined;
     terminate();
     checkCancelled(signal);
   }

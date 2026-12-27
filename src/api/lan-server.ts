@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { Writable } from "node:stream";
-import type { LanStatus, SetLanEnabled } from "@tenonade/protocol";
+import type { LanStatus, RelayTier, SetLanEnabled } from "@tenonade/protocol";
 import {
   ConnectionRejected, MAX_FRAME_BYTES, protectedRecordByteLength, SecureChannel,
 } from "@tenonade/protocol/connection";
@@ -29,7 +29,8 @@ export interface MessageSocket {
 }
 
 /** 局域网、relay 和 WebRTC 直连共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
-export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels, user?: string) {
+export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels, user?: string,
+  path?: RelayTier | "signal", pinnedKey?: string) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -37,6 +38,9 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
   });
   const timeout = setTimeout(() => ws.terminate(), 10_000);
   let handler: ReturnType<typeof serveConnection>;
+  let signalPeer: string | undefined;
+  let received = false;
+  const pending = new AbortController();
   const channel = new SecureChannel({
     send(bytes) { output.write(bytes); },
     onMessage(receive) {
@@ -51,7 +55,9 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
     role: "host", deviceId: access.device.id, name: access.device.name, staticSecretKey: access.secretKey,
     // DataChannel 只允许发起协商的那台已配对设备，不能借它提交新邀请。
     pairing: user === undefined ? access.pairing : undefined,
-    isTrusted: peer => user === undefined ? !!access.authenticate(peer) : access.matchesUser(peer, user),
+    isTrusted: peer => pinnedKey !== undefined
+      ? Buffer.from(peer.publicKey).toString("base64url") === pinnedKey && !!access.authenticate(peer)
+      : user === undefined ? !!access.authenticate(peer) : access.matchesUser(peer, user),
     onReady(peer) {
       const caller = access.authenticate(peer);
       if (!caller) return ws.terminate();
@@ -61,13 +67,17 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
         ws.terminate();
       });
       ws.once("close", untrack);
+      if (path === "signal") {
+        signalPeer = Buffer.from(peer.publicKey).toString("base64url");
+        return;
+      }
       handler = serveConnection({
         output,
         send(message) {
           channel.sendFrame(Buffer.from(encodeFrame(message)));
           return !output.writableNeedDrain;
         },
-      }, core, logs, peers, updates, "clientId" in caller ? { ...caller, direct } : caller);
+      }, core, logs, peers, updates, "clientId" in caller ? { ...caller, direct } : caller, path);
     },
     onFrame(frame) {
       // 首个受保护帧必须是 Hello，单独重放 IK 首包不会取消超时。
@@ -76,7 +86,19 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
       try {
         message = decodeFrame(frame);
       } catch {
-        handler.invalid();
+        if (path === "signal") ws.terminate(); else handler.invalid();
+        return;
+      }
+      if (path === "signal") {
+        if (received || !signalPeer || message?.type !== "Request" || message.command.type !== "OpenDirectChannel") return ws.terminate();
+        received = true;
+        // 邀请在首包认证时已被消费。DataChannel 必须重新核验同一把已配对公钥。
+        void direct.open(signalPeer, message.command.offer, undefined, pending.signal, undefined, signalPeer)
+          .then(result => {
+            if (output.destroyed) return;
+            channel.sendFrame(Buffer.from(encodeFrame({ type: "Response", requestId: message.requestId, result })));
+            output.end();
+          }).catch(() => ws.terminate());
         return;
       }
       handler.receive(message);
@@ -97,6 +119,7 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
   ws.on("error", () => ws.terminate());
   ws.once("close", () => {
     clearTimeout(timeout);
+    if (!output.writableFinished) pending.abort();
     channel.close();
     output.destroy();
   });

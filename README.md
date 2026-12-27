@@ -659,31 +659,33 @@ tenon direct-assist disable
 
 ## 经 relay 连接
 
-手机或其他电脑与这台电脑直连不通时，可以都连到自己部署的 [relay](../relay/README.md)。默认关闭，关闭时 daemon 不连接 relay，也不生成路由密钥。
+每台被连接电脑的 daemon 独立配置入站 [relay](../relay/README.md)。官方和自建共用同一套程序，默认域名为 `relay.tenon.fans`。用户主动开启后才登记，手机、平板、桌面和其他 daemon 都可以按邀请跨网接入。
 
 ```sh
-# 运行后粘贴访问令牌，按回车。终端不回显，也可以从管道输入。
+tenon relay enable --ordinary                    # 使用已保存的域名，首次默认官方
+tenon relay enable --url relay.example.com      # 自建普通中转
+# 完整中继在运行后粘贴本实例签发的 32 字符密钥，终端不回显，也可以从管道输入。
 tenon relay enable --url wss://relay.example.com --stdin
 tenon relay status
 tenon pair
 tenon relay disable
 ```
 
-- `status` 输出 `enabled`、`url`、`state` 和停下的原因 `reason`，含义见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成，随后用 `status` 查看。
-- 不带参数的 `enable` 沿用保存的地址和令牌，停下后用它重试。换地址时必须重新给令牌。daemon 未运行时修改保存的配置，下次启动生效。
-- 地址只接受 `wss://<host>[:port]`，本机回环地址可以用 `ws://`。
-- 开关和地址存在 `config.json` 的 `relay`。访问令牌存在 `$TENON_HOME/keys/relay-token`，路由密钥第一次开启时生成，存在 `$TENON_HOME/keys/relay-route.key`，权限均为 0600。两者不进配置、日志、命令输出和错误信息。删除路由密钥并重启 daemon 会换新路由，支持 `hostRoutes` 的设备直连一次就能更新，其他设备要重新配对。密钥文件损坏或属于其他用户时只停用 relay，`status` 的 `reason` 为 `routeDenied`，本机和局域网照常；删掉它再运行 `tenon relay enable` 会生成新路由。不要让两台 daemon 使用同一份数据目录的副本，它们会互相取代。
-- 断线后从约 1 秒开始逐次拉长重连间隔，最长 30 秒，被 relay 限流时等 1 分钟。75 秒没收到 relay 的 ping 视为断线。令牌错误、密钥不符、版本不支持或被取代时停下。控制连接断开不影响已接通的设备。
-- 关闭 relay 或 daemon 时断开所有经它的连接。配对、信任、撤销、心跳和权限与局域网直连相同，两个开关互不影响。
+- `status` 显示配置和连接状态。新实例还会显示可用档位 `tier`、密钥状态 `keyStatus` 及可选剩余额度和周期结束时间，见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成。
+- 不带参数的 `enable` 沿用已保存的配置。只给域名使用无密钥的普通中转，完整模式换域名须重新给密钥。daemon 未运行时保存到配置，下次启动生效。
+- 裸域名默认用 `wss://` 和端口 443，可显式给出端口。本机回环地址允许 `ws://`。
+- 设置保存在 `config.json` 的 `relay`。完整密钥和路由密钥保存在 `$TENON_HOME/keys`，文件权限为 0600。初始域名由 `relay-origin` 标明，沿用 `relay-token` 和 `relay-route.key`，其他域名另加地址摘要后缀。更换域名不会把旧密钥带给新服务器。密钥不进邀请、配置、日志和命令输出。不要复制不同 daemon 的身份文件，否则同一路由会互相取代。
+- 控制连接断线后从约 1 秒开始重试，最长间隔 30 秒，限流时等 1 分钟。75 秒没收到 ping 视为断线。旧版单令牌验证失败会停下，新版完整密钥无效、停用或用尽额度时降为普通档，恢复资格后可重新使用完整中转。
+- 关闭入站中继会断开经它的连接，不影响局域网或本机主动连接其他电脑。普通中转只同步侧栏、文字对话和必要控制消息，不传附件、图片或插件面板。工具输入按可展示文本保留，输出超过 1,024 个 Unicode 码点时取前后各 512。审批材料不全禁止同意。
 - 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。
 - 日志记录 relay 的连接、断开、关闭码和被拒绝的 HTTP 状态。
 
 ### 电脑之间的连接
 
-A 的 daemon 连接 B 时，直连和 relay 用同一套规则，能做的事也相同。实现在 `src/peers/dial.ts` 和 `src/peers/manager.ts`。
+A 的 daemon 连接 B 时按 B 的路由拨号，同时连接 C 时按 C 的路由拨号，不依赖 A 的入站配置。实现在 `src/peers/dial.ts` 和 `src/peers/manager.ts`。
 
-- **拨号**：B 的所有地址和 relay 同时连，按打开的先后逐个握手，先完成的先用。邀请只能用一次，所以不并行握手。
-- **换到直连**：先连上 relay 时立即再试直连，不通就隔 30 秒、1 分钟、2 分钟，之后每 5 分钟再试，收到新地址时马上重试。直连断开后按平常的间隔重连，仍然两种途径同时拨。日志用 `Peer connected` 的 `relay` 和 `switched` 记录每次用的途径。
+- **拨号** 先试 B 的已知地址，再用 B 的信令和 STUN 打洞。失败或超时后才允许通过 B 的中继转发业务。邀请只消费一次，后续通道需用相同身份重连。
+- **换到直连** 中转过程中继续尝试直连地址。收到新地址时马上重试，成功后替换旧通道。`Peer connected` 日志以 `relay`、`webrtc` 和 `switched` 表示途径与切换。
 - **换途径时的任务**：新请求走新连接，委派的订阅从已保存的位置接上。原连接等在途请求和它上面的远端 Run 结束后才关闭，请求不重发。远端 Run 绑定在打开它的连接上，所以会话关闭或换用别的 Runtime 之前一直走原途径。
 - **真的断线**：在途的委派显示 `unknown`，连上后按原键核对，不自动重跑。进行中的远端 Run 会中断。
 - **发现断线**：协商 `heartbeat` 后每 15 秒发 `Ping`，连续 45 秒没收到任何消息就断开重连。对方是旧版时只用 WebSocket ping，经 relay 时发现得较慢。
@@ -694,7 +696,7 @@ A 的 daemon 连接 B 时，直连和 relay 用同一套规则，能做的事也
 
 ## WebRTC 直连
 
-手机经 relay 连上后，可以在已加密的连接里协商一条 WebRTC 直连，成功后不再占用 relay 的流量。由客户端发起，目前只有手机使用，daemon 只应答已配对的用户客户端。格式、分片和错误码见[协议说明](../protocol/docs/connection.md#webrtc-直连)。
+手机、平板、桌面和其他电脑的 daemon 都可用 `/signal` 在业务中转之前协商 WebRTC。配对首包可用一次性邀请，打开 DataChannel 后重新核对相同公钥。旧版用户连接仍可经加密通道发起升级。格式和分片见[协议说明](../protocol/docs/connection.md#webrtc-直连)。
 
 - **地址会让对方看到**：协商内容含这台电脑的内网和公网地址，只经加密连接发给已配对的设备。日志只记直连的打开和关闭，不记协商内容和地址。
 - STUN 用 relay 的 UDP 3478 端口，用来得知公网地址。relay 登记后会提供自己的公网 IPv4，daemon 优先用它，并经 `HostRoutes` 转告手机，没有时用 relay 的主机名。这个地址只放在内存里，不进配置、日志和配对链接，断线重连时保留，换 relay 或关闭 relay 时清掉。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。

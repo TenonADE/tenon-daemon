@@ -220,6 +220,32 @@ it("拒绝不安全的地址和无效令牌，换地址必须重新给令牌，�
   expect(await status()).toMatchObject({ enabled: true, url: "ws://127.0.0.1:1" });
 });
 
+it("旧令牌实例改档不换路由，另一个域名不会复用，首次 --stdin 可用默认域名", async () => {
+  const a = await fakeRelay(), b = await fakeRelay();
+  const { set, files, state } = await launch();
+  await set({ enabled: true, url: a.url, accessToken });
+  await state("online");
+  const route = a.requests[0]!.headers["sec-websocket-protocol"];
+  // 模拟升级前只有原路由和令牌的目录。
+  rmSync(files.relayOrigin);
+  await set({ enabled: true, full: false, url: a.url });
+  await vi.waitFor(() => expect(a.requests).toHaveLength(2));
+  expect(a.requests[1]!.headers["sec-websocket-protocol"]).toBe(route);
+  expect(a.requests[1]!.headers.authorization).toContain('token=""');
+  await set({ enabled: true, url: b.url, accessToken: "b".repeat(32) });
+  await state("online");
+  expect(b.requests[0]!.headers["sec-websocket-protocol"]).not.toBe(route);
+  expect(readFileSync(files.relayToken, "utf8").trim()).toBe(accessToken);
+  const home = tempHome();
+  const cli = useCli(home);
+  const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from(["k".repeat(32)]) as typeof process.stdin);
+  try {
+    expect(await cli("relay", "enable", "--stdin")).toEqual({ enabled: true, full: true, url: "wss://relay.tenon.fans" });
+  } finally {
+    stdin.mockRestore();
+  }
+});
+
 it("CLI 只从 stdin 读令牌，daemon 没运行时改保存的配置", async () => {
   const relay = await fakeRelay();
   const home = tempHome();

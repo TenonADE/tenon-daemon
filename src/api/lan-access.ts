@@ -9,7 +9,7 @@ import {
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
 import {
-  type paths, privateDirectory, readDirectAssist, readLan, readProjects, readRelay, readRelayToken, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
+  type paths, privateDirectory, readDirectAssist, readLan, readProjects, readRelay, readRelayToken, relayFiles, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 import { detectTailscale, isProxyAddress } from "./network.js";
@@ -109,13 +109,13 @@ export class LanAccess {
   }
 
   get relayToken() {
-    return readRelayToken(this.files);
+    return this.relay.full === false || !this.relay.url ? undefined : readRelayToken(this.files, this.relay.url);
   }
 
   /** 只在开启 relay 时读取，第一次读取时生成密钥。 */
   get route() {
     privateDirectory(this.files.keys);
-    const secret = loadKey(this.files.relayRoute, () => randomBytes(32));
+    const secret = loadKey(relayFiles(this.files, this.relay.url!).route, () => randomBytes(32));
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
