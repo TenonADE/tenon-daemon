@@ -195,6 +195,19 @@ it("原生标题优先，关闭额外生成也接收原生标题，清理换行�
   expect(driver.generateAssist).not.toHaveBeenCalled();
 });
 
+it.each(["看图 [Attached: a.png, saved at /tmp/a.png]", '<tenon-event kind="task">Do something'])("任何助手的原生标题带 Tenon 附加内容时都不采用 %s", async title => {
+  const driver = titles();
+  const start = driver.startSession.bind(driver);
+  const readTitle = vi.fn(async () => title);
+  vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await start(input), { readTitle }));
+  const { call, store, create } = testCore(driver);
+  await call({ type: "SetAssistSettings", title: { mode: "off" } });
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "first" });
+  await vi.waitFor(() => expect(readTitle).toHaveBeenCalledTimes(2));
+  expect(store.session(sessionId)).toMatchObject({ title: "first", titleSource: "prompt" });
+});
+
 it("Pi 自动命名只使用当前 provider 的轻量模型，找不到时保留首句", async () => {
   const { harness, canUseAssistModel } = createPiDriver();
   const driver = Object.assign(titles(), { harness, canUseAssistModel });

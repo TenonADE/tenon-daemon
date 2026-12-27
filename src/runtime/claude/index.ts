@@ -363,7 +363,7 @@ class ClaudeSession implements RuntimeSession {
     if (info?.sessionId !== this.nativeSessionId) return;
     // SDK 将明确的人工和 AI 标题都放进 customTitle，summary 还会回退到最近或首条输入。
     const title = info.customTitle?.trim();
-    if (!title || /\[Attached:|<\/?tenon-event\b/i.test(title)) return;
+    if (!title) return;
     // 未指定标题的分叉会被 SDK 写入「原会话首句 (fork)」占位。
     if (this.untitledFork && title.endsWith(" (fork)")) return;
     return title;
