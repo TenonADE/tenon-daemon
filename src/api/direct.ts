@@ -33,14 +33,15 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket, u
     }
   }
 
-  async function iceServers(assist?: AssistEndpoint) {
+  async function iceServers(assist?: AssistEndpoint, signalOnly = false) {
     const { relay } = peers.lan;
     if (!assist && !relay.enabled) return [];
     const url = assist?.url ?? relay.url;
     const stunAddress = assist ? assist.stunAddress : peers.lan.stunAddress;
     if (stunAddress) return [{ hostname: stunAddress, port: stunPort }];
     const hostname = new URL(url!).hostname.replace(/^\[|\]$/g, "");
-    if (["127.0.0.1", "::1", "localhost"].includes(hostname)) return [];
+    // 本机信令测试没有公网 STUN。保留原业务连接和独立辅助入口已有的 STUN 配置。
+    if (signalOnly && ["127.0.0.1", "::1", "localhost"].includes(hostname)) return [];
     if (await resolvesToProxy(hostname)) {
       logger.warn("STUN skipped: the relay host resolves to a proxy Fake-IP");
       return [];
@@ -49,7 +50,7 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket, u
   }
 
   async function open(clientId: string, offer: string, output: Writable | undefined, signal: AbortSignal, assist?: AssistEndpoint, pinnedKey?: string): Promise<DirectChannelAnswer> {
-    const [{ PeerConnection }, servers, address] = await Promise.all([load(), iceServers(assist), bindAddress()]);
+    const [{ PeerConnection }, servers, address] = await Promise.all([load(), iceServers(assist, !!pinnedKey), bindAddress()]);
     checkCancelled(signal);
     if (stopped) fail("DirectChannelUnavailable", "Daemon is stopping");
     // 手机换网络后会重新发起，以新的为准。

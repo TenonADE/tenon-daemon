@@ -95,6 +95,8 @@ it("缺少审批内容时展示标记，拒绝仍然可用，完整审批才可�
   expect(get(["tool"])).toMatchObject({ result: { items: [{ id: "tool" }, { id: "a", detailsOmitted: true }] } });
   expect(() => ordinary.restrict(allow)).toThrow();
   ordinary.restrict({ ...allow, decision: "deny" });
+  expect(() => ordinary.restrict({ type: "SetUnattended", sessionId: "s", enabled: true })).toThrow();
+  ordinary.restrict({ type: "SetUnattended", sessionId: "s", enabled: false });
 });
 
 it("换域名后不复用密钥或路由，恢复原域名且重新输入后可沿用原有配对", async () => {
@@ -188,6 +190,8 @@ describe.runIf(relayBuilt)("真实多密钥服务", () => {
     expect(await phone.call({ type: "GetSnapshot", sessionId, limit: 50 })).toMatchObject({ type: "Response", result: { type: "Snapshot" } });
     const attachmentId = randomUUID();
     const blocked: Command[] = [
+      { type: "SetUnattended", sessionId, enabled: true },
+      { type: "CreateSession", projectId: "w", runtimeId: "r", unattended: true },
       { type: "ReadAvatar", sessionId }, { type: "ListDirectory", path: host.home },
       { type: "OpenPluginPanel", pluginId: "terminal", viewId: "shell", locale: "zh" },
       { type: "UploadAttachment", name: "a.txt", attachmentId, data: "eA==", size: 1, offset: 0 },

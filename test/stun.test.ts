@@ -94,16 +94,18 @@ it("用 relay 提供的公网地址做 STUN 并推送给手机，断线时保留
 
   const other = await fakeRelay(control => { controls.push(control); });
   await set({ enabled: true, url: other.url, accessToken });
-  expect(await pushed()).toEqual({ url: other.url, routeId });
+  const next = { url: other.url, routeId: lan.routes.relay!.routeId };
+  expect(next.routeId).not.toBe(routeId);
+  expect(await pushed()).toEqual(next);
   expect(await stunServers()).toEqual([]);
   await connected(3);
   await announce("203.0.113.30");
-  expect(await pushed()).toEqual({ url: other.url, routeId, stunAddress: "203.0.113.30" });
+  expect(await pushed()).toEqual({ ...next, stunAddress: "203.0.113.30" });
 
   await set({ enabled: false });
   expect(await pushed()).toBeUndefined();
   await set({ enabled: true });
-  expect(await pushed()).toEqual({ url: other.url, routeId });
+  expect(await pushed()).toEqual(next);
   expect(await stunServers()).toEqual([]);
 
   await vi.waitUntil(() => logRecords(home, "test").some(row => row.type === "HostRoutes"));

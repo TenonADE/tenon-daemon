@@ -107,7 +107,9 @@ export function ordinaryChannel(store: Core["store"]) {
   return {
     restrict(command: Command) {
       // 其余附件、插件、目录以及远程执行命令由 requireFeatures 统一限制。
+      // 开启自动放行会立即批准未决操作，包括普通中转未展示完整的材料。
       if (command.type === "ReadAvatar" || (command.type === "SetSuperAgentSettings" && command.avatar !== undefined) ||
+          (command.type === "SetUnattended" && command.enabled) || (command.type === "CreateSession" && command.unattended) ||
           (command.type === "DecideApproval" && command.decision.startsWith("allow") && !complete.has(approval(command.sessionId, command.approvalId))) ||
           (command.type === "DecideDelegation" && command.decision !== "deny" && !complete.has(delegation(command.sessionId, command.delegationId)))) {
         fail("RelayRestricted", "This operation requires a direct connection or full relay");
