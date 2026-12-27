@@ -162,7 +162,8 @@ tenon plugin remove probe
 
 `CreateSession.plugins` 可传 `[{"pluginId":"probe"}]`。轮次之间用 `SetSessionPlugins` 整体替换，空数组解绑。工具改变时按需换 Run 续接。插件停用后保留绑定，停止注入。插件工具独立于委派开关，经 `tenon` 门面调用，daemon 复核当前 Run、绑定和输入。说明的送达方式见[会话说明](#会话说明)。`GetSessionInjections` 按 `plugin:<id>` 分列工具和说明，估算与预览一致。probe 工具 49 tokens，说明 7，未绑定时增加 0。
 
-- 插件通过 `session.bound` 收到会话 ID 和项目根。`host.request` 只能读绑定会话及其委派树，以及正在为其显示面板或视图的会话，`Subscribe` 每次从游标取下一帧。
+- 插件通过 `session.bound` 收到会话 ID 和项目根。协调插件启动或重新绑定时，先收到主对话，再收到它的每个话题（含已归档话题）。新开话题时也通知一次。给协调插件的话题通知带 `topicOf`，值为主对话 ID，话题本身不绑定协调插件。
+- 插件通过 `host.request` 读取绑定会话、正在为其显示面板或视图的会话及它们的本机委派树。主对话绑定的协调插件还可只读所属话题和话题派出的任务，解绑即失去这项权限。用话题或其任务的 ID 调用 `GetDelegationTree` 返回以话题为根的树。`Subscribe` 每次从游标取下一帧。
 - `turn.starting` 和 `turn.ending` 期间时间线用 pluginActivity 显示插件名、阶段和最新进度，钩子执行时轮次保持运行，可取消，不能引导。钩子不限时，失败记为 `plugin`。
 - 声明 `usageHistory` 才能用 `host.request` 查询[用量记录](#用量记录)，范围是本机全部会话，不含对话内容。
 - 插件进程只继承 `PATH`、`HOME` 等基本环境变量，以及 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`ANTIGRAVITY_HOME`、`GROK_HOME` 这几个数据目录，还有 `SSH_AUTH_SOCK` 和代理变量，不含其他密钥。
@@ -353,7 +354,7 @@ tenon session super-agent "$ROOT" --agent-approval follow --clear-role
 
 ## 话题
 
-话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录、负责的项目和插件，但不能分叉或更换上下文，也不能委派，用户 `@搭档` 时例外。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
+话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录和负责的本机项目，创建时只继承非协调插件的绑定。话题不能分叉或更换上下文，也不能委派，用户 `@搭档` 时例外。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
 
 ```sh
 tenon topic open "$ROOT" --title "登录方案" --message "比较两种方案"

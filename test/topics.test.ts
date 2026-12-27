@@ -170,6 +170,30 @@ it("总管和话题换 Runtime 在原会话更换上下文，保留彼此的关�
   expect((await sessions()).sort()).toEqual(before.sort());
 });
 
+it("协调插件收到新话题，重启和重新绑定时先收到主对话再收到所有话题", async () => {
+  const { main, root, home, open, restart } = await setup();
+  const bindings = () => readFileSync(join(home, "plugin-data", "boss", "calls.ndjson"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(call => call.method === "session.bound").map(call => call.params);
+  const parent = { sessionId: main.id, projectRoot: root };
+  const topic = (session: Session) => ({ sessionId: session.id, projectRoot: root, topicOf: main.id });
+  const first = topic(await open());
+  await wait(() => expect(bindings()).toEqual([parent, first]));
+  const next = await restart();
+  await wait(() => expect(bindings()).toEqual([parent, first, parent, first]));
+  const second = topic(await next.open());
+  await wait(() => expect(bindings()).toEqual([parent, first, parent, first, second]));
+  await next.client.request({ type: "UpdateSession", sessionId: first.sessionId, archived: true });
+  const bind = { type: "SetSessionPlugins", sessionId: main.id } as const;
+  await next.client.request({ ...bind, plugins: [] });
+  await next.client.request({ ...bind, plugins: main.plugins! });
+  await wait(() => {
+    const calls = bindings();
+    expect(calls).toHaveLength(8);
+    expect(calls[5]).toEqual(parent);
+    expect(calls.slice(6)).toEqual(expect.arrayContaining([first, second]));
+  });
+});
+
 it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
   const { client, driver, main, open, home, piId, pi, runtime, turns, send, items, root } = await setup();
   await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });

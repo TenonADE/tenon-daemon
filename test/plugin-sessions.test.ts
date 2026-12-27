@@ -4,13 +4,15 @@ import { join } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
+import { readSession } from "../src/core/plugin-sessions.js";
+import { inspect } from "../src/plugins/install.js";
 import { writePrivateJson } from "../src/paths.js";
 import { startDaemon } from "../src/api/server.js";
 import type { RuntimeEvent, TurnCallbacks } from "../src/runtime/driver.js";
 import { elicit } from "../src/runtime/elicitation.js";
 import { tool } from "../src/runtime/items.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { sessionProbe } from "./helpers.js";
+import { bossPlugin, sessionProbe, testCore, testProject } from "./helpers.js";
 import { useCli } from "./cli.js";
 import { launch, subscribe } from "./socket.js";
 
@@ -155,6 +157,57 @@ it("只读命令限直接绑定和本机委派树，解绑撤销可见范围，�
   await client.request({ type: "SendTurn", sessionId: child, text: "after removal" });
   expect(await waiting).toMatchObject(outside);
   expect(await action("read:GetSnapshot:" + child)).toMatchObject(outside);
+});
+
+it("协调插件只读自己主对话的话题和搭档任务，普通绑定、查看主对话和解绑都不授权", async () => {
+  const project = testProject();
+  const { core, call, runtime } = testCore(new FakeRuntime(), project);
+  const signal = new AbortController().signal;
+  for (const path of [bossPlugin(), sessionProbe(false), sessionProbe(true, "extra")]) {
+    const { digest, manifest } = await inspect(path, signal);
+    await core.plugins.install({ type: "InstallPlugin", path, digest }, signal);
+    await core.plugins.setEnabled({ type: "SetPluginEnabled", pluginId: manifest.id, enabled: true });
+  }
+  const open = async (pluginId: string) => {
+    const main = await call({ type: "CreateSession", runtimeId: runtime.id, plugins: [{ pluginId, projectIds: ["work"] }] });
+    if (main.type !== "Session") throw new Error("Expected Domo");
+    const topic = await call({ type: "OpenTopic", sessionId: main.id });
+    if (topic.type !== "Session") throw new Error("Expected topic");
+    return { main, topic };
+  };
+  const { main, topic } = await open("boss");
+  const other = await open("probe");
+  expect(topic.plugins).toEqual([]);
+  await call({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: runtime.id, config: {} } });
+  await call({ type: "SendTurn", sessionId: topic.id, text: "wait", partners: [{ id: "p", name: "审查" }] });
+  const job = await call({ type: "Delegate", sessionId: topic.id, delegationId: "d", partnerId: "p",
+    targetRuntimeId: runtime.id, projectId: "work", canDelegate: false, task: "review", notification: "none" });
+  if (job.type !== "Delegation" || !job.childSessionId) throw new Error("Expected partner task");
+  const action = (pluginId: string, text: string, sessionId?: string) => core.plugins.invoke(
+    { type: "InvokePluginAction", pluginId, actionId: "echo", values: { text } }, { sessionId }, signal);
+  const bind = (plugins: SessionPlugin[]) => call({ type: "SetSessionPlugins", sessionId: main.id, plugins });
+  await bind([...main.plugins!, { pluginId: "extra" }]);
+  for (const id of [topic.id, job.childSessionId]) {
+    for (const type of ["GetSnapshot", "GetDelegationTree", "Subscribe"]) {
+      const read = "read:" + type + ":" + id;
+      expect.soft(await action("boss", read)).toMatchObject({ text: "allowed" });
+      expect(await action("probe", read, main.id)).toMatchObject(outside);
+      expect(await action("extra", read)).toMatchObject(outside);
+    }
+    expect(await action("boss", "send:" + id + ":forbidden")).toMatchObject(outside);
+  }
+  expect(await action("boss", "read:GetSnapshot:" + other.topic.id)).toMatchObject(outside);
+  for (const enabled of [false, true]) await core.plugins.setEnabled({ type: "SetPluginEnabled", pluginId: "boss", enabled });
+  const pending = readSession(core, "boss", { type: "Subscribe", sessionId: topic.id, cursor: core.store.highWater(topic.id) }, signal);
+  await bind([]);
+  await call({ type: "UpdateSession", sessionId: topic.id, title: "新标题" });
+  await expect(pending).rejects.toThrow(outside.text);
+  expect(await action("boss", "read:GetSnapshot:" + job.childSessionId)).toMatchObject(outside);
+  const calls = readFileSync(join(project.path, "plugin-data", "boss", "calls.ndjson"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(call => call.method === "session.bound");
+  // 新开、重新绑定、插件进程重启都只通知自己的话题。
+  const pair = [{ sessionId: main.id }, { sessionId: topic.id, topicOf: main.id }];
+  expect(calls.map(call => call.params)).toMatchObject([...pair, ...pair, ...pair]);
 });
 
 it("声明 usageHistory 的插件能查全部会话的用量，其他命令仍拒绝", async () => {

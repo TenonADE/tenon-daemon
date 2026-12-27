@@ -129,7 +129,9 @@ export class Core {
       return null;
     }, builtins);
     this.plugins.on("ready", id => {
-      for (const session of store.listSessions(undefined, true)) if (bound(session, id)) this.sessionBound(session, id);
+      const sessions = store.listSessions(undefined, true);
+      const topics = Map.groupBy(sessions, session => session.topicOf);
+      for (const session of sessions) if (bound(session, id)) this.sessionBound(session, id, topics.get(session.id));
     });
     // 重启后的补发要等会话绑定的插件就绪或确定启动失败。
     this.plugins.on("plugin", ({ plugin }) => {
@@ -145,7 +147,13 @@ export class Core {
     this.questions = new QuestionReplies(store);
     this.groups = new TaskGroups(this.runs, peers);
     this.topics = new Topics(this.runs, {
-      exclusive: this.exclusive.bind(this), waiting: id => this.waiting(id), opened: session => this.sessionBound(session),
+      exclusive: this.exclusive.bind(this), waiting: id => this.waiting(id),
+      opened: topic => {
+        this.sessionBound(topic);
+        const main = store.session(topic.topicOf!);
+        const coordinator = this.plugins.enabled(main).find(p => p.manifest.contributes.coordinator);
+        if (coordinator?.status === "running") void this.notifyBound(coordinator.manifest.id, topic, main.id);
+      },
       send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
@@ -172,15 +180,23 @@ export class Core {
     for (const id of this.store.work.waitingSessions()) this.notify(id);
   }
 
-  private sessionBound(session: Session, only?: string) {
-    for (const { manifest: { id: pluginId }, status } of this.plugins.enabled(session)) {
-      if (status !== "running" || (only && pluginId !== only)) continue;
-      const notify = async () => {
-        const { rpc } = this.plugins.running(pluginId);
-        const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session) };
-        await rpc.request({ method: "session.bound", params });
-      };
-      void notify().catch(err => this.logger.warn({ err, pluginId }, "Plugin binding notification failed"));
+  private sessionBound(session: Session, only?: string, topics: Session[] = []) {
+    for (const { manifest, status } of this.plugins.enabled(session)) {
+      if (status !== "running" || (only && manifest.id !== only)) continue;
+      void this.notifyBound(manifest.id, session);
+      if (manifest.contributes.coordinator) {
+        for (const topic of topics) void this.notifyBound(manifest.id, topic, session.id);
+      }
+    }
+  }
+
+  private async notifyBound(pluginId: string, session: Session, topicOf?: string) {
+    try {
+      const { rpc } = this.plugins.running(pluginId);
+      const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session), ...(topicOf && { topicOf }) };
+      await rpc.request({ method: "session.bound", params });
+    } catch (err) {
+      this.logger.warn({ err, pluginId }, "Plugin binding notification failed");
     }
   }
 
@@ -768,7 +784,9 @@ export class Core {
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners);
     this.approvals.recheck();
     if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
-      this.sessionBound(result);
+      const topics = this.plugins.coordinates(result.plugins)
+        ? this.store.listSessions(undefined, true).filter(topic => topic.topicOf === result.id) : [];
+      this.sessionBound(result, undefined, topics);
       if (command.type === "SetSessionPlugins" && session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
     }
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
