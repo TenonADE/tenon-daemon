@@ -964,10 +964,10 @@ it.each([true, false])("交接过程中子任务申请审批，接手者能使�
 it("Agent 按名字派给搭档，派活前看得到描述和提示词，派活结果里没有提示词", async () => {
   const { client, files, runtime, sessionId } = await fixture();
   const text = "只看不改，按严重程度列出问题。";
-  await client.request({ type: "SavePartner", partner: { id: "p", name: "代码审查", runtimeId: runtime.id, config: {}, description: "只读审查改动", instructions: text } });
+  await client.request({ type: "SavePartner", partner: { id: "p", name: "代码审查", runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } }, description: "只读审查改动", instructions: text } });
   const mcp = await stdio(files.socket, sessionId);
   const list = await mcp.call("list_runtimes", {});
-  expect(list.partners).toEqual([{ name: "代码审查", runtimeId: runtime.id, config: {}, description: "只读审查改动", instructions: text }]);
+  expect(list.partners).toEqual([{ name: "代码审查", runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } }, description: "只读审查改动", instructions: text }]);
   const job = { delegationId: "d", partner: "代码审查", canDelegate: false, task: "one", notification: "none" };
   const result = await mcp.call("delegate", job);
   expect(result).toMatchObject({ partner: { id: "p", name: "代码审查" } });

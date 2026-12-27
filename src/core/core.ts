@@ -27,7 +27,7 @@ import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
 import type { RuntimeEvent, RuntimeTurn } from "../runtime/driver.js";
-import { requireCapability, requireConfig, type RuntimeRegistry } from "../runtime/registry.js";
+import { requireCapability, requireConfig, requirePartnerConfig, type RuntimeRegistry } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { promptTitle, startTitle } from "./titles.js";
@@ -423,8 +423,7 @@ export class Core {
       }
       case "SavePartner": case "RemovePartner": {
         if (command.type === "SavePartner") {
-          const { runtime } = this.registry.get(command.partner.runtimeId);
-          if (runtime.discoveryStatus === "ready") requireConfig(runtime, command.partner.config);
+          requirePartnerConfig(this.registry.get(command.partner.runtimeId).runtime, command.partner.config);
         }
         const result = command.type === "SavePartner" ? savePartner(this.runs.config, command.partner)
           : removePartner(this.runs.config, command.partnerId);

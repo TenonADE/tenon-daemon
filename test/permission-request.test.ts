@@ -148,7 +148,7 @@ it("等授权期间改或删搭档，重启后同意仍按派出时的配置和�
     const job = { ...command, delegationId: id, partnerId: id };
     expect((await client.request(job)).state).toBe("queued");
   }
-  await client.request({ type: "SavePartner", partner: { ...saved, id: "edited", name: "改名", instructions: "新提示词", config: {} } });
+  await client.request({ type: "SavePartner", partner: { ...saved, id: "edited", name: "改名", instructions: "新提示词", config: { modelId: "demo", options: { effort: "high" } } } });
   await client.request({ type: "SavePartner", partner: { ...saved, id: "moved", name: "moved", runtimeId: otherId } });
   await client.request({ type: "RemovePartner", partnerId: "removed" });
   await daemon.close();
@@ -171,7 +171,7 @@ it("等授权期间改或删搭档，重启后同意仍按派出时的配置和�
 it("不能委派的会话 @ 搭档后派活，等授权时删掉搭档，同意后照常启动", async () => {
   const { client, command, allow, runtimeId } = await setup();
   const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId, projectId: "a", canDelegate: false, config: { permissionMode: "auto" } });
-  await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: command.targetRuntimeId, config: {} } });
+  await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: command.targetRuntimeId, config: { modelId: "demo", options: { effort: "high" } } } });
   await client.request({ type: "SendTurn", sessionId, text: "hello", partners: [{ id: "p", name: "审查" }] });
   const job = { ...command, sessionId, partnerId: "p" };
   expect((await client.request(job)).state).toBe("queued");

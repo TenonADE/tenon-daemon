@@ -1010,7 +1010,7 @@ it("搭档由本机和配对用户管理，互相收到更新，旧客户端不�
   const old = await dial(parsePairingLink(link).publicKey);
   await old.hello();
   const { runtimes } = await local.request({ type: "ListRuntimes" });
-  const partner = { id: "p", name: "审查", runtimeId: runtimes[0]!.id, config: {}, instructions: "只看不改" };
+  const partner = { id: "p", name: "审查", runtimeId: runtimes[0]!.id, config: { modelId: "demo", options: { effort: "high" } }, instructions: "只看不改" };
   const changed = once(local, "partners");
   // 推送先于响应，发起方也会收到。
   expect(await user.call({ type: "SavePartner", partner })).toMatchObject({ type: "PartnersUpdated", partners: [partner] });

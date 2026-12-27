@@ -40,7 +40,8 @@ it("保存、改名和删除搭档，重名、未知 Agent 和不支持的配置
   expect(await c.call({ type: "ListPartners" })).toEqual({ type: "PartnerList", partners: [] });
   expect(await c.save()).toEqual({ type: "PartnerList", partners: [c.partner] });
   await c.save({ id: "q", name: "Tester" });
-  for (const [change, code] of [[{ id: "x" }, "InvalidArguments"], [{ id: "x", name: "tester" }, "InvalidArguments"],
+  for (const [change, code] of [[{ id: "x" }, "PartnerNameTaken"], [{ id: "x", name: "tester" }, "PartnerNameTaken"],
+    [{ config: {} }, "InvalidArguments"], [{ config: { modelId: "demo" } }, "InvalidArguments"],
     [{ config: { modelId: "gone" } }, "InvalidSessionConfig"], [{ config: { modelId: "demo", options: { effort: "max" } } }, "InvalidSessionConfig"]] as const) {
     await expect(c.save(change)).rejects.toMatchObject({ detail: { code } });
   }
@@ -64,7 +65,7 @@ it("派给搭档时由 daemon 填配置和提示词，之后修改、删除和�
   // 发起方的卡片和请求里没有提示词。
   expect(JSON.stringify(c.store.events(c.sessionId, 0, c.store.highWater(c.sessionId)))).not.toContain(text);
 
-  await c.save({ name: "改名", instructions: "新提示词", config: {} });
+  await c.save({ name: "改名", instructions: "新提示词" });
   expect((await c.delegate()).delegation.childSessionId).toBe(child.id);
   await c.call({ type: "RemovePartner", partnerId: "p" });
   expect((await c.delegate()).delegation.partner?.name).toBe("代码审查");
@@ -94,8 +95,8 @@ it("CLI 按名字新建、替换、改名、派活和删除", async () => {
   const { runtime, home, create } = await launch();
   const cli = useCli(home);
   await cli("partner", "save", "审查", "--runtime", runtime.id, "--model", "demo", "--option", "effort=high", "--instructions", text);
-  const { partners } = await cli("partner", "save", "审查", "--runtime", runtime.id, "--rename", "代码审查");
-  expect(partners).toEqual([{ id: expect.any(String), name: "代码审查", runtimeId: runtime.id, config: {} }]);
+  const { partners } = await cli("partner", "save", "审查", "--runtime", runtime.id, "--model", "demo", "--option", "effort=high", "--rename", "代码审查");
+  expect(partners).toEqual([{ id: expect.any(String), name: "代码审查", runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } } }]);
   const session = await create();
   expect(await cli("delegate", "--from", session.id, "--partner", "代码审查", "--task", "one", "--notify", "none"))
     .toMatchObject({ partner: { name: "代码审查" } });
@@ -111,7 +112,7 @@ async function mention(session: { canDelegate?: boolean; delegationTools?: boole
   const daemon = await launch(driver, ...others);
   const { client, runtime, files } = daemon;
   for (const partner of [{ id: "p", name: "审查" }, { id: "q", name: "测试", description: "跑测试", instructions: text }]) {
-    await client.request({ type: "SavePartner", partner: { ...partner, runtimeId: runtime.id, config: {} } });
+    await client.request({ type: "SavePartner", partner: { ...partner, runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } } } });
   }
   const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: "work", ...session });
   const as = async (id = sessionId) => {
@@ -275,7 +276,7 @@ it("对端不支持搭档时，带 @ 的消息和引导都不发出", () => {
 
 it("会话里的 Agent 从搭档列表看提示词，对话列表不重复带，也不能保存或删除搭档", async () => {
   const { runtime, files, client, create } = await launch();
-  const partner: Partner = { id: "p", name: "审查", runtimeId: runtime.id, config: {}, instructions: text };
+  const partner: Partner = { id: "p", name: "审查", runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } }, instructions: text };
   await client.request({ type: "SavePartner", partner });
   const { id: sessionId } = await create();
   const agent = await Client.connect(files.socket, { sessionId });

@@ -263,14 +263,14 @@ export function savePartner(file: string, partner: Partner) {
   const partners = readPartners(file);
   const name = partner.name.toLowerCase();
   if (partners.some(p => p.id !== partner.id && p.name.toLowerCase() === name)) {
-    fail("InvalidArguments", "Another partner already uses this name");
+    fail("PartnerNameTaken", "Another partner already uses this name");
   }
   if (Buffer.byteLength(partner.runtimeId + JSON.stringify(partner.config)) > maxPartnerConfig) {
     fail("InvalidArguments", "Partner configuration exceeds 8 KiB");
   }
   const index = partners.findIndex(p => p.id === partner.id);
   if (index < 0 && partners.length >= maxPartners) {
-    fail("InvalidArguments", `A computer can have at most ${maxPartners} partners. Remove one first`);
+    fail("PartnerLimitReached", `A computer can have at most ${maxPartners} partners. Remove one first`);
   }
   if (index < 0) partners.push(partner);
   else partners[index] = partner;
