@@ -1245,16 +1245,49 @@ it("续发消息只能由派出它的会话用委派键发送，授权降为只�
   await vi.waitFor(() => expect(card().delegation.state).toBe("cancelled"));
 });
 
-it("跨机派出的不通知任务读不到回复时说明原因，不显示对方会话的原文", async () => {
-  const { a, sessionId, connect, send, card, client } = await setup();
+it("跨机派出的不通知任务也能读到最新回复，长回复分页拼完整，连不上时说明原因", async () => {
+  const { a, sessionId, connect, offline, send, card, client } = await setup();
   await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
   await connect();
   await send({ task: "done" });
-  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const ended = (revision: number) => vi.waitFor(() =>
+    expect(card().delegation).toMatchObject({ state: "completed", revision }), { timeout: 5000 });
+  await ended(1);
   const mcp = await Client.connect(paths(a).socket, { sessionId });
   onTestFinished(() => mcp.close());
-  expect(await call(mcp, sessionId, "read_session", { delegationId: "d" }))
-    .toMatchObject({ items: [], note: expect.stringContaining("another computer") });
+  const read = async (args = {}) => await call(mcp, sessionId, "read_session", { delegationId: "d", ...args }) as
+    { items: { text: string }[]; nextCursor?: string; note?: string };
+  const short = await read();
+  expect(short.items).toMatchObject([{ type: "reply", revision: 1, status: "completed", text: expect.stringContaining("done") }]);
+  expect(short).not.toHaveProperty("nextCursor");
+  await call(mcp, sessionId, "send_message", { delegationId: "d", text: "huge" });
+  await ended(2);
+  const full = '🦊中文\n"\\'.repeat(150_000);
+  let page = await read(), text = page.items[0]!.text;
+  for (let i = 0; i < 3; i++) {
+    page = await read({ cursor: page.nextCursor });
+    text = page.items[0]!.text + text;
+  }
+  expect(text.length).toBeGreaterThan(20_000);
+  expect(full.endsWith(text)).toBe(true);
+  expect(await read({ revision: 1 })).toMatchObject({ items: [], note: expect.stringContaining("latest") });
+  await offline();
+  expect(await read()).toMatchObject({ items: [], note: expect.stringContaining("Reply unavailable") });
+}, 20_000);
+
+it("跨机不通知任务运行中断线时说明结果未知", async () => {
+  const { a, sessionId, connect, offline, send, card, client } = await setup();
+  await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
+  await connect();
+  await send({ task: "wait" });
+  await vi.waitFor(() => expect(card().delegation.state).toBe("running"));
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  const read = () => call(mcp, sessionId, "read_session", { delegationId: "d" });
+  expect(await read()).toMatchObject({ items: [], note: "The reply can be read when the task ends." });
+  await offline();
+  await vi.waitFor(() => expect(card()).toMatchObject({ delegation: { state: "unknown" }, reason: "Remote connection lost" }));
+  expect(await read()).toMatchObject({ items: [], note: "The connection to the other computer was lost. The task outcome is currently unknown." });
 });
 
 it("跨机交接沿用原键，审批、发消息、读回执、取消都归新会话", async () => {

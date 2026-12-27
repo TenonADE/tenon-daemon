@@ -196,7 +196,10 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       // 同一搭档可能派过多次，列表里不重复带提示词，要看用 ListPartners。
       return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator || parent.topicOf ? undefined : parent.projectId))
         .filter(session => inside(session)).map(({ partner, ...session }) => ({ ...session, ...(partner && { partner: { id: partner.id, name: partner.name } }) })) };
-    case "ReadDelegation": return readDelegation(store, sessionId, command);
+    case "ReadDelegation": return readDelegation(store, sessionId, command, ({ targetPeerId, childSessionId, projectId }, cursor) => {
+      requireComputer(core.remote?.peers, targetPeerId!);
+      return core.remote!.peers.request(targetPeerId!, { type: "ReadPeerSession", sessionId: childSessionId!, projectIds: [projectId], cursor });
+    });
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
       if (tools !== "on") runs.requirePartner(parent, command);

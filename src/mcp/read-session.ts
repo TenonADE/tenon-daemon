@@ -1,6 +1,6 @@
 import type { Store } from "../storage/store.js";
-import { clipText, receiptSummary, type DelegationItem, type DelegationPage, type ReadDelegation, type SessionItem } from "@tenonade/protocol";
-import { fail } from "../core/errors.js";
+import { clipText, receiptSummary, type Delegation, type DelegationItem, type DelegationPage, type HistoryPage, type ReadDelegation, type SessionItem } from "@tenonade/protocol";
+import { fail, RequestError } from "../core/errors.js";
 
 const maxTurns = 5;
 const maxCharacters = 24_000;
@@ -39,14 +39,16 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
   });
 }
 
+type ReadPeer = (delegation: Delegation, cursor?: string) => Promise<HistoryPage>;
+
 // MCP 只能取这一张卡的回执，不能借接手权限读取原会话的其他消息。
-export function readDelegation(store: Store, sessionId: string, { delegationId, revision, cursor, query }: ReadDelegation): DelegationPage {
+export async function readDelegation(store: Store, sessionId: string, { delegationId, revision, cursor, query }: ReadDelegation,
+  readPeer: ReadPeer): Promise<DelegationPage> {
   const card = store.work.resolve(sessionId, delegationId) ?? fail("NotFound", "Unknown delegation");
   const { parentSessionId, childSessionId, targetPeerId } = card.delegation;
   const page = { type: "DelegationPage" as const, localSessionId: targetPeerId ? undefined : childSessionId };
   if (card.notification === "none") {
-    // 对方会话里的原文没有去掉用户填的密文，不能代替回执。
-    if (targetPeerId) return { ...page, items: [], note: "Replies are not sent back from another computer when notification is none." };
+    if (targetPeerId) return { ...page, ...await remoteReply(card, revision, cursor, query, readPeer) };
     return { ...page, ...sessionPage(silentReply(store, card, revision), cursor, query) };
   }
   const item = revision !== undefined && card.receipt?.revision !== revision
@@ -62,6 +64,32 @@ function silentReply({ work }: Store, { delegation, reason }: DelegationItem, re
   const text = turn.status === "completed" ? work.finalReply(turn.id) : "";
   return [{ id: id + "@" + revision, text, body: text,
     view: { type: "reply", revision, status: turn.status, ...(revision === delegation.revision && { reason }) } }];
+}
+
+// 跨机的不通知任务也没有回执，和 @ 其他电脑的对话一样去那边读，只取最后一条。一次读一页，长回复用游标接着读。
+async function remoteReply({ delegation, reason }: DelegationItem, revision = delegation.revision, cursor: string | undefined,
+  query: string | undefined, readPeer: ReadPeer): Promise<Omit<DelegationPage, "type">> {
+  if (query !== undefined) fail("InvalidArguments", "Search is unavailable for this task. Omit query and page with cursor");
+  const { state: status } = delegation;
+  if (status === "unknown" && reason === "Remote connection lost") {
+    return { items: [], note: "The connection to the other computer was lost. The task outcome is currently unknown." };
+  }
+  if (status !== "completed" && status !== "failed" && status !== "cancelled") return { items: [], note: "The reply can be read when the task ends." };
+  if (revision !== delegation.revision) return { items: [], note: "Only the latest reply can be read from another computer." };
+  if (!revision) return { items: [] };
+  const reply = { type: "reply" as const, revision, status, reason };
+  if (status !== "completed") return { items: [{ ...reply, text: "" }] };
+  try {
+    const { messages, nextCursor } = await readPeer(delegation, cursor);
+    // 游标以 0 结尾时，下一页已是更早的消息。
+    const more = messages.length === 1 && nextCursor && !nextCursor.endsWith(":0");
+    return { items: [{ ...reply, text: messages.at(-1)?.text ?? "" }],
+      ...(more && { nextCursor, note: "Earlier content omitted. Pass nextCursor to continue." }) };
+  } catch (error) {
+    // 发消息前也会查这张卡，读不到正文时只说明原因。
+    if (!(error instanceof RequestError && error.detail.type === "CommandError") || error.detail.code === "InvalidHistoryCursor") throw error;
+    return { items: [], note: "Reply unavailable: " + error.detail.message };
+  }
 }
 
 export function replyEntries({ delegation, receipt }: DelegationItem): Entry[] {
