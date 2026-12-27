@@ -681,7 +681,7 @@ it("交回时带上主对话未结束的委派，ID 能直接用，超过上限�
 
 async function mentionSetup() {
   const c = await setup();
-  const partner = (id: string, name: string) => c.client.request({ type: "SavePartner", partner: { id, name, runtimeId: c.runtime.id, config: {} } });
+  const partner = (id: string, name: string) => c.client.request({ type: "SavePartner", partner: { id, name, runtimeId: c.runtime.id, config: { modelId: "demo", options: { effort: "high" } } } });
   await partner("p", "审查");
   await partner("q", "测试");
   const topic = await c.open();

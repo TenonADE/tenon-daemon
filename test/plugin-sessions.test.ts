@@ -178,7 +178,7 @@ it("协调插件只读自己主对话的话题和搭档任务，普通绑定、�
   const { main, topic } = await open("boss");
   const other = await open("probe");
   expect(topic.plugins).toEqual([]);
-  await call({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: runtime.id, config: {} } });
+  await call({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: runtime.id, config: { modelId: "demo", options: { effort: "high" } } } });
   await call({ type: "SendTurn", sessionId: topic.id, text: "wait", partners: [{ id: "p", name: "审查" }] });
   const job = await call({ type: "Delegate", sessionId: topic.id, delegationId: "d", partnerId: "p",
     targetRuntimeId: runtime.id, projectId: "work", canDelegate: false, task: "review", notification: "none" });

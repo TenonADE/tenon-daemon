@@ -290,6 +290,18 @@ export function requireConfig(runtime: Runtime, config: SessionConfig, session?:
   }
 }
 
+/** 搭档要写明模型，模型能选思考强度时也要写明。Agent 暂时不能用时读不到模型，只看有没有填。 */
+export function requirePartnerConfig(runtime: Runtime, config: SessionConfig) {
+  if (!config.modelId) fail("InvalidArguments", "A partner needs a model");
+  if (runtime.discoveryStatus !== "ready") return;
+  requireConfig(runtime, config);
+  const effort = runtime.models.find(model => model.id === config.modelId)!.optionDescriptors
+    .find(option => option.type === "select" && ["effort", "thinking", "reasoning_effort"].includes(option.id));
+  if (effort?.type === "select" && config.options?.[effort.id] === undefined) {
+    fail("InvalidArguments", `This model needs the option ${effort.id}: ${effort.options.map(option => option.id).join(", ")}`);
+  }
+}
+
 export function requireCapability(runtime: Runtime, capability: Capability, session?: RuntimeSession) {
   if (!runtime.capabilities[capability] || session?.capabilities?.[capability] === false ||
       (capability === "steer" && !session?.steerTurn)) {
