@@ -10,7 +10,7 @@ import type { Continuations } from "../continuations.js";
 import { probeEnv } from "../discovery.js";
 import { encodeImages } from "../images.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
-import { externalSessions, externalTurns, type PromptLog } from "./external.js";
+import { externalSessions, externalTurns, type SessionLog } from "./external.js";
 import { AcpPrompts, type ReadInputs } from "./prompts.js";
 import { AcpConfig, type AcpAccess } from "./config.js";
 import { elicit } from "../elicitation.js";
@@ -69,7 +69,7 @@ interface Options {
   capabilities?: Pick<RuntimeCapabilities, "resume" | "plan" | "contextCompaction">;
   turnUsage?(meta: Fields): unknown;
   toolMeta?: string;
-  promptLog?: PromptLog;
+  sessionLog?: SessionLog;
   importArgs?: string[];
   systemInstructions?: boolean;
   refreshQuota?: RuntimeDriver["refreshQuota"];
@@ -158,7 +158,7 @@ async function readOnly<T>(options: Options, cwd: string, signal: AbortSignal, r
   rpc.incoming = frame => idle(frame, rpc, options.notifications);
   try {
     const { agent, sessions } = await handshake(rpc, signal);
-    if (!sessions.list || agent.loadSession !== true) return [];
+    if (!sessions.list || options.sessionLog?.kind !== "updates" && agent.loadSession !== true) return [];
     return await read(rpc);
   } finally { await rpc.close(); }
 }
@@ -258,9 +258,9 @@ export function createAcpDriver(options: Options): RuntimeDriver {
   return {
     harness, accountId: "default", capabilities, waitForMcpTools: true, systemInstructions: !!options.systemInstructions,
     listExternalSessions: (cwd, signal) => readOnly(options, cwd, signal,
-      rpc => externalSessions(rpc, cwd, signal, options.promptLog)),
+      rpc => externalSessions(rpc, cwd, signal, options.sessionLog)),
     readExternalSession: (cwd, id, signal) => readOnly(options, cwd, signal,
-      rpc => externalTurns(rpc, cwd, id, signal, options.toolMeta)),
+      rpc => externalTurns(rpc, cwd, id, signal, options.toolMeta, options.sessionLog)),
     async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
       try {

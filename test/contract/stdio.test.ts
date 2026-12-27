@@ -1,6 +1,6 @@
 import { fork, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionConfig } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -188,24 +188,58 @@ it("ACP 导入按目录翻页，过滤空会话和注入，回放不启动轮次
   expect(f.children.every(child => child.exitCode === 0)).toBe(true);
 });
 
-it.each(["agy", "grok"])("%s 列表只读到第一条真实输入，导入用原生事件时间", async harness => {
-  const f = fixture(harness, testProject(), "import-time");
+it.each(["import-grok-list", "import-grok"])("Grok 只读原生更新，缺记录也不加载会话 %s", async flavor => {
+  const f = fixture("grok", testProject(), flavor);
   const { project: { path: cwd }, signal } = f.input;
-  vi.stubEnv(harness === "agy" ? "ANTIGRAVITY_HOME" : "GROK_HOME", cwd);
+  vi.stubEnv("GROK_HOME", cwd);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const root = join(cwd, "sessions", encodeURIComponent(cwd));
+  const at = 1_798_000_000_123;
+  const frame = (ms: number, sessionUpdate: string, text: string, method = "session/update") =>
+    JSON.stringify({ timestamp: 1_798_000_000, timestamp_us: 1_798_000_000_000_000, method,
+      params: { _meta: { agentTimestampMs: ms }, update: { sessionUpdate, _meta: { promptIndex: ms < at ? 0 : 1 }, content: { type: "text", text } } } });
+  const hidden = frame(at - 1, "user_message_chunk", "隐藏", "_x.ai/session_notification");
+  for (const id of ["native", "empty", "missing"]) {
+    const dir = join(root, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "summary.json"), '{"updated_at":1,"last_active_at":2}');
+    if (id === "missing") continue;
+    const rows = [hidden, frame(at - 1, "user_message_chunk", "<tenon-event>隐藏</tenon-event>")];
+    if (id === "native") rows.push(frame(at, "user_message_chunk", "原生首句"), frame(at + 1, "agent_message_chunk", "回"),
+      frame(at + 2, "agent_message_chunk", "答"), frame(at + 3, "hook_execution", "", "_x.ai/session_notification"));
+    writeFileSync(join(dir, "updates.jsonl"), rows.join("\n"));
+  }
+  const snapshot = () => readdirSync(root).flatMap(id => readdirSync(join(root, id)).map(file =>
+    [id, file, readFileSync(join(root, id, file))]));
+  const before = snapshot();
+  expect(await f.driver.listExternalSessions!(cwd, signal)).toMatchObject([{ nativeSessionId: "native", firstPrompt: "原生首句" }]);
+  expect(await f.driver.readExternalSession!(cwd, "native", signal)).toMatchObject([{
+    text: "原生首句", startedAt: at, endedAt: at + 2,
+    items: [{ type: "agentMessage", text: "回答", startedAt: at + 1, endedAt: at + 2 }],
+  }]);
+  expect(await f.driver.readExternalSession!(cwd, "missing", signal)).toEqual([]);
+  expect(snapshot()).toEqual(before);
+  expect(f.sent("session/load")).toHaveLength(0);
+  expect(f.launches[0]!.args).toEqual(["agent", "--no-leader", "stdio"]);
+});
+
+it("agy 列表只读到第一条真实输入，导入仍加载会话", async () => {
+  const f = fixture("agy", testProject(), "import-time");
+  const { project: { path: cwd }, signal } = f.input;
+  vi.stubEnv("ANTIGRAVITY_HOME", cwd);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   for (const id of ["native", "empty"]) {
-    const agy = harness === "agy";
-    const dir = agy ? join(cwd, "brain", id, ".system_generated/logs") : join(cwd, "sessions", encodeURIComponent(cwd), id);
+    const dir = join(cwd, "brain", id, ".system_generated/logs");
     mkdirSync(dir, { recursive: true });
     const rows = id === "empty" ? [] : ["<tenon-event>隐藏</tenon-event>", "原生首句", "后文"].map(text =>
-      JSON.stringify(agy ? { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>" }
-        : { method: "session/update", params: { update: { sessionUpdate: "user_message_chunk", content: { type: "text", text } } } }));
-    writeFileSync(join(dir, agy ? "transcript.jsonl" : "updates.jsonl"), rows.join("\n"));
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>" }));
+    writeFileSync(join(dir, "transcript.jsonl"), rows.join("\n"));
   }
   expect(await f.driver.listExternalSessions!(cwd, signal)).toMatchObject([{ nativeSessionId: "native", firstPrompt: "原生首句" }]);
   expect(f.sent("session/load")).toHaveLength(0);
-  expect(f.launches[0]!.args).toEqual(harness === "agy" ? ["acp"] : ["agent", "--no-leader", "stdio"]);
+  expect(f.launches[0]!.args).toEqual(["acp"]);
   const turns = await f.driver.readExternalSession!(cwd, "native", signal);
+  expect(f.sent("session/load")).toHaveLength(1);
   expect(turns[0]).toMatchObject({ startedAt: 10, endedAt: 20, items: [
     { startedAt: 12, endedAt: 13 }, { startedAt: 14, endedAt: 20 }, { startedAt: 16, endedAt: 17 },
   ] });

@@ -73,7 +73,7 @@ for await (const frame of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
-      agentCapabilities: { loadSession: flavor !== "import-no-load", sessionCapabilities: flavor === "legacy" ? {} : {
+      agentCapabilities: { loadSession: flavor !== "import-no-load" && flavor !== "import-grok-list", sessionCapabilities: flavor === "legacy" ? {} : {
         list: flavor.startsWith("import") ? {} : undefined, resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined,
         additionalDirectories: flavor === "directories" ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
@@ -81,9 +81,11 @@ for await (const frame of frames(process.stdin)) {
     const base = { cwd: params.cwd, updatedAt: "2026-12-27T00:00:00Z" };
     reply(params.cursor === "next" ? { sessions: [{ ...base, sessionId: "native" }] } : {
       sessions: [{ ...base, sessionId: "empty", title: "Empty" },
+        ...(flavor.startsWith("import-grok") ? [{ ...base, sessionId: "missing", title: "Missing" }] : []),
         { ...base, sessionId: "other", cwd: params.cwd + "/subdir" }], nextCursor: "next",
     });
   } else if (method === "session/load" && flavor.startsWith("import")) {
+    if (flavor.startsWith("import-grok")) throw new Error("Grok imports must not load sessions");
     if (flavor === "import-fail") {
       send({ id, error: { code: -32603, message: "load failed" } });
       continue;

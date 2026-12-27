@@ -3,10 +3,9 @@ import type { ExternalSession, ExternalTurn } from "../driver.js";
 import { object, string, untilAbort, type Fields, type Stdio } from "../stdio.js";
 import { AcpItems } from "./events.js";
 
-export interface PromptLog {
+export type SessionLog = {
   path(cwd: string, id: string): Promise<string | undefined>;
-  text(row: Fields): string | undefined;
-}
+} & ({ kind: "prompts"; text(row: Fields): string | undefined } | { kind: "updates" });
 
 function userText(text: string) {
   return text.replace(/^<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>[\s\S]*$/u, "$1")
@@ -14,28 +13,21 @@ function userText(text: string) {
     .replace(/^\[Attached: .*\]$/gmu, "").trim();
 }
 
-export function userChunk(update: Fields) {
+function userChunk(update: Fields) {
   const meta = object(update._meta);
   if (meta.hideFromScrollback || meta.syntheticPrompt) return;
   const content = object(update.content);
   if (content.type === "text") return string(content.text);
 }
 
-// 原生记录可用时只读到首条用户输入，避免为列表逐条唤醒会话。空文件和没有记录是两种情况。
-async function firstPrompt(log: PromptLog, cwd: string, id: string, signal: AbortSignal) {
-  const path = await log.path(cwd, id);
+async function* records(path: string | undefined, signal: AbortSignal) {
   if (!path) return;
   const file = await open(path, "r").catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
   if (!file) return;
   try {
-    for await (const line of file.readLines({ signal })) {
-      const text = log.text(JSON.parse(line));
-      const prompt = text && userText(text);
-      if (prompt) return prompt;
-    }
-    return "";
+    for await (const line of file.readLines({ signal })) yield JSON.parse(line) as Fields;
   } finally { await file.close(); }
 }
 
@@ -52,6 +44,8 @@ export class AcpReplay {
 
   constructor(private updatedAt: number, private toolMeta?: string, private preview = false) {}
 
+  get previewReady() { return this.preview && this.turns.length > 0; }
+
   private flush() {
     if (!this.input) return;
     const { text, at } = this.input;
@@ -63,7 +57,7 @@ export class AcpReplay {
   }
 
   read(params: Fields) {
-    if (this.preview && this.turns.length) return;
+    if (this.previewReady) return;
     const update = object(params.update);
     const name = update.sessionUpdate;
     if (name === "available_commands_update" || name === "session_info_update" || name === "usage_update" ||
@@ -121,29 +115,52 @@ async function* sessions(rpc: Stdio, cwd: string, signal: AbortSignal) {
   } while (cursor);
 }
 
-export async function externalSessions(rpc: Stdio, cwd: string, signal: AbortSignal, log?: PromptLog) {
+export async function externalSessions(rpc: Stdio, cwd: string, signal: AbortSignal, log?: SessionLog) {
   const entries: ExternalSession[] = [];
   for await (const entry of sessions(rpc, cwd, signal)) {
     signal.throwIfAborted();
-    let prompt = log && await firstPrompt(log, cwd, entry.nativeSessionId, signal);
-    if (prompt === undefined) {
-      // 同一 ACP 进程并发 load 会相互取代。
-      prompt = (await load(rpc, entry, signal, new AcpReplay(entry.updatedAt, undefined, true)))[0]?.text;
-    }
+    const prompt = await firstPrompt(rpc, entry, signal, log);
     if (prompt) entries.push({ ...entry, firstPrompt: prompt });
   }
   return entries;
 }
 
-export async function externalTurns(rpc: Stdio, cwd: string, id: string, signal: AbortSignal, toolMeta?: string) {
+type Entry = Omit<ExternalSession, "firstPrompt">;
+
+async function firstPrompt(rpc: Stdio, entry: Entry, signal: AbortSignal, log?: SessionLog) {
+  if (log?.kind === "prompts") {
+    const path = await log.path(entry.cwd, entry.nativeSessionId);
+    if (path) {
+      for await (const row of records(path, signal)) {
+        const text = log.text(row);
+        const prompt = text && userText(text);
+        if (prompt) return prompt;
+      }
+      return;
+    }
+  }
+  const turns = await history(rpc, entry, signal, new AcpReplay(entry.updatedAt, undefined, true), log);
+  return turns[0]?.text;
+}
+
+export async function externalTurns(rpc: Stdio, cwd: string, id: string, signal: AbortSignal, toolMeta?: string, log?: SessionLog) {
   for await (const entry of sessions(rpc, cwd, signal)) {
-    if (entry.nativeSessionId === id) return load(rpc, entry, signal, new AcpReplay(entry.updatedAt, toolMeta));
+    if (entry.nativeSessionId === id) return history(rpc, entry, signal, new AcpReplay(entry.updatedAt, toolMeta), log);
   }
   return [];
 }
 
-async function load(rpc: Stdio, entry: Pick<ExternalSession, "cwd" | "nativeSessionId">, signal: AbortSignal, replay: AcpReplay) {
+async function history(rpc: Stdio, entry: Entry, signal: AbortSignal, replay: AcpReplay, log?: SessionLog) {
   const { cwd, nativeSessionId: sessionId } = entry;
+  // Grok 的 load 会追加事件并刷新最近活动时间，缺文件时也不能调用。
+  if (log?.kind === "updates") {
+    for await (const row of records(await log.path(cwd, sessionId), signal)) {
+      if (row.method !== "session/update") continue;
+      replay.read(object(row.params));
+      if (replay.previewReady) break;
+    }
+    return replay.finish();
+  }
   const idle = rpc.incoming;
   rpc.incoming = frame => {
     if (frame.id !== undefined) return idle(frame);

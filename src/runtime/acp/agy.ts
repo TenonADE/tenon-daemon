@@ -21,7 +21,8 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
     harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
     capabilities: { resume: true, plan: false, contextCompaction: false },
     turnUsage: agyTurnUsage,
-    promptLog: {
+    sessionLog: {
+      kind: "prompts",
       path: async (_, id) => (await agyLog(id))?.path,
       text: userInput,
     },

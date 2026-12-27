@@ -68,7 +68,7 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 Pi 只读项目的 JSONL。优先用 `PI_CODING_AGENT_SESSION_DIR`，其次用项目和全局设置的 `sessionDir`，默认在 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）下的 `sessions/<目录编码>/` 查找。用文件头的 `cwd` 核对项目，沿最后一条记录的 `parentId` 链恢复当前分支，保留压缩前的原文和压缩摘要。续聊用文件头的 `id` 调用 `pi --session`。
 
-agy 和 Grok 共用 ACP 导入。握手同时支持列表和加载时，按工作目录分页查询 `session/list`。列表从原生记录读取首条用户输入以排除空会话，缺少记录时串行加载。读取历史用独立进程执行 `session/load`，不挂载 MCP、不发消息、不更改会话设置，拒绝反向请求。按用户消息分轮，优先使用原生时间，agy 没有逐条时间，统一取列表的 `updatedAt`。agy 不提供 IDE 对话。
+agy 和 Grok 通过 ACP 的 `session/list` 按工作目录分页列出对话，按用户消息分轮，排除空会话。Grok 只需支持列表，首条输入和历史都从 `updates.jsonl` 顺序读取，使用 `params._meta.agentTimestampMs` 的毫秒时间。缺少记录的会话跳过，导入期间不调用 `session/load`。agy 还需支持加载，优先从原生记录读取首条输入，缺少记录时串行加载。历史用独立进程执行 `session/load`，不挂载 MCP、不发消息、不更改设置，拒绝反向请求。agy 不提供 IDE 对话和逐条时间，轮次与条目统一取列表的 `updatedAt`。
 
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
