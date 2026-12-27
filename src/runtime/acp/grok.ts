@@ -6,10 +6,11 @@ import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
 import { object, string, untilAbort, type Fields, type Launch, type TurnInbox } from "../stdio.js";
 import type { AcpItems } from "./events.js";
 import { atLeast, createAcpDriver } from "./client.js";
+import { userChunk } from "./external.js";
 import { acpTool } from "./tools.js";
 
 // Grok 的 session_summary 是摘要，标题单独保存在当前会话的 summary.json。
-async function grokTitle(cwd: string, id: string) {
+async function grokFile(cwd: string, id: string, file: string) {
   if (!/^[\w-]+$/.test(id)) return;
   const root = join(process.env.GROK_HOME || join(homedir(), ".grok"), "sessions");
   let group = encodeURIComponent(cwd);
@@ -21,7 +22,13 @@ async function grokTitle(cwd: string, id: string) {
       }
     }
   }
-  const summary = JSON.parse(await readFile(join(root, group, id, "summary.json"), "utf8"));
+  return join(root, group, id, file);
+}
+
+async function grokTitle(cwd: string, id: string) {
+  const path = await grokFile(cwd, id, "summary.json");
+  if (!path) return;
+  const summary = JSON.parse(await readFile(path, "utf8"));
   return string(summary.generated_title);
 }
 
@@ -41,7 +48,14 @@ export function createGrokDriver(command = "grok", launch?: Launch) {
   return createAcpDriver({
     harness: "grok", command, launch, systemInstructions: true,
     capabilities: { resume: true, plan: false, contextCompaction: false },
-    toolMeta: "x.ai/tool",
+    toolMeta: "x.ai/tool", importArgs: ["agent", "--no-leader", "stdio"],
+    promptLog: {
+      path: (cwd, id) => grokFile(cwd, id, "updates.jsonl"),
+      text(row) {
+        const update = object(object(row.params).update);
+        if (row.method === "session/update" && update.sessionUpdate === "user_message_chunk") return userChunk(update);
+      },
+    },
     args(tools) {
       // --allow 必须放在 agent 前。共享进程不接受本次启动的权限规则。
       if (!tools?.length) return ["agent", "stdio"];

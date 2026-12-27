@@ -161,6 +161,76 @@ it.each(["agy", "grok"])("%s 在首轮结束前采用 ACP 推送的标题", asyn
   expect(store.session(sessionId).title).toBe("ACP title");
 });
 
+it("ACP 导入按目录翻页，过滤空会话和注入，回放不启动轮次或更改设置", async () => {
+  const f = fixture("acp", testProject(), "import");
+  const { project: { path: cwd }, signal } = f.input;
+  const updatedAt = Date.parse("2026-12-27T00:00:00Z");
+  expect(await f.driver.listExternalSessions!(cwd, signal)).toEqual([
+    { nativeSessionId: "native", cwd, firstPrompt: "你好", updatedAt },
+  ]);
+  expect(f.sent("session/list").map(frame => frame.params)).toEqual([{ cwd }, { cwd, cursor: "next" }]);
+  const turns = await f.driver.readExternalSession!(cwd, "native", signal);
+  expect(turns.map(t => t.text)).toEqual(["你好", "再问", "插话"]);
+  expect(turns[0]!.items).toMatchObject([
+    { type: "reasoning", text: "思考", status: "completed" },
+    { type: "tool", title: "read", status: "completed", rawInput: "input", content: [{ text: "result" }] },
+    { type: "agentMessage", text: "回答", status: "completed" },
+  ]);
+  expect(turns[2]!.items).toMatchObject([{ type: "agentMessage", text: "结束" }]);
+  for (const turn of turns) {
+    for (const item of [turn, ...turn.items]) expect(item).toMatchObject({ startedAt: updatedAt, endedAt: updatedAt });
+  }
+  expect(f.sent("session/load").map(frame => frame.params)).toEqual(["empty", "native", "native"]
+    .map(sessionId => ({ cwd, sessionId, mcpServers: [] })));
+  expect(f.frames.filter(frame => frame.id === "reverse")).toMatchObject([{ error: { code: -32601 } }, { error: { code: -32601 } }]);
+  expect(f.frames.every(frame => !frame.method || ["initialize", "session/list", "session/load"].includes(String(frame.method)))).toBe(true);
+  expect(f.children).toHaveLength(2);
+  expect(f.children.every(child => child.exitCode === 0)).toBe(true);
+});
+
+it.each(["agy", "grok"])("%s 列表只读到第一条真实输入，导入用原生事件时间", async harness => {
+  const f = fixture(harness, testProject(), "import-time");
+  const { project: { path: cwd }, signal } = f.input;
+  vi.stubEnv(harness === "agy" ? "ANTIGRAVITY_HOME" : "GROK_HOME", cwd);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  for (const id of ["native", "empty"]) {
+    const agy = harness === "agy";
+    const dir = agy ? join(cwd, "brain", id, ".system_generated/logs") : join(cwd, "sessions", encodeURIComponent(cwd), id);
+    mkdirSync(dir, { recursive: true });
+    const rows = id === "empty" ? [] : ["<tenon-event>隐藏</tenon-event>", "原生首句", "后文"].map(text =>
+      JSON.stringify(agy ? { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>" }
+        : { method: "session/update", params: { update: { sessionUpdate: "user_message_chunk", content: { type: "text", text } } } }));
+    writeFileSync(join(dir, agy ? "transcript.jsonl" : "updates.jsonl"), rows.join("\n"));
+  }
+  expect(await f.driver.listExternalSessions!(cwd, signal)).toMatchObject([{ nativeSessionId: "native", firstPrompt: "原生首句" }]);
+  expect(f.sent("session/load")).toHaveLength(0);
+  expect(f.launches[0]!.args).toEqual(harness === "agy" ? ["acp"] : ["agent", "--no-leader", "stdio"]);
+  const turns = await f.driver.readExternalSession!(cwd, "native", signal);
+  expect(turns[0]).toMatchObject({ startedAt: 10, endedAt: 20, items: [
+    { startedAt: 12, endedAt: 13 }, { startedAt: 14, endedAt: 20 }, { startedAt: 16, endedAt: 17 },
+  ] });
+  expect(turns[2]).toMatchObject({ startedAt: 19, endedAt: 21 });
+});
+
+it.each(["legacy", "import-no-load"])("ACP 缺少 list 或 load 时只握手 %s", async flavor => {
+  const f = fixture("acp", testProject(), flavor);
+  expect(await f.driver.listExternalSessions!(f.input.project.path, f.input.signal)).toEqual([]);
+  expect(f.frames.map(frame => frame.method)).toEqual(["initialize"]);
+  expect(f.children[0]!.exitCode).toBe(0);
+});
+
+it.each(["import-wait", "import-fail"])("ACP 回放取消或失败后释放进程 %s", async flavor => {
+  const f = fixture("acp", testProject(), flavor);
+  const stop = new AbortController();
+  const read = f.driver.readExternalSession!(f.input.project.path, "native", stop.signal);
+  if (flavor === "import-wait") {
+    await vi.waitFor(() => expect(f.sent("session/load")).toHaveLength(1));
+    stop.abort();
+  }
+  await expect(read).rejects.toThrow(flavor === "import-wait" ? /abort/i : /load failed/);
+  expect(f.children[0]!.exitCode).toBe(0);
+});
+
 it("Grok 只读当前会话生成的标题，不把摘要当标题", async () => {
   const home = testProject().path;
   vi.stubEnv("GROK_HOME", home);

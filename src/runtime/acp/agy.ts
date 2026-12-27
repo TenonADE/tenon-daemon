@@ -21,6 +21,10 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
     harness: "agy", command, launch, fullAccessFlag: "--dangerously-skip-permissions",
     capabilities: { resume: true, plan: false, contextCompaction: false },
     turnUsage: agyTurnUsage,
+    promptLog: {
+      path: async (_, id) => (await agyLog(id))?.path,
+      text: userInput,
+    },
     // agy 仍可能在启动规则命中后发来 ACP 请求。只处理自己的 MCP 包装和本次许可。
     allowTenon(params, tools) {
       const call = object(params.toolCall);
@@ -78,6 +82,11 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
   });
 }
 
+function userInput(row: Fields) {
+  if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return;
+  return /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
+}
+
 async function startLog(sessionId: string, input: string): Promise<TurnLog> {
   const initial = await agyLog(sessionId);
   const children = new AgyChildren(sessionId, initial?.size ?? 0);
@@ -86,8 +95,7 @@ async function startLog(sessionId: string, input: string): Promise<TurnLog> {
   return {
     async readInputs(confirm) {
       await reader.read(row => {
-        if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return;
-        const text = /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/.exec(row.content)?.[1];
+        const text = userInput(row);
         if (text === undefined) return;
         if (first) {
           // 原生记录会截短较长的输入，首条就是本轮输入。
