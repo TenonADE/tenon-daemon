@@ -200,6 +200,30 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   expect(await mcp.call("cancel", {}, true)).toMatchObject({ code: "InvalidArguments" });
 });
 
+it("不通知的任务也能按任务 ID 读到每一版回复，不唤醒上级", async () => {
+  const { client, driver, runtime, files, sessionId } = await fixture();
+  const mcp = await stdio(files.socket, sessionId);
+  await mcp.call("delegate", { targetRuntimeId: runtime.id, delegationId: "d", canDelegate: false, task: "wait", notification: "none" });
+  await driver.ready.promise;
+  const read = (args = {}) => mcp.call("read_session", { delegationId: "d", ...args });
+  expect((await read()).items).toEqual([]);
+  const settled = (revision: number, state: string) => vi.waitFor(async () =>
+    expect((await mcp.call("get_delegation_tree")).delegations[0]).toMatchObject({ revision, state }));
+  await mcp.call("send_message", { delegationId: "d", text: "first" });
+  await settled(1, "completed");
+  await mcp.call("send_message", { delegationId: "d", text: "second" });
+  await settled(2, "completed");
+  expect((await read()).items).toEqual([{ type: "reply", revision: 2, status: "completed", text: "second" }]);
+  expect((await read({ revision: 1 })).items[0]).toMatchObject({ revision: 1, text: "first" });
+  expect((await read({ query: "second" })).items[0].excerpt).toBe("second");
+  expect(await mcp.call("read_session", { delegationId: "d", revision: 3 }, true)).toMatchObject({ code: "NotFound" });
+  await mcp.call("send_message", { delegationId: "d", text: "wait" });
+  await mcp.call("cancel", { delegationId: "d" });
+  await settled(3, "cancelled");
+  expect((await read()).items[0]).toMatchObject({ revision: 3, status: "cancelled", text: "" });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items.filter(item => item.type !== "delegation")).toEqual([]);
+});
+
 it("给执行中的子会话发消息插进当前轮，刚好结束就新开一轮，送达不明不重发，不支持插话时说明没送达", async () => {
   const { client, driver, runtime, files, sessionId, start } = await fixture();
   const mcp = await stdio(files.socket, sessionId);
