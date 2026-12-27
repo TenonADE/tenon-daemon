@@ -224,9 +224,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       return withSignal(signal, () => externalSessions(sdk, cwd));
     },
     async readExternalSession(cwd, id, signal) {
-      const sdk = await sdkFor(signal);
-      const messages = await withSignal(signal, () => sdk.getSessionMessages(id, { dir: cwd }));
-      return externalTurns(sdk, cwd, id, messages);
+      return externalTurns(await sdkFor(signal), cwd, id, signal);
     },
     listCommands,
     async listRemoteCommands(cwd, signal, query) {

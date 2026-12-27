@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pino } from "pino";
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { Command } from "@tenonade/protocol";
 import { Core } from "../src/core/core.js";
 import { addProject, readProjects } from "../src/paths.js";
@@ -35,47 +36,52 @@ function fixture() {
   const call = (command: Command, requestId?: string) => core.request(request(command, requestId), new AbortController().signal);
   const claude = createClaudeDriver();
   const driver = Object.assign(new FakeRuntime(), {
-    listExternalSessions: claude.listExternalSessions!, readExternalSession: claude.readExternalSession!,
+    listExternalSessions: claude.listExternalSessions!, readExternalSession: vi.fn(claude.readExternalSession!),
   });
   const runtimeId = registry.register(driver).id;
   const info = (sessionId: string, cwd: string, firstPrompt = "hello\nlater") => ({
     sessionId, cwd, firstPrompt, summary: "ignore", lastModified: 100,
   });
-  const entries = [
-    info("a", alias), info("a", main), info("b", sub), info("empty", main, ""), info("unrelated", root),
+  const entries: SDKSessionInfo[] = [
+    info("a", alias), info("a", main), info("b", sub), { ...info("empty", main, ""), summary: "" }, info("unrelated", root),
     { ...info("c", tree), customTitle: "「  feat   demo 」", lastModified: 200 },
     { ...info("assist", main), customTitle: "Tenon Assist" },
   ];
   const listSessions = vi.fn(async (_options: unknown) => entries);
   const frame = (at: number, type: string, content: unknown, meta = {}) => ({
-    type, uuid: String(at), session_id: "c", parent_tool_use_id: null, parent_agent_id: null,
+    type, uuid: String(at), sessionId: "c", isSidechain: false,
     timestamp: new Date(at).toISOString(), message: { id: "m" + at, content }, ...meta,
   });
   const frames = [
-    frame(1, "user", "injected", { isMeta: true }), frame(2, "user", "injected", { is_meta: true }),
+    frame(1, "user", "injected", { isMeta: true }), frame(2, "user", "injected", { isVisibleInTranscriptOnly: true }),
     frame(3, "user", "summary", { isCompactSummary: true }), frame(4, "user", "auto", { origin: { kind: "peer" } }),
     frame(10, "user", "<system-reminder>hidden</system-reminder>hello"),
     frame(12, "assistant", [{ type: "thinking", thinking: "thought" },
       { type: "tool_use", name: "Bash", id: "x", input: { command: "pwd" } }]),
     frame(13, "user", [{ type: "tool_result", tool_use_id: "x", content: "result" }]),
     frame(14, "assistant", [{ type: "tool_use", name: "Agent", id: "child", input: { prompt: "check" } }]),
-    frame(15, "assistant", [{ type: "text", text: "child detail" }], { parent_tool_use_id: "child" }),
+    frame(15, "assistant", [{ type: "text", text: "child detail" }], { isSidechain: true }),
     frame(16, "user", [{ type: "tool_result", tool_use_id: "child", content: "report" }]),
     frame(17, "assistant", [{ type: "text", text: "done" }]),
     frame(18, "user", "<system-reminder>hidden</system-reminder>"),
     frame(20, "user", [{ type: "text", text: "next" }], { isQueuedCommand: true, origin: { kind: "human" } }),
     frame(25, "assistant", [{ type: "tool_use", name: "Read", id: "z", input: {} }]),
   ];
-  const getSessionMessages = vi.fn(async () => frames);
-  const load = vi.spyOn(sdk, "loadClaudeSdk").mockResolvedValue({ listSessions, getSessionMessages } as unknown as sdk.ClaudeSdk);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", root);
+  const dir = join(root, "projects", "project");
+  mkdirSync(dir, { recursive: true });
+  const writeHistory = (rows: unknown[]) => writeFileSync(join(dir, "c.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+  writeHistory(frames);
+  const load = vi.spyOn(sdk, "loadClaudeSdk").mockResolvedValue({ listSessions } as unknown as sdk.ClaudeSdk);
   onTestFinished(async () => {
+    vi.unstubAllEnvs();
     load.mockRestore();
     await core.close();
     store.close();
   });
   const list = { type: "ListImportableSessions", projectId } as const;
   const command = { type: "ImportSession", projectId, runtimeId, nativeSessionId: "c" } as const;
-  return { call, core, store, registry, driver, main, tree, sub, list, command, listSessions, getSessionMessages, entries };
+  return { call, core, store, registry, driver, main, tree, sub, list, command, listSessions, entries, frame, writeHistory };
 }
 
 it("仅用户连接协商后可导入，按实际根目录列举，单个驱动失败不影响其他结果", async () => {
@@ -101,7 +107,7 @@ it("仅用户连接协商后可导入，按实际根目录列举，单个驱动�
 });
 
 it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢复后在原工作树续聊", async () => {
-  const { call, store, driver, tree, list, command, getSessionMessages } = fixture();
+  const { call, store, driver, tree, list, command } = fixture();
   const notify = vi.fn();
   store.lists.on("activity", notify).on("progress", notify);
   const [session, other] = await Promise.all([call(command), call(command)]);
@@ -109,7 +115,7 @@ it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢
   const sessionId = session.id;
   expect(other).toMatchObject({ id: sessionId });
   expect(session).toMatchObject({ projectId: tree, createdAt: 10, updatedAt: 25, workspace: { path: tree } });
-  expect(getSessionMessages).toHaveBeenCalledWith("c", { dir: tree });
+  expect(driver.readExternalSession).toHaveBeenCalledWith(tree, "c", expect.any(AbortSignal));
   expect(store.listSessions()).toHaveLength(1);
   expect(store.lastRun(sessionId)).toMatchObject({ id: session.importedRunId, status: "completed", nativeSessionId: "c" });
   expect(notify).not.toHaveBeenCalled();
@@ -129,9 +135,9 @@ it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢
   expect(await call(list)).toMatchObject({ sessions: [{ nativeSessionId: "a" }] });
   await call({ type: "UpdateSession", sessionId, archived: true });
   expect(await call(list)).toMatchObject({ sessions: [{ nativeSessionId: "c" }, { nativeSessionId: "a" }] });
-  getSessionMessages.mockClear();
+  driver.readExternalSession.mockClear();
   expect(await call(command)).toMatchObject({ id: sessionId });
-  expect(getSessionMessages).not.toHaveBeenCalled();
+  expect(driver.readExternalSession).not.toHaveBeenCalled();
   expect(store.listSessions()).toHaveLength(1);
   expect(store.snapshot(sessionId).items).toEqual(items);
   driver.started.push("c");
@@ -142,6 +148,54 @@ it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢
   expect(driver.started).toEqual(["c"]);
   expect(notify).toHaveBeenCalled();
   expect(store.session(sessionId).updatedAt).toBeGreaterThan(25);
+});
+
+it("两次压缩后没有新输入也按文件顺序导入，忽略断链、重复 UUID、注入和子代理", async () => {
+  const { call, command, store, frame, writeHistory } = fixture();
+  const boundary = (at: number) => frame(at, "system", "", {
+    subtype: "compact_boundary", logicalParentUuid: "missing", compactMetadata: { preTokens: 300, postTokens: 50 },
+  });
+  const first = frame(1, "user", "<kettu-plan>hidden</kettu-plan>\n<environment_context>env</environment_context>first");
+  const reply = frame(2, "assistant", [{ type: "text", text: "one" }]);
+  writeHistory([
+    first, reply, boundary(3), frame(4, "user", "summary", { isCompactSummary: true }),
+    first, reply, boundary(3), frame(5, "user", "child", { isSidechain: true }),
+    frame(6, "assistant", [{ type: "text", text: "detail" }], { isSidechain: true }),
+    frame(7, "user", [{ type: "image" }, { type: "text", text: "second" }], { parentUuid: "missing" }),
+    frame(8, "assistant", [{ type: "text", text: "two" }]), boundary(9),
+    frame(10, "user", "summary", { isCompactSummary: true }),
+    frame(11, "user", "<kettu-plan>hidden</kettu-plan>"),
+  ]);
+  const session = await call(command);
+  if (session.type !== "Session") throw new Error();
+  expect(store.snapshot(session.id).items).toMatchObject([
+    { type: "userMessage", text: "first" }, { type: "agentMessage", text: "one" },
+    { type: "compaction", status: "completed", startedAt: 3, beforeTokens: 300, afterTokens: 50 },
+    { type: "userMessage", text: "second" }, { type: "agentMessage", text: "two" },
+    { type: "compaction", status: "completed", startedAt: 9 },
+  ]);
+  expect(store.activity(session.id)).toMatchObject({ updatedAt: 9, status: "completed", waitingCount: 0 });
+});
+
+it("列表缺首句时用清理后的 summary，编辑工具从磁盘的 toolUseResult 恢复 diff", async () => {
+  const { call, command, store, list, main, entries, frame, writeHistory } = fixture();
+  entries.push({ sessionId: "image", cwd: main, summary: "<kettu-plan>plan</kettu-plan>image", lastModified: 300 });
+  const result = await call(list);
+  if (result.type !== "ListImportableSessionsResult") throw new Error();
+  expect(result.sessions[0]).toMatchObject({ nativeSessionId: "image", title: "image" });
+  writeHistory([
+    frame(1, "user", "edit"),
+    frame(2, "assistant", [{ type: "tool_use", id: "e", name: "Edit", input: { file_path: "a" } }]),
+    frame(3, "user", [{ type: "tool_result", tool_use_id: "e", content: "ok" }], {
+      toolUseResult: { filePath: "a", structuredPatch: [{ oldStart: 1, newStart: 1, lines: ["-old", "+new"] }] },
+    }),
+    frame(4, "assistant", [{ type: "text", text: "done" }]),
+  ]);
+  const session = await call(command);
+  if (session.type !== "Session") throw new Error();
+  expect(store.snapshot(session.id).items[1]).toMatchObject({
+    type: "tool", status: "completed", content: [{ type: "diff", path: "a", additions: 1, deletions: 1 }],
+  });
 });
 
 it("排除 Tenon 自建会话，归档也不作为外部对话恢复", async () => {

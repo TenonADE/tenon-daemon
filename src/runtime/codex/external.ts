@@ -1,4 +1,5 @@
 import type { ExternalSession, ExternalTurn, RuntimeTool } from "../driver.js";
+import { stripUserContext } from "../external-text.js";
 import { blocks, tool } from "../items.js";
 import { object, string } from "../stdio.js";
 import { CodexItems, status } from "./events.js";
@@ -14,10 +15,9 @@ async function* pages(server: AppServer, method: string, params: Fields) {
 }
 
 function userText(value: unknown) {
-  return string(value)?.trim()
-    .replace(/^# AGENTS\.md instructions for [^\n]*\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\s*/u, "")
-    .replace(/^(?:<(environment_context|turn_aborted|subagent_notification|kettu-plan|user_instructions)>[\s\S]*?<\/\1>\s*)+/u, "")
-    .replace(/^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/u, "$1");
+  const text = string(value)?.trim()
+    .replace(/^# AGENTS\.md instructions for [^\n]*\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\s*/u, "");
+  return text && stripUserContext(text);
 }
 
 export async function externalSessions(server: AppServer, cwd: string) {

@@ -64,7 +64,7 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 协商 `sessionImport` 后，用户客户端可用 `ListImportableSessions { projectId }` 列出项目目录和同仓现有工作树根目录的对话。路径按真实目录精确匹配，子目录项目只匹配自身，无项目不支持。用 `ImportSession { projectId, runtimeId, nativeSessionId }` 导入，工作树自动登记为项目。导入前应在终端退出该对话，daemon 不检查占用。
 
-驱动实现 `listExternalSessions(cwd, signal)` 和 `readExternalSession(cwd, nativeSessionId, signal)` 后参与导入。Claude 经 SDK 排除程序调用并读取主对话。Codex 通过独立的 app-server 按工作目录分页列出各提供方的主对话，排除空对话和临时调用，用 `thread/turns/list` 的完整视图按时间顺序读取，轮中插话按用户消息分开。历史按原时间一次落库，子代理只留调用和结果。客户端按 `Session.importedRunId` 跳过历史通知和未读。归档后再次导入恢复原会话。下一条消息通过 `resumeSession` 接续原生 ID。
+驱动实现 `listExternalSessions(cwd, signal)` 和 `readExternalSession(cwd, nativeSessionId, signal)` 后参与导入。Claude 用 SDK 列举并排除程序调用，从 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `projects/*/<sessionId>.jsonl` 按行读取主对话，按 UUID 去重，保留压缩前后的历史和压缩标记。Codex 通过独立的 app-server 按工作目录分页列出各提供方的主对话，排除空对话和临时调用，用 `thread/turns/list` 的完整视图按时间顺序读取，轮中插话按用户消息分开。历史按原时间一次落库，子代理只留调用和结果。客户端按 `Session.importedRunId` 跳过历史通知和未读。归档后再次导入恢复原会话。下一条消息通过 `resumeSession` 接续原生 ID。
 
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
