@@ -867,7 +867,7 @@ it("Bash 心跳带有父工具 ID，轮末只保留命令输出，不创建子�
   expect(getSessionMessages).not.toHaveBeenCalled();
 });
 
-it("只收到子助手回复时仍从原生历史回读任务原文", async () => {
+it("只收到子 Agent 回复时仍从原生历史回读任务原文", async () => {
   const { session } = await open(async function* () {
     yield { ...answer, parent_tool_use_id: "spawn" };
     yield result;

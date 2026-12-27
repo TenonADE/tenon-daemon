@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
+  type HistoryMessage, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -60,15 +60,19 @@ export function checkRequest(saved: Delegate | AcceptRemoteDelegation, command: 
 export class CollaborationStore {
   constructor(private readonly db: DatabaseSync, private readonly attachments: Attachments) {}
 
-  register(command: Delegate, item: DelegationItem) {
+  /** partner 是派出时的搭档，和请求存在一起，不进卡片。等用户授权后按它启动。 */
+  register(command: Delegate, item: DelegationItem, partner?: Partner) {
     this.db.prepare("INSERT INTO delegation_keys(session_id, id, item_id, command) VALUES (?, ?, ?, ?)")
-      .run(command.sessionId, command.delegationId, item.id, JSON.stringify(command));
+      .run(command.sessionId, command.delegationId, item.id, JSON.stringify({ ...command, partner }));
   }
 
   find(sessionId: string, id: string, command?: Delegate) {
     const row = this.db.prepare(cards + " WHERE k.session_id = ? AND k.id = ?").get(sessionId, id);
     if (!row) return;
-    if (command) checkRequest(JSON.parse(String(row.command)), command);
+    if (command) {
+      const { partner: _partner, ...saved } = JSON.parse(String(row.command));
+      checkRequest(saved, command);
+    }
     return card(row);
   }
 
@@ -103,10 +107,11 @@ export class CollaborationStore {
       AND plugin_id IS NULL AND state = 'pending'`).run(to, from, id);
   }
 
-  command(sessionId: string, id: string): Delegate {
+  command(sessionId: string, id: string): { command: Delegate; partner?: Partner } {
     const row = this.db.prepare("SELECT command FROM delegation_keys WHERE session_id = ? AND id = ?").get(sessionId, id);
     if (!row) fail("NotFound", "Unknown delegation");
-    return JSON.parse(String(row.command));
+    const { partner, ...command } = JSON.parse(String(row.command));
+    return { command, partner };
   }
 
   // 授权记录随委派卡持久化。会话换 Run 后仍有效，分叉和子会话各有自己的 ID。
@@ -265,6 +270,12 @@ export class CollaborationStore {
 
   userSpoke(sessionId: string) {
     return !!this.db.prepare(`SELECT 1 FROM items WHERE ${byUser} LIMIT 1`).get(sessionId);
+  }
+
+  /** 用户在这个会话里亲自 @ 过的搭档 ID，按搭档派活的授权只认它。 */
+  mentionedPartners(sessionId: string) {
+    return this.db.prepare(`SELECT DISTINCT json_extract(p.value, '$.id') AS partner FROM items, json_each(payload, '$.partners') p
+      WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
   }
 
   /** 用户在这个会话里亲自输入的原文。 */

@@ -280,7 +280,7 @@ it.each(["手动", "自动"])("%s更换时打不开新的原生会话，继续�
   expect(s.driver.inputs.at(-1)!.text).toMatch(/two[^]*three$/);
 });
 
-it("助手没登录时保留原错误码，失败仍记一条", async () => {
+it("Agent 没登录时保留原错误码，失败仍记一条", async () => {
   const s = await setup();
   await s.send("one");
   vi.spyOn(s.driver, "startSession").mockImplementation(async () => fail("RuntimeNotLoggedIn", "Runtime authentication required"));
@@ -422,7 +422,7 @@ it.each([["更换期间", true], ["平时", false]])("%s到达的回执，轮前
   if (refresh) expect(s.driver.inputs.find(i => i.text.endsWith("next"))!.text).toMatch(/kind="context"[^]*先别发布/);
 });
 
-it.each([["更换期间", "断开", true, false], ["平时", "断开", false, false], ["更换期间", "拒绝", true, true], ["平时", "拒绝", false, true]])("%s到达的回执，助手没回应就%s时保留，整理过的上下文也重新附上", async (_, _how, refresh, refuse) => {
+it.each([["更换期间", "断开", true, false], ["平时", "断开", false, false], ["更换期间", "拒绝", true, true], ["平时", "拒绝", false, true]])("%s到达的回执，Agent 没回应就%s时保留，整理过的上下文也重新附上", async (_, _how, refresh, refuse) => {
   const s = await setup();
   s.driver.drop = { match: 'kind="receipt"', refuse };
   await receipt(s, refresh);
@@ -438,7 +438,7 @@ it.each([["更换期间", "断开", true, false], ["平时", "断开", false, fa
   expect(wakes(s)).toHaveLength(2);
 });
 
-it("助手已经开始回应才断开的，不再重送", async () => {
+it("Agent 已经开始回应才断开的，不再重送", async () => {
   const s = await setup();
   s.driver.drop = { match: 'kind="receipt"', answer: true };
   await receipt(s, false);

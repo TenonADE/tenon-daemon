@@ -44,8 +44,8 @@ export class Approvals {
 
   enabled(parent: Session) {
     const live = this.runs.live.get(parent.id);
-    return this.runs.enabled(parent) && this.runs.approvalEnabled(parent) &&
-      (!live || (live.tools === "on" && (!live.active || live.approval)));
+    return (live ? this.runs.available(parent, live) : this.runs.delegation(parent)) !== "off" && this.runs.approvalEnabled(parent) &&
+      (!live?.active || live.approval);
   }
 
   offer(child: Session, approvalId: string, preview: RemoteApprovalPreview) {

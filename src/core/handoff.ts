@@ -135,9 +135,9 @@ export function collectHandoff(work: CollaborationStore, fromSessionId: string) 
 }
 
 export async function handoffSession(runs: Runs, approvals: Approvals, request: Request, source: Session, command: Handoff, signal: AbortSignal) {
-  const { id: fromSessionId, projectId, workspaceId, plugins, canDelegate } = source;
+  const { id: fromSessionId, projectId, workspaceId, plugins, canDelegate, partner } = source;
   const session: Session = {
-    type: "Session", id: randomUUID(), kind: "main", readOnly: false, projectId, workspaceId, plugins, canDelegate,
+    type: "Session", id: randomUUID(), kind: "main", readOnly: false, projectId, workspaceId, plugins, canDelegate, ...(partner && { partner }),
     runtimeId: command.toRuntimeId, remote: command.remote, config: command.config ?? {}, unattended: false,
   };
   const preference = runs.preference(fromSessionId);

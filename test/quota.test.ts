@@ -22,7 +22,7 @@ function queryDriver() {
   return driver;
 }
 
-it("界面只读，助手查过期额度时并行刷新、共享查询，失败沿用旧值", async () => {
+it("界面只读，Agent 查过期额度时并行刷新、共享查询，失败沿用旧值", async () => {
   const driver = queryDriver();
   const second = Object.assign(queryDriver(), { accountId: "other" as string });
   const { registry, runtime } = testCore(driver);
@@ -116,7 +116,7 @@ it("手动查询卡死且不响应中止，达到独立上限后派活可重试"
   expect(driver.refreshQuota).toHaveBeenCalledTimes(2);
 });
 
-it("重启后助手可读上次的查询和回报，过恢复时间逐窗口丢弃，换号不沿用", async () => {
+it("重启后 Agent 可读上次的查询和回报，过恢复时间逐窗口丢弃，换号不沿用", async () => {
   const driver = queryDriver();
   const passive = Object.assign(new FakeRuntime(), { accountId: "passive" as string });
   passive.capabilities.quotaReport = true;
@@ -156,7 +156,7 @@ it("重启后助手可读上次的查询和回报，过恢复时间逐窗口丢�
   expect((await user.request({ type: "RefreshRuntime", runtimeId })).quota).toBeUndefined();
 });
 
-it("远端目录只有助手调用才在目标机查额度", async () => {
+it("远端目录只有 Agent 调用才在目标机查额度", async () => {
   const driver = queryDriver();
   const fresh = { ...window("weekly", 0.2, "query"), updatedAt: Date.now() };
   driver.refreshQuota.mockResolvedValue([fresh]);

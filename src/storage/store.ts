@@ -11,7 +11,7 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated,
+  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -97,7 +97,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string]; partners: [partners: Partner[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -447,7 +447,7 @@ export class Store {
       .run(source, runId, JSON.stringify(record));
   }
 
-  /** 一个工具条目对应一次调用，流式更新不重复计入，也不含下级子助手。 */
+  /** 一个工具条目对应一次调用，流式更新不重复计入，也不含下级子 Agent。 */
   toolCount(sessionId: string) {
     return Number(this.db.prepare("SELECT count(*) AS n FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'tool'").get(sessionId)!.n);
   }
@@ -469,7 +469,7 @@ export class Store {
     return run;
   }
 
-  /** 只查当前 Run 的最后一轮，换助手后也不能把旧对话自动发给新助手。 */
+  /** 只查当前 Run 的最后一轮，换 Agent 后也不能把旧对话自动发给新 Agent。 */
   canSuggest(sessionId: string, turnId: string) {
     const row = this.db.prepare(`SELECT id, status, json_extract(payload, '$.origin.kind') AS origin FROM turns
       WHERE run_id = (SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1)

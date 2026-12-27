@@ -111,7 +111,7 @@ export async function forkSession(runs: Runs, request: Request, command: ForkSes
   const session: Session = {
     type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: source.projectId, runtimeId: source.runtimeId,
     remote: source.remote, config: source.config, title: title ?? forkTitle(source.title), titleSource: title ? "user" : undefined,
-    canDelegate: source.canDelegate, unattended: false,
+    canDelegate: source.canDelegate, unattended: false, ...(source.partner && { partner: source.partner }),
     ...(source.workspaceId !== undefined && { workspaceId: source.workspaceId }),
   };
   const opened = await openFork(runs, session, sessionId, at, signal, preference, replayBudgetTokens);

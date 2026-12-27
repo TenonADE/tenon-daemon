@@ -97,7 +97,7 @@ it("远程草稿和会话共用清单，未启用、降权、读取失败或离�
   const { id: sessionId } = await create();
   const existing = () => client.request({ type: "ListCommands", sessionId });
   expect(await existing()).toEqual(draft);
-  // 准备换助手时用会话的实际工作目录，列所选助手的命令。
+  // 准备换 Agent 时用会话的实际工作目录，列所选 Agent 的命令。
   const { id: local } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: sourceRuntimeId, config: {} });
   const root = vi.spyOn(Runs.prototype, "projectRoot").mockReturnValue(tempHome());
   expect(await client.request({ type: "ListCommands", sessionId: local, runtimeId, remote })).toEqual(draft);

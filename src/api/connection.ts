@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
+  type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -65,6 +65,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
   }
+  let pendingPartners: Partner[] | undefined;
+  function partnersChanged(partners: Partner[]) {
+    pendingPartners = partners;
+    flushPeers();
+  }
   let scheduled = false;
   function flushPeers() {
     scheduled = false;
@@ -75,6 +80,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         const device = pendingDevice;
         pendingDevice = undefined;
         if (!send({ type: "DeviceUpdated", device })) return;
+      }
+      if (pendingPartners) {
+        const partners = pendingPartners;
+        pendingPartners = undefined;
+        if (!send({ type: "PartnersUpdated", partners })) return;
       }
       for (const [id, peer] of pending) {
         if (output.writableNeedDrain) return;
@@ -128,6 +138,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     watchPeers(false);
     peers.off("grant", grantChanged);
     peers.off("device", deviceChanged);
+    core.store.lists.off("partners", partnersChanged);
     peers.off("routes", sendRoutes);
     clearInterval(routesTimer);
     for (const controller of requests.values()) controller.abort();
@@ -403,6 +414,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
+      if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });
       ready = true;
       if (features.heartbeat) {

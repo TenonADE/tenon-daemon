@@ -19,7 +19,7 @@ function threadRecord(id: string, withName = false) {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(join(process.env.CODEX_SQLITE_HOME || home(), "state_5.sqlite"), { readOnly: true });
-    // 旧索引只有记录路径，回读图片时不能要求它支持子助手名称。
+    // 旧索引只有记录路径，回读图片时不能要求它支持子 Agent 名称。
     const fields = withName ? "rollout_path, agent_path" : "rollout_path";
     const row = db.prepare(`SELECT ${fields} FROM threads WHERE id = ?`).get(id);
     if (typeof row?.rollout_path === "string") return { path: row.rollout_path, agentName: agentName(row.agent_path) };

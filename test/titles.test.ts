@@ -195,7 +195,7 @@ it("原生标题优先，关闭额外生成也接收原生标题，清理换行�
   expect(driver.generateAssist).not.toHaveBeenCalled();
 });
 
-it.each(["看图 [Attached: a.png, saved at /tmp/a.png]", '<tenon-event kind="task">Do something'])("任何助手的原生标题带 Tenon 附加内容时都不采用 %s", async title => {
+it.each(["看图 [Attached: a.png, saved at /tmp/a.png]", '<tenon-event kind="task">Do something'])("任何 Agent 的原生标题带 Tenon 附加内容时都不采用 %s", async title => {
   const driver = titles();
   const start = driver.startSession.bind(driver);
   const readTitle = vi.fn(async () => title);

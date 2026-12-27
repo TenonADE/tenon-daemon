@@ -8,6 +8,7 @@ import { Command, Option } from "commander";
 import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, SetRelay, StreamData, StreamEnd } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
+import { findPartner, sameName } from "../core/partners.js";
 import { parseRemoteProject } from "../core/remote-projects.js";
 import { addProject, baseInstructions, paths, readDirectAssist, readLan, readProjects, readRelay, setDirectAssist, setLan, setRelay } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
@@ -419,7 +420,8 @@ export function program() {
       remoteReferences: args.remoteReference?.map(remoteId).map(({ peerId, id }: ReturnType<typeof remoteId>) => ({ peerId, sessionId: id })),
       attachments: args.attach && await upload(client, args.attach),
     })));
-  configurable(cli.command("delegate").requiredOption("--from <sessionId>").requiredOption("--runtime <id>")
+  configurable(cli.command("delegate").requiredOption("--from <sessionId>").option("--runtime <id>")
+    .option("--partner <name>", "Use a partner's agent, model and instructions")
     .option("--device <deviceId>").option("--peer <peerId>", "Select a peer by pinned public key")
     .option("--source-project <id>", "Managed source project for remote delegation")
     .addOption(new Option("--branch <name>").conflicts("commit")).option("--commit <id>")
@@ -437,11 +439,18 @@ export function program() {
       if (args.task === undefined && !args.stdin && process.stdin.isTTY) throw new Error("Provide a task via --task or stdin");
       const task = args.task ?? await text(process.stdin);
       if (!task) throw new Error("Task cannot be empty");
-      return withClient(client => client.request({
-        type: "Delegate", sessionId: args.from, canDelegate: args.canDelegate === "true", targetRuntimeId: args.runtime, projectId: args.project,
-        targetPeerId: args.peer, targetDeviceId: args.device, sourceProjectId: args.sourceProject, base, fetch: remote ? !!args.fetch : undefined,
-        delegationId: args.id ?? randomUUID(), task, notification: args.notify, config: selection(args),
-      })).catch(error => {
+      if ((args.partner === undefined) === (args.runtime === undefined)) throw new Error("Provide either --partner or --runtime");
+      if (args.partner !== undefined && remote) throw new Error("Partners run on this computer only");
+      return withClient(async client => {
+        const partner = args.partner === undefined ? undefined
+          : findPartner((await client.request({ type: "ListPartners" })).partners, args.partner);
+        return client.request({
+          type: "Delegate", sessionId: args.from, canDelegate: args.canDelegate === "true",
+          targetRuntimeId: partner?.runtimeId ?? args.runtime, partnerId: partner?.id, projectId: args.project,
+          targetPeerId: args.peer, targetDeviceId: args.device, sourceProjectId: args.sourceProject, base, fetch: remote ? !!args.fetch : undefined,
+          delegationId: args.id ?? randomUUID(), task, notification: args.notify, config: selection(args),
+        });
+      }).catch(error => {
         if (!args.fetch && error instanceof RequestError && error.detail.type === "CommandError" &&
             ["RemoteCommitMissing", "RemoteBranchMissing"].includes(error.detail.code)) {
           throw new RequestError({ ...error.detail, message: "Peer lacks the base commit. Push it and retry with --fetch" });
@@ -489,6 +498,21 @@ export function program() {
       if (![sessions, superAgent].every(value => value === "on" || value === "off")) throw new Error("Expected on or off");
       return withClient(client => client.request({ type: "SetAgentApproval", sessions: sessions === "on", superAgent: superAgent === "on" }));
     });
+  const partner = cli.command("partner").description("Manage partners: preset agents for delegated tasks");
+  partner.command("list").action(() => withClient(client => client.request({ type: "ListPartners" })));
+  configurable(partner.command("save <name>").description("Create a partner, or replace the one with this name")
+    .requiredOption("--runtime <id>").option("--rename <name>").option("--description <text>")
+    .addOption(new Option("--instructions <text>").conflicts("instructionsFile")).option("--instructions-file <path>"))
+    .action((name, args) => withClient(async client => {
+      const { partners } = await client.request({ type: "ListPartners" });
+      const instructions = args.instructionsFile === undefined ? args.instructions : await readFile(args.instructionsFile, "utf8");
+      return client.request({ type: "SavePartner", partner: {
+        id: partners.find(p => sameName(p, name))?.id ?? randomUUID(), name: args.rename ?? name, runtimeId: args.runtime,
+        config: selection(args) ?? {}, ...(args.description && { description: args.description }), ...(instructions && { instructions }),
+      } });
+    }));
+  partner.command("remove <name>").action(name => withClient(async client =>
+    client.request({ type: "RemovePartner", partnerId: findPartner((await client.request({ type: "ListPartners" })).partners, name).id })));
   const instructions = cli.command("instructions").description("View or change the built-in instructions added to new sessions");
   instructions.command("status").action(() => print({ base: baseInstructions(paths().config) }));
   instructions.command("set").requiredOption("--base <state>").action(({ base }) => {

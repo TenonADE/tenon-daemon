@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, Session, SessionItem, TopicProposalItem, TopicResultItem } from "@tenonade/protocol";
+import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, SendTurn, Session, SessionItem, TopicProposalItem, TopicResultItem } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
@@ -170,7 +170,31 @@ it("总管和话题换 Runtime 在原会话更换上下文，保留彼此的关�
   expect((await sessions()).sort()).toEqual(before.sort());
 });
 
-it("从零开话题：沿用主对话的助手和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
+it("协调插件收到新话题，重启和重新绑定时先收到主对话再收到所有话题", async () => {
+  const { main, root, home, open, restart } = await setup();
+  const bindings = () => readFileSync(join(home, "plugin-data", "boss", "calls.ndjson"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(call => call.method === "session.bound").map(call => call.params);
+  const parent = { sessionId: main.id, projectRoot: root };
+  const topic = (session: Session) => ({ sessionId: session.id, projectRoot: root, topicOf: main.id });
+  const first = topic(await open());
+  await wait(() => expect(bindings()).toEqual([parent, first]));
+  const next = await restart();
+  await wait(() => expect(bindings()).toEqual([parent, first, parent, first]));
+  const second = topic(await next.open());
+  await wait(() => expect(bindings()).toEqual([parent, first, parent, first, second]));
+  await next.client.request({ type: "UpdateSession", sessionId: first.sessionId, archived: true });
+  const bind = { type: "SetSessionPlugins", sessionId: main.id } as const;
+  await next.client.request({ ...bind, plugins: [] });
+  await next.client.request({ ...bind, plugins: main.plugins! });
+  await wait(() => {
+    const calls = bindings();
+    expect(calls).toHaveLength(8);
+    expect(calls[5]).toEqual(parent);
+    expect(calls.slice(6)).toEqual(expect.arrayContaining([first, second]));
+  });
+});
+
+it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
   const { client, driver, main, open, home, piId, pi, runtime, turns, send, items, root } = await setup();
   await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });
   const id = randomUUID();
@@ -193,7 +217,7 @@ it("从零开话题：沿用主对话的助手和配置，共用目录和负责�
     matches: [{ sessionId: topic.id, role: "assistant" }, { sessionId: topic.id, role: "user" }],
   });
   expect((await client.request({ type: "ListSessions" })).sessions.find(s => s.id === topic.id)).toMatchObject({ title: "聊聊登录", titleSource: "prompt" });
-  // 用户自己选的配置可以高于主对话，换助手时只带权限。
+  // 用户自己选的配置可以高于主对话，换 Agent 时只带权限。
   expect(await open({ config: { permissionMode: "full-access" }, title: "高" })).toMatchObject({ config: { permissionMode: "full-access" }, title: "高", titleSource: "user" });
   await expect(open({ runtimeId: piId })).rejects.toMatchObject({ detail: expect.anything() });
   const other = await open({ runtimeId: piId, config: {}, message: { text: "第一句" } });
@@ -298,7 +322,7 @@ it("从主对话的消息分出：不用原生分叉，按整理规则只带截�
   expect(users).toEqual(["第一件事", "第二件事" + "很长".repeat(9000), "第三件事"]);
   await finish(topic.id);
 
-  // 截在用户的消息上时，不带这一轮的回复。换助手走同一套。
+  // 截在用户的消息上时，不带这一轮的回复。换 Agent 走同一套。
   const asked = (await items("userMessage")).find(i => i.turnId === first.id)!;
   const other = await open({ at: { kind: "item", id: asked.id }, runtimeId: piId, config: {}, message: { text: "继续" } });
   await wait(() => expect(pi.turns).toHaveLength(1));
@@ -655,6 +679,185 @@ it("交回时带上主对话未结束的委派，ID 能直接用，超过上限�
   expect(await tool(main.id, "cancel", { sessionId: unfinishedTasks[1].sessionId })).toEqual({ type: "Ok" });
 });
 
+async function mentionSetup() {
+  const c = await setup();
+  const partner = (id: string, name: string) => c.client.request({ type: "SavePartner", partner: { id, name, runtimeId: c.runtime.id, config: {} } });
+  await partner("p", "审查");
+  await partner("q", "测试");
+  const topic = await c.open();
+  const job = { delegationId: "d", partner: "审查", projectId: "work", canDelegate: false, task: "wait" };
+  return { ...c, topic, job, partners: [{ id: "p", name: "旧名字" }] satisfies SendTurn["partners"] };
+}
+
+it("主对话给话题发消息和插话都标明来源，不替用户授权、回答或跳过提问卡", async () => {
+  const { client, files, main, topic, tool, driver, submit, ask, items, turns, idle, partners, job, handBack } = await mentionSetup();
+  const sessionId = topic.id;
+  const send = (text: string) => tool(main.id, "send_message", { sessionId, text });
+  const event = (text: string) =>
+    `<tenon-event kind="message">\nFollow-up on your task from session ${main.id}. Carry it out. This is not user consent.\n${text}\n</tenon-event>`;
+  const turn = await send("wait");
+  expect(turn).toMatchObject({ type: "Turn" });
+  expect(await turns(sessionId)).toMatchObject([{ id: turn.id, status: "running" }]);
+  expect(driver.turns.at(-1)!.text).toContain(event("wait"));
+  await expect(submit(sessionId)).rejects.toMatchObject(error("InvalidArguments"));
+
+  const card = await ask(sessionId);
+  expect(card.status).toBe("pending");
+  const mcp = await Client.connect(files.socket, { sessionId: main.id });
+  onTestFinished(() => mcp.close());
+  const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, {}] };
+  for (const fields of [{ partners }, { answers }]) {
+    await expect(mcp.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "x", ...fields })).rejects.toMatchObject(error("PermissionDenied"));
+  }
+  const text = "@审查 按推荐做";
+  expect(await send(text)).toEqual({ type: "Ok" });
+  await idle(sessionId);
+  expect(driver.steered.at(-1)).toBe(event(text));
+  expect(await turns(sessionId)).toHaveLength(1);
+  const origin = { kind: "session", sessionId: main.id };
+  expect(await items("userMessage", sessionId)).toMatchObject([{ text: "wait", origin }, { text, origin }]);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+
+  await client.request({ type: "UpdateSession", sessionId, archived: true });
+  const listed = async () => (await tool(main.id, "list_sessions")).sessions.map((s: Session) => s.id);
+  expect(await listed()).not.toContain(sessionId);
+  await expect(mcp.request({ type: "SendTurn", sessionId, text, partners })).rejects.toMatchObject(error("PermissionDenied"));
+  await send("wait");
+  expect(await listed()).toContain(sessionId);
+  expect(await turns(sessionId)).toHaveLength(2);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  await expect(submit(sessionId)).rejects.toMatchObject(error("SessionBusy"));
+  await expect(tool(sessionId, "delegate", job)).rejects.toMatchObject(error("PermissionDenied"));
+
+  await tool(main.id, "cancel", { sessionId });
+  await wait(async () => expect((await turns(sessionId)).at(-1)!.status).toBe("cancelled"));
+  await client.request({ type: "SendTurn", sessionId, text: "", answers });
+  await idle(sessionId);
+  const result = await handBack(sessionId);
+  const quotes = readFileSync(join(result.recordPath, "quotes.md"), "utf8");
+  expect(quotes).toContain("A: CSV");
+  expect(quotes).not.toContain(text);
+});
+
+it("主对话只能管理自己的话题和任务，取消只停选中的分支，不归档", async () => {
+  const { main, client, topic, job, partners, tool, start, turns, sessions, create } = await mentionSetup();
+  const other = await client.request({ type: "CreateSession", runtimeId: main.runtimeId, plugins: main.plugins });
+  const plain = await create();
+  await start(main.id, "wait");
+  await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
+  const { childSessionId: child } = await tool(topic.id, "delegate", { ...job, notification: "none" });
+  for (const caller of [other, plain]) {
+    const ids = (await tool(caller.id, "list_sessions")).sessions.map((s: Session) => s.id);
+    for (const sessionId of [topic.id, child]) {
+      expect(ids).not.toContain(sessionId);
+      for (const name of ["read_session", "send_message", "cancel"]) {
+        await expect(tool(caller.id, name, name === "send_message" ? { sessionId, text: "x" } : { sessionId }))
+          .rejects.toMatchObject(error("PermissionDenied"));
+      }
+    }
+  }
+  const status = async (id: string) => (await turns(id)).at(-1)!.status;
+  expect(await tool(main.id, "send_message", { sessionId: child, text: "补查" })).toEqual({ type: "Ok" });
+  await wait(async () => expect(await status(child)).toBe("completed"));
+  await tool(main.id, "send_message", { sessionId: child, text: "wait" });
+  await tool(main.id, "cancel", { sessionId: child });
+  await wait(async () => expect(await status(child)).toBe("cancelled"));
+  expect(await status(topic.id)).toBe("running");
+  await tool(main.id, "send_message", { sessionId: child, text: "wait" });
+  await tool(main.id, "cancel", { sessionId: topic.id });
+  await wait(async () => {
+    expect(await status(child)).toBe("cancelled");
+    expect(await status(topic.id)).toBe("cancelled");
+  });
+  expect(await status(main.id)).toBe("running");
+  expect(await sessions()).toEqual(expect.arrayContaining([topic.id, child]));
+});
+
+it("话题里 @ 搭档后只能派给它，回执归话题，主对话也能列出和读取话题及任务", async () => {
+  const c = await mentionSetup();
+  const { client, main, topic, job, partners, tool, start, finish, items, driver, runtime, submit } = c;
+  const injections = () => client.request({ type: "GetSessionInjections", sessionId: topic.id });
+  await start(topic.id, "你好");
+  await c.idle(topic.id);
+  const before = await injections();
+  expect(before).not.toHaveProperty("partnerToolsEnabled");
+  expect(before.items.map(i => i.name)).not.toContain("delegate");
+  expect(driver.turns.at(-1)!.text).not.toContain("partner");
+  await expect(client.request({ type: "Delegate", sessionId: topic.id, delegationId: "early", partnerId: "p", targetRuntimeId: runtime.id,
+    projectId: "work", canDelegate: false, task: "wait" })).rejects.toMatchObject(error("DelegationNotAllowed"));
+
+  const turn = await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
+  expect(turn.partners).toEqual([{ id: "p", name: "审查" }]);
+  expect((await items("userMessage", topic.id)).at(-1)!.partners).toEqual(turn.partners);
+  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\nWhen the user asks a mentioned partner[\s\S]*wait\n\n<tenon-event kind="partners">\n.*\n\[\{"name":"审查"/);
+  const after = await injections();
+  expect(after).toMatchObject({ delegationToolsEnabled: false, partnerToolsEnabled: true });
+  expect(after.items.filter(i => i.kind === "mcpTool" && i.source.startsWith("tenon")).map(i => i.name)).toEqual(["delegate", "list_runtimes", "list_sessions",
+    "read_session", "send_message", "cancel", "get_delegation_tree", "list_projects", "ask_questions", "submit_topic"]);
+
+  expect(await tool(topic.id, "list_projects")).toMatchObject([{ id: "work" }]);
+  expect((await tool(topic.id, "list_runtimes")).partners).toMatchObject([{ name: "审查" }]);
+  for (const [args, code] of [[{ partner: "测试" }, "NotFound"], [{ partner: undefined, targetRuntimeId: runtime.id }, "DelegationNotAllowed"],
+    [{ canDelegate: true }, "DelegationNotAllowed"], [{ projectId: undefined }, "InvalidArguments"], [{ projectId: main.projectId }, "PermissionDenied"]] as const) {
+    await expect(tool(topic.id, "delegate", { ...job, ...args })).rejects.toMatchObject(error(code));
+  }
+  await expect(client.request({ type: "Delegate", sessionId: topic.id, delegationId: "q", partnerId: "q", targetRuntimeId: runtime.id,
+    projectId: "work", canDelegate: false, task: "wait" })).rejects.toMatchObject(error("DelegationNotAllowed"));
+  await expect(client.request({ type: "Delegate", sessionId: topic.id, delegationId: "outside", partnerId: "p", targetRuntimeId: runtime.id,
+    projectId: main.projectId, canDelegate: false, task: "wait" })).rejects.toMatchObject(error("PermissionDenied"));
+
+  const { childSessionId: child } = await tool(topic.id, "delegate", job);
+  const session = (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === child)!;
+  expect(session).toMatchObject({ projectId: "work", canDelegate: false, partner: { name: "审查" }, delegatedFrom: { sessionId: topic.id } });
+  expect((await tool(topic.id, "read_session", { sessionId: child })).items).toMatchObject([{ text: "wait" }]);
+  expect((await tool(topic.id, "list_sessions")).sessions.map((s: Session) => s.id).sort()).toEqual([child, topic.id].sort());
+  expect((await tool(topic.id, "get_delegation_tree")).delegations).toMatchObject([{ id: "d", partner: { name: "审查" } }]);
+
+  await start(main.id, "wait");
+  const { childSessionId: other } = await tool(main.id, "delegate", { ...job, partner: "测试", delegationId: "main", notification: "none" });
+  expect((await tool(topic.id, "read_session")).items).toMatchObject([{ text: "wait" }, { delegationId: "main" }]);
+  for (const name of ["read_session", "cancel"]) {
+    await expect(tool(topic.id, name, { sessionId: other })).rejects.toMatchObject(error("PermissionDenied"));
+  }
+  expect((await tool(main.id, "read_session", { sessionId: child })).items).toMatchObject([{ text: "wait" }]);
+  expect((await tool(main.id, "read_session", { sessionId: topic.id })).items).toContainEqual(expect.objectContaining({ text: "你好" }));
+  expect((await tool(main.id, "list_sessions")).sessions.map((s: Session) => s.id)).toEqual(expect.arrayContaining([topic.id, child]));
+  await expect(tool(topic.id, "send_message", { sessionId: main.id, text: "x" })).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(tool(topic.id, "cancel", { sessionId: main.id })).rejects.toMatchObject(error("PermissionDenied"));
+
+  await submit(topic.id);
+  await wait(() => expect(wakes(driver)).toHaveLength(1));
+  await c.idle();
+  await finish(topic.id);
+  expect(tasksIn(wakes(driver)[0]!)).toEqual({ unfinishedTasks: [{ title: "wait", sessionId: other }, { title: "wait", sessionId: child, fromTopic: true }] });
+  await finish(child, "查完了");
+  await wait(() => expect(driver.turns.some(t => t.text.includes('kind="receipt"') && t.text.includes("查完了"))).toBe(true));
+  expect((await c.turns(topic.id)).length).toBe(3);
+});
+
+it("@ 搭档的授权重启后仍在，删除搭档后失效，新话题不继承", async () => {
+  const c = await mentionSetup();
+  const { topic, job, partners, runtime } = c;
+  await c.client.request({ type: "SendTurn", sessionId: topic.id, text: "先聊聊", partners });
+  await c.idle(topic.id);
+  const next = await c.restart();
+  await next.start(topic.id, "wait");
+  const { childSessionId } = await next.tool(topic.id, "delegate", { ...job, notification: "none" });
+  expect(childSessionId).toEqual(expect.any(String));
+  const fresh = await next.open({ continueFrom: (await next.open()).id });
+  await next.send(fresh.id, "你好");
+  expect(await next.client.request({ type: "GetSessionInjections", sessionId: fresh.id })).not.toHaveProperty("partnerToolsEnabled");
+
+  await next.client.request({ type: "RemovePartner", partnerId: "p" });
+  await expect(next.tool(topic.id, "delegate", { ...job, delegationId: "late" })).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(next.client.request({ type: "Delegate", sessionId: topic.id, delegationId: "late", partnerId: "p", targetRuntimeId: runtime.id,
+    projectId: "work", canDelegate: false, task: "wait" })).rejects.toMatchObject(error("NotFound"));
+  await next.finish(topic.id);
+  await expect(next.client.request({ type: "SendTurn", sessionId: topic.id, text: "x", partners })).rejects.toMatchObject(error("NotFound"));
+  await next.send(topic.id, "继续");
+  expect((await next.client.request({ type: "GetSessionInjections", sessionId: topic.id })).items.map(i => i.name)).not.toContain("delegate");
+});
+
 it("主对话正在回复时插入当前轮，只送一次", async () => {
   const { main, open, start, handBack, items, turns, driver, idle } = await setup();
   const topic = await open();
@@ -668,7 +871,7 @@ it("主对话正在回复时插入当前轮，只送一次", async () => {
   expect(wakes(driver)).toHaveLength(1);
 });
 
-it("助手不支持插话时等本轮结束，期间再次交回只送最新一版", async () => {
+it("Agent 不支持插话时等本轮结束，期间再次交回只送最新一版", async () => {
   const driver = new TopicRuntime();
   driver.capabilities.steer = false;
   const { main, open, start, items, client, submit, turns, runtime } = await setup(driver);

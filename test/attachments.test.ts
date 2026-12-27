@@ -92,7 +92,7 @@ it("只发图片也能开始一轮，模型收到图片和路径，时间线只�
   expect([...store.work.messages(sessionId)][0]!.message).toMatchObject({ role: "user", text: lines });
 });
 
-it("插话带附件，助手不支持图片时只给路径", async () => {
+it("插话带附件，Agent 不支持图片时只给路径", async () => {
   const { create, call, store, driver, upload, path } = setup(false);
   const { id: sessionId } = await create();
   const open = vi.spyOn(driver, "startSession");

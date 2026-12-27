@@ -33,16 +33,24 @@ export async function readSession(core: Core, pluginId: string, command: GetSnap
   const check = () => {
     let owner = session;
     while (owner.parentSessionId) owner = store.session(owner.parentSessionId);
+    const path = links.path(owner);
+    const root = path.length === 1 ? owner : store.session(path[0]!);
+    // 只有主对话当前绑定的协调插件能跨到话题。用任务 ID 查树时仍以话题为根。
+    if (root.topicOf) {
+      const binding = bound(store.session(root.topicOf), pluginId);
+      if (binding && core.plugins.coordinates([binding])) return root;
+    }
     // 用户打开了这个任务的面板或视图时，插件可以读它和它派出的任务。
-    if (!core.plugins.viewing(pluginId, sessionId) && !links.path(owner).some(id =>
+    if (!core.plugins.viewing(pluginId, sessionId) && !path.some(id =>
       bound(store.session(id), pluginId) || core.plugins.viewing(pluginId, id))) {
       fail("PermissionDenied", "Session outside plugin scope");
     }
+    return session;
   };
-  check();
+  const treeRoot = check();
   if (command.type === "GetSnapshot") return store.snapshot(sessionId);
   if (command.type === "GetDelegationTree") {
-    const tree = links.tree(session, core.deviceId);
+    const tree = links.tree(treeRoot, core.deviceId);
     return core.remote ? core.remote.merge(tree) : tree;
   }
 

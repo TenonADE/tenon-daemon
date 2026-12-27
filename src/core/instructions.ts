@@ -19,6 +19,8 @@ export const questionPrompt = "Use ask_questions for up to 4 independent decisio
 export const resultPrompt = "This task was delegated by a Super Agent. Before finishing, call submit_result once with the outcome, a short summary, open issues, and any decision needed.";
 export const resultReminder = "The last turn ended without a result. Call submit_result now with the outcome, a short summary, open issues, and any decision needed. Do not start new work.";
 
+export const partnerPrompt = "When the user asks a mentioned partner to do something, don't do it yourself: use delegate's partner field, or say why not. It gets its instructions automatically, so do not repeat them. Otherwise judge from the user's words. You may delegate to them for the rest of this conversation, even if told to leave delegation to others. If you could not delegate before, other targets are refused and canDelegate must be false.";
+
 export const steerReferences = "Read these sessions with read_session. Only if the user asks, reply once with send_message.";
 
 export function basePrompt(tools: boolean) {

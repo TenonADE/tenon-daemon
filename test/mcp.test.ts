@@ -75,6 +75,18 @@ it("MCP 定义、插件说明、回执和回放模板不含 CJK，正文原样�
   expect(notificationText({ id: "d", notification: "after_turn", receipt: long })).not.toMatch(cjk);
 });
 
+it("只有协调会话的会话管理工具说明提到自己的话题和任务", () => {
+  for (const tools of [definitions(true, false), definitions(true, false, false, false, true, false, false, false, true),
+    definitions(true, false, false, false, true, false, false, true)]) {
+    const main = tools.some(t => t.name === "propose_topics");
+    for (const name of ["list_sessions", "read_session", "send_message", "cancel"]) {
+      const description = tools.find(t => t.name === name)!.description;
+      expect(description.includes("topics")).toBe(main);
+      if (main) expect(description).toContain("tasks");
+    }
+  }
+});
+
 it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => {
   const { client, files, sessionId, start, create } = await fixture(false);
   const get = () => client.request({ type: "GetSessionInjections", sessionId });
@@ -452,19 +464,19 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
     expect(catalog.totalEstimatedTokens).toBe(expected);
     return JSON.stringify(tools);
   };
-  const original = await measure(776);
+  const original = await measure(853);
   // 本机七个工具的紧凑 JSON，包括属性顺序。
-  expect(createHash("sha256").update(original).digest("hex")).toBe("94577d86a0d4d47c96964c89d806a5e1a1246484ae4f7a0d5ae8f98b0272873e");
+  expect(createHash("sha256").update(original).digest("hex")).toBe("68388361b3d07a5647b0d4720396917972e0018d7f3b37c9e92e09e503e0a012");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await measure(883);
+  await measure(960);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await vi.waitFor(() => expect(a.daemon.peers.status(peerId)?.error).toBe("RemoteDelegationDisabled"), { timeout: 4000 });
-  await measure(883);
+  await measure(960);
   expect(await mcp.call("list_runtimes", { includeRemote: true })).toEqual({ type: "DelegationTargets", targets: [] });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  expect(await measure(776)).toBe(original);
+  expect(await measure(853)).toBe(original);
 });
 
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
@@ -943,4 +955,20 @@ it.each([true, false])("交接过程中子任务申请审批，接手者能使�
   const owner = await stdio(files.socket, id);
   await owner.call("approve", args);
   expect(await approval()).toMatchObject({ status: "answered", decidedByAgent: { sessionId: id } });
+});
+
+it("Agent 按名字派给搭档，派活前看得到描述和提示词，派活结果里没有提示词", async () => {
+  const { client, files, runtime, sessionId } = await fixture();
+  const text = "只看不改，按严重程度列出问题。";
+  await client.request({ type: "SavePartner", partner: { id: "p", name: "代码审查", runtimeId: runtime.id, config: {}, description: "只读审查改动", instructions: text } });
+  const mcp = await stdio(files.socket, sessionId);
+  const list = await mcp.call("list_runtimes", {});
+  expect(list.partners).toEqual([{ name: "代码审查", runtimeId: runtime.id, config: {}, description: "只读审查改动", instructions: text }]);
+  const job = { delegationId: "d", partner: "代码审查", canDelegate: false, task: "one", notification: "none" };
+  const result = await mcp.call("delegate", job);
+  expect(result).toMatchObject({ partner: { id: "p", name: "代码审查" } });
+  expect(JSON.stringify(result)).not.toContain(text);
+  expect(await mcp.call("delegate", { ...job, delegationId: "x", partner: "没有" }, true)).toMatchObject({ code: "NotFound" });
+  expect(await mcp.call("delegate", { ...job, delegationId: "x", targetRuntimeId: runtime.id }, true)).toMatchObject({ code: "InvalidArguments" });
+  expect(await mcp.call("delegate", { ...job, delegationId: "x", partner: undefined }, true)).toMatchObject({ code: "InvalidArguments" });
 });

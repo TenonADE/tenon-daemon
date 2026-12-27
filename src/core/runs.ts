@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentApprovalEnabled, clipText, delegationToolsEnabled } from "@tenonade/protocol";
-import type { PluginInfo, PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
+import type { Delegate, ManagedRemoteProject, PluginInfo, PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
 import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
-import { agentApproval, baseInstructions, instructionSettings, paths, checkScratch, readDelegation, setDelegation } from "../paths.js";
+import { agentApproval, baseInstructions, instructionSettings, paths, checkScratch, readDelegation, readPartners, setDelegation } from "../paths.js";
 import { trustedTools } from "../runtime/tenon-tools.js";
 import { RemoteDriver } from "../runtime/remote.js";
 import type { PeerRuntimes } from "../peers/runtimes.js";
@@ -22,7 +22,7 @@ import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { remoteProjectId } from "./remote-projects.js";
 import { estimate, tenonEvent } from "./history.js";
-import { basePrompt, domoDelegation, join, missing, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
+import { basePrompt, domoDelegation, join, missing, partnerPrompt, questionPrompt, resultPrompt, same, topicPrompt, type Instruction, type Instructions } from "./instructions.js";
 import type { Timeline } from "./timeline.js";
 import type { startTitle } from "./titles.js";
 
@@ -50,12 +50,17 @@ export interface ActiveTurn {
   refused?: boolean;
 }
 
+/** 会话的委派工具。partners 只能派给用户 @ 过的搭档。 */
+type DelegationMode = "on" | "partners" | "off";
+
 export interface LiveRun {
   run: Run;
   runtime: Runtime;
   native: RuntimeSession;
   // 同一 Run 已确认不可用时，不随每次发送重新等待清单。
-  tools: "on" | "off" | "unavailable";
+  tools: DelegationMode | "unavailable";
+  /** 用户在这个会话里 @ 过的搭档 ID。 */
+  partners: string[];
   pluginTools: PluginManifest[];
   approval: boolean;
   coordinator: boolean;
@@ -73,6 +78,8 @@ export interface LiveRun {
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
   requireTools?: boolean; references?: boolean;
+  /** 即将发出的消息里新 @ 的搭档 ID，还没有保存。 */
+  partners?: string[];
 };
 
 /** agent 提交的内容会存进其他会话。屏蔽密文可能让文字变长，重新截到协议上限。 */
@@ -130,7 +137,12 @@ export class Runs {
       dirname(this.projectRoot(session)) === resolve(dirname(this.config), "agents");
   }
 
-  scope(session: Session) {
+  scope(session: Session): { projectId: string; projectIds: string[]; remoteProjects: ManagedRemoteProject[]; coordinator: boolean } {
+    // 话题只借用主对话负责的本机项目。
+    if (session.topicOf) {
+      const { projectIds } = this.scope(this.store.session(session.topicOf));
+      return { projectId: session.projectId, projectIds, remoteProjects: [], coordinator: false };
+    }
     const coordinator = this.plugins.enabled(session).find(p => p.manifest.contributes.coordinator);
     const binding = session.plugins?.find(p => p.pluginId === coordinator?.manifest.id);
     const { projectIds: projects, remoteProjects = [] } = binding ?? {};
@@ -177,7 +189,7 @@ export class Runs {
     const tools = this.pluginTools(session);
     return (live.tools !== "unavailable" && live.questionCards !== this.questionCards(session)) ||
       live.coordinator !== this.scope(session).coordinator ||
-      (live.tools === "on" && live.approval !== this.approvalEnabled(session)) ||
+      ((live.tools === "on" || live.tools === "partners") && live.approval !== this.approvalEnabled(session)) ||
       tools.length !== live.pluginTools.length || tools.some((m, i) => m !== live.pluginTools[i]);
   }
 
@@ -203,16 +215,44 @@ export class Runs {
     return delegationToolsEnabled(session, this.global().enabled, preference);
   }
 
+  /** 用户在这个会话里 @ 过、现在还在的搭档。added 是即将发出的消息里新 @ 的。 */
+  mentioned(session: Session, added: string[] = []) {
+    const ids = [...this.live.get(session.id)?.partners ?? this.store.work.mentionedPartners(session.id), ...added];
+    return ids.length ? readPartners(this.config).filter(p => ids.includes(p.id)) : [];
+  }
+
+  /** 会话应有的委派工具。没有完整权限的，用户 @ 过搭档才给。 */
+  delegation(session: Session, preference?: boolean, added?: string[]): DelegationMode {
+    if (this.enabled(session, preference)) return "on";
+    return !session.readOnly && this.mentioned(session, added).length ? "partners" : "off";
+  }
+
+  /** 这个 Run 现在能用的委派工具，不超过打开时注入的。 */
+  available(session: Session, { tools, partners }: Pick<LiveRun, "tools" | "partners">, preference?: boolean): DelegationMode {
+    if (tools !== "on" && tools !== "partners") return "off";
+    const current = this.delegation(session, preference, partners);
+    return current === "on" ? tools : current;
+  }
+
+  /** 没有完整权限的会话每次派活都在这里核对：只能派给用户 @ 过的搭档，子会话不能再派。 */
+  requirePartner(session: Session, { partnerId, canDelegate }: Delegate) {
+    const partners = this.mentioned(session);
+    if (!partners.length) fail("DelegationNotAllowed", "Session cannot delegate");
+    if (canDelegate || !partners.some(p => p.id === partnerId)) {
+      fail("DelegationNotAllowed", "Set canDelegate to false and partner to one the user mentioned: " + partners.map(p => p.name).join(", "));
+    }
+  }
+
   replay(id: string) {
     const context = this.store.work.replay(id);
     if (context && context.runId === this.live.get(id)?.run.id) return context;
   }
 
-  private currentInstructions(session: Session, tools: boolean, approval: boolean, submits: boolean, questionCards: boolean) {
+  private currentInstructions(session: Session, tools: LiveRun["tools"], approval: boolean, submits: boolean, questionCards: boolean, partners?: string[]) {
     const items: Instruction[] = [];
     if (session.readOnly) return items;
-    const domo = tools && !session.topicOf && this.scope(session).coordinator;
-    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools && !domo) });
+    const domo = tools === "on" && !session.topicOf && this.scope(session).coordinator;
+    if (baseInstructions(this.config)) items.push({ source: "tenon", name: "base", text: basePrompt(tools === "on" && !domo) });
     // 单独一层，已有的主对话也能在下一条正常输入收到。
     if (domo) items.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
     if (submits) items.push({ source: "tenon", name: "submitResult", text: resultPrompt });
@@ -222,6 +262,10 @@ export class Runs {
     } else if (questionCards) {
       items.push({ source: "tenon", name: "questionCards", text: questionPrompt });
     }
+    if ((tools === "on" || tools === "partners") && this.mentioned(session, partners).length) {
+      items.push({ source: "tenon", name: "partnerMentions", text: partnerPrompt });
+    }
+    if (session.partner?.instructions) items.push({ source: "tenon", name: "partner", text: session.partner.instructions });
     for (const { manifest: { id, contributes } } of this.plugins.enabled(session)) {
       const text = contributes.session?.instructions;
       if (text) items.push({ source: "plugin:" + id, name: "instructions", text });
@@ -233,20 +277,20 @@ export class Runs {
     return items;
   }
 
-  private openInstructions(session: Session, driver: RuntimeDriver, tools: boolean, approval: boolean, submits: boolean, questionCards: boolean,
-    previous?: Run, fork?: NativeFork): Instructions {
+  private openInstructions(session: Session, driver: RuntimeDriver, tools: DelegationMode, approval: boolean, submits: boolean, questionCards: boolean,
+    partners: string[], previous?: Run, fork?: NativeFork): Instructions {
     const saved = previous && this.store.work.instructions(session.id, previous.nativeSessionId);
     if (saved) {
       // 旧 Domo 的系统提示含有与派活职责冲突的普通会话规则。只替换该版本，保留其他层和原生历史。
       const old = (item: Instruction) => item.source === "tenon" && item.name === "base" && item.text === basePrompt(true);
-      if (tools && !session.topicOf && this.scope(session).coordinator && saved.system.some(old)) {
+      if (tools === "on" && !session.topicOf && this.scope(session).coordinator && saved.system.some(old)) {
         for (const item of [...saved.system, ...saved.known]) if (old(item)) item.text = basePrompt(false);
         saved.system.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
         // 部分原生端会沿用此前的上下文。known 留待 withContext 补发一次。
       }
       return saved;
     }
-    const current = this.currentInstructions(session, tools, approval, submits, questionCards);
+    const current = this.currentInstructions(session, tools, approval, submits, questionCards, partners);
     const system = driver.systemInstructions ? current : [];
     // 原生分叉和未登记过的旧会话沿用原有历史，压缩前不会采用新传的系统提示。
     // 分叉只认源会话系统提示里的内容，改过的层随下一条消息补上。
@@ -259,8 +303,8 @@ export class Runs {
   withContext(live: LiveRun, text: string) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const session = this.store.session(sessionId);
-    const pending = missing(this.currentInstructions(session, live.tools === "on",
-      live.approval && this.approvalEnabled(session), live.submits, live.questionCards), instructions.known);
+    const pending = missing(this.currentInstructions(session, live.tools,
+      live.approval && this.approvalEnabled(session), live.submits, live.questionCards, live.partners), instructions.known);
     // 斜杠命令必须位于开头，有的不经过模型，附加内容留到下一条消息。
     const command = /^\/[\w:.-]+(?:\s|$)/.test(text);
     if (!command) instructions.known.push(...pending);
@@ -283,17 +327,18 @@ export class Runs {
   injections(session: Session, preference = this.preference(session.id), live = this.live.get(session.id),
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
     const { known } = live?.instructions ?? this.store.work.instructions(session.id) ?? { known: [] };
-    return this.catalog(session, preference, live?.tools === "on" && live.native.alive !== false, known, replay, live?.pluginTools,
+    return this.catalog(session, preference, live && live.native.alive !== false ? live : { tools: "off", partners: [] }, known, replay, live?.pluginTools,
       live?.references, live?.submits, live?.questionCards);
   }
 
-  private catalog(session: Session, preference: boolean, loaded: boolean, known: Instruction[], replay?: Omit<Replay, "runId">,
+  private catalog(session: Session, preference: boolean, run: Pick<LiveRun, "tools" | "partners">, known: Instruction[], replay?: Omit<Replay, "runId">,
     pluginTools?: PluginManifest[], references = false, submits = false, questionCards = !!session.topicOf): SessionInjections {
     const global = this.global().enabled;
-    const enabled = loaded && delegationToolsEnabled(session, global, preference);
+    const tools = this.available(session, run, preference);
+    const enabled = tools !== "off";
     const approval = enabled && this.approvalEnabled(session);
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
-      enabled && this.remoteEnabled(), enabled && approval,
+      tools === "on" && this.remoteEnabled(), enabled && approval,
       this.scope(session).coordinator, references, submits, session.topicOf, questionCards);
     for (const { manifest } of this.toolPlugins(session)) {
       for (const item of pluginInjections(manifest)) {
@@ -302,11 +347,11 @@ export class Runs {
         result.items.push(item);
       }
     }
-    for (const { source, name, text } of [...known, ...missing(this.currentInstructions(session, enabled, approval, submits, questionCards), known)]) {
+    for (const { source, name, text } of [...known, ...missing(this.currentInstructions(session, tools, approval, submits, questionCards, run.partners), known)]) {
       result.items.push({ source, name, kind: "prompt", estimatedTokens: estimate(text) });
     }
     result.totalEstimatedTokens = result.items.reduce((sum, item) => sum + item.estimatedTokens, 0);
-    return { ...result, sessionDelegationTools: preference, globalDelegationTools: global };
+    return { ...result, delegationToolsEnabled: tools === "on", ...(tools === "partners" && { partnerToolsEnabled: true }), sessionDelegationTools: preference, globalDelegationTools: global };
   }
 
   servers(args: string[]): OpenSession["mcpServers"] {
@@ -319,7 +364,9 @@ export class Runs {
   open(session: Session, signal: AbortSignal, options: OpenOptions & { fork: NativeFork }): Promise<LiveRun | undefined>;
   async open(session: Session, signal: AbortSignal, options: OpenOptions & { fork?: NativeFork } = {}) {
     const { previous, fork, preference = this.preference(session.id), replay } = options;
-    const requested = this.enabled(session, preference);
+    const partners = [...new Set(this.mentioned(session, options.partners).map(p => p.id))];
+    const tools = this.delegation(session, preference, partners);
+    const requested = tools !== "off";
     const remote = session.remote && await this.target(session.remote, session.runtimeId, signal);
     if (remote && !previous && !remote.remoteExecutionEnabled) {
       fail("RemoteExecutionDisabled", "Remote execution is disabled for this Runtime");
@@ -351,7 +398,7 @@ export class Runs {
     const id = randomUUID();
     const approval = requested && this.approvalEnabled(session);
     const registered = mcp ? [
-      ...definitions(requested, !!replay?.omittedThrough, this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
+      ...definitions(requested, !!replay?.omittedThrough, tools !== "partners" && this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards),
       ...pluginTools.flatMap(p => p.contributes.session!.tools!),
     ] : [];
     const builtinPluginTools = this.toolPlugins(session).filter(info => info.builtin && pluginTools.includes(info.manifest))
@@ -360,7 +407,7 @@ export class Runs {
       paths(dirname(this.config)).socket, id, registered, builtinPluginTools, previous?.id,
       this.registry.hostDriver(runtime.harness)?.hostProgram) : this.registry.get(session.runtimeId).driver;
     const prior = previous ?? this.live.get(session.id)?.run;
-    let instructions = this.openInstructions(session, driver, requested && mcp, approval && mcp, submits && mcp, questionCards, previous, fork);
+    let instructions = this.openInstructions(session, driver, mcp ? tools : "off", approval && mcp, submits && mcp, questionCards, partners, previous, fork);
     const input: OpenSession = { session, project, signal,
       tenonTools: trustedTools(registered, builtinPluginTools),
       ...(!remote && managed.coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
@@ -373,7 +420,7 @@ export class Runs {
     const listed = !remote && mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
       pluginTools, ready: listed.resolve,
-      catalog: () => this.catalog(session, preference, requested, instructions.known, replay, pluginTools, references, submits, questionCards),
+      catalog: () => this.catalog(session, preference, { tools, partners }, instructions.known, replay, pluginTools, references, submits, questionCards),
     });
     let native: RuntimeSession | undefined;
     try {
@@ -394,7 +441,7 @@ export class Runs {
           checkCancelled(signal);
           this.preparing.delete(id);
           available = false;
-          instructions = this.openInstructions(session, driver, false, false, false, false, previous);
+          instructions = this.openInstructions(session, driver, "off", false, false, false, partners, previous);
           native = await open({ ...input, instructions: join(instructions.system) || undefined, mcpServers: undefined, tenonTools: undefined });
         }
       }
@@ -418,8 +465,7 @@ export class Runs {
       }
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         peerId: session.remote?.peerId, nativeSessionId: native.nativeSessionId, status: "running" };
-      const tools: LiveRun["tools"] = !available ? "unavailable" : requested ? "on" : "off";
-      return { run, runtime, native, tools, approval: available && approval, pluginTools, coordinator, references, submits: available && submits,
+      return { run, runtime, native, tools: available ? tools : "unavailable", partners, approval: available && approval, pluginTools, coordinator, references, submits: available && submits,
         questionCards, instructions, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();

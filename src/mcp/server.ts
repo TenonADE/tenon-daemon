@@ -7,6 +7,7 @@ import {
 } from "@tenonade/protocol";
 import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
+import { findPartner } from "../core/partners.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, sessionEntries, sessionPage } from "./read-session.js";
 import { definitions, mainSource, questionLimits, remoteSource } from "./tools.js";
@@ -97,10 +98,10 @@ async function sendMessage(client: Client, sessionId: string, text: string) {
 }
 
 async function catalog(client: Client, sessionId: string) {
-  const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
+  const { delegationToolsEnabled, partnerToolsEnabled = false, items } = await client.request({ type: "GetSessionInjections", sessionId });
   const { topics } = client.features;
   const main = topics ? items.find(item => item.source.startsWith(mainSource))?.source.slice(mainSource.length) : undefined;
-  const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
+  const builtins = definitions(delegationToolsEnabled || partnerToolsEnabled, items.some(item => item.name === "read_history"),
     items.some(item => item.source === remoteSource),
     client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
@@ -148,7 +149,8 @@ export async function call(client: Client, sessionId: string, name: string, args
       }
       return send({ type: "DecideAgentApproval", decision: name === "approve" ? "allowOnce" : "escalate", ...args });
     case "delegate": {
-      const { baseRef, ...fields } = args;
+      const { baseRef, partner: name, ...fields } = args;
+      if ((name === undefined) === (args.targetRuntimeId === undefined)) fail("InvalidArguments", "Set either partner or targetRuntimeId");
       // 省略时内核会用总管自己的目录，那里没有代码。
       if (args.projectId === undefined && args.sourceProjectId === undefined && builtins.some(t => t.name === "list_projects")) {
         fail("InvalidArguments", "Name the project: set projectId, or sourceProjectId for a match on another computer");
@@ -161,6 +163,11 @@ export async function call(client: Client, sessionId: string, name: string, args
         Object.assign(fields, { targetPeerId: elsewhere.peerId, projectId: elsewhere.projectId });
       }
       const remote = !!elsewhere || args.targetDeviceId !== undefined || args.targetPeerId !== undefined;
+      if (name !== undefined) {
+        if (remote) fail("InvalidArguments", "Partners run on this computer only");
+        const partner = findPartner((await client.request({ type: "ListPartners" })).partners, String(name));
+        Object.assign(fields, { partnerId: partner.id, targetRuntimeId: partner.runtimeId });
+      }
       const command = { type: "Delegate", sessionId, ...fields, ...(remote && { fetch: false }) };
       // 界面把这种链接显示成带实时状态的标签。
       const delegate = async (value: unknown) => ({ ...await send(value), link: "tenon://delegation/" + encodeURIComponent(String(args.delegationId)) });
@@ -190,8 +197,9 @@ export async function call(client: Client, sessionId: string, name: string, args
       }
       const targets = { type: "ListDelegationTargets", sessionId, sourceProjectId: args.sourceProjectId } as const;
       if (args.includeRemote !== undefined && typeof args.includeRemote !== "boolean") fail("InvalidArguments", "Expected boolean");
-      if (!args.includeRemote) return send({ type: "ListRuntimes" });
-      return send(targets);
+      const { partners } = await client.request({ type: "ListPartners" });
+      return { ...await send(args.includeRemote ? targets : { type: "ListRuntimes" }),
+        ...(partners.length && { partners: partners.map(({ id: _id, ...partner }) => partner) }) };
     }
     case "list_sessions": {
       const project = parseRemoteProject(args.projectId);
@@ -201,7 +209,7 @@ export async function call(client: Client, sessionId: string, name: string, args
         ...(truncated && { note: "Only the most recent sessions are listed." }) };
     }
     case "read_session": {
-      if (main) {
+      if (main && args.sessionId === undefined && args.delegationId === undefined) {
         const { cursor, query } = args;
         if (Object.values(args).some(value => typeof value !== "string")) fail("InvalidArguments", "Expected cursor or query text");
         return sessionPage(sessionEntries(await sessionItems(client, main)), cursor as string, query as string);

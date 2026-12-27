@@ -9,7 +9,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, removeProject, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -41,11 +41,11 @@ import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from 
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
-import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update } from "./delegation.js";
+import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update, partnerConfig } from "./delegation.js";
 import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
-import { resultReminder, steerReferences, type Instruction } from "./instructions.js";
+import { partnerPrompt, resultReminder, steerReferences, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
 import { redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
@@ -129,7 +129,9 @@ export class Core {
       return null;
     }, builtins);
     this.plugins.on("ready", id => {
-      for (const session of store.listSessions(undefined, true)) if (bound(session, id)) this.sessionBound(session, id);
+      const sessions = store.listSessions(undefined, true);
+      const topics = Map.groupBy(sessions, session => session.topicOf);
+      for (const session of sessions) if (bound(session, id)) this.sessionBound(session, id, topics.get(session.id));
     });
     // 重启后的补发要等会话绑定的插件就绪或确定启动失败。
     this.plugins.on("plugin", ({ plugin }) => {
@@ -145,7 +147,13 @@ export class Core {
     this.questions = new QuestionReplies(store);
     this.groups = new TaskGroups(this.runs, peers);
     this.topics = new Topics(this.runs, {
-      exclusive: this.exclusive.bind(this), waiting: id => this.waiting(id), opened: session => this.sessionBound(session),
+      exclusive: this.exclusive.bind(this), waiting: id => this.waiting(id),
+      opened: topic => {
+        this.sessionBound(topic);
+        const main = store.session(topic.topicOf!);
+        const coordinator = this.plugins.enabled(main).find(p => p.manifest.contributes.coordinator);
+        if (coordinator?.status === "running") void this.notifyBound(coordinator.manifest.id, topic, main.id);
+      },
       send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
@@ -172,15 +180,23 @@ export class Core {
     for (const id of this.store.work.waitingSessions()) this.notify(id);
   }
 
-  private sessionBound(session: Session, only?: string) {
-    for (const { manifest: { id: pluginId }, status } of this.plugins.enabled(session)) {
-      if (status !== "running" || (only && pluginId !== only)) continue;
-      const notify = async () => {
-        const { rpc } = this.plugins.running(pluginId);
-        const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session) };
-        await rpc.request({ method: "session.bound", params });
-      };
-      void notify().catch(err => this.logger.warn({ err, pluginId }, "Plugin binding notification failed"));
+  private sessionBound(session: Session, only?: string, topics: Session[] = []) {
+    for (const { manifest, status } of this.plugins.enabled(session)) {
+      if (status !== "running" || (only && manifest.id !== only)) continue;
+      void this.notifyBound(manifest.id, session);
+      if (manifest.contributes.coordinator) {
+        for (const topic of topics) void this.notifyBound(manifest.id, topic, session.id);
+      }
+    }
+  }
+
+  private async notifyBound(pluginId: string, session: Session, topicOf?: string) {
+    try {
+      const { rpc } = this.plugins.running(pluginId);
+      const params = { sessionId: session.id, projectRoot: this.runs.projectRoot(session), ...(topicOf && { topicOf }) };
+      await rpc.request({ method: "session.bound", params });
+    } catch (err) {
+      this.logger.warn({ err, pluginId }, "Plugin binding notification failed");
     }
   }
 
@@ -239,6 +255,7 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
+      case "ListPartners": return { type: "PartnerList", partners: readPartners(this.runs.config) };
       case "PreviewHandoff": {
         const session = this.store.session(command.sessionId);
         if (session.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
@@ -401,6 +418,18 @@ export class Core {
       }
       case "SetInstructionSettings": {
         const result = instructionSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
+      case "SavePartner": case "RemovePartner": {
+        if (command.type === "SavePartner") {
+          const { runtime } = this.registry.get(command.partner.runtimeId);
+          if (runtime.discoveryStatus === "ready") requireConfig(runtime, command.partner.config);
+        }
+        const result = command.type === "SavePartner" ? savePartner(this.runs.config, command.partner)
+          : removePartner(this.runs.config, command.partnerId);
+        this.store.lists.emit("partners", result.partners);
+        this.approvals.recheck();
         this.store.commitBatch([], { request, result });
         return result;
       }
@@ -591,18 +620,25 @@ export class Core {
     requireCapability(runtime, "steer", native);
     const mentions = this.mentions(command);
     // 运行中不能更换工具清单。两类工具都没有时在送达前拒绝，客户端会排到下一轮。
-    const byTools = live.tools === "on" && this.runs.enabled(this.store.session(sessionId));
+    const byTools = this.runs.available(this.store.session(sessionId), live) !== "off";
     if (mentions && !live.references && !byTools) fail("TurnBusy", "This turn cannot read mentioned sessions. Send it as the next turn");
+    const { partners, details } = this.partnerMentions(command);
+    if (partners && live.tools === "unavailable") {
+      throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
+    }
+    if (partners && live.tools === "off") fail("TurnBusy", "This turn cannot delegate to partners. Send it as the next turn");
     const attachments = this.attached(sessionId, command.attachments);
     const input = sender ? agentEvent("message", sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
-    const text = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions) +
-      (live.references ? "" : "\n" + steerReferences)) : input;
+    const text = [input,
+      mentions && tenonEvent("references", JSON.stringify(mentions) + (live.references ? "" : "\n" + steerReferences)),
+      partners && tenonEvent("partners", details + "\n" + partnerPrompt)].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
     const { turn } = active;
     if (references) turn.references = [...turn.references ?? [], ...references] as typeof references;
     if (remoteReferences) turn.remoteReferences = [...turn.remoteReferences ?? [], ...remoteReferences] as typeof remoteReferences;
+    if (partners) live.partners = [...live.partners, ...partners.map(p => p.id)];
     if (request) this.store.steering(request, true);
     handing?.();
     try {
@@ -613,7 +649,7 @@ export class Core {
       if (batch) drafts.push({ type: "ItemUpdated", item: batch.item });
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
         ...(sender && { origin: { kind: "session", ...sender } }),
-        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
+        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }), ...(partners && { partners }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
@@ -638,6 +674,8 @@ export class Core {
         }
       }
       fail("SteerUnconfirmed", "Input delivery not confirmed");
+    } finally {
+      if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
     }
   }
 
@@ -730,7 +768,7 @@ export class Core {
   }
 
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
-    references = false, context?: NewContext) {
+    references = false, context?: NewContext, partners?: string[]) {
     const session = this.store.session(command.sessionId);
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
@@ -743,10 +781,12 @@ export class Core {
         command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
       }
     }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners);
     this.approvals.recheck();
     if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
-      this.sessionBound(result);
+      const topics = this.plugins.coordinates(result.plugins)
+        ? this.store.listSessions(undefined, true).filter(topic => topic.topicOf === result.id) : [];
+      this.sessionBound(result, undefined, topics);
       if (command.type === "SetSessionPlugins" && session.plugins?.some(p => p.projectIds)) this.cancelOutside(result, this.runs.scope(session).remoteProjects);
     }
     if (replaced) await replaced.native.close().catch(() => this.logger.warn({ sessionId: session.id }, "Close old run failed"));
@@ -760,7 +800,7 @@ export class Core {
     const removed = new Set(before.map(remoteProjectId).filter(id => !kept.has(id)));
     for (const edge of this.store.work.children(session.id)) {
       if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
-      const job = this.store.work.command(edge.parentSessionId, edge.id);
+      const job = this.store.work.command(edge.parentSessionId, edge.id).command;
       if (edge.targetPeerId && !job.sourceProjectId && job.projectId) {
         const id = remoteProjectId({ peerId: edge.targetPeerId, projectId: job.projectId });
         if (removed.has(id)) this.cancelPending(edge);
@@ -850,7 +890,7 @@ export class Core {
     const item = work.get(sessionId, delegationId);
     const ask = item.delegation.permissionRequest;
     if (!ask || ask.decision || item.delegation.state !== "queued") fail("NotPending", "No pending delegation authorization");
-    const command = work.command(sessionId, delegationId);
+    const { command } = work.command(sessionId, delegationId);
     const next = transition(item, decision === "deny" ? "cancelled" : "queued", {
       permissionRequest: { ...ask, decision },
     });
@@ -906,15 +946,26 @@ export class Core {
     }
   }
 
-  private async launch(parent: Session, command: Delegate, signal: AbortSignal, prior?: DelegationItem) {
+  private partner({ partnerId, targetRuntimeId }: Delegate) {
+    if (partnerId === undefined) return;
+    const partner = readPartners(this.runs.config).find(p => p.id === partnerId) ?? fail("NotFound", "Unknown partner");
+    if (partner.runtimeId !== targetRuntimeId) fail("InvalidArguments", "This partner uses another agent");
+    return partner;
+  }
+
+  private async launch(parent: Session, request: Delegate, signal: AbortSignal, prior?: DelegationItem) {
+    // 用户授权后沿用派出时的搭档，之后修改或删除都不影响。
+    const partner = prior ? this.store.work.command(request.sessionId, request.delegationId).partner : this.partner(request);
+    const command = partner ? { ...request, config: partnerConfig(partner, request.config) } : request;
     const { targetRuntimeId, targetDeviceId, task } = command;
-    const { path, inbound } = this.links.checkPath(parent, this.deviceId);
+    if (!parent.canDelegate && !prior) this.runs.requirePartner(parent, request);
+    const { path, inbound } = this.links.checkPath(parent, this.deviceId, true);
     const remote = remoteIntent(command, this.deviceId);
     if (remote && inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
     if (command.sourceProjectId && (!remote || !this.runs.scope(parent).projectIds.includes(command.sourceProjectId))) {
       fail("PermissionDenied", "Invalid remote source project");
     }
-    if (!remote && command.projectId && parent.plugins?.some(p => p.projectIds) &&
+    if (!remote && command.projectId && (parent.topicOf || parent.plugins?.some(p => p.projectIds)) &&
         !this.runs.scope(parent).projectIds.includes(command.projectId)) {
       fail("PermissionDenied", "Project outside coordinator scope");
     }
@@ -951,7 +1002,7 @@ export class Core {
     requireConfig(target, config);
     const mode = permission(target, config);
     const ask = this.links.permissionRequest(parent.id, parentMode, target, mode, prior);
-    const { item, child } = this.links.queue(command, current, target, path, turnId, ask, prior, grouping);
+    const { item, child } = this.links.queue(command, current, target, path, turnId, ask, prior, grouping, partner && { request, partner });
     if (ask && !ask.decision) return item.delegation;
     if (item.notification !== "none" && this.runs.scope(current).coordinator) child.delegatedFrom!.submitResult = true;
     let pending = item;
@@ -1063,6 +1114,16 @@ export class Core {
     ];
   }
 
+  /** 名字以本机保存的为准，不采用客户端传来的。 */
+  private partnerMentions(command: SendTurn | SteerTurn): { partners?: Turn["partners"]; details: string } {
+    if (!command.partners) return { details: "" };
+    const saved = readPartners(this.runs.config);
+    const mentioned = command.partners.map(({ id }) => saved.find(p => p.id === id) ?? fail("NotFound", "Unknown partner"));
+    const [first, ...rest] = mentioned.map(({ id, name }) => ({ id, name }));
+    // 描述和提示词只随这条消息给模型，不写进消息条目。
+    return { partners: [first!, ...rest], details: JSON.stringify(mentioned.map(({ name, description, instructions }) => ({ name, description, instructions }))) };
+  }
+
   // 同一轮可以多次提交，后一次整体覆盖前一次。
   submitResult({ active }: LiveRun, { outcome, summary, openIssues, decision }: SubmitResult) {
     if (!active) fail("TurnNotActive", "No active turn");
@@ -1082,6 +1143,8 @@ export class Core {
     return this.exclusive(sessionId, signal, async operation => {
       const session = this.store.session(sessionId);
       const mentions = this.mentions(command);
+      const { partners, details } = this.partnerMentions(command);
+      const added = partners?.map(p => p.id);
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
@@ -1089,11 +1152,11 @@ export class Core {
         // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
         await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
       }
-      const enabled = this.runs.enabled(session);
+      const tools = this.runs.delegation(session, undefined, added);
       let current = this.runs.live.get(sessionId);
       if (current && ((mentions && !current.references) || this.runs.toolsChanged(session, current) ||
-          (current.tools !== "unavailable" && (current.tools === "on") !== enabled))) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions);
+          ((added || current.tools !== "unavailable") && current.tools !== tools))) {
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added);
         current = this.runs.live.get(sessionId);
       }
       let live = current;
@@ -1119,7 +1182,7 @@ export class Core {
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
           const context = saved?.runId === previous.id ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
-            previous: untouched ? undefined : previous, replay: context, references: !!mentions,
+            previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added,
           });
           if (context) replay = { ...context, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
@@ -1129,6 +1192,7 @@ export class Core {
         const turn = this.turn(live.run, text, config);
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
+        if (partners) turn.partners = partners;
         if (reply) {
           if (reply.live.active !== reply.active || reply.active.cancel) fail("TurnNotActive", "Reference expired");
           turn.replyFrom = reply.live.run.sessionId;
@@ -1174,12 +1238,14 @@ export class Core {
           if (sender) this.store.work.markAgent(sessionId, itemId);
           persist?.();
         });
+        if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? agentEvent("topic", { sessionId: opener.sessionId }, text)
           : turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
           : sender ? agentEvent("message", sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = mentions ? input + "\n\n" + tenonEvent("references", JSON.stringify(mentions)) : input;
+        const prompt = [input, mentions && tenonEvent("references", JSON.stringify(mentions)),
+          partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
           !!reply || byUser, receipts ?? message, opener);
@@ -1189,6 +1255,8 @@ export class Core {
         return turn;
       } catch (error) {
         if (live && live !== current) await live.native.close();
+        // 消息没有保存，换工具时带上的授权不留下。
+        if (partners && current) current.partners = this.store.work.mentionedPartners(sessionId);
         throw error;
       }
     });
@@ -1338,7 +1406,7 @@ export class Core {
     else this.links.acknowledge(delivery.notices, turn.id);
   }
 
-  // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
+  // Agent 没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
   private takeBack(live: LiveRun, { turn, delivery, opener }: ActiveTurn, known: Instruction[], replay?: Replay) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;
@@ -1503,7 +1571,7 @@ export class Core {
           }
           this.checkExecution(session);
         }
-        const text = message?.topicItem ? this.topics.resultMessage(id, message.text)
+        const text = message?.topicItem ? this.topics.resultMessage(id, message.text, message.topicItem)
           : delivery.text;
         if (!live || !active) {
           const key = notice ? notice.id + ":" + notice.receipt.revision : message?.messageId;

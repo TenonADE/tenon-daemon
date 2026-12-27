@@ -409,7 +409,7 @@ it("受托会话交接出独立会话，原上下级和回执目标不变", asyn
   expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt">'))).toHaveLength(2);
 });
 
-it("活跃 steer 委派可交接给不支持插话的上级，回执交给新助手", async () => {
+it("活跃 steer 委派可交接给不支持插话的上级，回执交给新 Agent", async () => {
   const { delegate, call, registry, sessionId, driver, store, card } = await setup();
   const next = new FakeRuntime();
   Object.assign(next, { harness: "next" });

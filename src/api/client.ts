@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
   type Command, type Device, type CommandResult, type HostRoutes, type McpContext, type Message, type PeerStreamData, type PeerTarget, type RemoteHostCall,
-  type ListChanged, type PluginPanelData, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd,
+  type ListChanged, type PluginPanelData, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, RequestError } from "../core/errors.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
@@ -15,7 +15,7 @@ export type Result<C extends Command> = Extract<CommandResult, { type: (typeof c
 
 export class Client extends EventEmitter<{
   hostCall: [RemoteHostCall]; plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]];
-  device: [Device]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
+  device: [Device]; partners: [Partner[]]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; routes: []; close: [];
 }> {
   private readonly pending = new Map<string, PromiseWithResolvers<CommandResult>>();
@@ -98,6 +98,8 @@ export class Client extends EventEmitter<{
     } else if (message.type === "DeviceUpdated" && this.features.displaySettings) {
       this.device = message.device;
       this.emit("device", this.device);
+    } else if (message.type === "PartnersUpdated") {
+      this.emit("partners", message.partners);
     } else if (message.type === "HostRoutes" && this.features.hostRoutes) {
       this.routes = message;
       this.emit("routes");

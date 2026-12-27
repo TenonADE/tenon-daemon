@@ -1,7 +1,7 @@
 import { supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
-// 仅给助手查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
+// 仅给 Agent 查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
 export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {
@@ -13,7 +13,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
-  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
+  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false, partners: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -22,7 +22,7 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
   displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
-  projectAvatars: true };
+  projectAvatars: true, partners: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -77,6 +77,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if ((command.type === "GetInstructionSettings" || command.type === "SetInstructionSettings") && !features.instructionSettings) {
     fail("PeerUnsupported", "Upgrade the daemon to change its instructions");
+  }
+  if (!features.partners && (["ListPartners", "SavePartner", "RemovePartner"].includes(command.type) ||
+      command.type === "Delegate" && command.partnerId !== undefined || message?.partners)) {
+    fail("PeerUnsupported", "Upgrade the daemon to use partners");
   }
   if (command.type === "SetInstructionSettings" && command.questionCards !== undefined && !features.questionCards) {
     fail("PeerUnsupported", "Upgrade the daemon to configure question cards");

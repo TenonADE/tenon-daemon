@@ -9,8 +9,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
-  decodeCommand, decodeEntity, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
-  type ContextSettings, type Device, type ListDirectoryResult, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetContextSettings,
+  decodeCommand, decodeEntity, decodeMessage, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { checkRelayUrl, DEFAULT_RELAY_URL, normalizeRelayUrl } from "@tenonade/protocol/connection";
@@ -242,6 +242,45 @@ export function instructionSettings(file: string, change?: Omit<SetInstructionSe
     writePrivateJson(file, config);
   }
   return { type: "InstructionSettings" as const, ...settings };
+}
+
+export function readPartners(file: string): Partner[] {
+  const list = decodeMessage({ type: "PartnersUpdated", partners: readConfig(file).partners ?? [] });
+  if (list?.type !== "PartnersUpdated") throw new Error("Invalid partners configuration");
+  return list.partners;
+}
+
+function writePartners(file: string, partners: Partner[]): PartnerList {
+  writePrivateJson(file, { ...readConfig(file), partners });
+  return { type: "PartnerList", partners };
+}
+
+// 其余字段写满约 26 KiB。两个上限合起来，整个列表装得进一帧。
+const maxPartners = 30;
+const maxPartnerConfig = 8 * 1024;
+
+export function savePartner(file: string, partner: Partner) {
+  const partners = readPartners(file);
+  const name = partner.name.toLowerCase();
+  if (partners.some(p => p.id !== partner.id && p.name.toLowerCase() === name)) {
+    fail("InvalidArguments", "Another partner already uses this name");
+  }
+  if (Buffer.byteLength(partner.runtimeId + JSON.stringify(partner.config)) > maxPartnerConfig) {
+    fail("InvalidArguments", "Partner configuration exceeds 8 KiB");
+  }
+  const index = partners.findIndex(p => p.id === partner.id);
+  if (index < 0 && partners.length >= maxPartners) {
+    fail("InvalidArguments", `A computer can have at most ${maxPartners} partners. Remove one first`);
+  }
+  if (index < 0) partners.push(partner);
+  else partners[index] = partner;
+  return writePartners(file, partners);
+}
+
+export function removePartner(file: string, id: string) {
+  const partners = readPartners(file);
+  if (!partners.some(p => p.id === id)) fail("NotFound", "Unknown partner");
+  return writePartners(file, partners.filter(p => p.id !== id));
 }
 
 export function baseInstructions(file: string, enabled?: boolean) {
