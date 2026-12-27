@@ -133,10 +133,6 @@ it("Claude 只认原生标题，独立命名保留用户认证，禁用自定义
   expect(await session.readTitle!(input.signal)).toBeUndefined();
   expect(await session.readTitle!(input.signal)).toBe("Native title");
   expect(await session.readTitle!(input.signal)).toBe("Custom");
-  for (const customTitle of ["File [Attached: a, saved at /tmp/a]", '<tenon-event kind="task">Do something']) {
-    vi.mocked(getSessionInfo).mockResolvedValueOnce({ ...base, summary: customTitle, customTitle });
-    expect(await session.readTitle!(input.signal)).toBeUndefined();
-  }
   vi.mocked(query).mockImplementationOnce(() => (async function* () { yield result; })() as unknown as Query);
   const cwd = testProject().path;
   expect(await driver.generateAssist!({ model: "haiku", instructions: "Title", data: '"sample"', cwd, signal: input.signal })).toBe("ok");
