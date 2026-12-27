@@ -515,16 +515,18 @@ it("交回核对内容和文件，记录写进总管目录，再次交回更新�
   await expect(client.request({ type: "SubmitTopic", sessionId: topic.id, conclusion: "x", noEvidenceReason: "y" })).rejects.toMatchObject(error("PermissionDenied"));
   await send(topic.id, "我选甲\n因为快");
   await start(topic.id, "wait");
-  for (const args of [{ conclusion: " " }, { conclusion: "x".repeat(4001) }, { evidence: ["both"] }, { noEvidenceReason: undefined }, { openIssues: Array(6).fill("x") }]) {
+  for (const args of [{ conclusion: " " }, { conclusion: "x".repeat(4001) }, { noEvidenceReason: undefined }, { evidence: [], noEvidenceReason: undefined }, { openIssues: Array(6).fill("x") }]) {
     await expect(submit(topic.id, args)).rejects.toMatchObject(error("InvalidArguments"));
   }
   await expect(submit(topic.id, { files: ["notes/missing.md"] })).rejects.toMatchObject(error("InvalidArguments", "File not found: notes/missing.md"));
   expect(await items("topicResult", topic.id)).toEqual([]);
   expect(existsSync(join(root, "topics"))).toBe(false);
   writeFileSync(join(root, "plan.md"), "plan");
-  await submit(topic.id, { noEvidenceReason: undefined, evidence: ["a.ts:1\n第二行"], openIssues: ["重试？"], files: ["plan.md"] });
+  // 证据和理由都填时以证据为准。
+  await submit(topic.id, { evidence: ["a.ts:1\n第二行"], openIssues: ["重试？"], files: ["plan.md"] });
   await finish(topic.id);
   const [result] = await items("topicResult", topic.id);
+  expect(result).not.toHaveProperty("noEvidenceReason");
   const { recordPath } = result!;
   expect(basename(recordPath)).toMatch(/^\d{4}-\d\d-\d\d-登录-方案-甲$/);
   expect(recordPath).toBe(join(root, "topics", basename(recordPath)));
@@ -675,7 +677,7 @@ it("助手不支持插话时等本轮结束，期间再次交回只送最新一�
   await client.request({ type: "Delegate", sessionId: main.id, delegationId: "d", projectId: "work", targetRuntimeId: runtime.id,
     canDelegate: false, task: "wait", notification: "none" });
   await start(topic.id, "wait");
-  await submit(topic.id, { conclusion: "第一版" });
+  await submit(topic.id, { conclusion: "第一版", evidence: [] });
   await submit(topic.id, { conclusion: "第二版" });
   expect(wakes(driver)).toEqual([]);
   // 排队期间已结束的委派不再列出。

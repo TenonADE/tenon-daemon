@@ -174,6 +174,9 @@ it("MCP 按会话限制读写，子会话不能发回上游或打开自己的开
   ]);
   expect((await mcp.call("get_delegation_tree")).delegations).toMatchObject([{ id: "d", childSessionId: child }]);
   const read = await mcp.call("read_session", { sessionId: child });
+  // 空白的可选参数按没填处理，两个目标都有内容时不猜。
+  expect(await mcp.call("read_session", { sessionId: child, delegationId: "", cursor: " ", query: "" })).toEqual(read);
+  expect(await mcp.call("read_session", { sessionId: child, delegationId: "d" }, true)).toMatchObject({ code: "InvalidArguments" });
   expect(read.items.map((item: { type: string }) => item.type)).toEqual(["userMessage"]);
   expect(await mcp.call("send_message", { sessionId: child, text: "more" })).toEqual({ type: "Ok" });
   await vi.waitFor(async () => expect((await mcp.call("get_delegation_tree")).delegations[0].revision).toBe(1));
@@ -866,11 +869,11 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   expect(await mcp.call("delegate", { ...job, sourceProjectId: "work" })).toMatchObject({
     projectId: "match", base: { type: "Commit", value: head }, childSessionId: expect.any(String),
   });
-  for (const args of [{}, { sessionId: "s", delegationId: "check" }, { sessionId: "s", messageId: "m" },
+  for (const args of [{}, { sessionId: " ", delegationId: "" }, { sessionId: "s", delegationId: "check" }, { sessionId: "s", messageId: "m" },
     { delegationId: "check", text: "" }]) {
     expect(await mcp.call("send_message", { text: "x", ...args }, true)).toMatchObject({ code: "InvalidArguments" });
   }
-  expect(await mcp.call("send_message", { delegationId: "check", messageId: "m1", text: "more" })).toEqual({ type: "Ok" });
+  expect(await mcp.call("send_message", { delegationId: "check", sessionId: " ", messageId: "m1", text: "more" })).toEqual({ type: "Ok" });
   expect((await mcp.call("send_message", { delegationId: "gone", text: "x" }, true)).message).toMatch(/messageId: [0-9a-f-]{36}$/);
 });
 

@@ -529,7 +529,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 - Claude Agent SDK 通过 `mcpServers` 随 `initialize` 传入，设置 `alwaysLoad: false`。Codex app-server 使用 `thread/start`、`thread/resume` 的 `config.mcp_servers`。
 - agy 1.6.0 和 Grok 1.0.116 通过 ACP `session/new`、`session/resume` 的 `mcpServers` 启动 stdio 服务。只提供 `session/load` 的 ACP 端沿用同一格式。agy 切换完全放开时保留本次 Run 的服务参数。
-- Pi 1.10.0 通过 `--extension` 加载随 daemon 构建的扩展，调用 `registerMcpServer`，工具使用 `deferred` 按需加载。未注入时不加载该扩展。
+- Pi 1.10.0 通过 `--extension` 加载随 daemon 构建的扩展，调用 `registerMcpServer`，工具使用 `deferred` 按需加载。未注入时不加载该扩展。Pi 对自定义供应商的 Responses 请求不带 `strict`，OpenAI 会按严格模式把可选参数改成必填，因此扩展在发送前给 Tenon 的工具补上 `strict: false`，已有的取值不改。
 
 目标缺少 `sessionMcp`，或 ACP、Pi 打开原生会话后 10 秒内未请求当前 Run 的工具清单时，默认跳过委派工具，同一 Run 后续发送不再等待。`injections` 保留两级偏好，只统计当前生效的注入。显式开启会话委派工具或交接、分叉超预算需要 `read_history` 时，缺少能力会返回 `UnsupportedCapability`（`capability: "sessionMcp"`）并保留原 Run。
 

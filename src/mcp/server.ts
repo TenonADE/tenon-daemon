@@ -121,6 +121,10 @@ export async function call(client: Client, sessionId: string, name: string, args
   if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
     fail("InvalidArguments", name === "ask_questions" ? questionLimits : "Unexpected or missing tool parameter");
   }
+  if (name === "read_session" || name === "send_message") {
+    // 有的模型会给用不到的可选参数填空白，按没填处理。
+    args = Object.fromEntries(Object.entries(args).filter(([key, value]) => key === "text" || typeof value !== "string" || value.trim()));
+  }
   function send(value: unknown) {
     const command = decodeCommand(value);
     if (!command) fail("InvalidArguments", "Invalid tool parameters");
@@ -199,12 +203,12 @@ export async function call(client: Client, sessionId: string, name: string, args
     case "read_session": {
       if (main) {
         const { cursor, query } = args;
-        if (Object.values(args).some(value => typeof value !== "string" || !value)) fail("InvalidArguments", "Expected cursor or query text");
+        if (Object.values(args).some(value => typeof value !== "string")) fail("InvalidArguments", "Expected cursor or query text");
         return sessionPage(sessionEntries(await sessionItems(client, main)), cursor as string, query as string);
       }
       const { revision, ...ids } = args;
       const { delegationId, cursor, query } = ids;
-      if (Object.values(ids).some(value => typeof value !== "string" || !value) || (args.sessionId === undefined) === (delegationId === undefined) ||
+      if (Object.values(ids).some(value => typeof value !== "string") || (args.sessionId === undefined) === (delegationId === undefined) ||
           (revision !== undefined && (!Number.isSafeInteger(revision) || delegationId === undefined))) {
         fail("InvalidArguments", "Specify either sessionId or delegationId. revision is an integer and needs delegationId");
       }
@@ -238,8 +242,13 @@ export async function call(client: Client, sessionId: string, name: string, args
     case "ask_questions":
       await limited({ type: "AskQuestions", sessionId, ...args }, questionLimits);
       return { type: "Ok" as const, message: "The card is your entire reply. End your turn immediately with no further text, including acknowledgments or summaries." };
-    case "submit_topic": return limited({ type: "SubmitTopic", sessionId, ...args },
-      "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
+    case "submit_topic": {
+      const { evidence, noEvidenceReason, ...fields } = args;
+      // 两项都填时以证据为准，空数组不算证据。
+      const empty = evidence === undefined || Array.isArray(evidence) && !evidence.length;
+      return limited({ type: "SubmitTopic", sessionId, ...fields, ...(empty ? { noEvidenceReason } : { evidence }) },
+        "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
+    }
     case "send_message": {
       const { delegationId, messageId = randomUUID(), text } = args;
       if ((delegationId === undefined) === (args.sessionId === undefined) || delegationId === undefined && args.messageId !== undefined ||
