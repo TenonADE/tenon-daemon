@@ -73,9 +73,48 @@ for await (const frame of frames(process.stdin)) {
   const reply = result => send({ id, result });
   if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
-      agentCapabilities: { loadSession: true, sessionCapabilities: flavor === "legacy" ? {} : { resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined,
+      agentCapabilities: { loadSession: flavor !== "import-no-load" && flavor !== "import-grok-list", sessionCapabilities: flavor === "legacy" ? {} : {
+        list: flavor.startsWith("import") ? {} : undefined, resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined,
         additionalDirectories: flavor === "directories" ? {} : undefined },
         _meta: flavor === "review-only" ? { antigravity: { autoReview: true } } : undefined } });
+  } else if (method === "session/list") {
+    const base = { cwd: params.cwd, updatedAt: "2026-12-27T00:00:00Z" };
+    reply(params.cursor === "next" ? { sessions: [{ ...base, sessionId: "native" }] } : {
+      sessions: [{ ...base, sessionId: "empty", title: "Empty" },
+        ...(flavor.startsWith("import-grok") ? [{ ...base, sessionId: "missing", title: "Missing" }] : []),
+        { ...base, sessionId: "other", cwd: params.cwd + "/subdir" }], nextCursor: "next",
+    });
+  } else if (method === "session/load" && flavor.startsWith("import")) {
+    if (flavor.startsWith("import-grok")) throw new Error("Grok imports must not load sessions");
+    if (flavor === "import-fail") {
+      send({ id, error: { code: -32603, message: "load failed" } });
+      continue;
+    }
+    if (flavor === "import-wait") continue;
+    const emit = (sessionUpdate, fields, at) => send({ method: "session/update", params: {
+      sessionId: params.sessionId, update: { sessionUpdate, ...fields },
+      ...(flavor === "import-time" && { _meta: { agentTimestampMs: at } }),
+    } });
+    const user = (value, at, extra) => emit("user_message_chunk", { content: text(value), ...extra }, at);
+    user("<environment_context>cwd</environment_context>", 1);
+    emit("agent_message_chunk", { content: text("ignored") }, 2);
+    user("synthetic", 3, { _meta: { hideFromScrollback: true } });
+    if (params.sessionId === "native") {
+      send({ id: "reverse", method: "session/request_permission", params: { sessionId } });
+      user('<USER_REQUEST>\n<tenon-event kind="instructions">hidden</tenon-event>\n你', 10);
+      user("好\n\n[Attached: a, saved at /a]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>cwd</ADDITIONAL_METADATA>", 11);
+      emit("agent_thought_chunk", { content: text("思") }, 12);
+      emit("agent_thought_chunk", { content: text("考") }, 13);
+      emit("tool_call", { toolCallId: "tool", title: "read", status: "in_progress", rawInput: "input" }, 14);
+      emit("tool_call_update", { toolCallId: "tool", status: "in_progress", rawOutput: "partial" }, 15);
+      emit("agent_message_chunk", { content: text("回") }, 16);
+      emit("agent_message_chunk", { content: text("答") }, 17);
+      user("再问\n\n<tenon-event kind=\"references\">hidden</tenon-event>", 18, { messageId: "2" });
+      user("插话", 19, { messageId: "3" });
+      emit("tool_call_update", { toolCallId: "tool", status: "completed", rawOutput: "result" }, 20);
+      emit("agent_message_chunk", { content: text("结束") }, 21);
+    }
+    reply({});
   } else if (method === "session/new") {
     reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
     if (flavor === "commands") update("available_commands_update", { availableCommands: [

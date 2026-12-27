@@ -186,7 +186,7 @@ export class CodexItems extends Items {
     }
   }
 
-  *item(item: Fields, done: boolean): Generator<RuntimeEvent> {
+  *item(item: Fields, done: boolean, historical = false): Generator<RuntimeEvent> {
     const id = idOf(item.id);
     const before = this.items.get(id);
     const state = status(item, done);
@@ -198,7 +198,7 @@ export class CodexItems extends Items {
         break;
       case "agentMessage":
       case "plan": {
-        if (item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) break;
+        if (!historical && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) break;
         if (before && !done) break;
         const text = typeof item.text === "string" ? item.text : before && "text" in before ? before.text ?? "" : "";
         if (item.type === "plan") yield this.put({ type: item.type, id, text, steps: [], status: state });
@@ -249,7 +249,8 @@ export class CodexItems extends Items {
         break;
       case "imageView":
         yield this.put({ ...tool(id, "read", "image_view", item.path, state), locations: [{ path: idOf(item.path) }],
-          ...(state === "completed" && { imageVersion: imageVersion(item.path) }) });
+          // 导入时同一路径可能已被替换，不能给旧记录绑定现在的文件。
+          ...(!historical && state === "completed" && { imageVersion: imageVersion(item.path) }) });
         break;
       case "contextCompaction":
         yield this.put({ type: "compaction", id, status: state });

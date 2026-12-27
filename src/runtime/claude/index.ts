@@ -24,6 +24,7 @@ import { ClaudeUsage, endOfTurn, TurnOutput } from "./events.js";
 import { requestTool, withSignal } from "./permissions.js";
 import { projectFiles } from "../../peers/host-executor.js";
 import { ClaudeRemote, remoteOptions, safeSkill, userSettings } from "./remote.js";
+import { externalSessions, externalTurns } from "./history.js";
 import { loadClaudeSdk, type ClaudeSdk } from "./sdk.js";
 
 export function localClaudeDrivers(path?: string): RuntimeDriver[] {
@@ -217,6 +218,13 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
         if (signal.aborted) await sdk.return();
         else void drainDiscovery(sdk, signal);
       }
+    },
+    async listExternalSessions(cwd, signal) {
+      const sdk = await sdkFor(signal);
+      return withSignal(signal, () => externalSessions(sdk, cwd));
+    },
+    async readExternalSession(cwd, id, signal) {
+      return externalTurns(await sdkFor(signal), cwd, id, signal);
     },
     listCommands,
     async listRemoteCommands(cwd, signal, query) {

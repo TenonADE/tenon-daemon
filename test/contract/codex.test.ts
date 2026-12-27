@@ -47,6 +47,60 @@ function fixture(project = testProject(), ...host: string[]) {
   return { driver, input, requests, replies, children, whenRunning, envs };
 }
 
+it("Codex 跨提供方和来源翻页，仅列出有输入的外部主对话", async () => {
+  const { driver, input, requests, children } = fixture();
+  const cwd = input.project.path;
+  expect(await driver.listExternalSessions!(cwd, input.signal)).toEqual([
+    { nativeSessionId: "cli", cwd, firstPrompt: "first", updatedAt: 1700000000000 },
+    { nativeSessionId: "ide", cwd, firstPrompt: "first", customTitle: "Named", updatedAt: 1700000000000 },
+  ]);
+  const params = { cwd, modelProviders: [], sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"] };
+  expect(requests("thread/list").map(r => r.params)).toEqual([params, { ...params, cursor: "more" }]);
+  expect(children[0]!.exitCode).toBe(0);
+});
+
+it("Codex 分页导入完整条目，分开插话，按原始时间收尾", async () => {
+  const { driver, input, requests, children } = fixture();
+  const turns = await driver.readExternalSession!(input.project.path, "main", input.signal);
+  const params = { threadId: "main", itemsView: "full", sortDirection: "asc" };
+  expect(requests("thread/turns/list").map(r => r.params)).toMatchObject([
+    params, { threadId: "child", itemsView: "summary", limit: 1 }, { ...params, cursor: "next" },
+  ]);
+  expect(turns).toMatchObject([
+    { text: "first", startedAt: 10000, status: "completed", items: [
+      { type: "reasoning", text: "thinking", startedAt: 10001, endedAt: 10050 },
+      { type: "tool", command: "pwd", output: "/tmp", exitCode: 0, startedAt: 10100, endedAt: 10120 },
+      { type: "tool", title: "spawnAgent", rawInput: "task", content: [{ text: "report" }], startedAt: 10200, endedAt: 10300 },
+    ] },
+    { text: "more", startedAt: 11000, endedAt: 12000, status: "completed", items: [
+      { type: "tool", kind: "edit", content: [{ type: "diff", path: "a", additions: 1 }] },
+      { type: "agentMessage", text: "done", startedAt: 11000, endedAt: 12000 },
+      { type: "tool", title: "image_view" },
+    ] },
+    { text: "next", startedAt: 13000, endedAt: 13123, status: "cancelled", items: [
+      { type: "tool", status: "cancelled", startedAt: 13123, endedAt: 13123 },
+    ] },
+  ]);
+  expect(turns[1]!.items.at(-1)).not.toHaveProperty("imageVersion");
+  expect(children[0]!.exitCode).toBe(0);
+});
+
+it("Codex 只返回摘要时拒绝导入残缺历史", async () => {
+  const { driver, input, children } = fixture();
+  await expect(driver.readExternalSession!(input.project.path, "partial", input.signal)).rejects.toThrow("Incomplete Codex turn");
+  expect(children[0]!.exitCode).toBe(0);
+});
+
+it("取消 Codex 历史读取后关闭临时进程", async () => {
+  const { driver, input, requests, children } = fixture();
+  const controller = new AbortController();
+  const reading = driver.readExternalSession!(input.project.path, "wait", controller.signal);
+  await vi.waitFor(() => expect(requests("thread/turns/list")).toHaveLength(1));
+  controller.abort();
+  await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+  expect(children[0]!.exitCode).toBe(0);
+});
+
 const prompts = {
   multi: ["one", "two"], interrupt: ["wait"], crash: ["wait"], resume: ["first", "next"],
   approval: ["approval"], question: ["question"], steer: ["wait", "more"],

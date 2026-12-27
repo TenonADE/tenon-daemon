@@ -10,6 +10,7 @@ import type { Continuations } from "../continuations.js";
 import { probeEnv } from "../discovery.js";
 import { encodeImages } from "../images.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
+import { externalSessions, externalTurns, type SessionLog } from "./external.js";
 import { AcpPrompts, type ReadInputs } from "./prompts.js";
 import { AcpConfig, type AcpAccess } from "./config.js";
 import { elicit } from "../elicitation.js";
@@ -68,6 +69,8 @@ interface Options {
   capabilities?: Pick<RuntimeCapabilities, "resume" | "plan" | "contextCompaction">;
   turnUsage?(meta: Fields): unknown;
   toolMeta?: string;
+  sessionLog?: SessionLog;
+  importArgs?: string[];
   systemInstructions?: boolean;
   refreshQuota?: RuntimeDriver["refreshQuota"];
   remoteCapabilities?: RuntimeDriver["remoteCapabilities"];
@@ -133,17 +136,41 @@ function readCommands(frame: Fields) {
     }));
 }
 
+function start(options: Options, cwd: string, discover: boolean, tools?: string[], remote = false, full = false) {
+  const { harness, command, args, launch } = options;
+  const argv = Array.isArray(args) ? [...args] : args(tools, remote, full);
+  if (full) argv.push(options.fullAccessFlag!);
+  const env = discover ? probeEnv(harness) : undefined;
+  return new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
+}
+
+async function handshake(rpc: Stdio, signal: AbortSignal) {
+  const info = await untilAbort(rpc.request("initialize", initialize, 60_000), signal);
+  if (info.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
+  const agent = object(info.agentCapabilities);
+  const sessions = object(agent.sessionCapabilities);
+  return { info, agent, sessions };
+}
+
+async function readOnly<T>(options: Options, cwd: string, signal: AbortSignal, read: (rpc: Stdio) => Promise<T[]>) {
+  signal.throwIfAborted();
+  const rpc = start({ ...options, args: options.importArgs ?? options.args }, cwd, true);
+  rpc.incoming = frame => idle(frame, rpc, options.notifications);
+  try {
+    const { agent, sessions } = await handshake(rpc, signal);
+    if (!sessions.list || options.sessionLog?.kind !== "updates" && agent.loadSession !== true) return [];
+    return await read(rpc);
+  } finally { await rpc.close(); }
+}
+
 async function connect(options: Options, cwd: string, runtimeId: string, config: SessionConfig, signal: AbortSignal,
   { resume, fork, discover, mcpServers, instructions, additionalDirectories, tenonTools, remote }: Partial<Pick<OpenSession, "instructions" | "mcpServers" | "additionalDirectories" | "tenonTools">> &
     { resume?: string; fork?: NativeFork; discover?: boolean; remote?: AcpRemote } = {}) {
   signal.throwIfAborted();
   remote?.prepare(cwd);
-  const { harness, command, args, launch } = options;
+  const { harness } = options;
   const full = fullAccess(options, config);
-  const argv = Array.isArray(args) ? [...args] : args(mcpServers?.tenon ? allowedNames(tenonTools) : undefined, !!remote, full);
-  if (full) argv.push(options.fullAccessFlag!);
-  const env = discover ? probeEnv(harness) : undefined;
-  const rpc = new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
+  const rpc = start(options, cwd, !!discover, mcpServers?.tenon ? allowedNames(tenonTools) : undefined, !!remote, full);
   let commands: NativeCommand[] | undefined;
   // load 期间重放的原生历史已在 Tenon 日志中。未交付会话前不接受交互请求。
   rpc.incoming = frame => {
@@ -151,10 +178,7 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     idle(frame, rpc, options.notifications);
   };
   try {
-    const info = await untilAbort(rpc.request("initialize", initialize, 60_000), signal);
-    if (info.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
-    const agent = object(info.agentCapabilities);
-    const sessions = object(agent.sessionCapabilities);
+    const { info, agent, sessions } = await handshake(rpc, signal);
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
     const catalog = discover && sessions.options;
@@ -233,6 +257,10 @@ export function createAcpDriver(options: Options): RuntimeDriver {
   }
   return {
     harness, accountId: "default", capabilities, waitForMcpTools: true, systemInstructions: !!options.systemInstructions,
+    listExternalSessions: (cwd, signal) => readOnly(options, cwd, signal,
+      rpc => externalSessions(rpc, cwd, signal, options.sessionLog)),
+    readExternalSession: (cwd, id, signal) => readOnly(options, cwd, signal,
+      rpc => externalTurns(rpc, cwd, id, signal, options.toolMeta, options.sessionLog)),
     async discover(signal) {
       const cwd = await mkdtemp(join(tmpdir(), "tenon-acp-"));
       try {

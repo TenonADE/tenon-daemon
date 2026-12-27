@@ -269,6 +269,40 @@ function receive(frame) {
       if (p.cwd) claim(p.cwd, id);
       return reply({ thread: { id }, ...settings });
     }
+    case "thread/list": {
+      const base = { cwd: p.cwd, updatedAt: 1700000000, preview: "first", name: null, source: "cli" };
+      if (p.cursor === "more") return reply({ data: [{ ...base, id: "ide", name: "Named", source: "vscode" }] });
+      return reply({ nextCursor: "more", data: [
+        { ...base, id: "cli" }, { ...base, id: "blank", preview: "  " }, { ...base, id: "temp", ephemeral: true },
+        { ...base, id: "child", parentThreadId: "parent" }, { ...base, id: "review", source: { subAgent: "review" } },
+        { ...base, id: "internal", originator: "tenon-daemon" },
+      ] });
+    }
+    case "thread/turns/list": {
+      const user = text => ({ type: "userMessage", content: [{ type: "text", text }] });
+      if (p.threadId === "wait") return;
+      if (p.threadId === "partial") return reply({ data: [{ itemsView: "summary", items: [] }] });
+      if (p.threadId === "child") return reply({ data: [{ items: [user("task"),
+        { id: "private", type: "commandExecution", command: "pwd" }, { type: "agentMessage", text: "report" }] }] });
+      if (p.cursor === "next") return reply({ data: [
+        { itemsView: "full", startedAt: 13, completedAt: null, status: "inProgress", items: [
+          user("next"), { type: "commandExecution", id: "open", command: "sleep", status: "inProgress", startedAtMs: 13123 },
+        ] },
+      ] });
+      return reply({ nextCursor: "next", data: [{ itemsView: "full", startedAt: 10, completedAt: 12, status: "completed", items: [
+        user("# AGENTS.md instructions for /tmp\n<INSTRUCTIONS>rules</INSTRUCTIONS>\n<environment_context>env</environment_context>"),
+        user("<environment_context>env</environment_context>"), user("first"),
+        { type: "reasoning", id: "r", summary: ["thinking"], content: ["detail"], startedAtMs: 10001, completedAtMs: 10050 },
+        { type: "commandExecution", id: "cmd", command: "pwd", exitCode: 0, aggregatedOutput: "/tmp", startedAtMs: 10100, completedAtMs: 10120 },
+        { type: "subAgentActivity", id: "start", kind: "started", agentThreadId: "child", startedAtMs: 10200, completedAtMs: 10200 },
+        { type: "subAgentActivity", id: "end", kind: "completed", agentThreadId: "child", completedAtMs: 10300 },
+        user("<subagent_notification>notice</subagent_notification>"),
+        { ...user("more"), startedAtMs: 11000, completedAtMs: 11000 },
+        { type: "fileChange", id: "edit", changes: [{ kind: { type: "add" }, path: "a", diff: "hello\n" }] },
+        { type: "agentMessage", id: "answer", text: "done", delivery: "async", questions: [{}] },
+        { type: "imageView", id: "view", path: import.meta.filename },
+      ] }] });
+    }
     case "thread/read":
       if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)
         ? [{ environmentId: "local", cwd: workspaces.get(p.threadId) }] : [] } });

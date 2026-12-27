@@ -213,8 +213,9 @@ export class Store {
   }
 
   activities(sessionIds: string[]): ActivitySummary[] {
-    // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空。
-    const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated, t.id AS turn, t.status FROM sessions s
+    // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空，导入的历史不算有轮次。
+    const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated,
+      iif(t.run_id = json_extract(s.payload, '$.importedRunId'), NULL, t.id) AS turn, t.status FROM sessions s
       LEFT JOIN turns t ON t.rowid = (SELECT max(t.rowid) FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = s.id)
       WHERE s.id = ?`);
     const pending = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending'");
@@ -353,6 +354,19 @@ export class Store {
 
   busy(sessionId: string) {
     return this.sessionTree(sessionId).some(row => row.busy);
+  }
+
+  nativeSessions(runtimeId: string) {
+    const sessions = new Map<string, { id: string; archived: boolean; imported: boolean }>();
+    const rows = this.db.prepare(`SELECT s.id, json_extract(r.payload, '$.nativeSessionId') AS native,
+        json_extract(s.payload, '$.archived') AS archived, max(r.id = json_extract(s.payload, '$.importedRunId')) AS imported
+      FROM runs r JOIN sessions s ON s.id = r.session_id
+      WHERE json_extract(r.payload, '$.runtimeId') = ? AND json_extract(r.payload, '$.peerId') IS NULL
+      AND json_extract(s.payload, '$.kind') != 'subagent' GROUP BY s.id, native`).all(runtimeId);
+    for (const row of rows) {
+      sessions.set(String(row.native), { id: String(row.id), archived: !!row.archived, imported: !!row.imported });
+    }
+    return sessions;
   }
 
   session(id: string): Session {
@@ -660,7 +674,7 @@ export class Store {
   }
 
   // 父卡片和子会话的正反向链接必须一起可见。
-  commitBatch(groups: { sessionId: string; drafts: NewEvent[]; remoteResult?: RemoteResult }[], receipt?: Receipt, persist?: () => void) {
+  commitBatch(groups: { sessionId: string; drafts: NewEvent[]; remoteResult?: RemoteResult; history?: boolean }[], receipt?: Receipt, persist?: () => void) {
     const committed = new Map<string, number>();
     const logs = this.logs;
     const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
@@ -673,11 +687,11 @@ export class Store {
         const previous = this.receipt(receipt.request);
         if (previous) return previous;
       }
-      const write = ({ sessionId, drafts, remoteResult }: (typeof groups)[number]) => {
+      const write = ({ sessionId, drafts, remoteResult, history }: (typeof groups)[number]) => {
         let attentionChanged = false;
         let seq = this.highWater(sessionId);
         const append = (draft: NewEvent) => {
-          draft = this.stamp(sessionId, draft);
+          if (!history) draft = this.stamp(sessionId, draft);
           if ((draft.type === "ItemAdded" || draft.type === "ItemUpdated") && draft.item.type === "tool" &&
               draft.item.content.some(b => b.type === "ref" && b.uri.startsWith("data:image/")) && !fits(sessionId, draft)) {
             draft = { ...draft, item: this.attachments.preserveImages(sessionId, draft.item) };
@@ -696,12 +710,12 @@ export class Store {
               const change = stateChange(event, previous);
               if (change) changes.push(change);
             }
-            if (this.changesActivity(sessionId, event)) {
+            if (!history && this.changesActivity(sessionId, event)) {
               active.add(sessionId);
               if (event.type === "TurnEnded" && event.status === "failed") needsUser.add(sessionId);
               if ("item" in event && awaitsUser(event.item)) needsUser.add(this.owner(sessionId));
             }
-            if (event.type === "ItemDelta" || "item" in event && ["tool", "agentMessage"].includes(event.item.type)) progress.add(sessionId);
+            if (!history && (event.type === "ItemDelta" || "item" in event && ["tool", "agentMessage"].includes(event.item.type))) progress.add(sessionId);
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
             this.db.prepare("INSERT INTO events(session_id, seq, payload) VALUES (?, ?, ?)").run(sessionId, seq, payload);

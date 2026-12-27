@@ -983,7 +983,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "ListDelegationTargets", "ListRemoteProjects", "ListPlugins"],
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
-      "RefreshRuntime", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ForkSession", "OpenTopic",
+      "RefreshRuntime", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
       "SetUnattended", "UpdateSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "DecideApproval", "AnswerQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
       "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",

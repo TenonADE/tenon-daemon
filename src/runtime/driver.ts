@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, HostChunk, HostExit, HostGrep, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   ListRemoteCommands, RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
@@ -106,8 +106,25 @@ export interface RemoteHost {
   }>;
 }
 
+export type ExternalSession = Pick<ImportableSession, "nativeSessionId" | "cwd" | "updatedAt"> & {
+  customTitle?: string;
+  firstPrompt: string;
+};
+
+export interface ExternalTurn {
+  text: string;
+  startedAt: number;
+  endedAt: number;
+  status: "completed" | "cancelled";
+  /** 按首次出现的顺序交付最终值，工具结果更新原条目。 */
+  items: RuntimeItem[];
+}
+
 export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "capabilities"> {
   readonly hostProgram?: HostProgram;
+  /** 只读。排除空会话、子代理和内部调用，cwd 取自原生记录。 */
+  listExternalSessions?(cwd: string, signal: AbortSignal): Promise<ExternalSession[]>;
+  readExternalSession?(cwd: string, nativeSessionId: string, signal: AbortSignal): Promise<ExternalTurn[]>;
   /** 旧版没有保存的子助手显示信息。仅读本机已有记录，缺失时省略。 */
   childHistory?(id: string, result: string): { agentName?: string; durationMs?: number } | undefined;
   readonly cli?: () => string | undefined;

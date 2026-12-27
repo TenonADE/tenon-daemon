@@ -1,4 +1,5 @@
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { importSession, listImportableSessions } from "./session-import.js";
 import { readSessionImage } from "./session-images.js";
 import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
@@ -223,6 +224,7 @@ export class Core {
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
+      case "ListImportableSessions": return listImportableSessions(this.runs, command.projectId, signal);
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.sessions(command) };
       case "GetSnapshot": {
         const { sessionId, limit, before } = command;
@@ -434,6 +436,7 @@ export class Core {
         this.store.commitBatch([], { request, result });
         return result;
       }
+      case "ImportSession": return importSession(this.runs, request, command, signal);
       case "CreateSession": return this.create(request, command, signal);
       case "OpenTopic": return this.topics.open(request, command, signal);
       case "AskQuestions": return this.topics.ask(request, command);
