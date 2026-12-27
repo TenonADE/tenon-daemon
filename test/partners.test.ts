@@ -172,7 +172,7 @@ it("原本就有委派工具的会话不重开、不收窄，只多一段说明"
   const after = await c.injections();
   expect(after).toMatchObject({ delegationToolsEnabled: true });
   expect(after).not.toHaveProperty("partnerToolsEnabled");
-  expect(after.items).toEqual([...before.items, { source: "tenon", name: "partnerMentions", kind: "prompt", estimatedTokens: 76 }]);
+  expect(after.items).toEqual([...before.items, { source: "tenon", name: "partnerMentions", kind: "prompt", estimatedTokens: 90 }]);
   expect(await c.tool("delegate", { ...c.job, partner: "测试", canDelegate: true })).toMatchObject({ partner: { name: "测试" } });
 });
 
@@ -226,7 +226,7 @@ it("正在回复且没有委派工具时引导返回 TurnBusy，已有工具时�
   await expect(c.tool("delegate", { ...c.job, partner: "测试" })).rejects.toMatchObject(denied("NotFound"));
   lost.mockResolvedValueOnce(undefined);
   await steer(id, { partners: q });
-  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners">\n.*\n\["测试"\]\nWhen the user mentions partners/);
+  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners">\n.*\n\["测试"\]\nWhen the user asks a mentioned partner/);
   expect(await c.tool("delegate", { ...c.job, partner: "测试" })).toMatchObject({ partner: { name: "测试" } });
   const { items } = await c.client.request({ type: "GetSnapshot", sessionId: c.sessionId });
   expect(items.filter(i => i.type === "userMessage").at(-1)).toMatchObject({ text: "x", partners: q });

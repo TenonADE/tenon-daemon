@@ -681,7 +681,7 @@ it("话题里 @ 搭档后只能派给它，回执和跟进归话题，主对话�
   const turn = await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
   expect(turn.partners).toEqual([{ id: "p", name: "审查" }]);
   expect((await items("userMessage", topic.id)).at(-1)!.partners).toEqual(turn.partners);
-  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\nWhen the user mentions partners[\s\S]*wait\n\n<tenon-event kind="partners">\n.*\n\["审查"\]/);
+  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\nWhen the user asks a mentioned partner[\s\S]*wait\n\n<tenon-event kind="partners">\n.*\n\["审查"\]/);
   const after = await injections();
   expect(after).toMatchObject({ delegationToolsEnabled: false, partnerToolsEnabled: true });
   expect(after.items.filter(i => i.kind === "mcpTool" && i.source.startsWith("tenon")).map(i => i.name)).toEqual(["delegate", "list_runtimes", "list_sessions",
