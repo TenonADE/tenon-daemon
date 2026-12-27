@@ -17,7 +17,7 @@ import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../p
 import type { PeerManager } from "../peers/manager.js";
 import type { Updates } from "../update/index.js";
 import { Subscriptions } from "./subscriptions.js";
-import { authorizeMcp, bindMcp } from "./mcp-access.js";
+import { authorizeMcp, bindMcp, hidePartnerPrompts } from "./mcp-access.js";
 
 // 要比客户端的 45 秒长，daemon 卡顿或电脑休眠后，先到期的连接已被客户端放弃。
 const silenceLimit = 60_000;
@@ -41,7 +41,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const { output } = transport;
   const send = (message: Message) => {
     if (features.sessionImages) message = imageReferences(message);
-    if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
+    if (mcp) message = hidePartnerPrompts(message);
+    else if (!("sourcePeerId" in caller)) message = childHistory(message, core);
     if (ordinary) message = ordinary.message(message);
     logs.protocol("send", message, connectionId);
     return transport.send(message);

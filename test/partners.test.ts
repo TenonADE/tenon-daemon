@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Delegate, Partner } from "@tenonade/protocol";
+import type { Command, CommandResult, Delegate, Partner } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
-import { readPartners } from "../src/paths.js";
+import { readPartners, savePartner } from "../src/paths.js";
+import { clientFeatures } from "../src/peers/features.js";
+import { encodeFrame } from "../src/wire.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { testCore, testProject } from "./helpers.js";
-import { launch } from "./socket.js";
+import { tempHome, testCore, testProject } from "./helpers.js";
+import { launch, phone } from "./socket.js";
 
 const text = "只看不改，按严重程度列出问题。";
 
@@ -94,4 +97,53 @@ it("CLI 按名字新建、替换、改名、派活和删除", async () => {
   expect(await cli("delegate", "--from", session.id, "--partner", "代码审查", "--task", "one", "--notify", "none"))
     .toMatchObject({ partner: { name: "代码审查" } });
   expect(await cli("partner", "remove", "代码审查")).toEqual({ type: "PartnerList", partners: [] });
+});
+
+it("会话里的 Agent 从列表、快照和事件里都读不到提示词，用户客户端照常读到", async () => {
+  const { runtime, files, client, create } = await launch();
+  await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: runtime.id, config: {}, instructions: text } });
+  const { id: sessionId } = await create();
+  const agent = await phone(files.socket, clientFeatures, { sessionId });
+  await agent.call({ type: "ListPartners" });
+  const edge = await agent.call({ type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtime.id, partnerId: "p",
+    canDelegate: false, task: "wait", notification: "none" });
+  if (edge.type !== "Delegation") throw new Error();
+  const child = edge.childSessionId!;
+  await client.request({ type: "UpdateSession", sessionId: child, title: "改名" });
+  const read = async (call: (command: Command) => Promise<CommandResult>) => {
+    const list = await call({ type: "ListSessions" });
+    const snapshot = await call({ type: "GetSnapshot", sessionId: child });
+    if (list.type !== "ListSessionsResult" || snapshot.type !== "Snapshot") throw new Error();
+    return [list.sessions.find(s => s.id === child), snapshot.entities.find(e => e.type === "Session")].map(s => s?.partner);
+  };
+  const { instructions: _own, ...seen } = { id: "p", name: "审查", instructions: text };
+  expect(await read(agent.call)).toEqual([seen, seen]);
+  expect(await read(command => client.request(command))).toEqual([{ ...seen, instructions: text }, { ...seen, instructions: text }]);
+
+  const stream = await agent.call({ type: "Subscribe", sessionId: child, cursor: 0 });
+  if (stream.type !== "Subscribed") throw new Error();
+  agent.send({ type: "Credit", streamId: stream.streamId, credit: 100 });
+  await vi.waitFor(() => {
+    const sessions = agent.frames.flatMap(f => f.type === "StreamData" && "session" in f.event ? [f.event.session.partner] : []);
+    expect(sessions).toEqual([seen, seen]);
+  });
+  expect(JSON.stringify(agent.frames)).not.toContain(text);
+});
+
+it("搭档写满也装得进一帧，超过数量或配置过大时不保存", () => {
+  const file = join(tempHome(), "config.json");
+  // 控制字符在 JSON 里占 6 字节，是最长的写法。
+  const long = (size: number, end = "") => "\u0001".repeat(size - end.length) + end;
+  const partner = (index: number): Partner => ({ id: long(64, "-" + index), name: long(40, "-" + index), runtimeId: "r",
+    config: { modelId: "m".repeat(8000) }, description: long(300), instructions: long(4000) });
+  let list = savePartner(file, partner(0));
+  for (let i = 1; i < 30; i++) list = savePartner(file, partner(i));
+  expect(list.partners).toHaveLength(30);
+  encodeFrame({ type: "Response", requestId: randomUUID(), result: list });
+  encodeFrame({ type: "PartnersUpdated", partners: list.partners });
+
+  expect(() => savePartner(file, partner(30))).toThrow("30 partners");
+  expect(() => savePartner(file, { ...partner(0), config: { modelId: "m".repeat(9000) } })).toThrow("8 KiB");
+  expect(readPartners(file)).toEqual(list.partners);
+  expect(savePartner(file, { ...partner(0), name: "改名" }).partners).toHaveLength(30);
 });

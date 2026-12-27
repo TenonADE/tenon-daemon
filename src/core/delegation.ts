@@ -159,11 +159,11 @@ export class Delegations {
       ...(this.store.work.allowsHigherPermission(parentId) && { decision: "allowSession" as const }) };
   }
 
-  save(command: Delegate, item: DelegationItem, existing = false) {
+  save(command: Delegate, item: DelegationItem, existing = false, partner?: Partner) {
     checkCard(item);
     const sessionId = command.sessionId;
     this.store.commitBatch([{ sessionId, drafts: [existing ? update(item) : { type: "ItemAdded", item }] }], undefined, () => {
-      if (!existing) this.store.work.register(command, item);
+      if (!existing) this.store.work.register(command, item, partner);
       this.treeChanged(sessionId);
     });
   }
@@ -197,7 +197,7 @@ export class Delegations {
       },
     };
     // 幂等键按原请求核对，搭档之后改了配置也不算参数变化。
-    this.save(assigned?.request ?? command, item, !!prior);
+    this.save(assigned?.request ?? command, item, !!prior, assigned?.partner);
     return { item, child };
   }
 

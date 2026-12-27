@@ -772,7 +772,7 @@ export class Core {
     const removed = new Set(before.map(remoteProjectId).filter(id => !kept.has(id)));
     for (const edge of this.store.work.children(session.id)) {
       if (!edge.permissionRequest || edge.permissionRequest.decision || edge.state !== "queued") continue;
-      const job = this.store.work.command(edge.parentSessionId, edge.id);
+      const job = this.store.work.command(edge.parentSessionId, edge.id).command;
       if (edge.targetPeerId && !job.sourceProjectId && job.projectId) {
         const id = remoteProjectId({ peerId: edge.targetPeerId, projectId: job.projectId });
         if (removed.has(id)) this.cancelPending(edge);
@@ -862,7 +862,7 @@ export class Core {
     const item = work.get(sessionId, delegationId);
     const ask = item.delegation.permissionRequest;
     if (!ask || ask.decision || item.delegation.state !== "queued") fail("NotPending", "No pending delegation authorization");
-    const command = work.command(sessionId, delegationId);
+    const { command } = work.command(sessionId, delegationId);
     const next = transition(item, decision === "deny" ? "cancelled" : "queued", {
       permissionRequest: { ...ask, decision },
     });
@@ -926,7 +926,8 @@ export class Core {
   }
 
   private async launch(parent: Session, request: Delegate, signal: AbortSignal, prior?: DelegationItem) {
-    const partner = this.partner(request);
+    // 用户授权后沿用派出时的搭档，之后修改或删除都不影响。
+    const partner = prior ? this.store.work.command(request.sessionId, request.delegationId).partner : this.partner(request);
     const command = partner ? { ...request, config: partnerConfig(partner, request.config) } : request;
     const { targetRuntimeId, targetDeviceId, task } = command;
     const { path, inbound } = this.links.checkPath(parent, this.deviceId);

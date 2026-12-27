@@ -255,13 +255,23 @@ function writePartners(file: string, partners: Partner[]): PartnerList {
   return { type: "PartnerList", partners };
 }
 
+// 其余字段写满约 26 KiB。两个上限合起来，整个列表装得进一帧。
+const maxPartners = 30;
+const maxPartnerConfig = 8 * 1024;
+
 export function savePartner(file: string, partner: Partner) {
   const partners = readPartners(file);
   const name = partner.name.toLowerCase();
   if (partners.some(p => p.id !== partner.id && p.name.toLowerCase() === name)) {
     fail("InvalidArguments", "Another partner already uses this name");
   }
+  if (Buffer.byteLength(partner.runtimeId + JSON.stringify(partner.config)) > maxPartnerConfig) {
+    fail("InvalidArguments", "Partner configuration exceeds 8 KiB");
+  }
   const index = partners.findIndex(p => p.id === partner.id);
+  if (index < 0 && partners.length >= maxPartners) {
+    fail("InvalidArguments", `A computer can have at most ${maxPartners} partners. Remove one first`);
+  }
   if (index < 0) partners.push(partner);
   else partners[index] = partner;
   return writePartners(file, partners);
