@@ -138,9 +138,10 @@ export class Delegations {
     if (this.store.remote.byChild(root)) this.store.remote.treeChanged(root, started);
   }
 
-  checkPath(parent: Session, deviceId: string) {
+  /** allowed 是调用方核对过的授权，默认只看会话自己的。 */
+  checkPath(parent: Session, deviceId: string, allowed = parent.canDelegate) {
     const ancestry = this.ancestry(parent, deviceId);
-    const problem = remoteDelegationPathError(ancestry.path, parent.canDelegate, deviceId);
+    const problem = remoteDelegationPathError(ancestry.path, allowed, deviceId);
     if (problem) throw new RequestError(problem);
     return ancestry;
   }
@@ -172,7 +173,8 @@ export class Delegations {
     permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem, grouping: Grouping = {},
     assigned?: { request: Delegate; partner: Partner }) {
     const id = randomUUID();
-    const problem = remoteDelegationPathError(path, parent.canDelegate, target.deviceId, id);
+    // 授权已由 checkPath 核对，这里只查新会话 ID。
+    const problem = remoteDelegationPathError(path, true, target.deviceId, id);
     if (problem) throw new RequestError(problem);
     const { projectId, config, notification, task, delegationId, canDelegate, unattended } = resolveDelegate(command, parent, target);
     requireConfig(target, config);

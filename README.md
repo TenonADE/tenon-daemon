@@ -353,7 +353,7 @@ tenon session super-agent "$ROOT" --agent-approval follow --clear-role
 
 ## 话题
 
-话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录、负责的项目和插件，但不能委派、分叉或更换上下文。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
+话题是总管名下的另一段对话，用来和用户单独聊清楚一件事。它和主对话共用目录、负责的项目和插件，但不能分叉或更换上下文，也不能委派，用户 `@搭档` 时例外。规则、上限和错误码见 [protocol 话题约定](../protocol/docs/topics.md)。
 
 ```sh
 tenon topic open "$ROOT" --title "登录方案" --message "比较两种方案"
@@ -376,7 +376,7 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 - Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read、`task` 的 list 和不带 text 的 `session_reference`。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算，总管写的第一句和 Tenon 的自动消息不算。
-- 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。每项是名称和可直接使用的 ID：本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
+- 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。每项是名称和可直接使用的 ID：本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。话题自己派出的也列入，标 `fromTopic: true`，主对话只能用 `read_session` 读取，消息和取消由话题处理。
 - 送达时机：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
 - 话题里可以读主对话、它的私有记忆、负责项目的记忆和任务清单，不能写。
 - Runtime 须支持会话级 MCP，否则不能开话题。
@@ -405,6 +405,7 @@ tenon session cancel "$ROOT"
 
 - `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
 - 搭档存在 `config.json` 的 `partners`，`partner save` 按名字新建或整体替换，`--rename` 改名。`tenon delegate` 用 `--partner` 时不填 `--runtime`，另传的模型和权限只替换这一次的配置。规则见 [protocol 的搭档约定](../protocol/docs/v4.md#搭档)。
+- 用户消息的 `partners` 是 `@` 过的搭档。授权只从已保存的用户消息读取，在 `Runs` 里集中判断（`mentioned`、`delegation`、`available`、`requirePartner`）。原本没有委派工具的会话下一轮换上同一套工具，只能派给 `@` 过的搭档，`canDelegate` 必须为 false。话题只能派到主对话负责的本机项目。CLI 不提供 `@`。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，委派工具要求任务首行简述要做的事。标题略过开头的项目和路径说明，取首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
 - 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
@@ -506,13 +507,13 @@ tenon mcp --session "$ROOT"
 | 工具 | 范围 |
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派，可选 `group` 按名字指定对话分组 |
-| `list_projects` | 仅协调会话可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
+| `list_projects` | 仅协调会话和 `@` 过搭档的话题可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
 | `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
 | `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还能只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时由本机 MCP 用 `ReadDelegation` 读取当前负责的委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `ask_questions` | 话题及开启提问卡的普通对话和 Super Agent 主对话，批量提问后立即结束本轮 |
-| `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
+| `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话。话题有委派工具时只留一个 `read_session`，不传 ID 时读主对话 |
 | `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的 Agent 不支持插话时报错，消息不送达。本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
@@ -523,13 +524,13 @@ tenon mcp --session "$ROOT"
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 776 tokens，开启时 883 tokens，启用了工作区提供者时 934 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 835 tokens，开启时 942 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录与来源项目参数本机增加 68 tokens，开启跨机后增加 194 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 906 tokens，其中工具 830，说明 76。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通对话和 Super Agent 主对话默认增加 0，启用后约增加 260 tokens（工具 220，说明 40）。本机和跨机委派的子对话始终增加 0，有问题仍先交给上级。实际问答按消息另计。
 
-`SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。
+`SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。`partners` 要求 `partners`，当前 Run 没有委派工具时同样返回 `TurnBusy`，没有确认送达就不授权。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -565,6 +566,7 @@ tenon instructions set --base off
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
 | 话题说明 | `tenon` / `topic` | 话题，约 218 tokens，从消息分出时约 237 tokens |
 | 提问卡说明 | `tenon` / `questionCards` | 开启提问卡的普通对话和 Super Agent 主对话，约 40 tokens。话题已有说明，不重复注入 |
+| 搭档 `@` 说明 | `tenon` / `partnerMentions` | 用户在这个会话里 `@` 过搭档，约 76 tokens，没有 `@` 时为 0 |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
 | Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 

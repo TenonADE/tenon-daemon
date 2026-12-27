@@ -98,10 +98,10 @@ async function sendMessage(client: Client, sessionId: string, text: string) {
 }
 
 async function catalog(client: Client, sessionId: string) {
-  const { delegationToolsEnabled, items } = await client.request({ type: "GetSessionInjections", sessionId });
+  const { delegationToolsEnabled, partnerToolsEnabled = false, items } = await client.request({ type: "GetSessionInjections", sessionId });
   const { topics } = client.features;
   const main = topics ? items.find(item => item.source.startsWith(mainSource))?.source.slice(mainSource.length) : undefined;
-  const builtins = definitions(delegationToolsEnabled, items.some(item => item.name === "read_history"),
+  const builtins = definitions(delegationToolsEnabled || partnerToolsEnabled, items.some(item => item.name === "read_history"),
     items.some(item => item.source === remoteSource),
     client.features.agentApproval && items.some(item => item.source === "tenon" && item.name === "approve"),
     items.some(item => item.source === "tenon" && item.name === "list_projects"),
@@ -209,7 +209,7 @@ export async function call(client: Client, sessionId: string, name: string, args
         ...(truncated && { note: "Only the most recent sessions are listed." }) };
     }
     case "read_session": {
-      if (main) {
+      if (main && args.sessionId === undefined && args.delegationId === undefined) {
         const { cursor, query } = args;
         if (Object.values(args).some(value => typeof value !== "string")) fail("InvalidArguments", "Expected cursor or query text");
         return sessionPage(sessionEntries(await sessionItems(client, main)), cursor as string, query as string);

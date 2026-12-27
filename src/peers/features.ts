@@ -79,7 +79,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to change its instructions");
   }
   if (!features.partners && (["ListPartners", "SavePartner", "RemovePartner"].includes(command.type) ||
-      command.type === "Delegate" && command.partnerId !== undefined)) {
+      command.type === "Delegate" && command.partnerId !== undefined || message?.partners)) {
     fail("PeerUnsupported", "Upgrade the daemon to use partners");
   }
   if (command.type === "SetInstructionSettings" && command.questionCards !== undefined && !features.questionCards) {

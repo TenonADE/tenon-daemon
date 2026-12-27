@@ -267,6 +267,12 @@ export class CollaborationStore {
     return !!this.db.prepare(`SELECT 1 FROM items WHERE ${byUser} LIMIT 1`).get(sessionId);
   }
 
+  /** 用户在这个会话里亲自 @ 过的搭档 ID，按搭档派活的授权只认它。 */
+  mentionedPartners(sessionId: string) {
+    return this.db.prepare(`SELECT DISTINCT json_extract(p.value, '$.id') AS partner FROM items, json_each(payload, '$.partners') p
+      WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
+  }
+
   /** 用户在这个会话里亲自输入的原文。 */
   quotes(sessionId: string) {
     return this.db.prepare(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.startedAt') AS time FROM items

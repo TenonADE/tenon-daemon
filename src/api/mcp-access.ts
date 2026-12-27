@@ -102,10 +102,11 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const elsewhere = (id: string) => remoteReferences?.some(ref => ref.sessionId === id);
   const mentioned = (id: string) => references?.includes(id) || elsewhere(id);
   if (command.type === "ReadReference" || command.type === "ReplyToReference") {
-    if ((live.references || live.tools === "on" && runs.enabled(parent)) && mentioned(command.sessionId)) {
+    const tools = runs.available(parent, live);
+    if ((live.references || tools !== "off") && mentioned(command.sessionId)) {
       return core.reference(live, command, signal);
     }
-    if (command.type === "ReplyToReference" || live.tools !== "on" || !runs.enabled(parent)) deny();
+    if (command.type === "ReplyToReference" || tools !== "on") deny();
     return readManaged(core, parent, command, signal);
   }
   if (command.type === "SubmitResult") {
@@ -117,31 +118,31 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.sessionId !== sessionId || !live.coordinator || !scope.coordinator) deny();
     return;
   }
-  if ((command.type === "SendTurn" || command.type === "SteerTurn") && command.answers) deny();
+  if ((command.type === "SendTurn" || command.type === "SteerTurn") && (command.answers || command.partners)) deny();
   if (command.type === "AskQuestions") {
     if (command.sessionId !== sessionId || !live.questionCards) deny();
     return;
   }
-  if (parent.topicOf) {
-    if (command.type === "SubmitTopic" ? command.sessionId === sessionId
-      : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf) return;
-    deny();
-  }
+  if (parent.topicOf && (command.type === "SubmitTopic" ? command.sessionId === sessionId
+    : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf)) return;
+  const tools = runs.available(parent, live);
+  // 话题派活须指明主对话负责的项目。
+  const managing = live.coordinator && scope.coordinator || !!parent.topicOf && tools !== "off";
   const allowed = (id: string) => scope.projectIds.includes(id);
   if (command.type === "ListProjects") {
-    if (!live.coordinator || !scope.coordinator) deny();
+    if (!managing) deny();
     return { type: "ListProjectsResult", projects: runs.projects().filter(p => allowed(p.id)) };
   }
   const manages = (peerId?: string, projectId?: string) =>
     scope.remoteProjects.some(p => p.peerId === peerId && p.projectId === projectId);
   if (command.type === "ListRemoteProjects") {
-    if (!live.coordinator || !scope.coordinator) deny();
+    if (!managing) deny();
     if (!scope.remoteProjects.length) return { type: "RemoteProjects", computers: [] };
     return listRemoteProjects(core.remote?.peers, scope.remoteProjects).then(result => ({ ...result,
       computers: result.computers.map(computer => ({ ...computer,
         projects: computer.projects.filter(({ id }) => manages(computer.peerId, id)) })).filter(c => c.projects.length) }));
   }
-  if (live.tools !== "on" || !runs.enabled(parent)) deny();
+  if (tools === "off") deny();
   if (command.type === "DecideAgentApproval") {
     if (!live.approval || !runs.approvalEnabled(parent)) deny();
     return core.approvals.decide(parent, command);
@@ -153,15 +154,17 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
   };
-  const inside = (session: Session, explain = false) => {
+  /** read 时主对话还能看到话题派出的任务，它们由话题跟进。 */
+  const inside = (session: Session, { explain = false, read = false } = {}) => {
     // 总管自己的目录不算负责的项目，但它可以读自己。
     if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
-    return store.delegationPath(session, true, explain ? sessionId : undefined).includes(sessionId);
+    const path = store.delegationPath(session, true, explain ? sessionId : undefined);
+    return path.includes(sessionId) || read && path.length > 1 && store.session(path[0]!).topicOf === sessionId;
   };
   switch (command.type) {
     case "ListDelegationTargets": {
-      if (command.sessionId !== sessionId) deny();
+      if (command.sessionId !== sessionId || tools !== "on") deny();
       if (command.projectId) {
         if (!manages(command.peerId, command.projectId)) deny();
         return remoteTargets(core, command, signal, false, quotaRequestId);
@@ -178,20 +181,21 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     case "ListRuntimes":
       return core.registry.listForDelegation().then(runtimes => ({ type: "ListRuntimesResult", runtimes }));
     case "ListPartners":
-      return { type: "PartnerList", partners: readPartners(runs.config).map(({ instructions: _own, ...partner }) => partner) };
+      return { type: "PartnerList", partners: (tools === "on" ? readPartners(runs.config) : runs.mentioned(parent)).map(({ instructions: _own, ...partner }) => partner) };
     case "Unsubscribe": return;
     case "ListPeerSessions": {
       const { peerId, projectId } = command;
-      if (!peerId || !manages(peerId, projectId)) deny();
+      if (!peerId || tools !== "on" || !manages(peerId, projectId)) deny();
       requireComputer(core.remote?.peers, peerId);
       return core.remote!.peers.request(peerId, { type: "ListPeerSessions", projectId });
     }
     case "ListSessions":
       if (command.projectId && !allowed(command.projectId)) deny();
-      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(session => inside(session)) };
+      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator || parent.topicOf ? undefined : parent.projectId)).filter(session => inside(session, { read: true })) };
     case "ReadDelegation": return readDelegation(store, sessionId, command);
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
+      if (tools !== "on") runs.requirePartner(parent, command);
       store.work.resolve(sessionId, command.delegationId);
       if (command.sourceProjectId && !allowed(command.sourceProjectId)) deny();
       if (remoteIntent(command, core.deviceId)) {
@@ -247,7 +251,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "GetSnapshot":
     case "Subscribe":
-      if (!inside(store.session(command.sessionId), true)) deny();
+      if (!inside(store.session(command.sessionId), { explain: true, read: true })) deny();
       return;
     case "SendTurn":
     case "SteerTurn":
@@ -263,7 +267,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
           (elsewhere(command.sessionId) || !inside(store.session(command.sessionId)))) {
         return core.reference(live, { type: "ReplyToReference", sessionId: command.sessionId, text: command.text }, signal);
       }
-      if (!inside(store.session(command.sessionId), true)) deny();
+      if (!inside(store.session(command.sessionId), { explain: true })) deny();
       return;
     default: deny();
   }

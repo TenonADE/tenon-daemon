@@ -247,10 +247,16 @@ export class Topics {
   }
 
   /** 送给主对话的交回消息。送出时才附上未结束的委派，排队期间的变化也算在内。 */
-  resultMessage(mainSessionId: string, body: string) {
-    const tasks = this.runs.store.work.unfinishedIn(mainSessionId);
-    const unfinishedTasks = tasks.slice(-maxTasks).map(({ task, delegation: { id, childSessionId, targetPeerId } }) =>
-      ({ title: delegatedTitle(task), ...(childSessionId && !targetPeerId ? { sessionId: childSessionId } : { delegationId: id }) }));
+  resultMessage(mainSessionId: string, body: string, itemId: string) {
+    const { store } = this.runs;
+    const { topicSessionId } = store.item(mainSessionId, itemId) as TopicResultItem;
+    const tasks = [...store.work.unfinishedIn(mainSessionId), ...store.work.unfinishedIn(topicSessionId)];
+    const unfinishedTasks = tasks.slice(-maxTasks).map(({ task, delegation: { id, parentSessionId, childSessionId, targetPeerId } }) => {
+      const title = delegatedTitle(task);
+      // 话题派出的由话题跟进，主对话只能读，委派 ID 对它没有用。
+      if (parentSessionId === topicSessionId) return { title, ...(childSessionId && { sessionId: childSessionId }), fromTopic: true };
+      return { title, ...(childSessionId && !targetPeerId ? { sessionId: childSessionId } : { delegationId: id }) };
+    });
     return tenonEvent("topic_result", JSON.stringify({ ...JSON.parse(body), ...(tasks.length && { unfinishedTasks }),
       ...(tasks.length > maxTasks && { moreUnfinishedTasks: tasks.length - maxTasks }) }));
   }
