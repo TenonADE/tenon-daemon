@@ -139,7 +139,7 @@ it.each(["Delegate", "Handoff"] as const)("%s 只等待目标驱动，探测失�
   other.release();
 });
 
-it("五个内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 CLI", async () => {
+it("内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 CLI", async () => {
   const dir = tempHome();
   const registry = new RuntimeRegistry("host");
   onTestFinished(() => registry.close());
@@ -147,7 +147,7 @@ it("五个内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 
     registry.register(driver);
   }
   const snapshot = registry.list();
-  expect(snapshot.map(r => r.harness)).toEqual(["claude", "codex", "agy", "grok", "pi"]);
+  expect(snapshot.map(r => r.harness)).toEqual(["claude", "codex", "agy", "grok", "cursor", "pi"]);
   for (const { id } of snapshot) {
     const result = await registry.discover(id, true);
     expect(result).toMatchObject({ id, discoveryStatus: "not-installed", models: [] });

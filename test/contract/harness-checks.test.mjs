@@ -5,6 +5,7 @@ it.each([
   ["claude", ["initialize"]],
   ["codex", ["initialize", "initialized", "account/read", "model/list"]],
   ["agy", ["initialize", "session/new"]],
+  ["cursor", ["initialize", "cursor/list_available_models"]],
   ["grok", ["initialize", "session/new"]],
   ["pi", ["get_state"]],
 ])("%s 巡检只握手，不发消息、不加载工具", async (name, methods) => {
@@ -39,6 +40,7 @@ it.each([
   ["codex", { init: { userAgent: "x" }, models: {} }, "model/list.data"],
   ["agy", { init: { protocolVersion: 1 }, session: {} }, "session/new.sessionId"],
   ["grok", { init: {}, session: { sessionId: "x" } }, "initialize._meta.agentVersion"],
+  ["cursor", { init: {}, models: [{}] }, "cursor/list_available_models.models[0].configOptions"],
   ["pi", { state: { sessionId: "a", model: { provider: 4 } } }, "get_state.model.provider"],
 ])("%s 握手的关键字段缺失或类型不符时报告路径", (name, response, path) => {
   expect(checkFields(name, response)).toContain(path);

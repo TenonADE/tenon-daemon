@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RuntimeCapabilities, SessionConfig } from "@tenonade/protocol";
+import type { RuntimeCapabilities, RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeCommand, NativeFork, OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
@@ -66,7 +66,9 @@ interface Options {
   args: string[] | ((tools?: string[], remote?: boolean, full?: boolean) => string[]);
   launch?: Launch;
   fullAccessFlag?: string;
-  capabilities?: Pick<RuntimeCapabilities, "resume" | "plan" | "contextCompaction">;
+  capabilities?: Partial<RuntimeCapabilities>;
+  clientMeta?: Fields;
+  catalog?: { method: string; models(result: Fields): RuntimeModel[] };
   turnUsage?(meta: Fields): unknown;
   toolMeta?: string;
   sessionLog?: SessionLog;
@@ -144,8 +146,9 @@ function start(options: Options, cwd: string, discover: boolean, tools?: string[
   return new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
 }
 
-async function handshake(rpc: Stdio, signal: AbortSignal) {
-  const info = await untilAbort(rpc.request("initialize", initialize, 60_000), signal);
+async function handshake(rpc: Stdio, signal: AbortSignal, meta?: Fields) {
+  const params = meta ? { ...initialize, clientCapabilities: { ...initialize.clientCapabilities, _meta: meta } } : initialize;
+  const info = await untilAbort(rpc.request("initialize", params, 60_000), signal);
   if (info.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
   const agent = object(info.agentCapabilities);
   const sessions = object(agent.sessionCapabilities);
@@ -157,7 +160,7 @@ async function readOnly<T>(options: Options, cwd: string, signal: AbortSignal, r
   const rpc = start({ ...options, args: options.importArgs ?? options.args }, cwd, true);
   rpc.incoming = frame => idle(frame, rpc, options.notifications);
   try {
-    const { agent, sessions } = await handshake(rpc, signal);
+    const { agent, sessions } = await handshake(rpc, signal, options.clientMeta);
     if (!sessions.list || options.sessionLog?.kind !== "updates" && agent.loadSession !== true) return [];
     return await read(rpc);
   } finally { await rpc.close(); }
@@ -178,20 +181,21 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     idle(frame, rpc, options.notifications);
   };
   try {
-    const { info, agent, sessions } = await handshake(rpc, signal);
+    const { info, agent, sessions } = await handshake(rpc, signal, options.clientMeta);
     const load = sessions.resume ? "session/resume" : agent.loadSession === true ? "session/load" : undefined;
     if (resume && !load) throw new RequestError({ type: "UnsupportedCapability", runtimeId, capability: "resume" });
-    const catalog = discover && sessions.options;
+    const extension = discover ? options.catalog : undefined;
+    const catalog = extension || discover && sessions.options;
     const features: Features = options.initialize ? options.initialize(info, config, tenonTools, !!remote)
       : { version: string(object(info.agentInfo).version) };
     const { version, subagents = false, steer = false, contextCompaction = false } = features;
     const forkBoundary = sessions.fork ? features.forkBoundary : undefined;
-    const method = catalog ? "session/options" : fork ? "session/fork" : resume ? load! : "session/new";
+    const method = extension ? extension.method : catalog ? "session/options" : fork ? "session/fork" : resume ? load! : "session/new";
     const servers = Object.entries(mcpServers ?? {}).map(([name, { command, args, env }]) => ({
       name, command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })),
     }));
     const meta = { ...features.meta, ...(instructions && !resume ? { rules: instructions } : {}) };
-    const params = catalog ? { cwd } : {
+    const params = extension ? {} : catalog ? { cwd } : {
       cwd, mcpServers: servers, ...(resume || fork ? { sessionId: resume ?? fork?.nativeSessionId } : {}),
       ...(!remote && sessions.additionalDirectories && additionalDirectories?.length ? { additionalDirectories } : {}),
       ...(Object.keys(meta).length ? { _meta: meta } : {}),
@@ -209,11 +213,12 @@ async function connect(options: Options, cwd: string, runtimeId: string, config:
     });
     const id = string(result.sessionId) ?? resume;
     if (!catalog && (!id || resume && resume !== id || fork && fork.nativeSessionId === id)) throw new Error("Missing or changed ACP session ID");
-    const settings = new AcpConfig(rpc, runtimeId, id ?? "", result, features.access);
+    const models = extension?.models(result);
+    const settings = new AcpConfig(rpc, runtimeId, id ?? "", extension ? {} : result, features.access);
     await settings.apply(config, signal);
     remote?.setConfig({ ...config, permissionMode: config.permissionMode ?? settings.permissionMode });
     signal.throwIfAborted();
-    return { rpc, id: id ?? "", settings, commands, full, features, mcpServers, additionalDirectories, tenonTools,
+    return { rpc, id: id ?? "", settings, models, commands, full, features, mcpServers, additionalDirectories, tenonTools,
       close: Boolean(sessions.close), capabilities: {
         imageInput: object(agent.promptCapabilities).image === true, fork: !!forkBoundary, resume: Boolean(load),
         steer, contextCompaction, subagents, subSessions: subagents,
@@ -267,9 +272,9 @@ export function createAcpDriver(options: Options): RuntimeDriver {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
         const connection = await connect(options, cwd, harness, {}, deadline, { discover: true });
         try {
-          return { cliVersion: connection.features.version, models: connection.settings.models,
+          return { cliVersion: connection.features.version, models: connection.models ?? connection.settings.models,
             defaultModelId: connection.settings.modelId, capabilities: {
-              ...connection.capabilities, ...connection.settings.capabilities,
+              ...connection.capabilities, ...(!connection.models && connection.settings.capabilities),
             } };
         } finally {
           await disconnect(connection);
@@ -344,7 +349,8 @@ class AcpSession implements RuntimeSession {
   get permissionMode(): RuntimeSession["permissionMode"] {
     return this.connection.full ? "full-access" : this.connection.settings.permissionMode;
   }
-  get models() { return this.connection.settings.models; }
+  // 扩展目录按模型给出参数，会话只报告当前模型的参数。其余模型由 Runtime 目录校验。
+  get models() { return this.options.catalog ? undefined : this.connection.settings.models; }
   get nativeCommands() { return this.connection.commands; }
   get capabilities() { return { ...this.connection.capabilities, ...this.connection.settings.capabilities }; }
 

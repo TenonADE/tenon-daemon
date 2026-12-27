@@ -17,7 +17,7 @@ const harness = process.argv[2];
 const driver = [...localClaudeDrivers(), ...localCodexDrivers(), ...localPiDrivers(), ...localAcpDrivers()]
   .find(item => item.harness === harness);
 if (!driver || process.env.TENON_SMOKE !== "1") {
-  console.log("SKIP: TENON_SMOKE=1 node test/smoke/attachments.mjs claude|codex|pi|agy|grok");
+  console.log("SKIP: TENON_SMOKE=1 node test/smoke/attachments.mjs claude|codex|pi|agy|grok|cursor");
   process.exit(0);
 }
 

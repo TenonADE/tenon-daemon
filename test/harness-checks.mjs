@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
-const commands = { claude: [], codex: ["app-server", "--stdio"], agy: ["acp"], grok: ["agent", "stdio"],
+const commands = { claude: [], codex: ["app-server", "--stdio"], agy: ["acp"], cursor: ["--trust", "acp"], grok: ["agent", "stdio"],
   pi: ["--mode", "rpc", "--no-session"] };
 const clientInfo = { name: "tenon-daemon", version: "0.1.0" };
 
@@ -28,13 +28,15 @@ export async function handshake(name, request, cwd) {
   }
   const init = await request("initialize", {
     protocolVersion: 1, clientInfo, clientCapabilities: {
+      ...(name === "cursor" && { _meta: { parameterizedModelPicker: true } }),
       elicitation: { form: {}, url: {} }, session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, plan: {},
     },
   });
   try {
+    if (name === "cursor") return { init, models: (await request("cursor/list_available_models", {})).models };
     return { init, session: await request("session/new", { cwd, mcpServers: [] }) };
   } catch (error) {
-    if (error.message === "ACP session/new: Authentication required") return { init, loginRequired: true };
+    if (/^ACP (?:session\/new|cursor\/list_available_models): Authentication required\b/i.test(error.message)) return { init, loginRequired: true };
     throw error;
   }
 }
@@ -80,6 +82,21 @@ export function checkFields(name, { init, auth, models, session, state, loginReq
     check("get_state.model.contextWindow", Number.isSafeInteger(state.model?.contextWindow));
   } else {
     check("initialize.protocolVersion", init.protocolVersion === 1);
+    if (name === "cursor") {
+      const caps = init.agentCapabilities;
+      check("initialize.agentCapabilities.loadSession", caps?.loadSession === true);
+      check("initialize.agentCapabilities.sessionCapabilities.list", !!caps?.sessionCapabilities?.list);
+      check("initialize.agentCapabilities.promptCapabilities.image", caps?.promptCapabilities?.image === true);
+      if (!loginRequired) list("cursor/list_available_models.models", models, (path, row) => {
+        text(path + ".value", row?.value);
+        text(path + ".name", row?.name);
+        list(path + ".configOptions", row?.configOptions, (p, option) => {
+          text(p + ".id", option?.id);
+          text(p + ".type", option?.type);
+        });
+      });
+      return diff;
+    }
     if (name === "agy") text("initialize.agentInfo.version", init.agentInfo?.version);
     else text("initialize._meta.agentVersion", init._meta?.agentVersion);
     const caps = init.agentCapabilities;
@@ -142,8 +159,8 @@ if (import.meta.main) {
   const { probeEnv } = await import("../dist/runtime/discovery.js");
   const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(commands);
   for (const name of names) {
-    if (!Object.hasOwn(commands, name)) throw new Error("Expected claude, codex, agy, grok or pi");
-    const binary = stdio.executable(name);
+    if (!Object.hasOwn(commands, name)) throw new Error("Expected claude, codex, agy, cursor, grok or pi");
+    const binary = stdio.executable(name === "cursor" ? "cursor-agent" : name);
     if (!binary) {
       console.log(JSON.stringify({ name, status: "skipped" }));
       continue;
@@ -156,7 +173,7 @@ if (import.meta.main) {
       console.log(JSON.stringify({ name, status: diff.length ? "diff" : response.loginRequired ? "not-logged-in" : "ok", count, diff }));
       if (diff.length) process.exitCode = 1;
     } catch (error) {
-      const stage = /\b(initialize|model\/list|session\/new|get_state)\b/.exec(error.message)?.[1];
+      const stage = /\b(initialize|cursor\/list_available_models|model\/list|session\/new|get_state)\b/.exec(error.message)?.[1];
       console.log(JSON.stringify({ name, status: "error", stage, error: error.name }));
       process.exitCode = 1;
     } finally {
