@@ -384,7 +384,8 @@ it.each([
   await client.request({ ...command, addresses: [], relay: { ...relay, url } });
   await until(() => expect(daemon.peers.status(command.peerId)).toMatchObject({ state: "offline", error: "TargetOffline" }));
   await new Promise(resolve => setTimeout(resolve, 2500));
-  expect(attempts).toBe(1);
+  // 429 时连业务入口都不拨。信令协议不支持时允许旧版 /client 接手一次。
+  expect(attempts).toBe(status === 429 ? 1 : 2);
 });
 
 it("运行中强杀 daemon，同目录重启后重发 requestId 不会再次调用模型", async () => {

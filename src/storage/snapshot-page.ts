@@ -13,7 +13,7 @@ const reserved = 16 * 1024;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
 
 /** 从新到旧取一页，按索引逐行读，条数或大小先到为止。首屏另带窗口外未结束的条目和最近两轮。 */
-export function snapshotPage(db: DatabaseSync, base: Snapshot, limit: number, before?: string): Snapshot {
+export function snapshotPage(db: DatabaseSync, base: Snapshot, limit: number, before?: string, project?: (item: SessionItem) => SessionItem): Snapshot {
   const { sessionId, usage } = base;
   const itemById = db.prepare("SELECT rowid, payload FROM items WHERE session_id = ? AND id = ?");
   const turnById = db.prepare("SELECT rowid, payload FROM turns WHERE id = ?");
@@ -36,7 +36,9 @@ export function snapshotPage(db: DatabaseSync, base: Snapshot, limit: number, be
     if (!id || picked.has(key) || group.has(key)) return group;
     row ??= read(kind, id);
     if (!row) return group;
-    const value = JSON.parse(String(row.payload)) as Entry["value"];
+    let value = JSON.parse(String(row.payload)) as Entry["value"];
+    // 先按传输策略裁剪，再确定页面大小，避免尾部缩短吞掉工具输出开头。
+    if (kind === "item" && project) value = project(value as SessionItem);
     group.set(key, { kind, rowid: Number(row.rowid), value });
     if (value.type === "Run") return group;
     if (value.type === "Turn") {

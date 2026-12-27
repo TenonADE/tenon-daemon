@@ -12,7 +12,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
-  snapshotPaging: false, heartbeat: true, relayControl: false, hostRoutes: true,
+  snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
   directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
 };
 
@@ -52,6 +52,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
   if ((command.type === "GetDirectAssist" || command.type === "SetDirectAssist") && !features.directAssist) {
     fail("PeerUnsupported", "Upgrade the daemon to manage direct assist");
+  }
+  if (command.type === "SetRelay" && command.full !== undefined && !features.relayService) {
+    fail("PeerUnsupported", "Upgrade the daemon to select the relay tier");
   }
   if ((command.type === "GetRelayStatus" || command.type === "SetRelay") && !features.relayControl) {
     fail("PeerUnsupported", "Upgrade the daemon to use a relay");

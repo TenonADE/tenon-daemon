@@ -114,7 +114,9 @@ it("relay 开关和换地址时发送，重复设置和停下重试时不发", a
   await setRelay({ enabled: true, accessToken });
   await client.quiet();
   await setRelay({ enabled: true, url: "ws://127.0.0.1:2", accessToken });
-  expect(await client.next()).toEqual({ ...direct, relay: { url: "ws://127.0.0.1:2", routeId } });
+  const nextRoute = lan.routes.relay!.routeId;
+  expect(nextRoute).not.toBe(routeId);
+  expect(await client.next()).toEqual({ ...direct, relay: { url: "ws://127.0.0.1:2", routeId: nextRoute } });
   await setRelay({ enabled: false });
   expect(await client.next()).toEqual(direct);
 });

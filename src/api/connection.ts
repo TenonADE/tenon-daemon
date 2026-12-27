@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
+  type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -10,6 +10,7 @@ import type { FrameSink } from "./frames.js";
 import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
+import { ordinaryChannel, ordinaryItem } from "./ordinary.js";
 import { imageReferences } from "../core/session-images.js";
 import { childHistory } from "../core/child-history.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
@@ -30,7 +31,8 @@ type Caller = Extract<LanCaller, { sourcePeerId: string }> | { clientId: string;
   stop(): void;
 };
 
-export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, updates: Updates, caller: Caller) {
+export function serveConnection(transport: FrameSink, core: Core, logs: Logs, peers: PeerManager, updates: Updates, caller: Caller, relayTier?: RelayTier) {
+  const ordinary = relayTier === "ordinary" ? ordinaryChannel(core.store) : undefined;
   const local = "setLan" in caller;
   const { lan } = peers;
   let features = negotiatePeerFeatures();
@@ -40,6 +42,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const send = (message: Message) => {
     if (features.sessionImages) message = imageReferences(message);
     if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
+    if (ordinary) message = ordinary.message(message);
     logs.protocol("send", message, connectionId);
     return transport.send(message);
   };
@@ -137,6 +140,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
 
   async function route(request: Request, signal: AbortSignal): Promise<CommandResult> {
     const { command } = request;
+    ordinary?.restrict(command);
     if ("sourcePeerId" in caller) {
       const { sourcePeerId } = caller;
       requireFeatures(command, features, core.deviceId);
@@ -151,6 +155,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     // 会话工具可以请本机 daemon 列出总管负责的远端项目里的会话，由 authorizeMcp 限制范围。
     if (peerCommand(command) && !(mcp && (command.type === "ListPeerSessions" || command.type === "SendRemoteMessage"))) fail("PermissionDenied", "Requires an authenticated daemon");
     requireFeatures(command, features, core.deviceId);
+    if (ordinary && command.type === "GetSnapshot" && command.limit) {
+      return core.store.snapshotPage(command.sessionId, command.limit, command.before, ordinaryItem);
+    }
     if (mcp) {
       const result = authorizeMcp(core, mcp, request, signal);
       if (result) return result;
@@ -378,6 +385,12 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
+      if (ordinary) {
+        if (!features.relayService) return reject("PeerUnsupported");
+        features = { ...features, attachments: false, sessionImages: false, projectAvatars: false,
+          pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false,
+          fileSearch: false, logManagement: false, remoteUpdate: false };
+      }
       if ("sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features) && !features.remoteRun) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
@@ -390,7 +403,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
-      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features });
+      send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });
       ready = true;
       if (features.heartbeat) {
         silence = setTimeout(() => {

@@ -273,7 +273,7 @@ export class PeerManager extends EventEmitter<{
   }
 
   /** 换用 next。新请求立即走它，换下的连接等在途请求和 Run 结束后关闭，因此不丢也不重发。 */
-  private use(target: Target, link: Link, { client, address }: Connection) {
+  private use(target: Target, link: Link, { client, address, webrtc }: Connection) {
     const { signal } = link.controller;
     const { peerId, deviceId } = target;
     const old = link.client;
@@ -292,7 +292,7 @@ export class PeerManager extends EventEmitter<{
     client.on("routes", () => {
       if (!signal.aborted && link.client === client) this.follow(target, link);
     });
-    logging.getStore()?.logger.info({ deviceId, relay: !address, switched: !!old }, "Peer connected");
+    logging.getStore()?.logger.info({ deviceId, relay: !address && !webrtc, webrtc, switched: !!old }, "Peer connected");
     if (old) {
       this.emit("switched", peerId);
       old.retire();

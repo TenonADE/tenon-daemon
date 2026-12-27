@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
@@ -13,7 +13,7 @@ import {
   type ContextSettings, type Device, type ListDirectoryResult, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
-import { checkRelayUrl } from "@tenonade/protocol/connection";
+import { checkRelayUrl, DEFAULT_RELAY_URL, normalizeRelayUrl } from "@tenonade/protocol/connection";
 import { repository } from "./workspaces/metadata.js";
 
 export const defaultHome = () => process.env.TENON_HOME || join(homedir(), ".tenon");
@@ -31,7 +31,7 @@ export function paths(home = defaultHome()) {
   return {
     root, run, data, socket, pid: join(run, "daemon.pid"), assist: join(run, "assist"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
-    relayRoute: join(keys, "relay-route.key"), relayToken: join(keys, "relay-token"),
+    relayRoute: join(keys, "relay-route.key"), relayToken: join(keys, "relay-token"), relayOrigin: join(keys, "relay-origin"),
     peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),
     database: join(data, "tenon.db"), config: join(root, "config.json"),
   };
@@ -298,46 +298,62 @@ export function setDirectAssist(file: string, enabled: boolean) {
   return enabled;
 }
 
-export function readRelay(file: string): { enabled: boolean; url?: string } {
+export function readRelay(file: string): { enabled: boolean; url?: string; full?: boolean } {
   const value = readConfig(file).relay ?? {};
-  const { enabled = false, url } = value;
+  const { enabled = false, url, full } = value;
+  if (full !== undefined && typeof full !== "boolean") throw new Error("Invalid relay tier");
   if (typeof value !== "object" || Array.isArray(value) || typeof enabled !== "boolean" || (enabled && url === undefined)) {
     throw new Error("Invalid relay configuration");
   }
   if (url !== undefined) checkRelayUrl(url);
-  return { enabled, ...(url !== undefined && { url }) };
+  return { enabled, ...(url !== undefined && { url }), ...(full !== undefined && { full }) };
 }
 
 // 与 relay 对令牌的要求一致，也保证能原样放进请求头。
 const tokenFormat = /^[A-Za-z0-9._~+/=-]{32,}$/;
 
-export function readRelayToken({ relayToken: file }: ReturnType<typeof paths>) {
-  const token = readPrivate(file)?.toString("utf8").trim();
+// 原有文件只属于第一次登记的地址。换域名时独立存放，切回同一实例可沿用配对路由。
+export function relayFiles(files: ReturnType<typeof paths>, url: string) {
+  const origin = readPrivate(files.relayOrigin)?.toString("utf8").trim();
+  const actual = normalizeRelayUrl(url);
+  const suffix = !origin || origin === actual ? "" : "." + createHash("sha256").update(actual).digest("hex");
+  return { route: files.relayRoute + suffix, token: files.relayToken + suffix };
+}
+
+export function readRelayToken(files: ReturnType<typeof paths>, url: string) {
+  const token = readPrivate(relayFiles(files, url).token)?.toString("utf8").trim();
   return token && tokenFormat.test(token) ? token : undefined;
 }
 
-export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input, accessToken }: Omit<SetRelay, "type">) {
+export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input, accessToken, full: requested }: Omit<SetRelay, "type">) {
   const current = readRelay(files.config);
-  const url = input?.replace(/\/$/, "") ?? current.url;
+  const full = requested ?? (accessToken !== undefined && (current.full === false || (!current.url && !input)) ? true : current.full);
+  let url = input?.replace(/\/$/, "") ?? current.url ?? (full !== undefined ? DEFAULT_RELAY_URL : undefined);
   if (url === undefined) {
     if (!enabled) return current;
     fail("RelayNotConfigured", "Set the relay first: tenon relay enable --url wss://relay.example.com --stdin");
   }
   try {
-    checkRelayUrl(url);
+    url = normalizeRelayUrl(url);
   } catch {
     fail("InvalidArguments", "Expected a relay address like wss://relay.example.com. ws:// is only allowed for this computer");
   }
-  if (accessToken === undefined) {
-    // 不把原来的令牌发给新填的地址。
-    if (url !== current.url || (enabled && !readRelayToken(files))) fail("RelayTokenRequired", "Provide the relay access token with --stdin");
+  if (full === false) {
+    if (accessToken !== undefined) fail("InvalidArguments", "Ordinary relay access does not use a token");
+  } else if (accessToken === undefined) {
+    // 普通模式下不读取旧令牌，改换域名或重新启用完整中继必须显式提供。
+    if (!current.url || url !== normalizeRelayUrl(current.url) || current.full === false || (enabled && !readRelayToken(files, url))) {
+      fail("RelayTokenRequired", "Provide the relay access token with --stdin");
+    }
   } else {
-    if (!tokenFormat.test(accessToken)) fail("InvalidArguments", "The relay access token must be at least 32 characters of A-Z a-z 0-9 . _ ~ + / = -");
-    privateDirectory(files.keys);
-    writePrivate(files.relayToken, accessToken + "\n");
+    if (full === true && !/^[A-Za-z0-9_-]{32}$/.test(accessToken)) fail("InvalidArguments", "Expected a 32-character relay key");
+    if (!tokenFormat.test(accessToken)) fail("InvalidArguments", "Invalid relay access token");
   }
+  privateDirectory(files.keys);
+  if (!readPrivate(files.relayOrigin)) writePrivate(files.relayOrigin, normalizeRelayUrl(current.url ?? url) + "\n");
+  if (accessToken) writePrivate(relayFiles(files, url).token, accessToken + "\n");
   const config = readConfig(files.config);
-  config.relay = { enabled, url };
+  config.relay = { enabled, url, full };
   writePrivateJson(files.config, config);
   return readRelay(files.config);
 }

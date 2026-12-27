@@ -258,10 +258,8 @@ it("断线中断 B 的在途轮次，A 下一轮续接，不重发输入", async
 });
 
 it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原连接上跑完，会话关闭后原连接才关闭", async () => {
-  const { a, b, target, create, send, done, driver, runtimeId, start, peer } = await setup();
+  const { a, b, target, create, send, done, driver, runtimeId, start, peer, remote: { peerId } } = await setup();
   const relay = await startRealRelay();
-  const { peerId, pairedClientId } = JSON.parse(readFileSync(a.files.peerTargets, "utf8"))[0];
-  const { port } = target.peers.lan.config;
   await b.request({ type: "SetRelay", enabled: true, url: relay.url, accessToken });
   await wait(async () => expect((await b.request({ type: "GetRelayStatus" })).state).toBe("online"));
   await b.request({ type: "SetLanEnabled", enabled: false });
@@ -277,11 +275,15 @@ it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原�
   await send(id, "wait");
   await driver.ready.promise;
 
-  await b.request({ type: "SetLanEnabled", enabled: true, port });
-  const { device } = target.peers.lan;
-  await a.client.request({ type: "RegisterPeerTarget", peerId, deviceId: device.id, name: device.name, pairedClientId,
-    addresses: ["127.0.0.1:" + port], relay: target.peers.lan.routes.relay });
+  // 测试只监听回环地址。让 B 直接推送它，避免 A 手工登记的地址被稍后到达的网卡地址覆盖。
+  const { lan } = target.peers;
+  const { relay: route } = lan.routes;
+  vi.spyOn(lan, "routes", "get").mockImplementation(() => ({
+    type: "HostRoutes", addresses: lan.config.enabled ? ["127.0.0.1:" + lan.config.port] : [], relay: route,
+  }));
+  await b.request({ type: "SetLanEnabled", enabled: true });
   await wait(async () => expect(peers.client(peerId)).not.toBe(relayed), 8000);
+  expect(relayed.routes?.addresses).toEqual(["127.0.0.1:" + lan.config.port]);
   expect(closed).not.toHaveBeenCalled();
   const native = await start.mock.results[0]!.value;
   await native.steerTurn("", "done");

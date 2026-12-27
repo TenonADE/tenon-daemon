@@ -518,6 +518,22 @@ export class Store {
     `).all(id, after, through, limit).map(storedEvent);
   }
 
+  /** 只用于工具以分片结束的普通中转。不能读到 seq 之后的事件。 */
+  toolAt(sessionId: string, id: string, through: number) {
+    const rows = this.db.prepare(`SELECT payload FROM events WHERE session_id=? AND seq<=?
+      AND coalesce(json_extract(payload, '$.item.id'),json_extract(payload, '$.itemId'))=? ORDER BY seq DESC`);
+    const suffix: string[] = [];
+    for (const row of rows.iterate(sessionId, through, id)) {
+      const event = storedEvent(row);
+      if (event.type === "ItemDelta" && event.field === "output") suffix.push(event.delta);
+      if ((event.type === "ItemAdded" || event.type === "ItemUpdated") && event.item.type === "tool") {
+        const last = this.events(sessionId, through - 1, through)[0];
+        if (last?.type === "ItemDelta") return applyItemDelta(event.item, { ...last, delta: suffix.reverse().join("") });
+        break;
+      }
+    }
+  }
+
   // 只重放这一张卡。大回执的末段由 ItemDelta 结束。
   delegationRevision(sessionId: string, id: string, revision: number) {
     const rows = this.db.prepare(`SELECT payload FROM events WHERE session_id = ?
@@ -558,12 +574,12 @@ export class Store {
   }
 
   /** 最近一页，或 before 之前的一页。往前翻时会话和用量已经有了，不再带。 */
-  snapshotPage(sessionId: string, limit: number, before?: string): Snapshot {
+  snapshotPage(sessionId: string, limit: number, before?: string, project?: (item: SessionItem) => SessionItem): Snapshot {
     const base = this.emptySnapshot(sessionId, before);
-    if (before !== undefined) return snapshotPage(this.db, { ...base, entities: [] }, limit, before);
+    if (before !== undefined) return snapshotPage(this.db, { ...base, entities: [] }, limit, before, project);
     const usage = this.db.prepare("SELECT payload FROM usage WHERE session_id = ?").get(sessionId);
     if (usage) base.usage = JSON.parse(String(usage.payload));
-    return snapshotPage(this.db, base, limit);
+    return snapshotPage(this.db, base, limit, before, project);
   }
 
   snapshot(sessionId: string): Snapshot {

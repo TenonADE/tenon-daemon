@@ -1,6 +1,6 @@
 import { isIPv4 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import type { RelayStatus, SetRelay } from "@tenonade/protocol";
+import type { RelayControlMessage, RelayStatus, RelayTier, SetRelay } from "@tenonade/protocol";
 import { MAX_FRAME_BYTES, protectedRecordByteLength } from "@tenonade/protocol/connection";
 import WebSocket from "ws";
 import type { Logs } from "../logging/index.js";
@@ -14,7 +14,8 @@ const stopReasons: Record<number, RelayStatus["reason"]> = {
   4401: "unauthorized", 4403: "routeDenied", 4406: "unsupportedVersion", 4409: "replaced",
 };
 
-type Target = { url: string; token?: string; route: { id: string; secret: string } };
+type Serve = (ws: MessageSocket, channel: RelayTier | "signal") => void;
+type Target = { url: string; token?: string; ordinary: boolean; route: { id: string; secret: string } };
 
 function connectionIdOf(message: any): string | undefined {
   const id = message?.type === "incoming" ? message.connectionId : undefined;
@@ -22,10 +23,10 @@ function connectionIdOf(message: any): string | undefined {
 }
 
 /** 保持一条控制连接，每个客户端再开一条数据连接。 */
-function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, onPublicAddress: (address: string) => void, { logger }: Logs) {
+function connect({ url, token, route, ordinary }: Target, serve: Serve, onPublicAddress: (address: string) => void, { logger }: Logs) {
   const sockets = new Set<WebSocket>();
   const closing = new AbortController();
-  const status: Pick<RelayStatus, "state" | "reason"> = { state: "connecting" };
+  const status: Omit<RelayStatus, "type" | "enabled"> = { state: "connecting" };
 
   function open(path: string, id: string, headers?: Record<string, string>) {
     const ws = new WebSocket(url + path, [relayProtocol, id], {
@@ -37,19 +38,22 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
     return ws;
   }
 
-  function answer(connectionId: string) {
+  function answer(connectionId: string, channel: RelayTier | "signal") {
     const ws = open("/data", connectionId);
     // 首包可能紧跟着到达，必须在 open 回调里同步接上。
     ws.once("open", () => {
       logger.info("Relay client connected");
-      serve(ws);
+      serve(ws, channel);
     });
     ws.once("close", code => logger.info({ code }, "Relay client disconnected"));
   }
 
   /** 登记并等到断开，返回关闭码。 */
   function register(online: () => void) {
-    const ws = open("/host", route.id, { Authorization: `Tenon-Relay token="${token}", secret="${route.secret}"` });
+    const ws = open("/host", route.id, {
+      Authorization: `Tenon-Relay token="${token ?? ""}", secret="${route.secret}"`,
+      "X-Tenon-Relay-Service": "1",
+    });
     let limited = false;
     let silence: NodeJS.Timeout | undefined;
     ws.on("unexpected-response", (_, { statusCode }) => {
@@ -64,16 +68,33 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
     ws.on("message", data => {
       // 关闭后可能还有已收到的消息，不能把旧 relay 的地址留给新 relay。
       if (closing.signal.aborted) return;
-      let message;
+      let message: RelayControlMessage;
       try {
         message = JSON.parse(data.toString());
       } catch {
         return;
       }
-      if (message?.type === "registered") online();
+      if (message?.type === "registered") {
+        if (message.tier === "ordinary" || message.tier === "full") {
+          status.tier = token && message.tier === "full" && message.keyStatus === "valid" ? "full" : "ordinary";
+          status.keyStatus = ["valid","invalid","disabled","exhausted"].includes(message.keyStatus ?? "") ? message.keyStatus : undefined;
+          status.remainingBytes = Number.isSafeInteger(message.remainingBytes) && message.remainingBytes! >= 0 ? message.remainingBytes : undefined;
+          status.renewsAt = Number.isSafeInteger(message.renewsAt) && message.renewsAt! >= 0 ? message.renewsAt : undefined;
+        } else if (!token) {
+          ws.close(4406, "ordinary relay unavailable");
+          return;
+        }
+        if (status.state !== "online") online();
+      }
       if (message?.type === "publicAddress" && typeof message.address === "string" && isIPv4(message.address)) onPublicAddress(message.address);
       const connectionId = connectionIdOf(message);
-      if (connectionId) answer(connectionId);
+      if (connectionId && message.type === "incoming") {
+        // 旧实例只有带令牌的完整中转；新版以当前主机实际登记结果为上限。
+        const kind = message.channel;
+        if (kind === "signal") answer(connectionId, "signal");
+        else if (kind === "ordinary" || !token || status.tier === "ordinary") answer(connectionId, "ordinary");
+        else if (kind === "full" || !status.tier) answer(connectionId, "full");
+      }
     });
     return new Promise<{ code: number; limited: boolean }>(resolve => ws.once("close", code => {
       clearTimeout(silence);
@@ -100,7 +121,7 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
     }
   }
 
-  if (token) void run();
+  if (token || ordinary) void run();
   else {
     Object.assign(status, { state: "stopped", reason: "unauthorized" });
     logger.warn("Relay access token missing");
@@ -118,7 +139,7 @@ function connect({ url, token, route }: Target, serve: (ws: WebSocket) => void, 
   };
 }
 
-export function startRelay(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs) {
+export function startRelay(peers: PeerManager, serve: Serve, logs: Logs) {
   const access = peers.lan;
   let link: ReturnType<typeof connect> | undefined;
 
@@ -127,7 +148,7 @@ export function startRelay(peers: PeerManager, serve: (ws: MessageSocket) => voi
     link = undefined;
     if (!enabled) return;
     try {
-      link = connect({ url: url!, token: access.relayToken, route: access.route }, serve, address => {
+      link = connect({ url: url!, ordinary: access.relay.full === false, token: access.relayToken, route: access.route }, serve, address => {
         access.stunAddress = address;
         peers.emit("routes");
       }, logs);
@@ -143,12 +164,12 @@ export function startRelay(peers: PeerManager, serve: (ws: MessageSocket) => voi
   return {
     status,
     set(command: SetRelay) {
-      const { url } = access.relay;
+      const { url, full } = access.relay;
       access.configureRelay(command);
       // 断开旧连接前先发出，经 relay 连接的设备才知道换到哪里。
       peers.emit("routes");
       // 设置没变且仍在工作时保留现有连接，已经停下的重新尝试。
-      if (link && link.status.state !== "stopped" && command.enabled && access.relay.url === url && command.accessToken === undefined) return status();
+      if (link && link.status.state !== "stopped" && command.enabled && access.relay.url === url && full === access.relay.full && command.accessToken === undefined) return status();
       void link?.close();
       open();
       return status();

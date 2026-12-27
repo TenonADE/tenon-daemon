@@ -169,7 +169,7 @@ export function program() {
     });
   }
 
-  const relay = cli.command("relay").description("Let phones and other computers connect through your own relay");
+  const relay = cli.command("relay").description("Choose the relay for incoming connections to this computer");
   const configureRelay = async (change?: Omit<SetRelay, "type">) => {
     try {
       return await withClient(async client => {
@@ -182,8 +182,12 @@ export function program() {
     }
   };
   relay.command("enable").option("--url <url>", "Relay address, such as wss://relay.example.com")
-    .option("--stdin", "Read the relay access token from stdin")
-    .action(async ({ url, stdin }) => configureRelay({ enabled: true, url, accessToken: stdin ? await tokenInput() : undefined }));
+    .option("--stdin", "Read the full relay key from stdin")
+    .option("--ordinary", "Use text-only fallback without a key (defaults to relay.tenon.fans)")
+    .action(async ({ url, stdin, ordinary }) => {
+      if (ordinary && stdin) throw new Error("Use --ordinary or --stdin");
+      return configureRelay({ enabled: true, url, ...(ordinary || (url && !stdin) ? { full: false } : {}), accessToken: stdin ? await tokenInput() : undefined });
+    });
   relay.command("disable").action(() => configureRelay({ enabled: false }));
   relay.command("status").action(() => configureRelay());
 
