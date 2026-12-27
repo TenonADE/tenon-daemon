@@ -324,6 +324,12 @@ export class CollaborationStore {
       .get(parentSessionId, id, turnId);
   }
 
+  reportedTurn(parentSessionId: string, id: string, revision: number) {
+    const row = this.db.prepare(`SELECT t.payload FROM reports r JOIN turns t ON t.id = r.turn_id
+      WHERE r.session_id = ? AND r.id = ? AND r.revision = ?`).get(parentSessionId, id, revision);
+    return row && JSON.parse(String(row.payload)) as Turn;
+  }
+
   report({ parentSessionId, id, revision }: Delegation, turnId: string, pending?: Omit<Notification, "parentSessionId">) {
     this.db.prepare("INSERT INTO reports(session_id,id,revision,turn_id,pending) VALUES (?,?,?,?,?)")
       .run(parentSessionId, id, revision, turnId, pending ? JSON.stringify(pending) : null);

@@ -1245,6 +1245,18 @@ it("续发消息只能由派出它的会话用委派键发送，授权降为只�
   await vi.waitFor(() => expect(card().delegation.state).toBe("cancelled"));
 });
 
+it("跨机派出的不通知任务读不到回复时说明原因，不显示对方会话的原文", async () => {
+  const { a, sessionId, connect, send, card, client } = await setup();
+  await client.request({ type: "SetDelegationTools", sessionId, enabled: true });
+  await connect();
+  await send({ task: "done" });
+  await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
+  const mcp = await Client.connect(paths(a).socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  expect(await call(mcp, sessionId, "read_session", { delegationId: "d" }))
+    .toMatchObject({ items: [], note: expect.stringContaining("another computer") });
+});
+
 it("跨机交接沿用原键，审批、发消息、读回执、取消都归新会话", async () => {
   const next = Object.assign(new FakeRuntime(), { harness: "next" as string, holdApprovals: true });
   const { a, sessionId, client, connect, send, card, origin, driver, target } = await setup("full-access", false, true, next);

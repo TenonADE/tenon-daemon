@@ -43,10 +43,25 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
 export function readDelegation(store: Store, sessionId: string, { delegationId, revision, cursor, query }: ReadDelegation): DelegationPage {
   const card = store.work.resolve(sessionId, delegationId) ?? fail("NotFound", "Unknown delegation");
   const { parentSessionId, childSessionId, targetPeerId } = card.delegation;
+  const page = { type: "DelegationPage" as const, localSessionId: targetPeerId ? undefined : childSessionId };
+  if (card.notification === "none") {
+    // 对方会话里的原文没有去掉用户填的密文，不能代替回执。
+    if (targetPeerId) return { ...page, items: [], note: "Replies are not sent back from another computer when notification is none." };
+    return { ...page, ...sessionPage(silentReply(store, card, revision), cursor, query) };
+  }
   const item = revision !== undefined && card.receipt?.revision !== revision
     ? store.delegationRevision(parentSessionId, card.id, revision) : card;
-  return { type: "DelegationPage", localSessionId: targetPeerId ? undefined : childSessionId,
-    ...sessionPage(replyEntries(item), cursor, query) };
+  return { ...page, ...sessionPage(replyEntries(item), cursor, query) };
+}
+
+// 不通知的任务没有回执，回复从子会话里读。
+function silentReply({ work }: Store, { delegation, reason }: DelegationItem, revision = delegation.revision): Entry[] {
+  if (!revision) return [];
+  const { id, parentSessionId } = delegation;
+  const turn = work.reportedTurn(parentSessionId, id, revision) ?? fail("NotFound", "Unknown revision");
+  const text = turn.status === "completed" ? work.finalReply(turn.id) : "";
+  return [{ id: id + "@" + revision, text, body: text,
+    view: { type: "reply", revision, status: turn.status, ...(revision === delegation.revision && { reason }) } }];
 }
 
 export function replyEntries({ delegation, receipt }: DelegationItem): Entry[] {
