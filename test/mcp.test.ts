@@ -468,6 +468,8 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
   // 本机七个工具的紧凑 JSON，包括属性顺序。
   expect(createHash("sha256").update(original).digest("hex")).toBe("68388361b3d07a5647b0d4720396917972e0018d7f3b37c9e92e09e503e0a012");
   expect(await mcp.call("list_runtimes", { includeRemote: true }, true)).toMatchObject({ code: "InvalidArguments" });
+  expect(await mcp.call("delegate", { prompt: "x", force: true }, true)).toMatchObject({
+    code: "InvalidArguments", message: expect.stringMatching(/^Missing: .*task.*\. Unexpected: prompt, force\. Allowed: .+/) });
   await a.client.request({ type: "PairPeer", link: invitation });
   await measure(960);
   await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: false });
@@ -563,7 +565,9 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
     ],
   });
   expect(await mcp.call("probe_echo", { text: "ok" })).toEqual({ type: "PluginToolResult", text: "ok" });
-  expect(await mcp.call("probe_echo", { text: "" }, true)).toMatchObject({ code: "InvalidArguments" });
+  expect(await mcp.call("probe_echo", { text: "" }, true)).toMatchObject({ code: "InvalidArguments", message: expect.stringContaining("/text") });
+  expect(await mcp.call("probe_echo", { query: "x" }, true)).toMatchObject({
+    code: "InvalidArguments", message: "Missing: text. Unexpected: query. Allowed: text" });
   const command = { type: "CallPluginTool", name: "probe_echo", arguments: { text: "test" } } as const;
   const denied = { detail: { code: "PermissionDenied" } };
   await expect(client.request(command)).rejects.toMatchObject(denied);

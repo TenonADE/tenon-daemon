@@ -2,7 +2,7 @@ import { Ajv, type ValidateFunction } from "ajv";
 import type { Injection, PluginManifest, PluginTool } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { estimate } from "../core/history.js";
-import { definitions } from "../mcp/tools.js";
+import { definitions, wrongNames } from "../mcp/tools.js";
 
 const validators = new WeakMap<PluginTool, ValidateFunction>();
 
@@ -18,6 +18,14 @@ export function validateTool(tool: PluginTool) {
     validators.set(tool, validate);
   }
   return validate;
+}
+
+/** 参数不对时的说明，没问题时返回 undefined。 */
+export function argumentError(tool: PluginTool, args: Record<string, unknown>) {
+  const validate = validateTool(tool);
+  if (validate(args)) return;
+  const [error] = validate.errors ?? [];
+  return wrongNames(tool.inputSchema, args) ?? `Invalid arguments: ${[error?.instancePath, error?.message].filter(Boolean).join(" ")}`;
 }
 
 export function checkTools(manifests: PluginManifest[]) {

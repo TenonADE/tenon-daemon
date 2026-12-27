@@ -73,6 +73,16 @@ const propose = tool("propose_topics", "Suggest topics the user can open to sett
   topics: { type: "array", minItems: 1, maxItems: 5, items: { type: "object", additionalProperties: false, required: ["title", "message", "toDecide"],
     properties: { title: limited(80), message: limited(2000), toDecide: limited(300) } } },
 }, ["topics"]);
+/** 缺了或多了参数时写明是哪几项，让模型能改对。 */
+export function wrongNames(schema: Record<string, unknown>, args: Record<string, unknown>) {
+  const { properties = {}, required = [], additionalProperties } = schema as { properties?: object; required?: string[]; additionalProperties?: unknown };
+  const missing = required.filter(key => !Object.hasOwn(args, key));
+  const unexpected = additionalProperties === false ? Object.keys(args).filter(key => !Object.hasOwn(properties, key)) : [];
+  if (!missing.length && !unexpected.length) return;
+  return [missing.length && `Missing: ${missing.join(", ")}`, unexpected.length && `Unexpected: ${unexpected.join(", ")}`,
+    `Allowed: ${Object.keys(properties).join(", ") || "none"}`].filter(Boolean).join(". ");
+}
+
 export const questionLimits = "Pass only questions (1 to 4). Each needs question (max 300 characters), title (30), " +
   "and 2 or 3 options, recommended first. Each option needs a label (80, unique within the question after trimming) " +
   "and a trade-off description (200). Use nonblank strings and no extra fields.";

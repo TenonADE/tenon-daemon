@@ -6,7 +6,7 @@ import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { readPartners } from "../paths.js";
-import { validateTool } from "../plugins/tools.js";
+import { argumentError } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
 function deny(): never {
@@ -31,7 +31,8 @@ async function callTool(core: Core, session: Session, tools: PluginManifest[], c
     if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
-    if (!validateTool(tool)(command.arguments)) fail("InvalidArguments", "Invalid plugin tool arguments");
+    const wrong = argumentError(tool, command.arguments);
+    if (wrong) fail("InvalidArguments", wrong);
     const { rpc } = core.plugins.running(manifest.id);
     const { source, scope } = core.runs.pluginCaller(session, info);
     const params = { sessionId: source.id, projectRoot: core.runs.projectRoot(source), name: tool.name,

@@ -10,7 +10,7 @@ import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { findPartner } from "../core/partners.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, sessionEntries, sessionPage } from "./read-session.js";
-import { definitions, mainSource, questionLimits, remoteSource } from "./tools.js";
+import { definitions, mainSource, questionLimits, remoteSource, wrongNames } from "./tools.js";
 
 export async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
@@ -118,10 +118,8 @@ export async function call(client: Client, sessionId: string, name: string, args
   if (tools.some(tool => tool.name === name)) return send({ type: "CallPluginTool", name, arguments: args });
   const definition = builtins.find(tool => tool.name === name);
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
-  const { properties, required } = definition.inputSchema;
-  if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
-    fail("InvalidArguments", name === "ask_questions" ? questionLimits : "Unexpected or missing tool parameter");
-  }
+  const wrong = wrongNames(definition.inputSchema, args);
+  if (wrong) fail("InvalidArguments", name === "ask_questions" ? questionLimits : wrong);
   if (name === "read_session" || name === "send_message") {
     // 有的模型会给用不到的可选参数填空白，按没填处理。
     args = Object.fromEntries(Object.entries(args).filter(([key, value]) => key === "text" || typeof value !== "string" || value.trim()));
