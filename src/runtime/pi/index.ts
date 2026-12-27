@@ -15,6 +15,7 @@ import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch 
 import { agentDir, catalog, defaultModel, PiConfig } from "./config.js";
 import { Continuations } from "../continuations.js";
 import { PiItems, PiUsage } from "./events.js";
+import { listExternalSessions, readExternalSession } from "./external.js";
 import { forkPi } from "./fork.js";
 import { hasSubagents, PiChildren } from "./children.js";
 import { projectFiles } from "../../peers/host-executor.js";
@@ -100,6 +101,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   return {
     harness: "pi", accountId: "default", waitForMcpTools: true, systemInstructions: true,
+    listExternalSessions, readExternalSession,
     canUseAssistModel(modelId, currentModelId) {
       // 同一 Runtime 可以有多个 provider，自动模式不能换来源。
       const provider = currentModelId?.split("/")[0];

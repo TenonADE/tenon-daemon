@@ -66,6 +66,8 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 驱动实现 `listExternalSessions(cwd, signal)` 和 `readExternalSession(cwd, nativeSessionId, signal)` 后参与导入。Claude 用 SDK 列举并排除程序调用，从 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `projects/*/<sessionId>.jsonl` 按行读取主对话，按 UUID 去重，保留压缩前后的历史和压缩标记。Codex 通过独立的 app-server 按工作目录分页列出各提供方的主对话，排除空对话和临时调用，用 `thread/turns/list` 的完整视图按时间顺序读取，轮中插话按用户消息分开。历史按原时间一次落库，子代理只留调用和结果。客户端按 `Session.importedRunId` 跳过历史通知和未读。归档后再次导入恢复原会话。下一条消息通过 `resumeSession` 接续原生 ID。
 
+Pi 只读项目的 JSONL。优先用 `PI_CODING_AGENT_SESSION_DIR`，其次用项目和全局设置的 `sessionDir`，默认在 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）下的 `sessions/<目录编码>/` 查找。用文件头的 `cwd` 核对项目，沿最后一条记录的 `parentId` 链恢复当前分支，保留压缩前的原文和压缩摘要。续聊用文件头的 `id` 调用 `pi --session`。
+
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
 `SearchMessages { query, limit, sessionId? }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和助手回复，包括归档、话题和委派的子对话。提问卡只搜已选标签和自填答案，命中定位到卡片，附言定位到用户消息。不搜密文问题、题面、未选选项、分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。
