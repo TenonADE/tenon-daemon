@@ -392,6 +392,11 @@ tenon delegation status
 tenon delegate --from "$ROOT" --id verify --can-delegate true --runtime "$CODEX" --project "$PROJECT" \
   --task "核对 README 里的命令" --notify after_turn
 printf '%s' "检查构建" | tenon delegate --from "$ROOT" --can-delegate false --runtime "$CLAUDE" --stdin --notify none
+tenon partner save "代码审查" --runtime "$CODEX" --model "$MODEL_ID" --option reasoning_effort=high \
+  --description "只读审查改动" --instructions-file review.md
+tenon delegate --from "$ROOT" --partner "代码审查" --task "审查登录改动"
+tenon partner list
+tenon partner remove "代码审查"
 tenon delegation tree "$ROOT"
 tenon send "$CHILD" "继续核对测试"
 tenon delegation cancel "$ROOT" verify
@@ -399,6 +404,7 @@ tenon session cancel "$ROOT"
 ```
 
 - `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
+- 搭档存在 `config.json` 的 `partners`，`partner save` 按名字新建或整体替换，`--rename` 改名。`tenon delegate` 用 `--partner` 时不填 `--runtime`，另传的模型和权限只替换这一次的配置。规则见 [protocol 的搭档约定](../protocol/docs/v4.md#搭档)。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，委派工具要求任务首行简述要做的事。标题略过开头的项目和路径说明，取首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
 - 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。

@@ -980,7 +980,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     all: ["ListRemoteRuntimes", "Unsubscribe"],
     localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",
       "Subscribe", "GetSnapshot", "Delegate", "CancelDelegation", "GetDelegationTree", "GetSessionInjections",
-      "ListDelegationTargets", "ListRemoteProjects", "ListPlugins"],
+      "ListDelegationTargets", "ListRemoteProjects", "ListPlugins", "ListPartners"],
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
@@ -990,7 +990,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "SetAssistSettings", "ListUsageRequests", "SummarizeUsage", "RefreshContext", "GetContextStatus", "GetContextSettings",
       "SetContextSettings", "GetInstructionSettings", "SetInstructionSettings", "SuggestInput", "ListCommands",
       "SetPluginEnabled", "GetPluginView", "GetPluginAsset", "OpenPluginPanel", "PluginPanelMessage", "ClosePluginPanel",
-      "InvokePluginAction", "SetSessionPlugins"],
+      "InvokePluginAction", "SetSessionPlugins", "SavePartner", "RemovePartner"],
   } satisfies Record<string, Command["type"][]>;
   const schema = JSON.parse(readFileSync("../protocol/schema/v1/commands.schema.json", "utf8"));
   expect(Object.values(access).flat().sort()).toEqual(schema.oneOf.map(({ $ref }: { $ref: string }) => basename($ref)).sort());
@@ -1000,4 +1000,24 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     const code = negotiated.includes(command.type) ? "PeerUnsupported" : "Forbidden";
     expect(await user.call(command), command.type).toMatchObject({ type: "Error", error: { code } });
   }
+});
+
+it("搭档由本机和配对用户管理，互相收到更新，旧客户端不受影响", async () => {
+  const { local, pair, dial } = await launchLan();
+  const { link } = await pair();
+  const user = await dial(link);
+  await user.hello(clientFeatures);
+  const old = await dial(parsePairingLink(link).publicKey);
+  await old.hello();
+  const { runtimes } = await local.request({ type: "ListRuntimes" });
+  const partner = { id: "p", name: "审查", runtimeId: runtimes[0]!.id, config: {}, instructions: "只看不改" };
+  const changed = once(local, "partners");
+  // 推送先于响应，发起方也会收到。
+  expect(await user.call({ type: "SavePartner", partner })).toMatchObject({ type: "PartnersUpdated", partners: [partner] });
+  expect(await user.next()).toMatchObject({ result: { type: "PartnerList", partners: [partner] } });
+  expect(await changed).toEqual([[partner]]);
+  expect(await old.call({ type: "ListPartners" })).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const added = { ...partner, id: "q", name: "测试" };
+  await local.request({ type: "SavePartner", partner: added });
+  expect(await user.next()).toMatchObject({ type: "PartnersUpdated", partners: [partner, added] });
 });

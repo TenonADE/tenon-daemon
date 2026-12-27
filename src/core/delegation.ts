@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   canTransitionDelegation, clipText, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
   type Delegation, type DelegationItem, type DelegationPermissionMode, type DelegationReceipt, type DelegationState,
-  type DelegationTree, type DelegationPermissionRequest, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef,
+  type DelegationTree, type DelegationPermissionRequest, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef, type Partner,
 } from "@tenonade/protocol";
 import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
@@ -63,6 +63,11 @@ export async function openDelegated(runs: Runs, child: Session, runtime: Runtime
     delete child.config.permissionMode;
     return runs.open(child, signal, { runtime });
   }
+}
+
+/** 临时换模型时，搭档的模型选项不再适用。 */
+export function partnerConfig({ config: { options, ...rest } }: Partner, change?: SessionConfig): SessionConfig {
+  return { ...rest, ...(options && !change?.modelId && { options }), ...change };
 }
 
 export function delegatedTitle(task: string) {
@@ -164,16 +169,20 @@ export class Delegations {
   }
 
   queue(command: Delegate, parent: Session, target: Runtime, path: SessionRef[], turnId?: string,
-    permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem, grouping: Grouping = {}) {
+    permissionRequest?: DelegationPermissionRequest, prior?: DelegationItem, grouping: Grouping = {},
+    assigned?: { request: Delegate; partner: Partner }) {
     const id = randomUUID();
     const problem = remoteDelegationPathError(path, parent.canDelegate, target.deviceId, id);
     if (problem) throw new RequestError(problem);
     const { projectId, config, notification, task, delegationId, canDelegate, unattended } = resolveDelegate(command, parent, target);
     requireConfig(target, config);
     const title = delegatedTitle(task);
+    const { id: partnerId, name, instructions } = assigned?.partner ?? {};
+    const partner = partnerId && name ? { id: partnerId, name } : undefined;
     const child: Session = { type: "Session", id, runtimeId: target.id, projectId, title, titleSource: "delegation", config, kind: "main",
       ...(parent.workspaceId && projectId === parent.projectId && { workspaceId: parent.workspaceId }),
       ...(grouping.group && { group: this.store.savedGroup(grouping.group) }),
+      ...(partner && { partner: { ...partner, ...(instructions && { instructions }) } }),
       readOnly: false, canDelegate, unattended, delegatedFrom: { sessionId: parent.id, delegationId,
         ...(permissionRequest?.decision && { authorizedMode: permissionRequest.requestedMode }) } };
     const item: DelegationItem = {
@@ -184,9 +193,11 @@ export class Delegations {
         ...(path[0]!.deviceId !== target.deviceId && { rootDeviceId: path[0]!.deviceId, parentDeviceId: target.deviceId }),
         runtimeId: target.id, deviceId: target.deviceId,
         projectId, permissionMode: permission(target, config), ...(permissionRequest && { permissionRequest }), ...grouping,
+        ...(partner && { partner }),
       },
     };
-    this.save(command, item, !!prior);
+    // 幂等键按原请求核对，搭档之后改了配置也不算参数变化。
+    this.save(assigned?.request ?? command, item, !!prior);
     return { item, child };
   }
 

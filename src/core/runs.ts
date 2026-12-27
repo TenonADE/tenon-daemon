@@ -222,6 +222,7 @@ export class Runs {
     } else if (questionCards) {
       items.push({ source: "tenon", name: "questionCards", text: questionPrompt });
     }
+    if (session.partner?.instructions) items.push({ source: "tenon", name: "partner", text: session.partner.instructions });
     for (const { manifest: { id, contributes } } of this.plugins.enabled(session)) {
       const text = contributes.session?.instructions;
       if (text) items.push({ source: "plugin:" + id, name: "instructions", text });

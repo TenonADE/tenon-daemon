@@ -5,6 +5,7 @@ import type { Core } from "../core/core.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
+import { readPartners } from "../paths.js";
 import { validateTool } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
@@ -176,6 +177,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "ListRuntimes":
       return core.registry.listForDelegation().then(runtimes => ({ type: "ListRuntimesResult", runtimes }));
+    case "ListPartners":
+      return { type: "PartnerList", partners: readPartners(runs.config).map(({ instructions: _own, ...partner }) => partner) };
     case "Unsubscribe": return;
     case "ListPeerSessions": {
       const { peerId, projectId } = command;

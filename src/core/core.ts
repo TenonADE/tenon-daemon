@@ -9,7 +9,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, removeProject, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -41,7 +41,7 @@ import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from 
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
-import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update } from "./delegation.js";
+import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update, partnerConfig } from "./delegation.js";
 import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
@@ -239,6 +239,7 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
+      case "ListPartners": return { type: "PartnerList", partners: readPartners(this.runs.config) };
       case "PreviewHandoff": {
         const session = this.store.session(command.sessionId);
         if (session.readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
@@ -401,6 +402,17 @@ export class Core {
       }
       case "SetInstructionSettings": {
         const result = instructionSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
+      case "SavePartner": case "RemovePartner": {
+        if (command.type === "SavePartner") {
+          const { runtime } = this.registry.get(command.partner.runtimeId);
+          if (runtime.discoveryStatus === "ready") requireConfig(runtime, command.partner.config);
+        }
+        const result = command.type === "SavePartner" ? savePartner(this.runs.config, command.partner)
+          : removePartner(this.runs.config, command.partnerId);
+        this.store.lists.emit("partners", result.partners);
         this.store.commitBatch([], { request, result });
         return result;
       }
@@ -906,7 +918,16 @@ export class Core {
     }
   }
 
-  private async launch(parent: Session, command: Delegate, signal: AbortSignal, prior?: DelegationItem) {
+  private partner({ partnerId, targetRuntimeId }: Delegate) {
+    if (partnerId === undefined) return;
+    const partner = readPartners(this.runs.config).find(p => p.id === partnerId) ?? fail("NotFound", "Unknown partner");
+    if (partner.runtimeId !== targetRuntimeId) fail("InvalidArguments", "This partner uses another agent");
+    return partner;
+  }
+
+  private async launch(parent: Session, request: Delegate, signal: AbortSignal, prior?: DelegationItem) {
+    const partner = this.partner(request);
+    const command = partner ? { ...request, config: partnerConfig(partner, request.config) } : request;
     const { targetRuntimeId, targetDeviceId, task } = command;
     const { path, inbound } = this.links.checkPath(parent, this.deviceId);
     const remote = remoteIntent(command, this.deviceId);
@@ -951,7 +972,7 @@ export class Core {
     requireConfig(target, config);
     const mode = permission(target, config);
     const ask = this.links.permissionRequest(parent.id, parentMode, target, mode, prior);
-    const { item, child } = this.links.queue(command, current, target, path, turnId, ask, prior, grouping);
+    const { item, child } = this.links.queue(command, current, target, path, turnId, ask, prior, grouping, partner && { request, partner });
     if (ask && !ask.decision) return item.delegation;
     if (item.notification !== "none" && this.runs.scope(current).coordinator) child.delegatedFrom!.submitResult = true;
     let pending = item;
