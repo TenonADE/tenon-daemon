@@ -819,7 +819,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 
 Cursor 用 PATH 中的 `cursor-agent --trust acp`，在用户已添加的项目和 worktree 里信任工作目录，因此采用该目录的 Cursor 项目配置。握手传入 `clientCapabilities._meta.parameterizedModelPicker`，直接请求 `cursor/list_available_models`，不建探测会话、不切换模型。按模型列出原生 `reasoning_effort`、`fast`，显式切换模型可能改变 CLI 偏好。
 
-Cursor 只把 `plan` 对应到计划模式，保留原生权限，不把 `agent` 或 `ask` 当作权限档位。审批按原生选项交给用户。新建和 `session/load` 续聊均可传本轮的 Tenon MCP 服务，不自动放行工具。未声明用量报告、额度和 CLI 更新能力。
+Cursor 只把 `plan` 对应到计划模式，保留原生权限，不把 `agent` 或 `ask` 当作权限档位。审批按原生选项交给用户。新建和 `session/load` 续聊均可传本轮的 Tenon MCP 服务，不自动放行工具。未声明用量报告和 CLI 更新能力。
 
 | Tenon 选择 | agy acp | grok agent stdio |
 | --- | --- | --- |

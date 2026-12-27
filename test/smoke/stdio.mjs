@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { Client } from "../../dist/api/client.js";
 import { startDaemon } from "../../dist/api/server.js";
 import { paths } from "../../dist/paths.js";
-import { createAgyDriver, createGrokDriver } from "../../dist/runtime/acp/index.js";
+import { createAgyDriver, createCursorDriver, createGrokDriver } from "../../dist/runtime/acp/index.js";
 import { createPiDriver } from "../../dist/runtime/pi/index.js";
 import { recorder } from "../record/stdio.mjs";
 import { waitForRuntime } from "./runtime.mjs";
 
 const harness = process.argv[2];
-if (!["agy", "grok", "pi"].includes(harness) || process.env.TENON_SMOKE !== "1") {
-  console.log("SKIP: TENON_SMOKE=1 node test/smoke/stdio.mjs agy|grok|pi");
+if (!["agy", "grok", "cursor", "pi"].includes(harness) || process.env.TENON_SMOKE !== "1") {
+  console.log("SKIP: TENON_SMOKE=1 node test/smoke/stdio.mjs agy|grok|cursor|pi");
   process.exit(0);
 }
 
@@ -23,11 +23,11 @@ const target = join(home, "proof.txt");
 const command = `printf 'ok' > ${target}`;
 const pi = harness === "pi";
 const record = process.env.TENON_RECORD === "1" ? recorder(harness, home) : undefined;
-const driver = { agy: createAgyDriver, grok: createGrokDriver, pi: createPiDriver }[harness];
+const driver = { agy: createAgyDriver, grok: createGrokDriver, cursor: createCursorDriver, pi: createPiDriver }[harness];
 let daemon, client, sessionId, cursor = 0;
 
 async function start() {
-  daemon = await startDaemon({ home, drivers: [driver(harness, record?.launch)] });
+  daemon = await startDaemon({ home, drivers: [driver(harness === "cursor" ? "cursor-agent" : harness, record?.launch)] });
   client = await Client.connect(paths(home).socket);
 }
 
@@ -82,7 +82,8 @@ try {
   const permissionMode = pi ? "full-access" : "approval-required";
   const session = await client.request({ type: "CreateSession", projectId: project, runtimeId: runtime.id,
     config: runtime.capabilities.permissionModes.includes(permissionMode) ? { permissionMode } : {} });
-  assert.equal(session.config.permissionMode, permissionMode, "Requested permission mode unavailable");
+  // Cursor 没有权限档位，默认就会请求审批。
+  assert.equal(session.config.permissionMode, harness === "cursor" ? undefined : permissionMode, "Requested permission mode unavailable");
   sessionId = session.id;
   const first = await send("Do not use tools. Reply with exactly TENON_OK.", false);
   assert(first);
