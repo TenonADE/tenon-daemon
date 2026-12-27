@@ -170,7 +170,7 @@ it("总管和话题换 Runtime 在原会话更换上下文，保留彼此的关�
   expect((await sessions()).sort()).toEqual(before.sort());
 });
 
-it("从零开话题：沿用主对话的助手和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
+it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责的项目，不能委派，不带总管的说明和角色说明", async () => {
   const { client, driver, main, open, home, piId, pi, runtime, turns, send, items, root } = await setup();
   await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });
   const id = randomUUID();
@@ -193,7 +193,7 @@ it("从零开话题：沿用主对话的助手和配置，共用目录和负责�
     matches: [{ sessionId: topic.id, role: "assistant" }, { sessionId: topic.id, role: "user" }],
   });
   expect((await client.request({ type: "ListSessions" })).sessions.find(s => s.id === topic.id)).toMatchObject({ title: "聊聊登录", titleSource: "prompt" });
-  // 用户自己选的配置可以高于主对话，换助手时只带权限。
+  // 用户自己选的配置可以高于主对话，换 Agent 时只带权限。
   expect(await open({ config: { permissionMode: "full-access" }, title: "高" })).toMatchObject({ config: { permissionMode: "full-access" }, title: "高", titleSource: "user" });
   await expect(open({ runtimeId: piId })).rejects.toMatchObject({ detail: expect.anything() });
   const other = await open({ runtimeId: piId, config: {}, message: { text: "第一句" } });
@@ -298,7 +298,7 @@ it("从主对话的消息分出：不用原生分叉，按整理规则只带截�
   expect(users).toEqual(["第一件事", "第二件事" + "很长".repeat(9000), "第三件事"]);
   await finish(topic.id);
 
-  // 截在用户的消息上时，不带这一轮的回复。换助手走同一套。
+  // 截在用户的消息上时，不带这一轮的回复。换 Agent 走同一套。
   const asked = (await items("userMessage")).find(i => i.turnId === first.id)!;
   const other = await open({ at: { kind: "item", id: asked.id }, runtimeId: piId, config: {}, message: { text: "继续" } });
   await wait(() => expect(pi.turns).toHaveLength(1));
@@ -668,7 +668,7 @@ it("主对话正在回复时插入当前轮，只送一次", async () => {
   expect(wakes(driver)).toHaveLength(1);
 });
 
-it("助手不支持插话时等本轮结束，期间再次交回只送最新一版", async () => {
+it("Agent 不支持插话时等本轮结束，期间再次交回只送最新一版", async () => {
   const driver = new TopicRuntime();
   driver.capabilities.steer = false;
   const { main, open, start, items, client, submit, turns, runtime } = await setup(driver);

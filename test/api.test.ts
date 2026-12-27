@@ -89,7 +89,7 @@ it("拒绝第二个实例且不对原进程执行异常恢复", async () => {
   expect(snapshot.entities.at(-1)).toMatchObject({ type: "Turn", status: "running" });
 });
 
-it("空闲停止由 daemon 判断，正在打开助手或有轮次在进行时不停", async () => {
+it("空闲停止由 daemon 判断，正在打开 Agent 或有轮次在进行时不停", async () => {
   const driver = new FakeRuntime();
   const opening = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();

@@ -447,7 +447,7 @@ export class Store {
       .run(source, runId, JSON.stringify(record));
   }
 
-  /** 一个工具条目对应一次调用，流式更新不重复计入，也不含下级子助手。 */
+  /** 一个工具条目对应一次调用，流式更新不重复计入，也不含下级子 Agent。 */
   toolCount(sessionId: string) {
     return Number(this.db.prepare("SELECT count(*) AS n FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'tool'").get(sessionId)!.n);
   }
@@ -469,7 +469,7 @@ export class Store {
     return run;
   }
 
-  /** 只查当前 Run 的最后一轮，换助手后也不能把旧对话自动发给新助手。 */
+  /** 只查当前 Run 的最后一轮，换 Agent 后也不能把旧对话自动发给新 Agent。 */
   canSuggest(sessionId: string, turnId: string) {
     const row = this.db.prepare(`SELECT id, status, json_extract(payload, '$.origin.kind') AS origin FROM turns
       WHERE run_id = (SELECT id FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1)

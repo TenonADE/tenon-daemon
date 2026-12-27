@@ -1,7 +1,7 @@
 import { supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
-// 仅给助手查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
+// 仅给 Agent 查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
 export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {

@@ -47,7 +47,7 @@ export async function loadShellEnv(shell = process.env.SHELL || userInfo().shell
   } catch (error) {
     console.error(`Could not load the login shell environment: ${(error as Error).message}`);
   }
-  // 补上常见安装目录，shell 配置出错时仍能找到大部分助手。
+  // 补上常见安装目录，shell 配置出错时仍能找到大部分 Agent。
   const home = homedir();
   process.env.PATH = [...new Set([
     ...(process.env.PATH ?? "").split(delimiter),

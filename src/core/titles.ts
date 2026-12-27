@@ -20,7 +20,7 @@ export function promptTitle(text: string) {
   return text.trimStart().match(/^.{1,40}/u)?.[0].trimEnd();
 }
 
-/** 助手偶尔把 Tenon 附加的内容当成标题，这种标题整条不要。 */
+/** Agent 偶尔把 Tenon 附加的内容当成标题，这种标题整条不要。 */
 const injected = /\[Attached:|<\/?tenon-event\b/i;
 
 export function clean(text?: string) {

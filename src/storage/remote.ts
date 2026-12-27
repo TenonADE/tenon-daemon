@@ -66,7 +66,7 @@ export function changed(record: Inbound): RemoteDelegationChanged {
     state, revision, childSessionId, permissionMode, pending: record.pending, reason: record.reason };
 }
 
-// 跨机协议要求 steer 与发起端能力一致。本机卡片保留原选择，交接后按新助手的能力投递。
+// 跨机协议要求 steer 与发起端能力一致。本机卡片保留原选择，交接后按新 Agent 的能力投递。
 export function remoteNotification(notification: DelegationItem["notification"], canSteer: boolean) {
   return notification === "steer" && !canSteer ? "after_turn" : notification;
 }

@@ -72,7 +72,7 @@ agy、Grok 和 Cursor 通过 ACP 的 `session/list` 按工作目录分页列出�
 
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
-`SearchMessages { query, limit, sessionId? }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和助手回复，包括归档、话题和委派的子对话。提问卡只搜已选标签和自填答案，命中定位到卡片，附言定位到用户消息。不搜密文问题、题面、未选选项、分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。
+`SearchMessages { query, limit, sessionId? }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和 Agent 回复，包括归档、话题和委派的子对话。提问卡只搜已选标签和自填答案，命中定位到卡片，附言定位到用户消息。不搜密文问题、题面、未选选项、分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。
 
 `MessageMatches { matches, hasMore, moreSessionIds? }` 按消息先后从新到旧，每条消息只取首次命中，旧消息没有记录时间时省略 `startedAt`，`snippet.slice(matchStart, matchEnd)` 为命中文字。总上限 `limit` 为 1 到 100，CLI 默认 20。全局搜索时每个对话最多 3 条，且不超过总上限的一半（向上取整）。任一限制省略了命中就返回 `hasMore: true`。归档对话附项目 ID 和已有的标题。
 
@@ -187,7 +187,7 @@ tenon session plugins "$SESSION_ID" --clear
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 记忆按会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
-- 原生子助手卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
+- 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。目录外只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。旧记录没有文件版本时，只在用户请求时核对 Codex 线程、工具编号、路径与原始返回记录。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
 - 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。已连接电脑上的会话用 `--remote-reference "$B_PEER:$SESSION_ID"` 引用，只能读取，不能回复。
@@ -368,11 +368,11 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 
 - `--turn` 或 `--item` 从主对话的某条消息分出，`--continue` 接着旧话题开。两者都不用原生分叉，按[更换上下文](#更换上下文)的规则拼出带过去的内容，第一个条目列出明细。带来的消息仅供讨论，主对话的任务仍由主对话负责。从消息分出时只带截点之前的消息，更早的用 `read_history` 回读。
 - 总管默认在主对话里解决，只有要反复讨论、又会占用大量上下文的事才用 `propose_topics` 提议，用户点“开始”才创建会话。同一提议只会开出一个话题，再次开始返回原来那个。
-- 话题始终启用提问卡，普通对话和 Super Agent 主对话可在“设置 → 助手”打开。用 `ask_questions` 一次问 1 至 4 个互不依赖的决策问题，随后结束本轮。如果前一题的答案可能让另一题失去意义，后一题留到下一批。每题给 2 至 3 个选项，界面自动标明首项为推荐，选项名称和说明里无需重复。没有未决问题就直接交回，无需再确认。
+- 话题始终启用提问卡，普通对话和 Super Agent 主对话可在“设置 → Agent”打开。用 `ask_questions` 一次问 1 至 4 个互不依赖的决策问题，随后结束本轮。如果前一题的答案可能让另一题失去意义，后一题留到下一批。每题给 2 至 3 个选项，界面自动标明首项为推荐，选项名称和说明里无需重复。没有未决问题就直接交回，无需再确认。
 - `questions` 列出待答卡。用卡片的 `id` 调用 `answer`，按题目顺序给出 JSON 数组。选项从 0 起算，自己输入用 `{"text":"…"}`，留空用 `{}`。至少答一题，最后可附一段话。只点选也算发言，问答全文会写入 `quotes.md`。直接用 `tenon send` 发消息会跳过卡片，总管回复、插件唤醒不影响它。
 - 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。发卡当轮立即回答或直接发消息跳过卡片时，daemon 等本轮结束后将消息作为下一轮首条输入。若卡片留到后台续写轮才作答，插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。启用提问卡的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
-- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、助手、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
+- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
 - Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read、`task` 的 list 和不带 text 的 `session_reference`。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算，总管写的第一句和 Tenon 的自动消息不算。
@@ -404,7 +404,7 @@ tenon session cancel "$ROOT"
 - 本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - Super Agent 直接派出的子会话另有 `submit_result` 工具和一句说明，唤醒 Super Agent 的消息只带提交的摘要，全文留在回执和子会话。漏交时在子会话追加一次提醒轮，仍未提交就截取最后回复的 1200 个字符并注明。用户直接发起、取消、出错或还有后台任务的轮次不提醒。跨机委派相同，对端版本旧时由本机截取。
-- 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。交给原生端时才算送出。轮前插件失败，或助手没有任何回应就断开、拒绝这一轮时保留待送，等该会话下次有动静或重启后再送，不原地重试。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
+- 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。交给原生端时才算送出。轮前插件失败，或 Agent 没有任何回应就断开、拒绝这一轮时保留待送，等该会话下次有动静或重启后再送，不原地重试。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
 - 重启时依据本机轮次对账，未开轮的启动中断记失败，已开轮的中断补失败回执。结果不可核实时保留 `unknown`，不自动重跑。详细状态与错误码见 [protocol 委派约定](../protocol/docs/delegation.md)。
 
 ## 跨机配对与委派
@@ -507,7 +507,7 @@ tenon mcp --session "$ROOT"
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `ask_questions` | 话题及开启提问卡的普通对话和 Super Agent 主对话，批量提问后立即结束本轮 |
 | `submit_topic`、`read_session` | 仅话题可用。交回结论，以及只读主对话 |
-| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的助手不支持插话时报错，消息不送达。本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
+| `send_message`、`cancel` | 给下级发消息，由 daemon 判断：对方正在执行就插进当前轮，空闲就新开一轮。对方的 Agent 不支持插话时报错，消息不送达。本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递。取消指定的下级会话或本人委派 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
@@ -554,7 +554,7 @@ tenon instructions set --base off
 | 层 | `source` / `name` | 条件 |
 | --- | --- | --- |
 | 基础说明 | `tenon` / `base` | 默认开启，约 85 tokens，没有委派工具时约 56 tokens。开关存于 `config.json` 的 `instructions.base` |
-| Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，用 Tenon 派可独立交付的工作，原生子助手只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 41 tokens |
+| Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，用 Tenon 派可独立交付的工作，原生子 Agent 只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 41 tokens |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
 | 话题说明 | `tenon` / `topic` | 话题，约 218 tokens，从消息分出时约 237 tokens |
@@ -586,7 +586,7 @@ tenon instructions set --base off
 
 `tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。
 
-Claude 以原生消息 UUID 截断，支持已核对的首条输入、助手末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
+Claude 以原生消息 UUID 截断，支持已核对的首条输入、Agent 末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
 新会话沿用当前工作区、配置、委派授权和注入偏好，关闭无人值守，脱离原委派树，不复制插件绑定。总管和话题不能分叉，从总管的消息分出用 `tenon topic open`。分叉不回退文件，不自动发起轮次。分叉回放默认预算 16,000 token，首次发送前不会调用模型。新会话单独保存截止点内的主线前缀，再次分叉和交接也无法回读越过上游截止点的内容。
 
@@ -625,7 +625,7 @@ tenon service uninstall
 - `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，Claude 还在后台跑的命令和任务，以及插件用 `keepAlive` 报告的后台工作，例如终端面板里还在跑的命令。旧版 daemon 答不上来时按忙处理。
 - `tenon daemon stop --if-idle` 由 daemon 在同一步里判断并停止。忙时不停，输出当前状态，装成服务时也能用。桌面端更换或退出时先用它，用户确认后才用 `--force`。
 
-daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`），桌面端安装包就是这样做的。daemon 启动后从自己的环境里去掉这个变量，只在再次启动自己和插件时带上，助手和用户命令看不到它。
+daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`），桌面端安装包就是这样做的。daemon 启动后从自己的环境里去掉这个变量，只在再次启动自己和插件时带上，Agent 和用户命令看不到它。
 
 ## 局域网直连
 

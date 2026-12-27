@@ -1338,7 +1338,7 @@ export class Core {
     else this.links.acknowledge(delivery.notices, turn.id);
   }
 
-  // 助手没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
+  // Agent 没有任何回应就断开或拒绝了这一轮，按没收到处理。随这一轮附上的说明和整理过的上下文也要重发。
   private takeBack(live: LiveRun, { turn, delivery, opener }: ActiveTurn, known: Instruction[], replay?: Replay) {
     const { run: { sessionId, nativeSessionId }, instructions } = live;
     const { work } = this.store;

@@ -125,7 +125,7 @@ export interface RuntimeDriver extends Pick<Runtime, "harness" | "accountId" | "
   /** 只读。排除空会话、子代理和内部调用，cwd 取自原生记录。 */
   listExternalSessions?(cwd: string, signal: AbortSignal): Promise<ExternalSession[]>;
   readExternalSession?(cwd: string, nativeSessionId: string, signal: AbortSignal): Promise<ExternalTurn[]>;
-  /** 旧版没有保存的子助手显示信息。仅读本机已有记录，缺失时省略。 */
+  /** 旧版没有保存的子 Agent 显示信息。仅读本机已有记录，缺失时省略。 */
   childHistory?(id: string, result: string): { agentName?: string; durationMs?: number } | undefined;
   readonly cli?: () => string | undefined;
   /** 新建会话时能把 instructions 追加到系统提示。未声明时由内核随消息发送。 */
