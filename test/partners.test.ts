@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Command, CommandResult, Delegate, Partner } from "@tenonade/protocol";
-import { expect, it, vi } from "vitest";
+import type { Command, Delegate, Partner } from "@tenonade/protocol";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
 import { readPartners, savePartner } from "../src/paths.js";
-import { clientFeatures } from "../src/peers/features.js";
 import { encodeFrame } from "../src/wire.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
-import { launch, phone } from "./socket.js";
+import { launch } from "./socket.js";
 
 const text = "只看不改，按严重程度列出问题。";
 
@@ -99,35 +99,22 @@ it("CLI 按名字新建、替换、改名、派活和删除", async () => {
   expect(await cli("partner", "remove", "代码审查")).toEqual({ type: "PartnerList", partners: [] });
 });
 
-it("会话里的 Agent 从列表、快照和事件里都读不到提示词，用户客户端照常读到", async () => {
+it("会话里的 Agent 从搭档列表看提示词，对话列表不重复带，也不能保存或删除搭档", async () => {
   const { runtime, files, client, create } = await launch();
-  await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: runtime.id, config: {}, instructions: text } });
+  const partner: Partner = { id: "p", name: "审查", runtimeId: runtime.id, config: {}, instructions: text };
+  await client.request({ type: "SavePartner", partner });
   const { id: sessionId } = await create();
-  const agent = await phone(files.socket, clientFeatures, { sessionId });
-  await agent.call({ type: "ListPartners" });
-  const edge = await agent.call({ type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtime.id, partnerId: "p",
+  const agent = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => agent.close());
+  expect((await agent.request({ type: "ListPartners" })).partners).toEqual([partner]);
+  const { childSessionId } = await agent.request({ type: "Delegate", sessionId, delegationId: "d", targetRuntimeId: runtime.id, partnerId: "p",
     canDelegate: false, task: "wait", notification: "none" });
-  if (edge.type !== "Delegation") throw new Error();
-  const child = edge.childSessionId!;
-  await client.request({ type: "UpdateSession", sessionId: child, title: "改名" });
-  const read = async (call: (command: Command) => Promise<CommandResult>) => {
-    const list = await call({ type: "ListSessions" });
-    const snapshot = await call({ type: "GetSnapshot", sessionId: child });
-    if (list.type !== "ListSessionsResult" || snapshot.type !== "Snapshot") throw new Error();
-    return [list.sessions.find(s => s.id === child), snapshot.entities.find(e => e.type === "Session")].map(s => s?.partner);
-  };
-  const { instructions: _own, ...seen } = { id: "p", name: "审查", instructions: text };
-  expect(await read(agent.call)).toEqual([seen, seen]);
-  expect(await read(command => client.request(command))).toEqual([{ ...seen, instructions: text }, { ...seen, instructions: text }]);
-
-  const stream = await agent.call({ type: "Subscribe", sessionId: child, cursor: 0 });
-  if (stream.type !== "Subscribed") throw new Error();
-  agent.send({ type: "Credit", streamId: stream.streamId, credit: 100 });
-  await vi.waitFor(() => {
-    const sessions = agent.frames.flatMap(f => f.type === "StreamData" && "session" in f.event ? [f.event.session.partner] : []);
-    expect(sessions).toEqual([seen, seen]);
-  });
-  expect(JSON.stringify(agent.frames)).not.toContain(text);
+  const listed = async (from: Client) => (await from.request({ type: "ListSessions" })).sessions.find(s => s.id === childSessionId)?.partner;
+  expect(await listed(agent)).toEqual({ id: "p", name: "审查" });
+  expect(await listed(client)).toEqual({ id: "p", name: "审查", instructions: text });
+  for (const command of [{ type: "SavePartner", partner }, { type: "RemovePartner", partnerId: "p" }] satisfies Command[]) {
+    await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  }
 });
 
 it("搭档写满也装得进一帧，超过数量或配置过大时不保存", () => {

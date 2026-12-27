@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CallPluginTool, CommandResult, Entity, McpContext, Message, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import { readDelegation } from "../mcp/read-session.js";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
-import { readPartners } from "../paths.js";
 import { validateTool } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
@@ -16,22 +15,6 @@ function deny(): never {
 // Unix socket 是信任边界。身份来自进程启动时的连接，不能由模型在工具参数中指定。
 export function bindMcp(core: Core, { sessionId, runId }: McpContext) {
   return { sessionId, runId: runId ?? core.store.lastRun(sessionId).id };
-}
-
-const withoutPrompt = <T extends Entity>(entity: T): T => entity.type === "Session" && entity.partner
-  ? { ...entity, partner: { id: entity.partner.id, name: entity.partner.name } } : entity;
-
-/** 搭档的提示词只给用户看。发给会话工具的 Session 都在这里去掉它，只留 ID 和名字。 */
-export function hidePartnerPrompts(message: Message): Message {
-  if (message.type === "StreamData" && "session" in message.event) {
-    return { ...message, event: { ...message.event, session: withoutPrompt(message.event.session) } };
-  }
-  if (message.type !== "Response") return message;
-  const { result } = message;
-  if (result.type === "Session") return { ...message, result: withoutPrompt(result) };
-  if (result.type === "Snapshot") return { ...message, result: { ...result, entities: result.entities.map(withoutPrompt) } };
-  if (result.type === "ListSessionsResult") return { ...message, result: { ...result, sessions: result.sessions.map(withoutPrompt) } };
-  return message;
 }
 
 // v4 的注入明细只含工具名。门面只取本 Run 的工具清单，不订阅安装目录。
@@ -194,7 +177,6 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     case "ListRuntimes":
       return core.registry.listForDelegation().then(runtimes => ({ type: "ListRuntimesResult", runtimes }));
     case "ListPartners":
-      return { type: "PartnerList", partners: readPartners(runs.config).map(({ instructions: _own, ...partner }) => partner) };
     case "Unsubscribe": return;
     case "ListPeerSessions": {
       const { peerId, projectId } = command;
@@ -204,7 +186,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "ListSessions":
       if (command.projectId && !allowed(command.projectId)) deny();
-      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId)).filter(session => inside(session)) };
+      // 同一搭档可能派过多次，列表里不重复带提示词，要看用 ListPartners。
+      return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator ? undefined : parent.projectId))
+        .filter(session => inside(session)).map(({ partner, ...session }) => ({ ...session, ...(partner && { partner: { id: partner.id, name: partner.name } }) })) };
     case "ReadDelegation": return readDelegation(store, sessionId, command);
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
