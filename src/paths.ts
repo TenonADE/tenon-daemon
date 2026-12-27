@@ -390,6 +390,13 @@ export async function listDirectory(directory = homedir()): Promise<ListDirector
 }
 
 export function addProject(file: string, directory: string, deviceId = loadDevice(dirname(file)).id) {
+  const { project, save } = prepareProject(file, directory, deviceId);
+  save?.();
+  return project;
+}
+
+// 导入时先确定归属，历史全部通过校验后才写配置。
+export function prepareProject(file: string, directory: string, deviceId: string) {
   const path = readableDirectory(directory);
   const config = readConfig(file);
   const same = (project: Project) => {
@@ -397,14 +404,13 @@ export function addProject(file: string, directory: string, deviceId = loadDevic
     try { return realpathSync.native(project.path) === path; } catch { return false; }
   };
   const existing = projectsFrom(config.projects, deviceId).find(same);
-  if (existing) return existing;
+  if (existing) return { project: existing };
   // 沿用移除前的 ID 和名称，原有会话才能对上。
   const removed = config.removedProjects ?? [];
   const index = projectsFrom(removed, deviceId).findIndex(same);
   config.projects.push(index < 0 ? path : removed.splice(index, 1)[0]);
   const project = projectsFrom(config.projects, deviceId).at(-1)!;
-  writePrivateJson(file, config);
-  return project;
+  return { project, save: () => writePrivateJson(file, config) };
 }
 
 export function removeProject(file: string, projectId: string, deviceId: string) {

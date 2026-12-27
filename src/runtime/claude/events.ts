@@ -231,7 +231,7 @@ export class TurnOutput {
     }
   }
 
-  *read(frame: SDKMessage): Generator<RuntimeEvent> {
+  *read(frame: SDKMessage, history = false): Generator<RuntimeEvent> {
     // tool_progress 的父 ID 可以是正在执行的普通工具（如 Bash），不能据此创建子会话。
     if (frame.type === "tool_progress") return;
     const route = "parent_tool_use_id" in frame && frame.parent_tool_use_id;
@@ -256,7 +256,7 @@ export class TurnOutput {
       for (const block of frame.message.content) {
         // 某些不可展示的块只出现在流中。终稿优先关联相同消息中尚未关闭的块。
         const kind = block.type === "text" ? "agentMessage" : block.type === "thinking" ? "reasoning" : undefined;
-        const streamed = kind && [...lane.items.values()].find(item => item.type === kind && item.status === "running" &&
+        const streamed = !history && kind && [...lane.items.values()].find(item => item.type === kind && item.status === "running" &&
           item.id.startsWith(messageId + ":"));
         if (streamed) index = Number(streamed.id.slice(messageId.length + 1));
         const id = messageId + ":" + index++;
@@ -273,9 +273,10 @@ export class TurnOutput {
           const { name, input, id: toolId } = block;
           this.owners.set(toolId, lane);
           lane.final = undefined;
-          if (name === "Task" || name === "Agent") {
+          // 导入只保留子代理的调用和返回值，不创建可展开的子会话。
+          if (!history && (name === "Task" || name === "Agent")) {
             yield* this.startChild(lane, toolId, object(input).prompt, Boolean(object(input).run_in_background));
-          } else if (name === "TodoWrite") {
+          } else if (!history && name === "TodoWrite") {
             lane.todos.add(toolId);
             const steps = todoSteps(input);
             const status = steps.length && steps.every(step => step.status === "completed") ? "completed" : "running";

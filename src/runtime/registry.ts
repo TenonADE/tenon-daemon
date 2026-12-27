@@ -59,6 +59,12 @@ export class RuntimeRegistry {
     });
   }
 
+  // 读本地历史不需要登录或探测模型。
+  importDrivers() {
+    return [...this.entries.values()].filter(({ driver, runtime }) =>
+      driver.listExternalSessions && driver.readExternalSession && runtime.discoveryStatus !== "not-installed");
+  }
+
   async listForDelegation() {
     // 目录只等六秒。慢探测结束后仍要查完并保存，供下次派活使用。
     const deadline = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(6000)]);

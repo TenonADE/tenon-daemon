@@ -23,7 +23,7 @@ export function promptTitle(text: string) {
 /** 助手偶尔把 Tenon 附加的内容当成标题，这种标题整条不要。 */
 const injected = /\[Attached:|<\/?tenon-event\b/i;
 
-function clean(text?: string) {
+export function clean(text?: string) {
   if (text && injected.test(text)) return;
   return text?.replace(/[\s\p{Cc}]+/gu, " ").replace(/^[\s"'“‘「『`]+|[\s"'”’」』`]+$/gu, "")
     .match(/^.{1,60}/u)?.[0].trimEnd();

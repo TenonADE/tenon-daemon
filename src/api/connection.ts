@@ -380,7 +380,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp,
       };

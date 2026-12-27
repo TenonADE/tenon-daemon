@@ -62,6 +62,10 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览、添加或移除项目。
 
+协商 `sessionImport` 后，用户客户端可用 `ListImportableSessions { projectId }` 列出项目目录和同仓现有工作树根目录的对话。路径按真实目录精确匹配，子目录项目只匹配自身，无项目不支持。用 `ImportSession { projectId, runtimeId, nativeSessionId }` 导入，工作树自动登记为项目。导入前应在终端退出该对话，daemon 不检查占用。
+
+驱动实现 `listExternalSessions(cwd, signal)` 和 `readExternalSession(cwd, nativeSessionId, signal)` 后参与导入。Claude 经 SDK 排除程序调用并读取主对话。历史按原时间一次落库，子代理只留调用和结果。客户端按 `Session.importedRunId` 跳过历史通知和未读。归档后再次导入恢复原会话。下一条消息通过 `resumeSession` 接续原生 ID。
+
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
 `SearchMessages { query, limit, sessionId? }` 需要 `messageSearch`，可用 `Cancel` 中止。只查本机已登记项目的用户发言和助手回复，包括归档、话题和委派的子对话。提问卡只搜已选标签和自填答案，命中定位到卡片，附言定位到用户消息。不搜密文问题、题面、未选选项、分叉前缀、上下文回放、工具、思考、自动通知、注入内容和附件。关键词最多 256 个码点，去掉首尾空白后按字面匹配，英文不分大小写，空串返回空结果。

@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Project, ProjectRepository, Session, SessionWorkspace } from "@tenonade/protocol";
 
@@ -38,6 +38,29 @@ export function repository(path: string, rootOnly = false) {
     // 工作区被移动、无权限或 Git 元数据不可读时，仍可列出项目和历史会话。
     return;
   }
+}
+
+/** 只信能从工作树根反查到同一公共目录的登记，跳过已删除的工作树。 */
+export function projectRoots(path: string) {
+  const root = realpathSync.native(path);
+  const repo = repository(root, true);
+  const roots = new Map([[root, repo]]);
+  if (!repo) return roots;
+  const include = (candidate: string) => {
+    const other = repository(candidate, true);
+    if (other && other.id === repo.id) roots.set(other.root, other);
+  };
+  if (repo.worktree) include(dirname(repo.id));
+  const dir = join(repo.id, "worktrees");
+  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const git = join(dir, entry.name);
+      const marker = metadata(join(git, "gitdir"));
+      if (marker) include(dirname(resolve(git, marker)));
+    }
+  }
+  return roots;
 }
 
 export function projectList(projects: Project[]) {

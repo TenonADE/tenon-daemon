@@ -11,13 +11,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
-  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false,
+  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
   directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
-export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true,
+export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true, sessionImport: true,
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
@@ -97,6 +97,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "ListCommands" && !features.inputCommands || command.type === "SearchFiles" && !features.fileSearch ||
       command.type === "SearchMessages" && !features.messageSearch ||
       (command.type === "UpdateDevice" || command.type === "UpdateProject") && !features.displaySettings ||
+      (command.type === "ListImportableSessions" || command.type === "ImportSession") && !features.sessionImport ||
       command.type === "RemoveProject" && !features.projectRemoval ||
       (command.type === "GetDaemonStatus" || command.type === "StopDaemon") && !features.daemonControl) {
     fail("PeerUnsupported", "Upgrade the daemon to support " + command.type);
