@@ -1,6 +1,6 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为五个内置 harness 各登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端共用 Unix socket。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
@@ -34,7 +34,7 @@ pnpm test
 | `src/runtime/claude/` | Claude Agent SDK 会话、事件映射和人工交互 |
 | `src/runtime/codex/` | 每个会话独立的 Codex app-server、stdio RPC 和 thread 事件映射 |
 | `src/runtime/stdio.ts` | Codex、ACP 和 Pi 共用的 LF 分帧、请求关联与进程关闭 |
-| `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity 和 Grok 的原生会话配置 |
+| `src/runtime/acp/` | 通用 ACP v1 客户端、Antigravity、Grok 和 Cursor 的原生会话配置 |
 | `src/runtime/pi/` | Pi RPC 会话、消息与工具映射、引导和压缩；`remote-extension.ts` 由 Pi 加载，把文件和命令工具转到项目所在的电脑 |
 | `src/core/` | Session、Run、Turn 生命周期和人工回复 |
 | `src/core/delegation.ts`、`src/storage/collaboration.ts` | 委派链接、状态、回执、按版本排队的通知和幂等键 |
@@ -68,7 +68,7 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 Pi 只读项目的 JSONL。优先用 `PI_CODING_AGENT_SESSION_DIR`，其次用项目和全局设置的 `sessionDir`，默认在 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）下的 `sessions/<目录编码>/` 查找。用文件头的 `cwd` 核对项目，沿最后一条记录的 `parentId` 链恢复当前分支，保留压缩前的原文和压缩摘要。续聊用文件头的 `id` 调用 `pi --session`。
 
-agy 和 Grok 通过 ACP 的 `session/list` 按工作目录分页列出对话，按用户消息分轮，排除空会话。Grok 只需支持列表，首条输入和历史都从 `updates.jsonl` 顺序读取，使用 `params._meta.agentTimestampMs` 的毫秒时间。缺少记录的会话跳过，导入期间不调用 `session/load`。agy 还需支持加载，优先从原生记录读取首条输入，缺少记录时串行加载。历史用独立进程执行 `session/load`，不挂载 MCP、不发消息、不更改设置，拒绝反向请求。agy 不提供 IDE 对话和逐条时间，轮次与条目统一取列表的 `updatedAt`。
+agy、Grok 和 Cursor 通过 ACP 的 `session/list` 按工作目录分页列出对话，按用户消息分轮，排除空会话。Grok 只需支持列表，首条输入和历史都从 `updates.jsonl` 顺序读取，使用 `params._meta.agentTimestampMs` 的毫秒时间。缺少记录的会话跳过，导入期间不调用 `session/load`。Cursor 用 `session/load` 回放首条输入和完整历史，旧版没有回放内容的会话不列出。agy 还需支持加载，优先从原生记录读取首条输入，缺少记录时串行加载。历史用独立进程执行 `session/load`，不挂载 MCP、不发消息、不更改设置，拒绝反向请求。agy 不提供 IDE 对话和逐条时间，轮次与条目统一取列表的 `updatedAt`。
 
 `SearchFiles { projectId?, sessionId?, query, limit }` 按文件名和相对路径查找，要求 `fileSearch`，请求可用 `Cancel` 中止。传 `sessionId` 时查该会话的实际工作目录，跨机受托会话就是它自己的 worktree。没有会话时传 `projectId`，查登记的目录。文件清单由 `git ls-files` 实时给出，遵守 `.gitignore`。非 Git 目录借用 `$TENON_HOME/run/empty.git` 这个空仓库，用同样的规则。真实路径在项目外的链接不返回。读取最多 5 秒，超大目录到时间就用已读到的部分。
 
@@ -124,7 +124,7 @@ node dist/cli.js daemon stop
 前台、App 后台启动、launchd 和 systemd 都由 daemon 写入 `$TENON_HOME/logs/`。目录权限 0700，文件 0600。每行一条 JSON，启动失败时可查 `Daemon startup failed` 的阶段和错误码。
 
 - `daily-*.jsonl` 默认记录版本、启停、连接和配对、命令类型、请求 ID、耗时、错误码、会话状态变化、插件启停和进程异常。保留 7 天，合计最多 20 MB。
-- `test-*.jsonl` 是否记录由 daemon 自己的版本决定，见下表。记录时额外包含状态前后差异、协议收发摘要和五个 harness 在过滤前的帧结构。Claude 的 `Harness frame` 和 `Converted events` 可按进程与 `frameId` 对照，空事件列表表示该帧未生成条目。保留 3 天，合计最多 50 MB。
+- `test-*.jsonl` 是否记录由 daemon 自己的版本决定，见下表。记录时额外包含状态前后差异、协议收发摘要和各 harness 在过滤前的帧结构。Claude 的 `Harness frame` 和 `Converted events` 可按进程与 `frameId` 对照，空事件列表表示该帧未生成条目。保留 3 天，合计最多 50 MB。
 - 两类都省略密钥、令牌、环境变量值和配对邀请。路径用代号，正文、命令、输出和异常消息只记类型和长度。堆栈最多保留 10 个调用帧，只记函数名、文件名和行列号。过大的帧限制深度和字段数。原文请查本机任务记录。
 - 未捕获异常或未处理的 Promise 拒绝导致进程退出时，daemon 会在退出前同步写一条脱敏的日常日志，仍受停写条件和容量上限约束。查找 `Daemon crashed` 和 `origin` 可区分两种来源。
 - 单文件达到 2 MB 前轮转，启动、轮转和每小时清理。异步队列拥塞时先丢测试记录，日常日志记录丢弃数量。剩余空间低于 1 GB 暂停测试记录，低于 256 MB 或写入失败暂停全部记录，每分钟检查恢复。
@@ -194,9 +194,9 @@ tenon session plugins "$SESSION_ID" --clear
 
 ### Runtime 与会话
 
-`runtime list` 立即输出目录快照。Claude、Codex、agy、Grok 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。
+`runtime list` 立即输出目录快照。Claude、Codex、agy、Grok、Cursor 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。
 
-`defaultModelId` 是不选模型时会用的模型，总是 `models` 中某项的 ID，只在探测时读取，不另起进程或请求：Claude 取 `ANTHROPIC_MODEL` 或用户 `settings.json`，都没有时用清单的默认项；Codex 取用户 `config.toml` 顶层的 `model`，没有时用目录默认项，设了 `profile` 时不给；Pi 取用户 `settings.json` 的 `defaultProvider` 与 `defaultModel`；agy 和 Grok 取 ACP 会话的当前模型。读不到或不在清单中就不给。项目级配置不计入。
+`defaultModelId` 是不选模型时会用的模型，总是 `models` 中某项的 ID，只在探测时读取，不另起进程或请求：Claude 取 `ANTHROPIC_MODEL` 或用户 `settings.json`，都没有时用清单的默认项；Codex 取用户 `config.toml` 顶层的 `model`，没有时用目录默认项，设了 `profile` 时不给；Pi 取用户 `settings.json` 的 `defaultProvider` 与 `defaultModel`；agy 和 Grok 取 ACP 会话的当前模型。Cursor 的只读目录没有当前模型，不提供默认值。读不到或不在清单中就不给。项目级配置不计入。
 
 目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
 
@@ -284,7 +284,7 @@ Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化�
 协商 `inputSuggestions` 后，客户端可用 `SuggestInput { sessionId, turnId }` 拉取最新一轮的下一句建议。响应为 `InputSuggestion { text? }`，没有建议时省略正文。只处理最新 Run 中正常结束的最新轮次。只读子会话、受托会话和插件唤醒的轮次不提供建议。同一轮并发读取共用一次调用，结果只在内存中缓存，换轮或改变建议设置即失效。
 
 - Claude 的普通会话启用 SDK 的 `promptSuggestions`，沿用 Claude 的用户设置、环境变量和额度限制。SDK 在 `result` 后才可能给出建议，读取最多等 3 秒，不影响轮次结束。首轮、计划模式等情况下可能没有建议。自动模式下 Claude 没给就不补调。关闭 Tenon 生成仍接收原生建议。
-- 没有原生建议时，`auto` 对 Codex 和 Pi 沿用自动命名的小模型选择规则，远端 Run、agy 和 Grok 不自动调用。当前 agy、Grok 的 ACP 接口没有提供下一句建议。指定 `model` 可以让其他本机 Runtime 代为生成。
+- 没有原生建议时，`auto` 对 Codex 和 Pi 沿用自动命名的小模型选择规则，远端 Run、agy、Grok 和 Cursor 不自动调用。当前 agy、Grok 的 ACP 接口没有提供下一句建议。指定 `model` 可以让其他本机 Runtime 代为生成。
 - Tenon 仅在用户客户端请求后调用独立模型，限时约 20 秒。只从同一轮取最后一次用户输入的前 2000 个码点和最终回复的末 2000 个码点，排除工具、思考、附件及注入内容。**指定其他提供方会把这些片段发送给它。** 空、多行或超过 200 个码点的结果不显示。建议失败日志只记分类，不记对话和输出。超时记为 `timeout`，没有可用文本记为 `empty_result`。
 
 ## 输入框命令
@@ -292,7 +292,7 @@ Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化�
 协商 `inputCommands` 后，`ListCommands { sessionId? | projectId?, runtimeId? }` 列出能放在消息开头的命令。`source` 分四种：
 
 - `tenon`：`new`、`handoff`、`stop`，由客户端执行，没有 `text`。
-- `plugin`：已启用插件在清单 `contributes.commands` 里声明的用户命令，写作 `/<插件 ID>:<命令名>`。发送时 daemon 把它换成清单里的 `prompt`，后面的参数另起一段。历史保留用户输入的原文，不常驻注入。五种 Runtime 都能用。
+- `plugin`：已启用插件在清单 `contributes.commands` 里声明的用户命令，写作 `/<插件 ID>:<命令名>`。发送时 daemon 把它换成清单里的 `prompt`，后面的参数另起一段。历史保留用户输入的原文，不常驻注入。所有内置 Runtime 都能用。
 - `runtime` 和 `skill`：Runtime 自己的命令和用户技能，`text` 是原生写法，原样发给 Runtime。
 
 | Runtime | 来源 |
@@ -300,9 +300,9 @@ Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化�
 | Claude | SDK 初始化结果的 `commands`。自带命令只保留 `compact`、`context`、`usage`、`init`、`code-review`、`security-review`、`simplify`，其余要在终端里用 |
 | Codex | app-server `skills/list`，写作 `$name`，同名技能带路径。终端里的 `/` 命令没有对应接口，不列出 |
 | Pi | RPC `get_commands` 里的技能和提示词模板。扩展命令可能需要终端界面，不列出 |
-| agy、Grok | 已打开会话收到的 ACP `available_commands_update`，去掉只对终端有意义的命令。协议不区分自带命令和技能，都归在 `runtime` |
+| agy、Grok、Cursor | 已打开会话收到的 ACP `available_commands_update`，去掉只对终端有意义的命令。协议不区分自带命令和技能，都归在 `runtime` |
 
-列举不发消息，不产生模型调用。Claude、Codex 和 Pi 要启动一次 Runtime，同一 Runtime 和目录的结果复用 60 秒。agy 和 Grok 只有新建会话才给出命令，为了不留下空会话，只读同一目录里已打开会话的清单，没有时只列前两种。10 秒内没有结果或失败时返回其余命令，并标 `incomplete`。远端会话的 Runtime 在另一台电脑上，只列前两种。
+列举不发消息，不产生模型调用。Claude、Codex 和 Pi 要启动一次 Runtime，同一 Runtime 和目录的结果复用 60 秒。agy、Grok 和 Cursor 通过会话推送命令，为了不留下空会话，只读同一目录里已打开会话的清单，没有时只列前两种。10 秒内没有结果或失败时返回其余命令，并标 `incomplete`。远端会话的 Runtime 在另一台电脑上，只列前两种。
 
 ## MCP 表单与链接
 
@@ -781,7 +781,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 
 ## 原生会话与权限
 
-启动 daemon 时登记 `claude`、`codex`、`agy`、`grok` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
+启动 daemon 时登记 `claude`、`codex`、`agy`、`grok`、`cursor` 和 `pi`，账号 ID 为 `default`。本机 CLI 负责登录。模型和推理强度取自 Claude SDK 初始化目录、Codex `model/list`、ACP 会话配置或 Pi `get_available_models`。没有可用目录时 `models` 为空，仍可省略模型使用原生默认值。运行中的原生会话可以进一步收窄能力。
 
 | 选择 | Claude Code | Codex 的 approvalPolicy / sandbox / approvalsReviewer |
 | --- | --- | --- |
@@ -813,9 +813,13 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 - 阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
 
-### ACP、Antigravity 和 Grok
+### ACP、Antigravity、Grok 和 Cursor
 
-`createAcpDriver({ harness, command, args })` 为每个会话在项目目录启动独立进程。`initialize` 协商 ACP v1，stdio 传输用 LF 分隔的 JSON-RPC 2.0。优先用 `session/options` 获取配置，缺少该能力时在临时目录打开一个无输入会话。读取 `configOptions` 的模型、推理和速度选项，保留旧版 `models`、`modes` 的设置接口。续接按协商选择 `session/resume` 或 `session/load`，不重复写入历史。取消发送 `session/cancel`。客户端不提供文件和终端执行能力，按需传入会话级 MCP。
+`createAcpDriver({ harness, command, args })` 为每个会话在项目目录启动独立进程。`initialize` 协商 ACP v1，stdio 传输用 LF 分隔的 JSON-RPC 2.0。除有专用目录接口的驱动外，优先用 `session/options` 获取配置，缺少该能力时在临时目录打开一个无输入会话。读取 `configOptions` 的模型、推理和速度选项，保留旧版 `models`、`modes` 的设置接口。续接按协商选择 `session/resume` 或 `session/load`，不重复写入历史。取消发送 `session/cancel`。客户端不提供文件和终端执行能力，按需传入会话级 MCP。
+
+Cursor 用 PATH 中的 `cursor-agent --trust acp`，在用户已添加的项目和 worktree 里信任工作目录，因此采用该目录的 Cursor 项目配置。握手传入 `clientCapabilities._meta.parameterizedModelPicker`，直接请求 `cursor/list_available_models`，不建探测会话、不切换模型。按模型列出原生 `reasoning_effort`、`fast`，显式切换模型可能改变 CLI 偏好。
+
+Cursor 只把 `plan` 对应到计划模式，保留原生权限，不把 `agent` 或 `ask` 当作权限档位。审批按原生选项交给用户。新建和 `session/load` 续聊均可传本轮的 Tenon MCP 服务，不自动放行工具。未声明用量报告、额度和 CLI 更新能力。
 
 | Tenon 选择 | agy acp | grok agent stdio |
 | --- | --- | --- |
@@ -864,16 +868,16 @@ Claude 按 `parent_tool_use_id` 路由子会话明细。`tool_progress` 的父 I
 
 ### 离线回放与真实验证
 
-检查本机驱动依赖的握手字段时，先构建 daemon。脚本默认查找 PATH 中的五个命令，也可以只指定部分。使用当前环境提供的登录态，建议在隔离的原生配置目录运行。每个进程使用独立临时项目，脚本不发 prompt，不添加 MCP 服务，不调用模型。原生端可能需要联网或保留空会话记录。
+检查本机驱动依赖的握手字段时，先构建 daemon。脚本默认查找 PATH 中各内置驱动的命令，也可以只指定部分。使用当前环境提供的登录态，建议在隔离的原生配置目录运行。每个进程使用独立临时项目，脚本不发 prompt，不添加 MCP 服务，不调用模型。原生端可能需要联网或保留空会话记录。
 
 ```sh
 pnpm build
 node test/harness-checks.mjs
-node test/harness-checks.mjs claude codex grok pi
+node test/harness-checks.mjs claude codex grok cursor pi
 node test/harness-checks.mjs agy
 ```
 
-Claude 读取 SDK 初始化结果，Codex 初始化后检查 `account/read` 并分页读取 `model/list`，agy 和 Grok 只发 ACP `initialize` 与 `session/new`，Pi 只发 `get_state`。每行输出一个 JSON 对象。未安装时为 `skipped`，ACP 在 `session/new` 明确要求登录时只检查初始化字段并输出 `not-logged-in`，字段符合预期时为 `ok`，缺失或类型不符时为 `diff` 并列出路径，握手失败为 `error`。出现 `diff` 或 `error` 时退出码为 1。运行时也区分探测失败和正常的空列表，失败保留上次有效值并允许下次使用时重试。
+Claude 读取 SDK 初始化结果，Codex 初始化后检查 `account/read` 并分页读取 `model/list`，agy 和 Grok 只发 ACP `initialize` 与 `session/new`，Cursor 只发 ACP `initialize` 与 `cursor/list_available_models`，Pi 只发 `get_state`。每行输出一个 JSON 对象。未安装时为 `skipped`，ACP 在探测时明确要求登录时只检查初始化字段并输出 `not-logged-in`，字段符合预期时为 `ok`，缺失或类型不符时为 `diff` 并列出路径，握手失败为 `error`。出现 `diff` 或 `error` 时退出码为 1。运行时也区分探测失败和正常的空列表，失败保留上次有效值并允许下次使用时重试。
 
 `pnpm test` 不访问模型。`test/contract/replay.test.ts` 回放同级 `protocol/fixtures/events/` 和 `test/fixtures/<场景>/<provider>.ndjson`，校验条目顺序、终态、子会话、快照和使用量。首行 `transcript_start` 记录 provider、原生版本和场景。`emit_inbound` 与 `expect_outbound` 区分方向。录制保留适配器消费的帧，省略签名、环境信息、无关本机工具及输入 JSON 碎片，替换临时路径。
 

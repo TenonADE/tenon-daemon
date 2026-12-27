@@ -23,7 +23,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
   let driver = create(binary ?? name);
   return {
     ...driver, cli,
-    capabilities: { ...driver.capabilities, checkCliUpdate: true, updateCli: true },
+    capabilities: { checkCliUpdate: true, updateCli: true, ...driver.capabilities },
     async discover(signal) {
       const installed = cli();
       if (!installed) return { status: "not-installed", models: [] };

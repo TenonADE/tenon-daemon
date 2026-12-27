@@ -6,6 +6,15 @@ import { taskText } from "./task.ts";
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const sessionId = "native";
 const flavor = process.argv[2];
+const cursor = flavor.startsWith("cursor");
+const cursorModels = [
+  { value: "basic", name: "Basic", configOptions: [] },
+  { value: "pro", name: "Pro", configOptions: [
+    { id: "context", category: "model_config", type: "select", currentValue: "normal", options: [{ value: "normal" }, { value: "max" }] },
+    { id: "reasoning_effort", category: "thought_level", type: "select", currentValue: "low", options: [{ value: "low" }, { value: "high" }] },
+    { id: "fast", category: "model_config", type: "select", currentValue: "false", options: [{ value: "false" }, { value: "true" }] },
+  ] },
+];
 const modeIds = flavor === "review-only" ? ["default", "accept-edits", "plan"] : ["default", "accept-edits", "auto", "plan"];
 const mode = flavor === "grok" ? [] : [{
   type: "select", id: "access", category: "mode", name: "Mode", currentValue: "default",
@@ -18,6 +27,11 @@ const configOptions = [...mode,
     options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
   { type: "boolean", id: "fast", category: "speed", name: "Fast", currentValue: false },
 ];
+if (cursor) {
+  configOptions.splice(2);
+  configOptions[0] = { id: "mode", category: "mode", type: "select", currentValue: "agent",
+    options: ["agent", "plan", "ask"].map(value => ({ value })) };
+}
 const state = flavor === "legacy" ? {
   modes: { currentModeId: "approval-required", availableModes: [{ id: "approval-required" }, { id: "plan" }] },
   models: { currentModelId: "a", availableModels: [{ modelId: "a" }, { modelId: "b" }] },
@@ -28,7 +42,7 @@ const update = (sessionUpdate, fields = {}) => send({ method: "session/update", 
 const text = value => ({ type: "text", text: value });
 let prompt;
 const end = (stopReason = "end_turn") => {
-  send({ id: prompt, result: { stopReason, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } } });
+  send({ id: prompt, result: cursor ? { stopReason } : { stopReason, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } } });
   prompt = undefined;
 };
 
@@ -71,7 +85,14 @@ for await (const frame of frames(process.stdin)) {
   if (frame.jsonrpc !== "2.0") throw new Error("Missing JSON-RPC version");
   const { method, params, id } = frame;
   const reply = result => send({ id, result });
-  if (method === "initialize") {
+  if (method === "initialize" && cursor) {
+    if (!params.clientCapabilities._meta?.parameterizedModelPicker) throw new Error("Missing parameterized picker");
+    reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} },
+      promptCapabilities: { image: true }, mcpCapabilities: { http: true, sse: true } } });
+  } else if (method === "cursor/list_available_models" && cursor) {
+    if (flavor === "cursor-login") send({ id, error: { code: -32000, message: "Authentication required" } });
+    else reply({ models: cursorModels });
+  } else if (method === "initialize") {
     reply({ protocolVersion: 1, agentInfo: { version: flavor === "pre-steer" ? "1.6.0" : "1.6.1" }, _meta: { agentVersion: "1.0.116" },
       agentCapabilities: { loadSession: flavor !== "import-no-load" && flavor !== "import-grok-list", sessionCapabilities: flavor === "legacy" ? {} : {
         list: flavor.startsWith("import") ? {} : undefined, resume: {}, close: {}, fork: flavor.startsWith("agy-v4") ? {} : undefined,
@@ -84,7 +105,9 @@ for await (const frame of frames(process.stdin)) {
         ...(flavor.startsWith("import-grok") ? [{ ...base, sessionId: "missing", title: "Missing" }] : []),
         { ...base, sessionId: "other", cwd: params.cwd + "/subdir" }], nextCursor: "next",
     });
-  } else if (method === "session/load" && flavor.startsWith("import")) {
+  } else if (method === "session/load" && flavor === "cursor-old") {
+    reply(state);
+  } else if (method === "session/load" && (flavor.startsWith("import") || flavor === "cursor")) {
     if (flavor.startsWith("import-grok")) throw new Error("Grok imports must not load sessions");
     if (flavor === "import-fail") {
       send({ id, error: { code: -32603, message: "load failed" } });
@@ -114,9 +137,10 @@ for await (const frame of frames(process.stdin)) {
       emit("tool_call_update", { toolCallId: "tool", status: "completed", rawOutput: "result" }, 20);
       emit("agent_message_chunk", { content: text("结束") }, 21);
     }
-    reply({});
+    reply(cursor ? state : {});
   } else if (method === "session/new") {
     reply(flavor === "malformed" ? { sessionId, configOptions: {} } : { sessionId, ...state });
+    if (cursor) setTimeout(() => update("available_commands_update", { availableCommands: [{ name: "review" }] }), 10);
     if (flavor === "commands") update("available_commands_update", { availableCommands: [
       { name: "plan", description: "Plan first", input: { hint: "<task>" } }, { name: "docs", description: "Write docs", input: null },
       { name: "always-approve", description: "Skip prompts" }, { name: "hooks-add", description: "Add a hook" },
@@ -131,6 +155,9 @@ for await (const frame of frames(process.stdin)) {
     update("current_mode_update", { currentModeId: params.modeId });
     reply({});
   } else if (method === "session/set_config_option") {
+    if (cursor && params.configId === "model") {
+      configOptions.splice(2, configOptions.length, ...structuredClone(cursorModels.find(m => m.value === params.value).configOptions));
+    }
     const option = configOptions.find(o => o.id === params.configId);
     if (flavor !== "ignored" && !(flavor === "partial" && params.configId === "effort")) option.currentValue = params.value;
     reply({ configOptions });
@@ -261,7 +288,8 @@ for await (const frame of frames(process.stdin)) {
       // 审批先于工具，且沿用对向的请求 ID。
       send({ id, method: "session/request_permission", params: { sessionId,
         toolCall: { toolCallId: "file", kind: "edit", title: "Edit", rawInput: { path: "a" } },
-        options: ["reject_always", "allow_once", "allow_always", "reject_once"]
+        options: cursor ? ["allow_once", "allow_always", "reject_once"].map(kind => ({ kind, name: kind, optionId: kind.replace("_", "-") }))
+          : ["reject_always", "allow_once", "allow_always", "reject_once"]
           .map(kind => ({ kind, name: kind, optionId: "native-" + kind })),
       } });
       if (input === "withdraw") send({ method: "$/cancel_request", params: { requestId: id } });

@@ -41,7 +41,16 @@ function descriptor(option: Option, model: Fields): ModelOptionDescriptor[] {
     ...([first, ...rest].some(choice => choice.id === value) ? { defaultValue: value } : {}) }];
 }
 
+export function modelOptions(rows: unknown, ids: string[]) {
+  const byId = options(rows);
+  return ids.flatMap(id => {
+    const option = byId.get(id);
+    return option ? descriptor(option, {}) : [];
+  });
+}
+
 export interface AcpAccess {
+  defaultMode?: string;
   defaultApproval?: boolean;
   fullAccessFlag?: boolean;
   disallow?: PermissionMode[];
@@ -53,7 +62,7 @@ export interface AcpAccess {
 
 export class AcpConfig {
   private options: Map<string, Option>;
-  private readonly defaults = new Map<string, Value>();
+  private readonly defaults = new Map<string | undefined, Map<string, Value>>();
   private readonly legacyModels: Fields;
   private readonly legacyModes: Fields;
   private readonly originalModel?: string;
@@ -75,9 +84,20 @@ export class AcpConfig {
     this.legacyModes = object(state.modes);
     this.originalModel = this.modelId;
     this.originalMode = this.modeId;
+    this.modelDefaults();
+  }
+
+  // 切换模型后参数列表可能改变。清空显式选项时恢复该模型最初报告的值。
+  private modelDefaults() {
+    const id = this.modelId;
+    const known = this.defaults.get(id);
+    if (known) return known;
+    const values = new Map<string, Value>();
     for (const option of this.options.values()) {
-      if (option.value !== undefined) this.defaults.set(option.id, option.value);
+      if (option.value !== undefined) values.set(option.id, option.value);
     }
+    this.defaults.set(id, values);
+    return values;
   }
 
   private category(category: string) {
@@ -166,7 +186,7 @@ export class AcpConfig {
     if (planMode && !this.capabilities.planMode) this.unsupported();
     const allowed = new Set(this.permissions.values());
     const disallowed = (id?: string) => !!this.access.disallow?.length && !!id && !allowed.has(id);
-    const fallback = this.permissions.get("approval-required") ?? "default";
+    const fallback = this.permissions.get("approval-required") ?? this.access.defaultMode ?? "default";
     const reset = this.current.permissionMode || this.current.planMode;
     if (!selected && !planMode && !reset && !(planMode === false && this.modeId === "plan") && !disallowed(this.modeId)) return;
     const restored = (planMode === false && this.originalMode === "plan") || disallowed(this.originalMode) ? fallback : this.originalMode;
@@ -205,9 +225,10 @@ export class AcpConfig {
           this.legacyModels.currentModelId = modelId;
         }
       }
+      const defaults = this.modelDefaults();
       for (const id of Object.keys(this.current.options ?? {})) {
         const option = this.options.get(id);
-        const value = config.options?.[id] ?? this.defaults.get(id);
+        const value = config.options?.[id] ?? defaults.get(id);
         if (!option && !Object.hasOwn(config.options ?? {}, id)) continue;
         if (!option || value === undefined) throw new Error(`Unsupported ACP option ${id}`);
         await this.select(option, value);

@@ -4,12 +4,13 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writ
 import { join } from "node:path";
 import type { SessionConfig } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createAcpDriver, createAgyDriver, createGrokDriver, localAcpDrivers } from "../../src/runtime/acp/index.js";
+import { createAcpDriver, createAgyDriver, createCursorDriver, createGrokDriver, localAcpDrivers } from "../../src/runtime/acp/index.js";
 import { agyLog } from "../../src/runtime/acp/agy-log.js";
 import { offered } from "../../src/runtime/acp/dialogs.js";
 import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession } from "../../src/runtime/driver.js";
 import { createPiDriver, localPiDrivers } from "../../src/runtime/pi/index.js";
 import registerMcp from "../../src/runtime/pi/mcp.js";
+import { requireConfig } from "../../src/runtime/registry.js";
 import { TurnInbox, type Fields, type Launch } from "../../src/runtime/stdio.js";
 import { FakeRuntime } from "../fake-runtime.js";
 import { testCore, testProject } from "../helpers.js";
@@ -39,6 +40,7 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
     return child;
   };
   const driver = pi ? createPiDriver("pi", launch) : harness === "agy" ? createAgyDriver("agy", launch)
+    : harness === "cursor" ? createCursorDriver("cursor-agent", launch)
     : harness === "grok" ? createGrokDriver("grok", launch)
     : createAcpDriver({ harness, command: "test", args: [], launch });
   onTestFinished(() => {
@@ -58,7 +60,7 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
   return { driver, input, open, children, launches, envs, frames, sent, whenRunning };
 }
 
-for (const harness of ["acp", "agy", "grok", "pi"]) {
+for (const harness of ["acp", "agy", "grok", "cursor", "pi"]) {
   runtimeContract(harness, (scenario, project) => {
     const f = fixture(harness, project);
     return {
@@ -70,8 +72,10 @@ for (const harness of ["acp", "agy", "grok", "pi"]) {
             { type: "extension_ui_response", id: "ui", value: "b" },
           ]));
         } else {
+          const optionId = harness === "cursor" ? (reply === "allowOnce" ? "allow-once" : "reject-once")
+            : reply === "allowOnce" ? "native-allow_once" : "native-reject_once";
           const expected = reply === "b" ? { action: "accept", content: { q1: "b" } } :
-            { outcome: { outcome: "selected", optionId: reply === "allowOnce" ? "native-allow_once" : "native-reject_once" } };
+            { outcome: { outcome: "selected", optionId } };
           await vi.waitFor(() => expect(f.frames.filter(row => row.result).map(row => row.result)).toEqual([expected]));
         }
       },
@@ -327,7 +331,7 @@ it.each(["agy", "grok", "pi"])("%s 空闲退出后首条输入直接续接，只
   expect(f.sent(harness === "pi" ? "prompt" : "session/prompt")).toHaveLength(2);
 });
 
-it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，权限重开沿用同一份", async harness => {
+it.each(["agy", "grok", "cursor"])("%s 新建和续接传入本次 Run 的 stdio 服务，权限重开沿用同一份", async harness => {
   const f = fixture(harness);
   expect(f.driver.capabilities.sessionMcp).toBe(true);
   const input = { ...f.input, mcpServers };
@@ -346,7 +350,7 @@ it.each(["agy", "grok"])("%s 新建和续接传入本次 Run 的 stdio 服务，
   const next = { ...mcpServers.tenon, args: ["cli.js", "mcp", "--run", "two"] };
   const second = await f.driver.resumeSession!({ ...input, mcpServers: { tenon: next } }, "native");
   onTestFinished(() => second.close());
-  await vi.waitFor(() => expect(f.sent("session/resume").at(-1)?.params).toEqual({
+  await vi.waitFor(() => expect(f.sent(harness === "cursor" ? "session/load" : "session/resume").at(-1)?.params).toEqual({
     cwd: input.project.path, sessionId: "native", mcpServers: [{ ...server, args: next.args }],
   }));
 });
@@ -477,14 +481,17 @@ it.each(["agy", "grok", "pi"])("%s 探测不能把损坏的模型目录缓存成
   expect(await registry.discover(runtime.id)).toMatchObject({ discoveryStatus: "failed", discoveryError: expect.any(String) });
 });
 
-it("缺少 CLI 时也登记三个驱动，不启动进程", () => {
+it("缺少 CLI 时也登记四个驱动，不启动进程", () => {
   const { path } = testProject();
   writeFileSync(join(path, "agy"), "", { mode: 0o600 });
-  expect(localAcpDrivers(path)).toMatchObject([{ harness: "agy" }, { harness: "grok" }]);
+  expect(localAcpDrivers(path)).toMatchObject([{ harness: "agy" }, { harness: "grok" }, { harness: "cursor" }]);
   expect(localPiDrivers(path)).toMatchObject([{ harness: "pi" }]);
   const other = testProject().path;
-  for (const name of ["agy", "grok", "pi"]) symlinkSync(process.execPath, join(other, name));
-  expect([...localAcpDrivers(path + ":" + other), ...localPiDrivers(other)].map(d => d.harness)).toEqual(["agy", "grok", "pi"]);
+  for (const name of ["agy", "grok", "cursor-agent", "pi"]) symlinkSync(process.execPath, join(other, name));
+  const drivers = localAcpDrivers(path + ":" + other);
+  expect([...drivers, ...localPiDrivers(other)].map(d => d.harness)).toEqual(["agy", "grok", "cursor", "pi"]);
+  expect(drivers[2]!.cli!()).toBe(join(other, "cursor-agent"));
+  expect(drivers[2]!.capabilities).toMatchObject({ checkCliUpdate: false, updateCli: false });
 });
 
 it.each(["agy", "pi"])("%s 原生帧经内核还原 v2 条目和增量，拒绝串会话", async harness => {
@@ -1151,14 +1158,14 @@ it("daemon 关停中止 Pi 观察，后台卡片与只读轮次一同结束", as
   expect(store.snapshot(child).entities.at(-1)).toMatchObject({ status: "failed" });
 });
 
-it.each(["agy", "grok", "pi"])("%s 首条输入附带图片，支持引导时同样附带", async harness => {
+it.each(["agy", "grok", "cursor", "pi"])("%s 首条输入附带图片，支持引导时同样附带", async harness => {
   const f = fixture(harness);
   const path = join(f.input.project.path, "a.png");
   writeFileSync(path, "png");
   const images = [{ path, mimeType: "image/png" }];
   const image = { type: "image", mimeType: "image/png", data: Buffer.from("png").toString("base64") };
   const native = await f.open();
-  const steer = harness !== "grok";
+  const steer = harness === "agy" || harness === "pi";
   const { id, finished, signal } = run(native, steer ? "wait" : "one", undefined, images);
   await f.whenRunning();
   if (steer) await native.steerTurn!(id, "more", signal, images);
@@ -1273,4 +1280,113 @@ it("只列非终端环境可用的命令，不发送消息", async () => {
     { source: "runtime", name: "docs", text: "/docs", description: "Write docs" },
   ]));
   expect([...pi.sent("prompt"), ...acp.sent("session/prompt")]).toEqual([]);
+});
+
+it("Cursor 只读探测每个模型的选项，实际会话才切换模型、推理、fast 和计划模式", async () => {
+  const f = fixture("cursor");
+  const { registry, runtime } = testCore(f.driver, f.input.project);
+  const found = await registry.discover(runtime.id);
+  expect(found).toMatchObject({ discoveryStatus: "ready", capabilities: {
+    permissionModes: [], planMode: true, plan: false, usageReport: false, resume: true, imageInput: true, sessionMcp: true,
+  }, models: [
+    { id: "basic", label: "Basic", optionDescriptors: [] },
+    { id: "pro", label: "Pro", optionDescriptors: [
+      { id: "reasoning_effort", type: "select", defaultValue: "low", options: [{ id: "low" }, { id: "high" }] },
+      { id: "fast", type: "select", defaultValue: "false", options: [{ id: "false" }, { id: "true" }] },
+    ] },
+  ] });
+  expect(found.defaultModelId).toBeUndefined();
+  expect(f.frames.map(frame => frame.method)).toEqual(["initialize", "cursor/list_available_models"]);
+  const native = await f.open();
+  const { signal } = f.input;
+  await vi.waitFor(() => expect(native.nativeCommands).toMatchObject([{ name: "review" }]));
+  const config = { modelId: "pro", options: { reasoning_effort: "high", fast: "true" }, planMode: true };
+  requireConfig(found, config, native);
+  expect(() => requireConfig(found, { ...config, modelId: "basic" }, native)).toThrow("Invalid model option");
+  await native.configure!(config, signal);
+  await native.configure!({ modelId: "pro", planMode: false }, signal);
+  await vi.waitFor(() => expect(f.sent("session/set_config_option").map(frame => frame.params)).toMatchObject([
+    { configId: "model", value: "pro" }, { configId: "reasoning_effort", value: "high" }, { configId: "fast", value: "true" },
+    { configId: "mode", value: "plan" }, { configId: "reasoning_effort", value: "low" }, { configId: "fast", value: "false" },
+    { configId: "mode", value: "agent" },
+  ]));
+  await expect(native.configure!({ modelId: "pro", permissionMode: "full-access" }, signal))
+    .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", permissionMode: "full-access" } });
+  expect(f.launches.map(row => row.args)).toEqual([["--trust", "acp"], ["--trust", "acp"]]);
+});
+
+it("Cursor 模型目录要求认证时标为未登录", async () => {
+  const login = fixture("cursor", undefined, "cursor-login");
+  expect(await login.driver.discover!(login.input.signal)).toMatchObject({ status: "not-logged-in" });
+});
+
+it("Cursor 导入本项目完整历史，以原 ID load 续聊，回放不重复写入", async () => {
+  const f = fixture("cursor");
+  const { store, runtime, call } = testCore(f.driver, f.input.project);
+  const projectId = f.input.project.id;
+  expect(await call({ type: "ListImportableSessions", projectId })).toMatchObject({
+    sessions: [{ nativeSessionId: "native", title: "你好", runtimeId: runtime.id }],
+  });
+  const imported = await call({ type: "ImportSession", projectId, runtimeId: runtime.id, nativeSessionId: "native" });
+  if (imported.type !== "Session") throw new Error("Expected imported session");
+  const sessionId = imported.id;
+  const history = store.snapshot(sessionId).items;
+  expect(history).toMatchObject([
+    { type: "userMessage", text: "你好" }, { type: "reasoning", text: "思考" },
+    { type: "tool", status: "completed", rawInput: "input", content: [{ text: "result" }] },
+    { type: "agentMessage", text: "回答" }, { type: "userMessage", text: "再问" },
+    { type: "userMessage", text: "插话" }, { type: "agentMessage", text: "结束" },
+  ]);
+  for (const row of f.sent("session/load")) expect(row.params).toMatchObject({ mcpServers: [] });
+  const before = f.sent("session/load").length;
+  await call({ type: "SendTurn", sessionId, text: "continue" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items).toMatchObject([
+    ...history, { type: "userMessage" }, { type: "agentMessage", text: "continue", status: "completed" },
+  ]));
+  for (const { args } of f.launches) expect(args).toEqual(["--trust", "acp"]);
+  expect(f.sent("session/load")).toHaveLength(before + 1);
+  expect(f.sent("session/load").at(-1)?.params).toMatchObject({ sessionId: "native" });
+  expect(f.sent("session/resume")).toHaveLength(0);
+  expect(f.sent("session/new")).toHaveLength(0);
+});
+
+it("Cursor 旧版 load 没有用户回放时不列出", async () => {
+  const f = fixture("cursor", undefined, "cursor-old");
+  expect(await f.driver.listExternalSessions!(f.input.project.path, f.input.signal)).toEqual([]);
+});
+
+it("委派给 Cursor 保留原生权限并返回回复", async () => {
+  const f = fixture("cursor");
+  const source = new FakeRuntime();
+  source.capabilities.defaultPermissionMode = "full-access";
+  const { registry, create, call, store } = testCore(source, f.input.project);
+  const target = registry.register(f.driver);
+  const { id: sessionId } = await create();
+  const result = await call({ type: "Delegate", canDelegate: false, sessionId, targetRuntimeId: target.id,
+    task: "reply", delegationId: "cursor-task" });
+  expect(result).toMatchObject({ permissionMode: "runtime-default" });
+  await vi.waitFor(() => expect(store.snapshot(sessionId).items[0]).toMatchObject({
+    type: "delegation", delegation: { state: "completed" }, receipt: { permissionMode: "runtime-default", text: "  终稿\n第二行  " },
+  }));
+  expect(f.sent("session/set_config_option")).toHaveLength(0);
+});
+
+it("Cursor 只有用户明确选择始终允许才传 allow-always", async () => {
+  const f = fixture("cursor");
+  const native = await f.open();
+  const { signal } = f.input;
+  const events: RuntimeEvent[] = [];
+  for await (const event of native.sendTurn({
+    id: "turn", type: "Turn", runId: "run", config: {}, status: "running", text: "approval",
+  }, {
+    signal, askQuestion: async () => { throw new Error("Unexpected dialog"); },
+    requestPermission: async request => {
+      expect(request.options).toEqual(["allowOnce", "allowAlways", "deny"]);
+      return "allowAlways";
+    },
+  })) events.push(event);
+  expect(events.at(-1)).toMatchObject({ type: "TurnEnded", status: "completed" });
+  await vi.waitFor(() => expect(f.frames.filter(row => row.result)).toMatchObject([
+    { result: { outcome: { outcome: "selected", optionId: "allow-always" } } },
+  ]));
 });
