@@ -86,7 +86,7 @@ export async function requestTool(
   const extended = updates?.[0]?.destination === "session" ? "allowSession" : "allowAlways";
   const decisions: [ApprovalDecision, ...ApprovalDecision[]] = ["allowOnce"];
   if (updates) decisions.push(extended);
-  decisions.push("deny", "cancel");
+  decisions.push("deny");
   const diff = await withSignal(signal, () => pendingDiff(name, input, cwd, preview));
   const plan = exitPlan(tool);
   const description = typeof input.description === "string" && input.description.trim().split("\n")[0];
@@ -106,5 +106,5 @@ export async function requestTool(
   if (updates && decision === extended) {
     return { behavior: "allow", toolUseID, updatedInput: input, updatedPermissions: updates };
   }
-  return { behavior: "deny", toolUseID, message: "User denied permission", ...(decision === "cancel" ? { interrupt: true } : {}) };
+  return { behavior: "deny", toolUseID, message: "User denied permission" };
 }
