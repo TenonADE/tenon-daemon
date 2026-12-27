@@ -660,7 +660,7 @@ it.each(["allowOnce", "deny"] as const)("Claude ExitPlanMode %s 保留计划正�
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   const allowed = decision === "allowOnce";
   expect(sdk.setPermissionMode.mock.calls.map(args => args[0])).toEqual(allowed ? ["plan", "default"] : ["plan"]);
-  expect(approval.options).toEqual(["allowOnce", "deny", "cancel"]);
+  expect(approval.options).toEqual(["allowOnce", "deny"]);
   expect(before.items.filter(i => i.type === "plan")).toMatchObject([{ text: input.plan, parentItemId: approval.parentItemId }]);
   expect(reply).toHaveBeenCalledWith(expect.objectContaining({ behavior: allowed ? "allow" : "deny" }));
   expect(reply.mock.calls[0]![0]).not.toHaveProperty("updatedPermissions");

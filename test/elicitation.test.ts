@@ -25,15 +25,14 @@ it.each(["file:///tmp/x", "javascript:alert(1)", "https://user:pw@example.org/",
   expect(f.unsupportedElicitation).toHaveBeenCalledOnce();
 });
 
-it("空表单等人提交，原生 decline 和 cancel 只带动作", async () => {
+it("空表单等人提交，拒绝只带动作，不提供取消", async () => {
   const f = fixture();
   const params = { requestedSchema: { type: "object", properties: {} } };
   f.askQuestion.mockResolvedValueOnce({ selected: ["accept"], text: "", mcpContent: {} });
   expect(await f.issue(params)).toEqual({ action: "accept", content: {} });
-  for (const action of ["decline", "cancel"]) {
-    f.askQuestion.mockResolvedValueOnce({ selected: [action], text: "" });
-    expect(await f.issue(params)).toEqual({ action });
-  }
+  f.askQuestion.mockResolvedValueOnce({ selected: ["decline"], text: "" });
+  expect(await f.issue(params)).toEqual({ action: "decline" });
+  expect(f.askQuestion.mock.calls[0]![0].options.map(({ id }) => id)).toEqual(["accept", "decline"]);
   expect(f.requestPermission).not.toHaveBeenCalled();
 });
 

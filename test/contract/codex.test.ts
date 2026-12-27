@@ -904,7 +904,7 @@ it("serverRequest/resolved 使待审批原子失效，不代答", async () => {
   const { id: sessionId } = await create();
   await call({ type: "SendTurn", sessionId, text: "expired" });
   await vi.waitFor(() => expect(store.snapshot(sessionId).items.find(item => item.type === "approval"))
-    .toMatchObject({ status: "expired", options: ["allowOnce", "cancel"] }));
+    .toMatchObject({ status: "expired", options: ["allowOnce", "deny"] }));
   expect(f.replies()).toEqual([]);
 });
 it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普通线程保持零注入", async () => {

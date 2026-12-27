@@ -5,7 +5,7 @@ import { choices, response } from "../items.js";
 import { fields, idOf, type Fields } from "./rpc.js";
 
 const once = new Map<string, ApprovalDecision>([
-  ["accept", "allowOnce"], ["acceptForSession", "allowSession"], ["decline", "deny"], ["cancel", "cancel"],
+  ["accept", "allowOnce"], ["acceptForSession", "allowSession"], ["decline", "deny"],
 ]);
 
 // 人工复核只能做一次性决定。持久规则必须能唯一定位，不能将多个授权提议合并成一个按钮。
@@ -28,8 +28,10 @@ export function offered(params: Fields, patch: boolean) {
       if (rule.action === "allow" && typeof rule.host === "string" && rule.host) proposals.set(rule.host, row);
     }
   }
+  // 有的审批不给 decline，只给 cancel，这时用它拒绝。
+  const refusal = available?.includes("cancel") && !available.includes("decline") ? "cancel" : "decline";
   for (const value of available ?? [...once.keys()]) {
-    const decision = typeof value === "string" && once.get(value);
+    const decision = value === refusal ? "deny" : typeof value === "string" && once.get(value);
     if (decision && (!human || decision !== "allowSession")) decisions.set(decision, value);
     if (!human && !patch) propose(value);
   }

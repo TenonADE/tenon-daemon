@@ -83,7 +83,7 @@ it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选
   ]) {
     expect(await run()).not.toHaveProperty("updatedPermissions");
     const request: Approval = ask.mock.calls.at(-1)![0];
-    expect(request.options).toEqual(["allowOnce", "deny", "cancel"]);
+    expect(request.options).toEqual(["allowOnce", "deny"]);
     expect(request.grant).toBeUndefined();
   }
 });
@@ -91,11 +91,12 @@ it("Claude 会话和持久授权只使用实际建议，拒绝含糊的持久选
 it("Codex 严格按 availableDecisions 回传，唯一持久规则才可选，人工复核只授权本次", () => {
   const rule = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } };
   const p = { proposedExecpolicyAmendment: ["git", "status"], availableDecisions: ["accept", rule, "cancel"] };
-  expect([...offered(p, false)]).toEqual([["allowOnce", "accept"], ["cancel", "cancel"], ["allowAlways", rule]]);
+  expect([...offered(p, false)]).toEqual([["allowOnce", "accept"], ["deny", "cancel"], ["allowAlways", rule]]);
   expect(offered({ ...p, availableDecisions: ["decline"] }, false)).toEqual(new Map([["deny", "decline"]]));
+  expect([...offered({ ...p, availableDecisions: ["cancel", "decline"] }, false)]).toEqual([["deny", "decline"]]);
   expect(offered({ ...p, proposedExecpolicyAmendment: ["git"] }, false).has("allowAlways")).toBe(false);
-  expect([...offered({ kind: "humanCommand", ...p }, false).keys()]).toEqual(["allowOnce", "cancel"]);
-  expect([...offered({}, true).keys()]).toEqual(["allowOnce", "allowSession", "deny", "cancel"]);
+  expect([...offered({ kind: "humanCommand", ...p }, false).keys()]).toEqual(["allowOnce", "deny"]);
+  expect([...offered({}, true).keys()]).toEqual(["allowOnce", "allowSession", "deny"]);
 });
 
 it("Codex 持久授权写明规则，没有给出的保存位置留空；补丁有 diff 时题面不重复原始输入", async () => {

@@ -171,7 +171,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
             await call({ type: "CancelTurn", sessionId, turnId: turn.id });
             continue;
           }
-          const decision = count++ === 0 ? "allowOnce" : item.options.includes("deny") ? "deny" : "cancel";
+          const decision = count++ === 0 ? "allowOnce" : "deny";
           await call({ type: "DecideApproval", sessionId, approvalId: item.id, decision });
         }
         if (item.type === "question") {
@@ -250,7 +250,7 @@ it.each(files)("离线回放原生事件 %s", async file => {
       }
       expect(count).toBe(2);
       expect(items.filter(item => item.type === "approval")).toMatchObject([
-        { decision: "allowOnce", status: "answered" }, { decision: provider === "codex" ? "cancel" : "deny", status: "answered" },
+        { decision: "allowOnce", status: "answered" }, { decision: "deny", status: "answered" },
       ]);
       if (provider === "agy") expect(items.filter(item => item.type === "tool")).toMatchObject([
         { kind: "execute", status: "completed", exitCode: 0 },

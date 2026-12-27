@@ -4,15 +4,14 @@ import type {
 import type { Question, RuntimeTool, TurnCallbacks } from "./driver.js";
 import { object, string, type Fields } from "./stdio.js";
 
-type Reply = { action: "accept" | "decline" | "cancel"; content?: Record<string, McpFormValue>; _meta?: { persist: string } };
+type Reply = { action: "accept" | "decline"; content?: Record<string, McpFormValue>; _meta?: { persist: string } };
 type Binding = {
   field: McpFormField;
   values?: Map<string, string | number | boolean>;
   format?: string;
 };
-const actions: QuestionOption[] = [
-  { id: "accept", label: "Accept" }, { id: "decline", label: "Decline" }, { id: "cancel", label: "Cancel" },
-];
+// 只给允许和拒绝，想停下这一轮用停止按钮。
+const actions: QuestionOption[] = [{ id: "accept", label: "Accept" }, { id: "decline", label: "Decline" }];
 
 function safeUrl(raw: unknown) {
   if (typeof raw !== "string" || !/^https?:\/\/[^\s/][^\s]*$/i.test(raw) || !URL.canParse(raw)) return;
@@ -177,11 +176,11 @@ export async function elicit(
       const persist = Array.isArray(meta.persist) ? meta.persist : [];
       if (persist.includes("session")) options.push("allowSession");
       if (persist.includes("always")) options.push("allowAlways");
-      options.push("deny", "cancel");
+      options.push("deny");
       const scope = [prompt, string(meta.tool_name), string(params.description),
         options.includes("allowAlways") && "allowAlways saves a native rule"].filter(Boolean).join("\n");
       const decision = await callbacks.requestPermission({ ...base, prompt: scope, mcpServerName: serverName, options });
-      if (decision === "cancel" || decision === "deny") return { action: decision === "cancel" ? "cancel" : "decline" };
+      if (decision === "deny") return { action: "decline" };
       const duration = decision === "allowAlways" ? "always" : decision === "allowSession" ? "session" : undefined;
       return { action: "accept", content: {}, ...(duration ? { _meta: { persist: duration } } : {}) };
     }
@@ -190,7 +189,6 @@ export async function elicit(
   }
   const answer = await callbacks.askQuestion(question);
   signal.throwIfAborted();
-  const action = answer.selected[0];
-  if (action === "accept") return parsed ? { action, content: parsed.decode(answer.mcpContent!) } : { action };
-  return { action: action === "decline" ? "decline" : "cancel" };
+  if (answer.selected[0] === "accept") return { action: "accept", ...(parsed && { content: parsed.decode(answer.mcpContent!) }) };
+  return { action: "decline" };
 }
