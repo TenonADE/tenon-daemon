@@ -17,6 +17,7 @@ import { CodexTurn } from "./turn.js";
 import { CodexRemote, codexProgram, remoteCommands } from "./remote.js";
 import { Commands } from "./commands.js";
 import { childHistory } from "./history.js";
+import { externalSessions, externalTurns } from "./external.js";
 
 type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
   interface?: { shortDescription?: string | null } | null }[] }[];
@@ -46,6 +47,17 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
   let spare: CodexRuntime | undefined;
   const sessions = new Map<string, CodexSession>();
   const create = (env?: NodeJS.ProcessEnv) => new CodexRuntime(options, env);
+  async function readHistory<T>(signal: AbortSignal, read: (server: AppServer) => Promise<T>) {
+    signal.throwIfAborted();
+    const server = new AppServer((options.launch ?? launchCodex)(probeEnv("codex")), () => {}, () => {});
+    try {
+      await untilAbort(server.ready, signal);
+      return await untilAbort(read(server), signal);
+    } finally {
+      await server.close();
+    }
+  }
+
   function register(session: CodexSession) {
     sessions.set(session.nativeSessionId, session);
     session.closed = () => { sessions.delete(session.nativeSessionId); };
@@ -64,6 +76,8 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
 
   return {
     harness: "codex", accountId: "default", systemInstructions: true, childHistory,
+    listExternalSessions: (cwd, signal) => readHistory(signal, server => externalSessions(server, cwd)),
+    readExternalSession: (_cwd, id, signal) => readHistory(signal, server => externalTurns(server, id)),
     async generateAssist(input) {
       const launch = options.launch ?? launchCodex;
       const env = probeEnv("codex");
