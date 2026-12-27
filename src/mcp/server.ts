@@ -119,8 +119,12 @@ export async function call(client: Client, sessionId: string, name: string, args
   const definition = builtins.find(tool => tool.name === name);
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
   const { properties, required } = definition.inputSchema;
-  if (Object.keys(args).some(key => !Object.hasOwn(properties, key)) || required.some(key => !Object.hasOwn(args, key))) {
-    fail("InvalidArguments", name === "ask_questions" ? questionLimits : "Unexpected or missing tool parameter");
+  const missing = required.filter(key => !Object.hasOwn(args, key));
+  const unexpected = Object.keys(args).filter(key => !Object.hasOwn(properties, key));
+  if (missing.length || unexpected.length) {
+    fail("InvalidArguments", name === "ask_questions" ? questionLimits
+      : [missing.length && `Missing: ${missing.join(", ")}`, unexpected.length && `Unexpected: ${unexpected.join(", ")}`,
+        `Allowed: ${Object.keys(properties).join(", ") || "none"}`].filter(Boolean).join(". "));
   }
   if (name === "read_session" || name === "send_message") {
     // 有的模型会给用不到的可选参数填空白，按没填处理。
