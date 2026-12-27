@@ -213,8 +213,9 @@ export class Store {
   }
 
   activities(sessionIds: string[]): ActivitySummary[] {
-    // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空。
-    const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated, t.id AS turn, t.status FROM sessions s
+    // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空，导入的历史不算有轮次。
+    const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated,
+      iif(t.run_id = json_extract(s.payload, '$.importedRunId'), NULL, t.id) AS turn, t.status FROM sessions s
       LEFT JOIN turns t ON t.rowid = (SELECT max(t.rowid) FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = s.id)
       WHERE s.id = ?`);
     const pending = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending'");

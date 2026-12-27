@@ -119,7 +119,7 @@ it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢
   expect(store.listSessions()).toHaveLength(1);
   expect(store.lastRun(sessionId)).toMatchObject({ id: session.importedRunId, status: "completed", nativeSessionId: "c" });
   expect(notify).not.toHaveBeenCalled();
-  expect(store.activity(sessionId)).toMatchObject({ status: "cancelled", waitingCount: 0 });
+  expect(store.activity(sessionId)).toEqual({ sessionId, waitingCount: 0, updatedAt: 25 });
   const { items, entities } = store.snapshot(sessionId);
   expect(entities.filter(e => e.type === "Turn")).toMatchObject([
     { status: "completed", startedAt: 10, endedAt: 17 }, { status: "cancelled", startedAt: 20, endedAt: 25 },
@@ -148,6 +148,7 @@ it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢
   expect(driver.started).toEqual(["c"]);
   expect(notify).toHaveBeenCalled();
   expect(store.session(sessionId).updatedAt).toBeGreaterThan(25);
+  await vi.waitFor(() => expect(store.activity(sessionId).status).toBe("completed"));
 });
 
 it("两次压缩后没有新输入也按文件顺序导入，忽略断链、重复 UUID、注入和子代理", async () => {
@@ -174,7 +175,7 @@ it("两次压缩后没有新输入也按文件顺序导入，忽略断链、重�
     { type: "userMessage", text: "second" }, { type: "agentMessage", text: "two" },
     { type: "compaction", status: "completed", startedAt: 9 },
   ]);
-  expect(store.activity(session.id)).toMatchObject({ updatedAt: 9, status: "completed", waitingCount: 0 });
+  expect(store.activity(session.id)).toMatchObject({ updatedAt: 9, waitingCount: 0 });
 });
 
 it("列表缺首句时用清理后的 summary，编辑工具从磁盘的 toolUseResult 恢复 diff", async () => {
