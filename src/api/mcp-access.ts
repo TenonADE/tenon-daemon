@@ -114,8 +114,9 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     return core.submitResult(live, command);
   }
   const scope = runs.scope(parent);
+  const coordinator = live.coordinator && scope.coordinator;
   if (command.type === "ProposeTopics") {
-    if (command.sessionId !== sessionId || !live.coordinator || !scope.coordinator) deny();
+    if (command.sessionId !== sessionId || !coordinator) deny();
     return;
   }
   if ((command.type === "SendTurn" || command.type === "SteerTurn") && (command.answers || command.partners)) deny();
@@ -127,7 +128,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     : command.type === "Unsubscribe" || (command.type === "GetSnapshot" || command.type === "Subscribe") && command.sessionId === parent.topicOf)) return;
   const tools = runs.available(parent, live);
   // 话题派活须指明主对话负责的项目。
-  const managing = live.coordinator && scope.coordinator || !!parent.topicOf && tools !== "off";
+  const managing = coordinator || !!parent.topicOf && tools !== "off";
   const allowed = (id: string) => scope.projectIds.includes(id);
   if (command.type === "ListProjects") {
     if (!managing) deny();
@@ -154,13 +155,13 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
   };
-  /** read 时主对话还能看到话题派出的任务，它们由话题跟进。 */
-  const inside = (session: Session, { explain = false, read = false } = {}) => {
+  const inside = (session: Session, explain = false) => {
     // 总管自己的目录不算负责的项目，但它可以读自己。
     if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
     while (session.parentSessionId) session = store.session(session.parentSessionId);
     const path = store.delegationPath(session, true, explain ? sessionId : undefined);
-    return path.includes(sessionId) || read && path.length > 1 && store.session(path[0]!).topicOf === sessionId;
+    // 话题是独立委派树的根，主对话通过 topicOf 管理这棵树。
+    return path.includes(sessionId) || coordinator && store.session(path[0]!).topicOf === sessionId;
   };
   switch (command.type) {
     case "ListDelegationTargets": {
@@ -193,7 +194,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       if (command.projectId && !allowed(command.projectId)) deny();
       // 同一搭档可能派过多次，列表里不重复带提示词，要看用 ListPartners。
       return { type: "ListSessionsResult", sessions: store.listSessions(command.projectId ?? (scope.coordinator || parent.topicOf ? undefined : parent.projectId))
-        .filter(session => inside(session, { read: true })).map(({ partner, ...session }) => ({ ...session, ...(partner && { partner: { id: partner.id, name: partner.name } }) })) };
+        .filter(session => inside(session)).map(({ partner, ...session }) => ({ ...session, ...(partner && { partner: { id: partner.id, name: partner.name } }) })) };
     case "ReadDelegation": return readDelegation(store, sessionId, command);
     case "Delegate": {
       if (command.sessionId !== sessionId) deny();
@@ -253,7 +254,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     }
     case "GetSnapshot":
     case "Subscribe":
-      if (!inside(store.session(command.sessionId), { explain: true, read: true })) deny();
+      if (!inside(store.session(command.sessionId), true)) deny();
       return;
     case "SendTurn":
     case "SteerTurn":
@@ -269,7 +270,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
           (elsewhere(command.sessionId) || !inside(store.session(command.sessionId)))) {
         return core.reference(live, { type: "ReplyToReference", sessionId: command.sessionId, text: command.text }, signal);
       }
-      if (!inside(store.session(command.sessionId), { explain: true })) deny();
+      if (!inside(store.session(command.sessionId), true)) deny();
       return;
     default: deny();
   }

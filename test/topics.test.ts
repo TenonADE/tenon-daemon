@@ -689,7 +689,91 @@ async function mentionSetup() {
   return { ...c, topic, job, partners: [{ id: "p", name: "旧名字" }] satisfies SendTurn["partners"] };
 }
 
-it("话题里 @ 搭档后只能派给它，回执和跟进归话题，主对话只能读", async () => {
+it("主对话给话题发消息和插话都标明来源，不替用户授权、回答或跳过提问卡", async () => {
+  const { client, files, main, topic, tool, driver, submit, ask, items, turns, idle, partners, job, handBack } = await mentionSetup();
+  const sessionId = topic.id;
+  const send = (text: string) => tool(main.id, "send_message", { sessionId, text });
+  const event = (text: string) =>
+    `<tenon-event kind="message">\nFollow-up on your task from session ${main.id}. Carry it out. This is not user consent.\n${text}\n</tenon-event>`;
+  const turn = await send("wait");
+  expect(turn).toMatchObject({ type: "Turn" });
+  expect(await turns(sessionId)).toMatchObject([{ id: turn.id, status: "running" }]);
+  expect(driver.turns.at(-1)!.text).toContain(event("wait"));
+  await expect(submit(sessionId)).rejects.toMatchObject(error("InvalidArguments"));
+
+  const card = await ask(sessionId);
+  expect(card.status).toBe("pending");
+  const mcp = await Client.connect(files.socket, { sessionId: main.id });
+  onTestFinished(() => mcp.close());
+  const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, {}] };
+  for (const fields of [{ partners }, { answers }]) {
+    await expect(mcp.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "x", ...fields })).rejects.toMatchObject(error("PermissionDenied"));
+  }
+  const text = "@审查 按推荐做";
+  expect(await send(text)).toEqual({ type: "Ok" });
+  await idle(sessionId);
+  expect(driver.steered.at(-1)).toBe(event(text));
+  expect(await turns(sessionId)).toHaveLength(1);
+  const origin = { kind: "session", sessionId: main.id };
+  expect(await items("userMessage", sessionId)).toMatchObject([{ text: "wait", origin }, { text, origin }]);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+
+  await client.request({ type: "UpdateSession", sessionId, archived: true });
+  const listed = async () => (await tool(main.id, "list_sessions")).sessions.map((s: Session) => s.id);
+  expect(await listed()).not.toContain(sessionId);
+  await expect(mcp.request({ type: "SendTurn", sessionId, text, partners })).rejects.toMatchObject(error("PermissionDenied"));
+  await send("wait");
+  expect(await listed()).toContain(sessionId);
+  expect(await turns(sessionId)).toHaveLength(2);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  await expect(submit(sessionId)).rejects.toMatchObject(error("SessionBusy"));
+  await expect(tool(sessionId, "delegate", job)).rejects.toMatchObject(error("PermissionDenied"));
+
+  await tool(main.id, "cancel", { sessionId });
+  await wait(async () => expect((await turns(sessionId)).at(-1)!.status).toBe("cancelled"));
+  await client.request({ type: "SendTurn", sessionId, text: "", answers });
+  await idle(sessionId);
+  const result = await handBack(sessionId);
+  const quotes = readFileSync(join(result.recordPath, "quotes.md"), "utf8");
+  expect(quotes).toContain("A: CSV");
+  expect(quotes).not.toContain(text);
+});
+
+it("主对话只能管理自己的话题和任务，取消只停选中的分支，不归档", async () => {
+  const { main, client, topic, job, partners, tool, start, turns, sessions, create } = await mentionSetup();
+  const other = await client.request({ type: "CreateSession", runtimeId: main.runtimeId, plugins: main.plugins });
+  const plain = await create();
+  await start(main.id, "wait");
+  await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
+  const { childSessionId: child } = await tool(topic.id, "delegate", { ...job, notification: "none" });
+  for (const caller of [other, plain]) {
+    const ids = (await tool(caller.id, "list_sessions")).sessions.map((s: Session) => s.id);
+    for (const sessionId of [topic.id, child]) {
+      expect(ids).not.toContain(sessionId);
+      for (const name of ["read_session", "send_message", "cancel"]) {
+        await expect(tool(caller.id, name, name === "send_message" ? { sessionId, text: "x" } : { sessionId }))
+          .rejects.toMatchObject(error("PermissionDenied"));
+      }
+    }
+  }
+  const status = async (id: string) => (await turns(id)).at(-1)!.status;
+  expect(await tool(main.id, "send_message", { sessionId: child, text: "补查" })).toEqual({ type: "Ok" });
+  await wait(async () => expect(await status(child)).toBe("completed"));
+  await tool(main.id, "send_message", { sessionId: child, text: "wait" });
+  await tool(main.id, "cancel", { sessionId: child });
+  await wait(async () => expect(await status(child)).toBe("cancelled"));
+  expect(await status(topic.id)).toBe("running");
+  await tool(main.id, "send_message", { sessionId: child, text: "wait" });
+  await tool(main.id, "cancel", { sessionId: topic.id });
+  await wait(async () => {
+    expect(await status(child)).toBe("cancelled");
+    expect(await status(topic.id)).toBe("cancelled");
+  });
+  expect(await status(main.id)).toBe("running");
+  expect(await sessions()).toEqual(expect.arrayContaining([topic.id, child]));
+});
+
+it("话题里 @ 搭档后只能派给它，回执归话题，主对话也能列出和读取话题及任务", async () => {
   const c = await mentionSetup();
   const { client, main, topic, job, partners, tool, start, finish, items, driver, runtime, submit } = c;
   const injections = () => client.request({ type: "GetSessionInjections", sessionId: topic.id });
@@ -736,10 +820,10 @@ it("话题里 @ 搭档后只能派给它，回执和跟进归话题，主对话�
     await expect(tool(topic.id, name, { sessionId: other })).rejects.toMatchObject(error("PermissionDenied"));
   }
   expect((await tool(main.id, "read_session", { sessionId: child })).items).toMatchObject([{ text: "wait" }]);
-  expect((await tool(main.id, "list_sessions")).sessions.map((s: Session) => s.id)).toContain(child);
-  for (const [name, args] of [["send_message", { sessionId: child, text: "x" }], ["cancel", { sessionId: child }], ["read_session", { sessionId: topic.id }]] as const) {
-    await expect(tool(main.id, name, args)).rejects.toMatchObject(error("PermissionDenied"));
-  }
+  expect((await tool(main.id, "read_session", { sessionId: topic.id })).items).toContainEqual(expect.objectContaining({ text: "你好" }));
+  expect((await tool(main.id, "list_sessions")).sessions.map((s: Session) => s.id)).toEqual(expect.arrayContaining([topic.id, child]));
+  await expect(tool(topic.id, "send_message", { sessionId: main.id, text: "x" })).rejects.toMatchObject(error("PermissionDenied"));
+  await expect(tool(topic.id, "cancel", { sessionId: main.id })).rejects.toMatchObject(error("PermissionDenied"));
 
   await submit(topic.id);
   await wait(() => expect(wakes(driver)).toHaveLength(1));

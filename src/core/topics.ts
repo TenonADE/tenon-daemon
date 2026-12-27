@@ -253,7 +253,7 @@ export class Topics {
     const tasks = [...store.work.unfinishedIn(mainSessionId), ...store.work.unfinishedIn(topicSessionId)];
     const unfinishedTasks = tasks.slice(-maxTasks).map(({ task, delegation: { id, parentSessionId, childSessionId, targetPeerId } }) => {
       const title = delegatedTitle(task);
-      // 话题派出的由话题跟进，主对话只能读，委派 ID 对它没有用。
+      // 委派 ID 归话题，主对话用会话 ID 跟进任务。
       if (parentSessionId === topicSessionId) return { title, ...(childSessionId && { sessionId: childSessionId }), fromTopic: true };
       return { title, ...(childSessionId && !targetPeerId ? { sessionId: childSessionId } : { delegationId: id }) };
     });

@@ -75,6 +75,18 @@ it("MCP 定义、插件说明、回执和回放模板不含 CJK，正文原样�
   expect(notificationText({ id: "d", notification: "after_turn", receipt: long })).not.toMatch(cjk);
 });
 
+it("只有协调会话的会话管理工具说明提到自己的话题和任务", () => {
+  for (const tools of [definitions(true, false), definitions(true, false, false, false, true, false, false, false, true),
+    definitions(true, false, false, false, true, false, false, true)]) {
+    const main = tools.some(t => t.name === "propose_topics");
+    for (const name of ["list_sessions", "read_session", "send_message", "cancel"]) {
+      const description = tools.find(t => t.name === name)!.description;
+      expect(description.includes("topics")).toBe(main);
+      if (main) expect(description).toContain("tasks");
+    }
+  }
+});
+
 it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => {
   const { client, files, sessionId, start, create } = await fixture(false);
   const get = () => client.request({ type: "GetSessionInjections", sessionId });
