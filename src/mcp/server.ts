@@ -10,7 +10,7 @@ import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { findPartner } from "../core/partners.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
 import { mainline, sessionEntries, sessionPage } from "./read-session.js";
-import { definitions, mainSource, questionLimits, remoteSource } from "./tools.js";
+import { definitions, mainSource, questionLimits, remoteSource, wrongNames } from "./tools.js";
 
 export async function sessionItems(client: Client, sessionId: string): Promise<SessionItem[]> {
   try {
@@ -118,14 +118,8 @@ export async function call(client: Client, sessionId: string, name: string, args
   if (tools.some(tool => tool.name === name)) return send({ type: "CallPluginTool", name, arguments: args });
   const definition = builtins.find(tool => tool.name === name);
   if (!definition) fail("PermissionDenied", "Tool disabled for this session");
-  const { properties, required } = definition.inputSchema;
-  const missing = required.filter(key => !Object.hasOwn(args, key));
-  const unexpected = Object.keys(args).filter(key => !Object.hasOwn(properties, key));
-  if (missing.length || unexpected.length) {
-    fail("InvalidArguments", name === "ask_questions" ? questionLimits
-      : [missing.length && `Missing: ${missing.join(", ")}`, unexpected.length && `Unexpected: ${unexpected.join(", ")}`,
-        `Allowed: ${Object.keys(properties).join(", ") || "none"}`].filter(Boolean).join(". "));
-  }
+  const wrong = wrongNames(definition.inputSchema, args);
+  if (wrong) fail("InvalidArguments", name === "ask_questions" ? questionLimits : wrong);
   if (name === "read_session" || name === "send_message") {
     // 有的模型会给用不到的可选参数填空白，按没填处理。
     args = Object.fromEntries(Object.entries(args).filter(([key, value]) => key === "text" || typeof value !== "string" || value.trim()));

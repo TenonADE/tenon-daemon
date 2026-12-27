@@ -10,7 +10,7 @@ import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { HostExecutor } from "../peers/host-executor.js";
 import type { PeerManager } from "../peers/manager.js";
 import { questionLimits } from "../mcp/tools.js";
-import { validateTool } from "../plugins/tools.js";
+import { argumentError } from "../plugins/tools.js";
 import type { HostProgram, OpenSession, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "./driver.js";
 
 export class RemoteDriver implements RuntimeDriver {
@@ -254,7 +254,8 @@ class RemoteSession implements RuntimeSession {
     try {
       const definition = tools.find(tool => tool.name === request.name);
       if (!definition) fail("PermissionDenied", "Tool not granted to this Run");
-      if (!validateTool(definition)(request.arguments)) fail("InvalidArguments", request.name === "ask_questions" ? questionLimits : "Unexpected tool arguments");
+      const wrong = argumentError(definition, request.arguments);
+      if (wrong) fail("InvalidArguments", request.name === "ask_questions" ? questionLimits : wrong);
       const { call } = await import("../mcp/server.js");
       checkCancelled(signal);
       const local = await Client.connect(this.socket, { sessionId, runId });

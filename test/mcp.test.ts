@@ -565,7 +565,9 @@ it("probe 只注入绑定 Run，关闭委派也能调用，按清单复核参数
     ],
   });
   expect(await mcp.call("probe_echo", { text: "ok" })).toEqual({ type: "PluginToolResult", text: "ok" });
-  expect(await mcp.call("probe_echo", { text: "" }, true)).toMatchObject({ code: "InvalidArguments" });
+  expect(await mcp.call("probe_echo", { text: "" }, true)).toMatchObject({ code: "InvalidArguments", message: expect.stringContaining("/text") });
+  expect(await mcp.call("probe_echo", { query: "x" }, true)).toMatchObject({
+    code: "InvalidArguments", message: "Missing: text. Unexpected: query. Allowed: text" });
   const command = { type: "CallPluginTool", name: "probe_echo", arguments: { text: "test" } } as const;
   const denied = { detail: { code: "PermissionDenied" } };
   await expect(client.request(command)).rejects.toMatchObject(denied);
