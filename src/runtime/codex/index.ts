@@ -9,8 +9,8 @@ import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSessi
 import { allowedNames } from "../tenon-tools.js";
 import { object, Stdio, string } from "../stdio.js";
 import { generateAssist } from "./assist.js";
-import { AppServer, fields, idOf, untilAbort, type Incoming } from "./rpc.js";
-import { checkSettings, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
+import { AppServer, fields, idOf, untilAbort, type Fields, type Incoming } from "./rpc.js";
+import { checkSettings, contextLimit, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
 import { Continuations } from "../continuations.js";
 import { BackgroundChildren, receivers } from "./children.js";
 import { CodexTurn } from "./turn.js";
@@ -183,6 +183,8 @@ class CodexRuntime {
   private readonly children = new Set<string>();
   private readonly totals = new Map<string, string>();
   private opening = 0;
+  /** 打开会话时读到的用户设置，已合并项目里的。 */
+  private config: Fields = {};
 
   private readonly remote?: CodexRemote;
 
@@ -200,7 +202,9 @@ class CodexRuntime {
       let id = String(params.threadId);
       if (method === "thread/tokenUsage/updated") {
         // 续接和开轮时会重发旧的累计。累计变化才说明有新的请求。
-        const total = JSON.stringify(object(params.tokenUsage).total);
+        const usage = object(params.tokenUsage);
+        usage.modelContextWindow = contextLimit(this.config, usage.modelContextWindow);
+        const total = JSON.stringify(usage.total);
         params.fresh = this.totals.get(id) !== total;
         if (id === session?.nativeSessionId) params.model = session.model;
         this.totals.set(id, total);
@@ -263,8 +267,8 @@ class CodexRuntime {
       signal.throwIfAborted();
       if (remote) await untilAbort(remote.attach(this.server, signal), signal);
       // 请求参数会整个替换用户配置里的 developer_instructions，合并后再传。
-      const native = instructions && (remote?.params.config ?? fields((await untilAbort(this.server.request("config/read",
-        { cwd: project.path, includeLayers: false }), signal)).config));
+      const native = this.config = remote?.params.config ?? fields((await untilAbort(this.server.request("config/read",
+        { cwd: project.path, includeLayers: false }), signal)).config);
       const allow = mcpServers?.tenon ? allowedNames(tenonTools) : undefined;
       const servers = allow?.length && mcpServers?.tenon ? {
         ...mcpServers, tenon: { ...mcpServers.tenon, tools: Object.fromEntries(
@@ -273,7 +277,7 @@ class CodexRuntime {
       } : mcpServers;
       const params = {
         cwd: project.path,
-        ...(native ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
+        ...(instructions ? { developerInstructions: [string(native.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
         ...remote?.params,
         ...(remote || servers ? { config: {
           ...remote?.params.config,
