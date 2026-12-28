@@ -196,6 +196,8 @@ tenon session plugins "$SESSION_ID" --clear
 
 `runtime list` 立即输出目录快照。Claude、Codex、agy、Grok、Cursor 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。
 
+内置 CLI 按 `PATH` 顺序查找。用 `--shell-env` 启动时，还会在 `PATH` 末尾补上常见安装目录，例如 `~/.local/bin`、mise shims、Homebrew、`~/.claude/local` 和 `~/.gemini/bin`。第一个程序探测失败，且 `--version` 不能正常退出时，改用下一个能运行的，会话、额度查询和更新都沿用它。每次探测都会重新选择，前面的恢复后换回。全都运行不了时报 `failed`，不报 `not-installed`。桌面应用自带的 CLI 不在查找范围内。
+
 `defaultModelId` 是不选模型时会用的模型，总是 `models` 中某项的 ID，只在探测时读取，不另起进程或请求：Claude 取 `ANTHROPIC_MODEL` 或用户 `settings.json`，都没有时用清单的默认项；Codex 取用户 `config.toml` 顶层的 `model`，没有时用目录默认项，设了 `profile` 时不给；Pi 取用户 `settings.json` 的 `defaultProvider` 与 `defaultModel`；agy 和 Grok 取 ACP 会话的当前模型。Cursor 的只读目录没有当前模型，不提供默认值。读不到或不在清单中就不给。项目级配置不计入。
 
 目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。

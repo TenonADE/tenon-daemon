@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { RuntimeDriver } from "./driver.js";
-import { executable } from "./stdio.js";
+import { executable, executables } from "./stdio.js";
 
 export const runCli = promisify(execFile);
 
@@ -17,21 +17,37 @@ export function probeEnv(harness: string): NodeJS.ProcessEnv {
 }
 
 // 账号槽在卸载和重新安装之间不变。每次探测重新查找程序，已打开的 Run 仍由原进程负责。
+// PATH 里靠前的程序可能是失效的 shim 或残留脚本，运行不了时改用下一个，选中的一直用到下次探测。
 export function localDriver(name: string, create: (binary: string) => RuntimeDriver, path?: string): RuntimeDriver {
-  const cli = () => executable(name, path);
-  let binary = cli();
+  let binary = executable(name, path);
   let driver = create(binary ?? name);
+  const cli = () => binary && executable(binary, "/") || executable(name, path);
+  const select = (file: string) => {
+    if (file === binary) return;
+    binary = file;
+    driver = create(file);
+  };
+  const firstRunnable = async (files: string[], signal: AbortSignal) => {
+    for (const file of files) if (await versionOutput(file, driver.harness, signal) !== undefined) return file;
+  };
   return {
     ...driver, cli,
     capabilities: { checkCliUpdate: true, updateCli: true, ...driver.capabilities },
     async discover(signal) {
-      const installed = cli();
-      if (!installed) return { status: "not-installed", models: [] };
-      if (installed !== binary) {
-        binary = installed;
-        driver = create(binary);
+      const files = [...new Set(executables(name, path))];
+      const [first] = files;
+      if (!first) return { status: "not-installed", models: [] };
+      // 正在用的不是第一个时，先确认前面的能运行再换，其余情况不多启动进程。
+      select(binary && files.indexOf(binary) > 0 ? await firstRunnable(files, signal) ?? first : first);
+      try {
+        return await driver.discover!(signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        const next = files.length > 1 ? await firstRunnable(files, signal) : undefined;
+        if (!next || next === binary) throw error;
+        select(next);
+        return driver.discover!(signal);
       }
-      return driver.discover!(signal);
     },
     refreshQuota: driver.refreshQuota && (signal => driver.refreshQuota!(signal)),
     generateAssist: driver.generateAssist && (input => driver.generateAssist!(input)),
@@ -49,11 +65,15 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
   };
 }
 
-export async function cliVersion(binary: string, harness: string, signal: AbortSignal) {
+// 没有正常退出时返回 undefined，正常退出但没有输出时返回空字符串。
+async function versionOutput(binary: string, harness: string, signal: AbortSignal) {
   try {
-    const { stdout } = await runCli(binary, ["--version"], { signal, env: probeEnv(harness), timeout: 8000 });
-    return /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(stdout)?.[1];
+    return (await runCli(binary, ["--version"], { signal, env: probeEnv(harness), timeout: 8000 })).stdout;
   } catch {
     signal.throwIfAborted();
   }
+}
+
+export async function cliVersion(binary: string, harness: string, signal: AbortSignal) {
+  return /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(await versionOutput(binary, harness, signal) ?? "")?.[1];
 }

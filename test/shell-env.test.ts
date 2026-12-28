@@ -49,6 +49,7 @@ it.each([
   await loadShellEnv(shell(body), timeout);
   expect(process.env.T_SECRET).toBeUndefined();
   expect(process.env.PATH!.startsWith("/only/bin:")).toBe(true);
-  expect(process.env.PATH).toContain("/opt/homebrew/bin");
+  const path = process.env.PATH!.split(":");
+  for (const dir of ["/opt/homebrew/bin", join(homedir(), ".claude/local"), join(homedir(), ".gemini/bin")]) expect(path).toContain(dir);
   expect(output.mock.calls).toEqual([[`Could not load the login shell environment: ${reason}`]]);
 });
