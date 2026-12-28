@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { contextLimit } from "../../src/runtime/codex/config.js";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
 import { AppServer } from "../../src/runtime/codex/rpc.js";
 import * as discovery from "../../src/runtime/discovery.js";
@@ -673,16 +674,23 @@ it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可�
 });
 
 it.each([
-  ["", "first"], ['# model = "x"\nmodel = "second" # mine\n[profiles.x]\nmodel = "first"', "second"],
-  ['[tools]\nmodel = "second"', "first"], ['model = "custom"', undefined], ['profile = "x"', undefined],
-])("Codex 默认模型先看用户配置 %j，认不出时不给", async (config, expected) => {
-  const home = testProject().path;
-  writeFileSync(join(home, "config.toml"), config);
-  vi.stubEnv("CODEX_HOME", home);
+  [{}, "first", "high"], [{ model: "second", model_reasoning_effort: "low" }, "second", "low"],
+  [{ model: "custom", model_reasoning_effort: "unknown" }, undefined, "high"],
+])("Codex 的默认模型和深度以实际生效的配置为准 %j", async (config, model, effort) => {
+  vi.stubEnv("CODEX_TEST_CONFIG", JSON.stringify(config));
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const f = fixture();
   const { registry, runtime } = testCore(f.driver, f.input.project);
-  expect((await registry.discover(runtime.id)).defaultModelId).toBe(expected);
+  const { defaultModelId, models } = await registry.discover(runtime.id);
+  expect(defaultModelId).toBe(model);
+  expect(models[0]!.optionDescriptors[0]).toMatchObject({ id: "effort", defaultValue: effort });
+});
+
+it.each([
+  [{}, 380000], [{ model_context_window: 400000 }, 400000], [{ model_context_window: 1000000 }, 380000],
+  [{ model_context_window: 400000, model_auto_compact_token_limit: 200000 }, 200000],
+])("Codex 上下文占用按用户设置的大小算 %j", (config, limit) => {
+  expect(contextLimit(config, 380000)).toBe(limit);
 });
 
 it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", async () => {
@@ -1298,7 +1306,7 @@ it("Codex 新建和续接都带说明，保留用户自己的 developer_instruct
   expect(f.requests("thread/resume")[0]!.params).toMatchObject({ developerInstructions });
   expect(f.requests("thread/start")[1]!.params).not.toHaveProperty("developerInstructions");
   expect(f.requests("config/read").map(r => r.params)).toEqual(
-    Array(2).fill({ cwd: f.input.project.path, includeLayers: false }));
+    Array(3).fill({ cwd: f.input.project.path, includeLayers: false }));
 });
 
 it("列出已启用的技能，同名时带上路径", async () => {

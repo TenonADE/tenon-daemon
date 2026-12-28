@@ -38,6 +38,7 @@ for await (const request of frames(process.stdin)) {
   else if (method === "initialized") continue;
   else if (method === "account/read") reply({ account: null, requiresOpenaiAuth: false });
   else if (["model/list", "collaborationMode/list"].includes(method)) reply({ data: [] });
+  else if (method === "config/read") reply({ config: {} });
   else if (method === "configRequirements/read") reply({});
   else if (method === "thread/start") reply({ thread: { id: root }, approvalPolicy: "on-request",
     approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false } });

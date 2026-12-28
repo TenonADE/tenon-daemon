@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type {
   ModelOptionChoice, PermissionMode, RuntimeCapabilities, RuntimeModel, SessionConfig,
 } from "@tenonade/protocol";
@@ -62,23 +59,21 @@ export function checkSettings(runtimeId: string, config: SessionConfig, result: 
   if (config.modelId && result.model !== config.modelId) fail("InvalidSessionConfig", "Codex did not select the requested model");
 }
 
-/** 用户 config.toml 顶层指定的模型。用了 profile 时模型可能在别处，返回空串表示不确定。 */
-function configuredModel() {
-  let text: string;
-  try {
-    text = readFileSync(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml"), "utf8");
-  } catch {
-    return;
-  }
-  const [top = ""] = text.split(/^\s*\[/m, 1);
-  if (/^\s*profile\s*=/m.test(top)) return "";
-  const line = /^\s*model\s*=\s*(.*)$/m.exec(top);
-  return line ? /^(["'])(.+?)\1/.exec(line[1]!)?.[2] ?? "" : undefined;
+/**
+ * 上下文占用的分母：用户设了自动压缩值或上下文大小就用它，否则用 Codex 报告的上限。
+ * Codex 报告的上限已扣掉约 5% 的预留。比设置低得更多，说明模型撑不到设的大小，设置没有生效。
+ */
+export function contextLimit(config: Fields, reported: unknown) {
+  if (typeof reported !== "number") return reported;
+  const { model_auto_compact_token_limit: compact, model_context_window: window } = config;
+  if (typeof compact === "number" && compact > 0) return Math.min(compact, reported);
+  return typeof window === "number" && window > 0 && reported >= window * 0.9 ? window : reported;
 }
 
-async function listModels(server: AppServer) {
+/** 目录里的默认标记和默认深度不看用户配置，config 里设了的以 config 为准。 */
+async function listModels(server: AppServer, config: Fields) {
   const models = new Map<string, RuntimeModel>();
-  let defaultModelId = configuredModel();
+  let defaultModelId = string(config.model);
   let cursor: string | undefined;
   do {
     const result = await server.request("model/list", { cursor, includeHidden: false }, 8000);
@@ -87,18 +82,18 @@ async function listModels(server: AppServer) {
       const model = fields(entry);
       if (model.hidden) continue;
       const id = idOf(model.model ?? model.id);
-      // 目录里的默认标记不看用户配置。
-      if (model.isDefault && defaultModelId === undefined) defaultModelId = id;
+      if (model.isDefault) defaultModelId ??= id;
       const descriptors: RuntimeModel["optionDescriptors"] = [];
       const options: ModelOptionChoice[] = [];
       for (const row of Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []) {
         const effort = idOf(fields(row).reasoningEffort);
         options.push({ id: effort, label: effort });
       }
+      const supported = (effort: unknown) => options.find(option => option.id === effort)?.id;
+      const defaultValue = supported(config.model_reasoning_effort) ?? supported(model.defaultReasoningEffort);
       if (options.length) descriptors.push({
         type: "select", id: "effort", label: "Reasoning effort", options: [options[0]!, ...options.slice(1)],
-        ...(options.some(option => option.id === model.defaultReasoningEffort)
-          ? { defaultValue: String(model.defaultReasoningEffort) } : {}),
+        ...(defaultValue && { defaultValue }),
       });
       const tiers = new Map<string, ModelOptionChoice>();
       for (const row of Array.isArray(model.serviceTiers) ? model.serviceTiers : []) {
@@ -119,16 +114,17 @@ export async function discover(server: AppServer): Promise<Discovery> {
   const { cliVersion } = server;
   // 0.177.4 在 workspaceRoutingReady 之前会挂起 account/read，其他能力查询可以先完成。
   // 启动和账号路由共用外层探测期限，未登录时不查询模型，也不请求刷新凭据。
-  const [auth, limits, plans] = await Promise.all([
+  const [auth, limits, plans, { config }] = await Promise.all([
     server.request("account/read", { refreshToken: false }),
     server.request("configRequirements/read", {}),
     server.request("collaborationMode/list", {}),
+    server.request("config/read", { includeLayers: false }),
   ]);
   if (typeof auth.requiresOpenaiAuth !== "boolean" || auth.account === undefined) throw new Error("Invalid Codex account/read");
   if (!auth.account && auth.requiresOpenaiAuth) return { status: "not-logged-in", models: [], cliVersion };
   const account = auth.account ? fields(auth.account) : undefined;
   const accountKey = JSON.stringify([auth.userId, account?.type, account?.email, account?.workspaceName]);
-  const catalog = await listModels(server);
+  const catalog = await listModels(server, fields(config));
   const requirements = limits.requirements ? fields(limits.requirements) : {};
   if (!Array.isArray(plans.data)) throw new Error("Invalid Codex collaborationMode/list data");
   const allowed = (list: unknown, value: string) => !Array.isArray(list) || list.includes(value);

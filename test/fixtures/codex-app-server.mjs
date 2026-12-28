@@ -287,14 +287,14 @@ function receive(frame) {
       { name: "off", description: "Off", path: "/a/off/SKILL.md", enabled: false },
     ] }] });
     case "account/read": return reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
-    case "config/read": return reply({ config: { developer_instructions: "User rule." } });
+    case "config/read": return reply({ config: { developer_instructions: "User rule.", ...JSON.parse(process.env.CODEX_TEST_CONFIG ?? "{}") } });
     case "configRequirements/read":
       return reply({ requirements: null });
     case "model/list":
       return reply(p.cursor ? { data: [{ id: "m2", model: "second", displayName: "Two" }] } : {
         data: [{ model: "first", displayName: "One", isDefault: true, defaultReasoningEffort: "high",
           serviceTiers: [{ id: "priority", name: "Fast" }, { id: "flex", name: "Flex" }], defaultServiceTier: "priority",
-          supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: "more",
+          supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] }], nextCursor: "more",
       });
     case "collaborationMode/list":
       return reply({ data: [{ mode: "default" }, { mode: "plan" }] });
