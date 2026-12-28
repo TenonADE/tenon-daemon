@@ -35,7 +35,7 @@ function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
       "-c", "sqlite_home=" + JSON.stringify(cwd), "--log-dir", cwd);
     env = { ...env, CODEX_SQLITE_HOME: cwd };
   }
-  return spawn(binary, args, { env, cwd });
+  return spawn(binary, args, { env, cwd, windowsHide: true });
 }
 
 export function localCodexDrivers(path?: string): RuntimeDriver[] {

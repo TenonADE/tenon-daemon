@@ -8,8 +8,8 @@ export function keyId(secretKey: Uint8Array) {
 export function readPrivate(file: string) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
-  if (!stat.isFile() || stat.uid !== process.getuid?.()) throw new Error(`Unsafe file: ${file}`);
-  chmodSync(file, 0o600);
+  if (!stat.isFile() || stat.nlink !== 1 || (process.platform !== "win32" && stat.uid !== process.getuid?.())) throw new Error(`Unsafe file: ${file}`);
+  if (process.platform !== "win32") chmodSync(file, 0o600);
   return readFileSync(file);
 }
 

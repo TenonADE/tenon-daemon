@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { protectDirectory } from "../windows.js";
 import { constants, lstatSync, readdirSync, statfsSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,15 +18,16 @@ export async function freeBytes(dir: string) {
 export async function prepare(dir: string) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   checkDirectory(await lstat(dir));
-  await chmod(dir, 0o700);
+  if (process.platform === "win32") protectDirectory(dir);
+  else await chmod(dir, 0o700);
 }
 
 function checkDirectory(stat: Stats) {
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.()) throw new Error("Unsafe log directory");
+  if (!stat.isDirectory() || (process.platform !== "win32" && stat.uid !== process.getuid?.())) throw new Error("Unsafe log directory");
 }
 
 function fileInfo(path: string, time: string, stat: Stats) {
-  if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.()) throw new Error("Unsafe log file");
+  if (!stat.isFile() || stat.nlink !== 1 || (process.platform !== "win32" && stat.uid !== process.getuid?.())) throw new Error("Unsafe log file");
   return { path, size: stat.size, time: Math.min(Number(time), stat.mtimeMs) };
 }
 
@@ -49,7 +51,7 @@ export class LogFiles {
       const path = join(this.dir, name);
       const stat = await lstat(path);
       found.push(fileInfo(path, time, stat));
-      if (stat.mode & 0o077) await chmod(path, 0o600);
+      if (process.platform !== "win32" && (stat.mode & 0o077)) await chmod(path, 0o600);
     }
     this.files = found.sort((a, b) => a.time - b.time);
     this.active = undefined;
@@ -60,7 +62,7 @@ export class LogFiles {
   crash(line: string) {
     const dir = lstatSync(this.dir);
     checkDirectory(dir);
-    if (dir.mode & 0o077) return;
+    if (process.platform !== "win32" && (dir.mode & 0o077)) return;
     const { bavail, bsize } = statfsSync(this.dir);
     if (bavail * bsize < minFree) return;
     const files: File[] = [];

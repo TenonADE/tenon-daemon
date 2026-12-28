@@ -7,6 +7,7 @@ import {
 import { connect, createServer, type Socket } from "node:net";
 import { join, relative } from "node:path";
 import type { DaemonInfo } from "@tenonade/protocol";
+import { protectPipe } from "../windows.js";
 import { logging, Logs } from "../logging/index.js";
 import { Core } from "../core/core.js";
 import { defaultHome, loadDevice, paths, privateDirectory, readFavoriteModels, readProjects } from "../paths.js";
@@ -29,6 +30,7 @@ function daemonInfo(home: string): DaemonInfo {
   // Node 加载模块时已解开 runtime/current 等软链，数据目录也要取真实路径再比较。
   const path = relative(realpathSync(home), realpathSync(packageRoot));
   const runtime = join("runtime", version);
+  if (process.platform === "win32") return { version };
   if (path === join(runtime, "Contents/Resources/daemon")) return { version, install: "app" };
   if (path === join(runtime, "daemon")) return { version, install: "standalone" };
   return { version };
@@ -73,7 +75,7 @@ async function listen(options: Options, logs: Logs) {
   logs.phase = "socket";
   const files = paths(options.home);
   privateDirectory(files.run);
-  await removeStaleSocket(files.socket);
+  if (process.platform !== "win32") await removeStaleSocket(files.socket);
   const clients = new Set<Socket>();
   let ready = false;
   let updates: Updates;
@@ -98,7 +100,8 @@ async function listen(options: Options, logs: Logs) {
   let store: Store | undefined;
   let confirming: NodeJS.Timeout | undefined;
   try {
-    chmodSync(files.socket, 0o600);
+    if (process.platform === "win32") protectPipe(files.socket);
+    else chmodSync(files.socket, 0o600);
     // 拿到监听权后才清理上次异常退出留下的工作目录和索引。
     rmSync(files.assist, { recursive: true, force: true });
     logs.phase = "device";

@@ -451,7 +451,7 @@ class ClaudeSession implements RuntimeSession {
     const options: Options = {
       pathToClaudeCodeExecutable: this.binary, cwd: this.cwd, additionalDirectories: this.additionalDirectories,
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
-        const subprocess = spawn(command, args, { cwd, env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+        const subprocess = spawn(command, args, { cwd, env, signal, windowsHide: true, detached: true, stdio: ["pipe", "pipe", "ignore"] });
         const logger = logging.getStore()?.logger;
         subprocess.once("error", err => logger?.error({ harness: "claude", err }, "Harness process error"));
         subprocess.once("exit", (code, signal) => {

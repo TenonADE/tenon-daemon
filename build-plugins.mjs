@@ -10,6 +10,6 @@ await rm(builtins, { recursive: true, force: true });
 for (const id of ["files", "git", "memory", "requests", "super-agent", "terminal", "usage"]) {
   const cwd = join(import.meta.dirname, "..", "plugins", id);
   if (!existsSync(join(cwd, "package.json")) && !process.argv.includes("--required")) continue;
-  execFileSync("pnpm", ["build"], { cwd, stdio: "inherit" });
+  execFileSync("pnpm", ["build"], { cwd, stdio: "inherit", shell: process.platform === "win32" });
   await cp(join(cwd, "package"), join(builtins, id), { recursive: true });
 }

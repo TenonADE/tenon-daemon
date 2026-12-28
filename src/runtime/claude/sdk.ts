@@ -36,7 +36,7 @@ async function install(root: string, directory: string) {
     const file = join(staging, "sdk.tgz");
     await writeFile(file, archive);
     // sdk.mjs 内联了运行依赖，query 始终指定用户的 CLI。无需安装平台二进制包。
-    await promisify(execFile)("/usr/bin/tar", ["-xzf", file, "-C", staging, "--strip-components=1", "package/sdk.mjs"]);
+    await promisify(execFile)(process.platform === "win32" ? "tar.exe" : "/usr/bin/tar", ["-xzf", file, "-C", staging, "--strip-components=1", "package/sdk.mjs"]);
     await rm(file);
     await rename(staging, directory);
   } finally {

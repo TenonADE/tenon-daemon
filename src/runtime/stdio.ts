@@ -14,11 +14,27 @@ export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => C
 export function executable(name: string, path = process.env.PATH ?? "") {
   for (const directory of path.split(delimiter)) {
     if (!directory) continue;
-    const binary = resolve(directory, name);
-    try {
-      accessSync(binary, constants.X_OK);
-      if (statSync(binary).isFile()) return binary;
-    } catch { /* 继续搜索 PATH。 */ }
+    const dir = process.platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory;
+    // npm 的 Windows shim 是批处理，不能当二进制直接 spawn。优先原生程序，复用 npm 包内自带的 exe。
+    const choices = [name];
+    if (process.platform === "win32" && !/\.exe$/i.test(name)) {
+      choices.length = 0;
+      choices.push(name + ".exe");
+      if (name === "codex") {
+        const vendor = "vendor/x86_64-pc-windows-msvc/codex/codex.exe";
+        choices.push("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/" + vendor,
+          "node_modules/@openai/codex-win32-x64/" + vendor, "node_modules/@openai/codex/" + vendor);
+      }
+      if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
+        "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe");
+    }
+    for (const candidate of choices) {
+      const binary = resolve(dir, candidate);
+      try {
+        accessSync(binary, constants.X_OK);
+        if (statSync(binary).isFile()) return binary;
+      } catch { /* 继续搜索 PATH。 */ }
+    }
   }
 }
 

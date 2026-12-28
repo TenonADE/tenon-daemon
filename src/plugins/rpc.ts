@@ -23,6 +23,7 @@ function environment() {
   // SSH_AUTH_SOCK 和代理变量让插件里的 git 和 ssh 能登录、走代理。最后一行是各 harness 的数据目录，读本机记录的插件要和 daemon 找到同一处。
   for (const key of ["PATH", "HOME", "USER", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSH_AUTH_SOCK",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    ...(process.platform === "win32" ? ["SystemRoot", "ComSpec", "USERPROFILE", "PATHEXT", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] : []),
     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME", "GROK_HOME"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -31,7 +32,7 @@ function environment() {
 
 function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
   try {
-    return process.kill(-pid, signal);
+    return process.kill(process.platform === "win32" ? pid : -pid, signal);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     return false;
@@ -51,7 +52,7 @@ export class PluginRpc {
   constructor(entry: string, dataDir: string, private readonly logger: Logger, private readonly event: (event: PluginEvent) => void,
     private readonly handle: HostHandler) {
     const child = this.child = spawn(process.execPath, [...nodeArgs, entry], {
-      cwd: dataDir, env: environment(), detached: true, stdio: ["pipe", "pipe", "ignore"],
+      cwd: dataDir, env: environment(), detached: true, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const utf8 = new TextDecoder("utf8", { fatal: true });
     const read = lineReader(frame => {

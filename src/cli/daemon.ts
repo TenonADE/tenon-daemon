@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, unlinkSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
 import { RequestError } from "../core/errors.js";
@@ -65,10 +65,10 @@ export async function startDetached(shellEnv = false, updating = false) {
     if (current.running) return { running: true, pid: current.pid };
   }
   const child = fork(new URL("../cli.js", import.meta.url), ["daemon", "start", ...(shellEnv ? ["--shell-env"] : [])], {
-    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
+    detached: true, windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
   });
   const ready = Promise.withResolvers<void>();
-  const timer = setTimeout(() => ready.reject(new Error("Daemon start timed out")), 15_000);
+  const timer = setTimeout(() => ready.reject(new Error("Daemon start timed out")), process.platform === "win32" ? 45_000 : 15_000);
   child.once("error", ready.reject);
   child.once("exit", code => ready.reject(new Error(`Daemon exited before ready (${code})`)));
   child.once("message", message => {
@@ -126,7 +126,7 @@ export async function stop({ force = false, idle = false } = {}) {
   if (!force && !idle && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
-  if (idle) {
+  if (idle || (process.platform === "win32" && !current.busy)) {
     if (current.busy) return current;
     const client = await Client.connect(paths().socket);
     try {
@@ -140,7 +140,21 @@ export async function stop({ force = false, idle = false } = {}) {
     } finally {
       client.close();
     }
-  } else process.kill(current.pid, "SIGTERM");
+  } else {
+    process.kill(current.pid, "SIGTERM");
+    // Windows 强制结束没有 SIGTERM 回调。确认该进程已退出后清理它留下的 pid。
+    if (process.platform === "win32") {
+      const file = paths().pid;
+      for (let i = 0; i < 100; i++) {
+        try { process.kill(current.pid, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          if (readPid(file)?.pid === current.pid) unlinkSync(file);
+          return { running: false } as const;
+        }
+        await delay(50);
+      }
+    }
+  }
   // 关闭期间监听路径仍被占用，但服务端已停止握手。
   const file = paths().pid;
   const deadline = Date.now() + 10_000;
