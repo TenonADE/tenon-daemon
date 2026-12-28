@@ -7,7 +7,9 @@ const windows = process.platform === "win32";
 if (windows) {
   // 使用 Windows 自带的 .NET Framework 编译器，不要求用户安装编译工具。
   const csc = join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
-  execFileSync(csc, ["/nologo", "/optimize+", "/out:dist/pipe-owner.exe", "src/pipe-owner.cs"], { cwd: import.meta.dirname, stdio: "inherit" });
+  const output = join(import.meta.dirname, "dist", "pipe-owner.exe");
+  const source = join(import.meta.dirname, "src", "pipe-owner.cs");
+  execFileSync(csc, ["/nologo", "/optimize+", "/codepage:65001", "/out:" + output, source], { stdio: "inherit" });
 }
 
 // 内置插件的唯一名单，daemon 直接加载这里收录的包。
