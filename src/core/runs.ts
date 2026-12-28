@@ -245,7 +245,8 @@ export class Runs {
 
   replay(id: string) {
     const context = this.store.work.replay(id);
-    if (context && context.runId === this.live.get(id)?.run.id) return context;
+    // 没有打开的 Run 时看最后一个，重启后还没发出的回放仍会带上。
+    if (context && context.runId === (this.live.get(id)?.run ?? this.store.lastRun(id)).id) return context;
   }
 
   private currentInstructions(session: Session, tools: LiveRun["tools"], approval: boolean, submits: boolean, questionCards: boolean, partners?: string[]) {
