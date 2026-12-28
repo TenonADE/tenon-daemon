@@ -509,6 +509,33 @@ it("steer 的用户消息可早于响应，RPC 成功但没收到对应消息时
   }
 });
 
+it("Codex 受理插话后一直不回显时限时返回未确认，迟到的回显不补记或重发", async () => {
+  const f = fixture();
+  const { core, create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "wait", sessionId });
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  const steer = { type: "SteerTurn", sessionId, turnId: turn.id, text: "hold" } as const;
+  const rpc = vi.spyOn(AppServer.prototype, "request");
+  onTestFinished(() => { rpc.mockRestore(); vi.useRealTimers(); });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const settled = vi.fn();
+  void call(steer, "held").then(settled, settled);
+  await vi.waitFor(() => expect(f.requests("turn/steer")).toHaveLength(1));
+  const index = rpc.mock.calls.findIndex(([method]) => method === "turn/steer");
+  await rpc.mock.results[index]!.value;
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  vi.useRealTimers();
+  expect(settled.mock.calls).toMatchObject([[{ detail: { code: "SteerUnconfirmed" } }]]);
+  expect(core.runs.live.get(sessionId)?.active?.turn.id).toBe(turn.id);
+  f.children[0]!.send(true);
+  await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
+  await expect(call(steer, "held")).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  expect(f.requests("turn/steer")).toHaveLength(1);
+  expect(store.snapshot(sessionId).items.filter(item => item.type === "userMessage").map(item => item.text)).toEqual(["wait"]);
+});
+
 it.each([
   [{ code: -32600, message: "no active turn to steer" }, "TurnNotActive"],
   [{ code: -32600, message: "expected active turn id `a` but found `b`" }, "TurnNotActive"],

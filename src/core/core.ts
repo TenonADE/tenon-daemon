@@ -1593,6 +1593,12 @@ export class Core {
                 if (owner && owner !== id) this.notify(owner);
               } else this.store.remote.unconfirmedReceipt(notice.parentSessionId, notice.id, notice.receipt.revision, active.turn.id);
             }
+            if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "SteerUnconfirmed") {
+              // 原生端已受理但回显超时。这一份不再排队，继续处理等待期间到达的消息。
+              if (review) this.approvals.dismiss(review);
+              this.logger.warn({ sessionId: id }, "Message delivery unconfirmed");
+              continue;
+            }
             if (message && (!message.topicItem || notDelivered(error))) work.steeringMessage(message, false);
             if (live.active !== active) continue;
             if (notice && error instanceof RequestError && error.detail.type === "UnsupportedCapability") return;

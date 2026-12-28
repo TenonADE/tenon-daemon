@@ -820,7 +820,7 @@ Tenon 只在后台探测、版本和登录检查、额度查询、更新检查�
 - macOS 上的 0.177.4 会同步注册技能目录监听。daemon 先以空环境列表建线程，再用项目目录选回默认环境。回读确认线程 ID 和工作目录后才接受输入。该版本新建的线程可能要重新打开才能发现中途新增的技能。
 - 该版本的 `thread/resume` 不能延后选择环境。续接 30 秒未返回时，daemon 用 `thread/loaded/list` 在 2 秒内核对进度。仅当目标线程已载入才继续等同一回执，最多再等 30 秒。不重复续接，仍须核对原生 ID 和权限后才发送输入。
 - 启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
-- `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。轮次先结束时仍等 RPC 响应。明确未提交时返回 `TurnNotActive` 或 `SessionBusy`，可以转为排队。内部错误、未知错误或成功后缺少回显时返回 `SteerUnconfirmed`，避免重复提交。
+- `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。RPC 成功后最多再等 30 秒回显，超时不打断原轮，不重发，也不补记迟到的回显。等待期间排队的其他回执继续投递。轮次先结束时仍等 RPC 响应。明确未提交时返回 `TurnNotActive` 或 `SessionBusy`，可以转为排队。内部错误、未知错误或成功后缺少回显时返回 `SteerUnconfirmed`，避免重复提交。
 - 阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
 

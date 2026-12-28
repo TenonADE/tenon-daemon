@@ -103,6 +103,23 @@ it("steer 仅凭原生确认标记目标轮次", async () => {
   expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage")).toHaveLength(1);
 });
 
+it("回执确认超时后继续投递等待中的下一份，不重发前一份", async () => {
+  const { call, core, delegate, driver, sessionId, store } = await setup();
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  const ack = Promise.withResolvers<void>();
+  const steer = vi.spyOn(core.runs.live.get(sessionId)!.native, "steerTurn").mockReturnValueOnce(ack.promise);
+  await delegate({ task: "first", notification: "steer" });
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+  await delegate({ delegationId: "second", task: "second", notification: "steer" });
+  await vi.waitFor(() => expect(store.work.next(sessionId, true)?.id).toBe("second"));
+  ack.reject(new RequestError({ type: "CommandError", code: "SteerUnconfirmed", message: "echo timed out" }));
+  await vi.waitFor(() => expect(store.work.get(sessionId, "second").receipt?.deliveredToTurnId).toBe(driver.turns[0]!.id));
+  expect(store.work.get(sessionId, "d").reason).toContain("Delivery unconfirmed");
+  expect(store.work.get(sessionId, "d").receipt?.deliveredToTurnId).toBeUndefined();
+  expect(steer).toHaveBeenCalledTimes(2);
+  expect(driver.turns).toHaveLength(3);
+});
+
 it("上级不能插话时等当前轮自然结束，steer 与轮后回执只唤醒一次", async () => {
   const driver = new FakeRuntime();
   driver.capabilities.steer = false;
