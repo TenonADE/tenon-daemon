@@ -52,6 +52,7 @@ export class PluginHost extends EventEmitter<{
   idleMs = 30_000;
 
   constructor(home: string, private readonly logger: Logger, private readonly selectable: Selector,
+    private readonly projectPlugins: (projectId: string) => string[],
     private readonly handler: (pluginId: string) => HostHandler<CoreCall>, private readonly builtins?: string) {
     super();
     this.directory = join(home, "plugins");
@@ -146,8 +147,17 @@ export class PluginHost extends EventEmitter<{
     return bindings.some(b => b.pluginId === pluginId) ? bindings : [...bindings, { pluginId }];
   }
 
+  /** 会话自己绑定的，加上所在项目的。 */
+  private bindings({ plugins = [], projectId }: Session) {
+    return [...plugins.map(p => p.pluginId), ...this.projectPlugins(projectId)];
+  }
+
+  bound(session: Session, pluginId: string) {
+    return this.bindings(session).includes(pluginId);
+  }
+
   enabled(session: Session) {
-    const ids = new Set(session.plugins?.map(p => p.pluginId));
+    const ids = new Set(this.bindings(session));
     for (const { info } of this.plugins.values()) if (info.autoBind) ids.add(info.manifest.id);
     return [...ids].flatMap(pluginId => {
       const plugin = this.plugins.get(pluginId);

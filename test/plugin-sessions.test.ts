@@ -159,6 +159,18 @@ it("只读命令限直接绑定和本机委派树，解绑撤销可见范围，�
   expect(await action("read:GetSnapshot:" + child)).toMatchObject(outside);
 });
 
+it("对项目生效的插件收到已有会话的绑定通知，能读和发信，清空后收回", async () => {
+  const { action, client, create, calls } = await setup();
+  const { id } = await create();
+  const update = (pluginIds: string[]) => client.request({ type: "UpdateProject", projectId: "work", pluginIds });
+  await update([pluginId]);
+  await vi.waitFor(() => expect(calls("session.bound").map(c => c.params.sessionId)).toContain(id));
+  expect(await action("read:GetSnapshot:" + id)).toMatchObject({ text: "allowed" });
+  expect(await action("send:" + id + ":hello")).toMatchObject({ text: "allowed" });
+  await update([]);
+  expect(await action("read:GetSnapshot:" + id)).toMatchObject(outside);
+});
+
 it("协调插件只读自己主对话的话题和搭档任务，普通绑定、查看主对话和解绑都不授权", async () => {
   const project = testProject();
   const { core, call, runtime } = testCore(new FakeRuntime(), project);

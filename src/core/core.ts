@@ -13,7 +13,7 @@ import { addProject, agentApproval, assistSettings, instructionSettings, context
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
-import { bound, readSession, runHooks } from "./plugin-sessions.js";
+import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
 import { PluginHost } from "../plugins/host.js";
@@ -111,7 +111,7 @@ export class Core {
         case "peer": return !!peers?.list().some(peer => peer.peerId === id);
         default: return false;
       }
-    }, pluginId => async (request, signal) => {
+    }, projectId => getProjects().find(p => p.id === projectId)?.pluginIds ?? [], pluginId => async (request, signal) => {
       const { manifest } = this.plugins.running(pluginId);
       if (request.method === "host.request") {
         const { command } = request.params;
@@ -120,7 +120,7 @@ export class Core {
         return command.type === "SummarizeUsage" ? store.requests.summary(command) : this.usageRequests(command);
       }
       const { sessionId, text, unknownDelegationId } = request.params;
-      if (!manifest.contributes.sessionMessages || !bound(store.session(sessionId), pluginId)) {
+      if (!manifest.contributes.sessionMessages || !this.plugins.bound(store.session(sessionId), pluginId)) {
         fail("PermissionDenied", "Session outside plugin scope");
       }
       const unknown = unknownDelegationId ? store.work.get(sessionId, unknownDelegationId).delegation : undefined;
@@ -131,7 +131,7 @@ export class Core {
     this.plugins.on("ready", id => {
       const sessions = store.listSessions(undefined, true);
       const topics = Map.groupBy(sessions, session => session.topicOf);
-      for (const session of sessions) if (bound(session, id)) this.sessionBound(session, id, topics.get(session.id));
+      for (const session of sessions) if (this.plugins.bound(session, id)) this.sessionBound(session, id, topics.get(session.id));
     });
     // 重启后的补发要等会话绑定的插件就绪或确定启动失败。
     this.plugins.on("plugin", ({ plugin }) => {
@@ -227,13 +227,19 @@ export class Core {
         command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
       case "UpdateProject": {
-        const { projectId, icon, avatar } = command;
+        const { projectId, icon, avatar, pluginIds } = command;
         if (icon && avatar) fail("InvalidArguments", "Choose either an icon or an avatar");
+        const plugins = pluginIds?.map(pluginId => ({ pluginId })) ?? [];
+        if (this.plugins.coordinates(plugins)) fail("InvalidPlugin", "Coordinators cannot apply to a project");
+        this.plugins.validate(plugins);
         const image = avatar?.type === "image" ? decodeAvatar(avatar.data) : undefined;
         const project = updateProject(this.runs.config, this.deviceId, command,
           avatar?.type === "text" ? { type: "text", text: avatarText(avatar.text) } : image ? { type: "image", id: image.id } : undefined);
         if (icon || avatar !== undefined) this.store.projectAvatars.save(projectId, image);
         this.store.lists.emit("changed", "projects");
+        if (pluginIds?.length) for (const session of this.store.listSessions(projectId, true)) {
+          for (const id of pluginIds) this.sessionBound(session, id);
+        }
         return project;
       }
       case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
@@ -1208,7 +1214,7 @@ export class Core {
         }
         if (pluginId) {
           this.plugins.running(pluginId);
-          if (!bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
+          if (!this.plugins.bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
         const latest = this.store.session(sessionId);

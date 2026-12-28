@@ -164,6 +164,29 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect(await after.enable("memory")).toMatchObject({ autoBind: false });
   }, 30_000);
 
+  it("项目打开记忆后，已有和新建的对话都能用，其他项目不受影响，重启保留，清空后收回", async () => {
+    const { daemon, client, enable, create, start } = await setup();
+    const existing = await create();
+    await client.request({ type: "SendTurn", sessionId: existing.id, text: "prompt" });
+    await enable("memory");
+    const update = (pluginIds: string[]) => client.request({ type: "UpdateProject", projectId: "a", pluginIds });
+    await expect(update(["super-agent"])).rejects.toMatchObject({ detail: { code: "InvalidPlugin" } });
+    await expect(update(["missing"])).rejects.toMatchObject({ detail: { code: "NotFound" } });
+    expect(await update(["memory"])).toMatchObject({ id: "a", pluginIds: ["memory"] });
+    const entry = { id: "build", content: "shared" };
+    await (await create()).data("memory_item", { ...entry, op: "create" });
+    await vi.waitFor(() => client.request({ type: "SendTurn", sessionId: existing.id, text: "again" }));
+    expect((await client.request({ type: "GetSessionInjections", sessionId: existing.id })).items.map(i => i.name)).toContain("memory_list");
+    await expect((await create("b")).data("memory_list")).rejects.toMatchObject(denied);
+    await daemon.close();
+    const after = await start();
+    await vi.waitFor(async () => expect((await after.memoryInfo())?.status).toBe("running"), { timeout: 10_000 });
+    const reader = await after.create();
+    expect(await reader.data("memory_list")).toEqual([entry]);
+    expect(await after.client.request({ type: "UpdateProject", projectId: "a", pluginIds: [] })).not.toHaveProperty("pluginIds");
+    await expect(reader.data("memory_list")).rejects.toMatchObject(denied);
+  }, 30_000);
+
   it("多个负责人可同时负责相同项目，任务、会话和私有记忆隔离，读写项目记忆受绑定限制", async () => {
     const { create, client, enable, memoryInfo, runtimeId } = await setup();
     const before = await create();

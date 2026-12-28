@@ -393,7 +393,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp,
+        peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
