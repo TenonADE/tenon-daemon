@@ -12,7 +12,7 @@ import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
 import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
-import { agentDir, catalog, defaultModel, PiConfig } from "./config.js";
+import { agentDir, catalog, modelId, PiConfig } from "./config.js";
 import { Continuations } from "../continuations.js";
 import { PiItems, PiUsage } from "./events.js";
 import { listExternalSessions, readExternalSession } from "./external.js";
@@ -146,16 +146,18 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       try {
         signal.throwIfAborted();
         rpc = start(cwd, ["--no-session"], probeEnv("pi"));
-        const models = catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal));
+        // 新会话实际会用的模型和强度由 Pi 报告，设置里没写时它会按可用账号挑选。
+        const state = await untilAbort(rpc.request("get_state", {}, 10000), signal);
+        const model = object(state.model);
+        const models = catalog(await untilAbort(rpc.request("get_available_models", {}, 10000), signal), state.thinkingLevel);
         if (!launch && !models.length) {
-          const state = await untilAbort(rpc.request("get_state", {}, 10000), signal);
-          const provider = string(object(state.model).provider);
+          const provider = string(model.provider);
           if (provider && provider !== "unknown" && await missingLogin(command, provider, signal)) return { status: "not-logged-in", models };
         }
         const version = launch ? undefined : await cliVersion(command, "pi", signal);
         const [major, minor = 0] = (version ?? "").split(".").map(Number);
         const subagents = await hasSubagents(rpc, signal);
-        return { models, defaultModelId: defaultModel(), cliVersion: version, capabilities: { fork: major === 1 && minor >= 10, subagents, subSessions: subagents } };
+        return { models, defaultModelId: modelId(model), cliVersion: version, capabilities: { fork: major === 1 && minor >= 10, subagents, subSessions: subagents } };
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });

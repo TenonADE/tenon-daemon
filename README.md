@@ -406,6 +406,7 @@ tenon session cancel "$ROOT"
 ```
 
 - `session create --can-delegate true|false` 默认允许委派。`tenon delegate` 省略 `--can-delegate` 时发送 `canDelegate: false`，只有显式传 `--can-delegate true` 才允许子会话继续派活。协议和 MCP 工具的 `canDelegate` 仍必填。未授权会话调用委派报 `DelegationNotAllowed`，超过五层报 `DelegationDepthExceeded`，禁止派回自己或上游。原生只读子会话没有委派权。
+- 常用模型存在 `config.json`，按 Runtime 记，用 `SetFavoriteModels` 整体替换。规则见 [protocol 的说明](../protocol/docs/events.md)。
 - 搭档存在 `config.json` 的 `partners`，`partner save` 按名字新建或整体替换，`--rename` 改名。`tenon delegate` 用 `--partner` 时不填 `--runtime`，另传的模型和权限只替换这一次的配置。规则见 [protocol 的搭档约定](../protocol/docs/v4.md#搭档)。
 - 用户消息的 `partners` 是 `@` 过的搭档。授权只从已保存的用户消息读取，在 `Runs` 里集中判断（`mentioned`、`delegation`、`available`、`requirePartner`）。原本没有委派工具的会话下一轮换上同一套工具，只能派给 `@` 过的搭档，`canDelegate` 必须为 false。话题只能派到主对话负责的本机项目。CLI 不提供 `@`。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，委派工具要求任务首行简述要做的事。标题略过开头的项目和路径说明，取首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。

@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import type { DaemonInfo } from "@tenonade/protocol";
 import { logging, Logs } from "../logging/index.js";
 import { Core } from "../core/core.js";
-import { defaultHome, loadDevice, paths, privateDirectory, readProjects } from "../paths.js";
+import { defaultHome, loadDevice, paths, privateDirectory, readFavoriteModels, readProjects } from "../paths.js";
 import type { RuntimeDriver } from "../runtime/driver.js";
 import { RuntimeRegistry } from "../runtime/registry.js";
 import { guardDatabase } from "../storage/backup.js";
@@ -111,7 +111,7 @@ async function listen(options: Options, logs: Logs) {
     privateDirectory(files.data);
     const confirm = guardDatabase(files.database, version);
     store = new Store(files.database);
-    const registry = new RuntimeRegistry(device.id, store);
+    const registry = new RuntimeRegistry(device.id, store, readFavoriteModels(files.config));
     for (const driver of options.drivers ?? []) registry.register(driver);
     logs.phase = "core";
     core = new Core(store, () => readProjects(files.config, device.id), registry, logger, files.config, peers, options.builtins);

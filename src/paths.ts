@@ -244,6 +244,17 @@ export function instructionSettings(file: string, change?: Omit<SetInstructionSe
   return { type: "InstructionSettings" as const, ...settings };
 }
 
+/** 每个 Runtime 的常用模型，按 Runtime ID 存。 */
+export function readFavoriteModels(file: string): Record<string, string[]> {
+  const favorites = readConfig(file).favoriteModels ?? {};
+  for (const [runtimeId, modelIds] of Object.entries(favorites)) decodeCommand({ type: "SetFavoriteModels", runtimeId, modelIds });
+  return favorites;
+}
+
+export function saveFavoriteModels(file: string, runtimeId: string, modelIds: string[]) {
+  writePrivateJson(file, { ...readConfig(file), favoriteModels: { ...readFavoriteModels(file), [runtimeId]: modelIds } });
+}
+
 export function readPartners(file: string): Partner[] {
   const list = decodeMessage({ type: "PartnersUpdated", partners: readConfig(file).partners ?? [] });
   if (list?.type !== "PartnersUpdated") throw new Error("Invalid partners configuration");
