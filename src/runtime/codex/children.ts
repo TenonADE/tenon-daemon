@@ -10,6 +10,7 @@ type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
 interface Child {
   ended?: boolean;
   request?: Request;
+  backgroundEnd?: (status: EndStatus) => Promise<void>;
   requests: Map<string | number, AbortController>;
   lane: CodexItems;
   parent?: string;
@@ -57,6 +58,7 @@ export class BackgroundChildren {
     const id = String(params.threadId);
     const child = this.pending.get(id);
     if (!child) return false;
+    if (!child.backgroundEnd) return true;
     const { lane, stream } = child;
     if (request !== undefined) {
       if (!child.request || params.turnId !== child.turnId) return false;
@@ -70,14 +72,13 @@ export class BackgroundChildren {
       const turn = method === "turn/completed" && fields(params.turn);
       if (turn && turn.id !== child.turnId) return false;
       const status = turn ? turnEnded(turn).status : "failed";
-      const result = lane.final ?? child.result;
-      this.pending.delete(id);
-      cancelRequests(child);
-      for (const event of lane.finish(status)) stream?.enqueue(event);
-      stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent,
-        agentName: child.agentName, durationMs: turn ? duration(turn.durationMs) : undefined });
-      child.close?.();
-      this.changed();
+      child.durationMs = turn ? duration(turn.durationMs) : undefined;
+      child.status = status;
+      const finish = child.backgroundEnd;
+      child.backgroundEnd = undefined;
+      void finish(status).catch(() => child.close?.()).finally(() => {
+        if (this.pending.delete(id)) this.changed();
+      });
     } else if (params.turnId === child.turnId) {
       for (const event of lane.read({ method, params })) stream?.enqueue(event);
     }
@@ -195,6 +196,9 @@ export class Children {
       if (child.ended) continue;
       if (end === "completed" && continues(child)) {
         child.request = request;
+        child.backgroundEnd = async status => {
+          for await (const event of this.complete(id, child, status)) child.stream?.enqueue(event);
+        };
         background.add(id, child);
         continue;
       }

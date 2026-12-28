@@ -41,7 +41,7 @@ function steerError(error: unknown): never {
 export class CodexTurn {
   private readonly started: Promise<string>;
   private readonly receipts = new Map<string, PromiseWithResolvers<boolean> & { threadId: string }>();
-  private readonly answers = new Map<string, Promise<RuntimeEvent>>();
+  private readonly answers = new Map<string, { lane: CodexItems; delivery: Promise<RuntimeEvent> }>();
   private readonly root = new CodexItems();
   private readonly children: Children;
   private readonly requests = new Map<string | number, AbortController>();
@@ -199,7 +199,7 @@ export class CodexTurn {
         return send();
       }).then(() => lane.put({ ...call, status: "completed" }), () => lane.put({ ...call, status: "failed" }));
       const key = JSON.stringify([params.threadId, itemId]);
-      this.answers.set(key, delivery);
+      this.answers.set(key, { lane, delivery });
       void delivery.then(() => this.answered({ ...params, itemId }));
     }).catch(() => this.answered({ ...params, itemId }, true));
   }
@@ -245,6 +245,13 @@ export class CodexTurn {
             if (!child.turnId || turn.id === child.turnId) {
               child.status = turnEnded(turn).status;
               child.durationMs = duration(turn.durationMs);
+              // 回显和结束帧可能连续到达，须在子路由关闭之前提交问答结果。
+              for (const receipt of this.receipts.values()) if (receipt.threadId === thread) receipt.resolve(false);
+              for (const [key, answer] of this.answers) {
+                if (answer.lane !== lane) continue;
+                this.answers.delete(key);
+                yield await answer.delivery;
+              }
               yield* this.children.complete(thread, child, child.status);
             }
             continue;
@@ -267,7 +274,7 @@ export class CodexTurn {
         }
         if (method === "tenon/questionEnded") {
           const key = JSON.stringify([thread, params.itemId]);
-          const delivery = this.answers.get(key);
+          const delivery = this.answers.get(key)?.delivery;
           if (delivery) {
             this.answers.delete(key);
             yield await delivery;
@@ -322,7 +329,7 @@ export class CodexTurn {
       for (const receipt of this.receipts.values()) receipt.resolve(false);
     }
     // 回显后可能紧接 turn/completed，先结算已经提交的答案，再关闭提问工具。
-    for (const delivery of this.answers.values()) yield await delivery;
+    for (const { delivery } of this.answers.values()) yield await delivery;
     if (this.cancelling) {
       await this.commands.drain();
       end = { type: "TurnEnded", status: "cancelled" };

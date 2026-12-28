@@ -120,18 +120,19 @@ export class Timeline {
           if (next.kind === "execute") next.output = "";
         }
         this.store.commit(sessionId, [this.redact({ type, item: next })]);
-        if (route !== undefined && item.type === "tool" && (!before || before.status === "pending")) {
-          const { parent, card } = this.children.get(route)!;
-          const toolCount = this.store.toolCount(sessionId);
-          if (card.toolCount !== toolCount) {
-            card.toolCount = toolCount;
-            this.store.commit(parent.sessionId, [{ type: "ItemUpdated", item: { ...card } }]);
-          }
-        }
+        if (!before && item.type === "tool") this.toolAdded(route);
         break;
       }
       default: throw new Error("Invalid runtime event");
     }
+  }
+
+  // 工具也可能由审批或提问先建，只有首次落库才计数。
+  toolAdded(route?: string) {
+    if (route === undefined) return;
+    const { parent, card } = this.children.get(route)!;
+    card.toolCount = (card.toolCount ?? 0) + 1;
+    this.store.commit(parent.sessionId, [{ type: "ItemUpdated", item: { ...card } }]);
   }
 
   // 保留时长只在写缓存时报告，没有写入的请求沿用同一原生会话上次的值。
