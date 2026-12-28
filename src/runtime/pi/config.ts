@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
@@ -5,6 +6,13 @@ import { fail, RequestError } from "../../core/errors.js";
 import { object, string, type Fields, type Stdio } from "../stdio.js";
 
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
+/** 用户在 Pi 设置里写的代理。环境变量会盖过它。 */
+export function httpProxy() {
+  try {
+    return string(JSON.parse(readFileSync(join(agentDir(), "settings.json"), "utf8")).httpProxy)?.trim();
+  } catch { /* 没有设置文件或读不懂 */ }
+}
 
 export function modelId(model: Fields) {
   if (string(model.provider) && string(model.id)) return `${model.provider}/${model.id}`;

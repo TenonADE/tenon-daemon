@@ -7,6 +7,7 @@ import { contextLimit } from "../../src/runtime/codex/config.js";
 import { createCodexDriver, localCodexDrivers } from "../../src/runtime/codex/index.js";
 import { AppServer } from "../../src/runtime/codex/rpc.js";
 import * as discovery from "../../src/runtime/discovery.js";
+import * as proxySource from "../../src/runtime/proxy.js";
 import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { inspect } from "../../src/plugins/install.js";
 import { bossPlugin, request, testCore, testProject } from "../helpers.js";
@@ -58,6 +59,21 @@ it("Codex 跨提供方和来源翻页，仅列出有输入的外部主对话", a
   const params = { cwd, modelProviders: [], sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"] };
   expect(requests("thread/list").map(r => r.params)).toEqual([params, { ...params, cursor: "more" }]);
   expect(children[0]!.exitCode).toBe(0);
+});
+
+it("探测留下的进程在代理没变时交给首个会话，变了就重新启动", async () => {
+  let proxy: NodeJS.ProcessEnv = { HTTPS_PROXY: "http://a:1" };
+  vi.spyOn(proxySource, "systemProxy").mockImplementation(() => proxy as Record<string, string>);
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  const reused = fixture();
+  await reused.driver.discover!(reused.input.signal);
+  await (await reused.driver.startSession(reused.input)).close();
+  expect(reused.children).toHaveLength(1);
+  const changed = fixture();
+  await changed.driver.discover!(changed.input.signal);
+  proxy = { HTTPS_PROXY: "http://b:2" };
+  await (await changed.driver.startSession(changed.input)).close();
+  expect(changed.envs.map(env => env?.HTTPS_PROXY)).toEqual(["http://a:1", "http://b:2"]);
 });
 
 it("Codex 分页导入完整条目，分开插话，按原始时间收尾", async () => {

@@ -161,10 +161,10 @@ export class HostExecutor {
 
   private async start(id: string, signal: AbortSignal, reply: Reply) {
     if (!this.program || this.process || this.calls.size !== 1) throw new Error("Remote program not available on the project computer");
-    const { file, args, info } = await this.program(this.cwd, signal);
+    const { file, args, env, info } = await this.program(this.cwd, signal);
     signal.throwIfAborted();
     if (Buffer.byteLength(info) > byteLimit) throw new Error(tooLarge);
-    const child = spawn(file, args, { cwd: this.cwd, detached: true });
+    const child = spawn(file, args, { cwd: this.cwd, env, detached: true });
     this.process = { id, child };
     const stop = () => killTree(child);
     signal.addEventListener("abort", stop, { once: true });

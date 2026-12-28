@@ -1,9 +1,27 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { userSettings } from "./claude/remote.js";
 import type { RuntimeDriver } from "./driver.js";
+import { httpProxy } from "./pi/config.js";
+import { hasProxy, systemProxy } from "./proxy.js";
 import { executable, executables } from "./stdio.js";
 
-export const runCli = promisify(execFile);
+export const run = promisify(execFile);
+
+/** 执行一次 Agent CLI 的后台命令。 */
+export function runCli(harness: string, binary: string, args: string[], options: { signal: AbortSignal; timeout?: number }) {
+  return run(binary, args, { ...options, env: agentEnv(harness, probeEnv(harness)) });
+}
+
+/**
+ * 启动 Agent CLI 用的环境，所有启动都要经过这里，每次取当前的系统代理。
+ * 环境变量或 CLI 自己的设置里已有代理时以它为准。没有要补的就原样返回 env。
+ */
+export function agentEnv(harness: string, env = process.env): NodeJS.ProcessEnv {
+  if (hasProxy(env) || harness === "claude" && hasProxy(userSettings().env ?? {}) || harness === "pi" && httpProxy()) return env;
+  const proxy = systemProxy(env);
+  return proxy ? { ...env, ...proxy } : env;
+}
 
 // 只给 Tenon 后台探测、版本与登录检查、额度查询、更新检查和独立调用禁用自动更新。
 // 真实会话和用户显式发起的安装继承原环境。agy 的只读子命令也可能启动后台更新。
@@ -68,7 +86,7 @@ export function localDriver(name: string, create: (binary: string) => RuntimeDri
 // 没有正常退出时返回 undefined，正常退出但没有输出时返回空字符串。
 async function versionOutput(binary: string, harness: string, signal: AbortSignal) {
   try {
-    return (await runCli(binary, ["--version"], { signal, env: probeEnv(harness), timeout: 8000 })).stdout;
+    return (await runCli(harness, binary, ["--version"], { signal, timeout: 8000 })).stdout;
   } catch {
     signal.throwIfAborted();
   }

@@ -180,7 +180,7 @@ function installed(...programs: string[]) {
   const driver = localDriver("demo", binary => ({
     harness: "demo", accountId: "default", capabilities: new FakeRuntime().capabilities,
     async discover(signal) {
-      await runCli(binary, ["probe"], { signal });
+      await runCli("demo", binary, ["probe"], { signal });
       return { models: [], cliVersion: "1.2.3" };
     },
     async startSession() { opened.push(binary); return {} as RuntimeSession; },

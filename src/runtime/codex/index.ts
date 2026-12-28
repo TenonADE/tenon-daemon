@@ -1,8 +1,9 @@
 // app-server 和 thread 路由参考 t3code CodexAdapter.ts，按 Tenon 契约重写。
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { codexQuota } from "../quota.js";
-import { localDriver, probeEnv } from "../discovery.js";
+import { agentEnv, localDriver, probeEnv } from "../discovery.js";
 import type { SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
@@ -35,7 +36,7 @@ function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
       "-c", "sqlite_home=" + JSON.stringify(cwd), "--log-dir", cwd);
     env = { ...env, CODEX_SQLITE_HOME: cwd };
   }
-  return spawn(binary, args, { env, cwd });
+  return spawn(binary, args, { env: agentEnv("codex", env), cwd });
 }
 
 export function localCodexDrivers(path?: string): RuntimeDriver[] {
@@ -44,7 +45,7 @@ export function localCodexDrivers(path?: string): RuntimeDriver[] {
 
 export function createCodexDriver(options: Options = {}): RuntimeDriver {
   // 探测留下的就绪进程，交给下一个打开的会话。
-  let spare: CodexRuntime | undefined;
+  let spare: { runtime: CodexRuntime; env: NodeJS.ProcessEnv } | undefined;
   const sessions = new Map<string, CodexSession>();
   const create = (env?: NodeJS.ProcessEnv) => new CodexRuntime(options, env);
   async function readHistory<T>(signal: AbortSignal, read: (server: AppServer) => Promise<T>) {
@@ -69,7 +70,9 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
     // 新进程打开失败时旧会话已标为断开，下一条消息会自动续接。
     if (threadId) await sessions.get(threadId)?.close();
     input.signal.throwIfAborted();
-    const runtime = spare?.alive ? spare : create();
+    // 探测之后系统代理可能变了，旧环境的进程不用，闲置到期自行退出。
+    const env = agentEnv("codex");
+    const runtime = spare?.runtime.alive && isDeepStrictEqual(spare.env, env) ? spare.runtime : create(env);
     spare = undefined;
     return register(await runtime.open(input, threadId));
   }
@@ -99,13 +102,14 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       // 刷新总是启动新进程。只有环境与真实会话一致时，才可把初次探测的进程留给首个线程。
       const old = spare;
       spare = undefined;
-      await old?.closeIfIdle();
+      await old?.runtime.closeIfIdle();
       signal.throwIfAborted();
       const env = probeEnv("codex");
       if (env !== process.env) return create(env).discover(signal);
-      const runtime = create();
+      const current = agentEnv("codex");
+      const runtime = create(current);
       const result = await runtime.discover(signal, true);
-      if (runtime.alive) spare = runtime;
+      if (runtime.alive) spare = { runtime, env: current };
       return result;
     },
     async refreshQuota(signal) {

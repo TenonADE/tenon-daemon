@@ -75,7 +75,7 @@ export type NativeCommand = Pick<InputCommand, "name" | "description" | "argumen
 export type QueryCommands = (skills: ListRemoteCommands["skills"]) => Promise<NativeCommand[]>;
 
 /** A 端驱动固定程序及参数。关联同一 Run 的 B 端只能读写标准流。 */
-export type HostProgram = (cwd: string, signal: AbortSignal) => Promise<{ file: string; args: string[]; info: string }>;
+export type HostProgram = (cwd: string, signal: AbortSignal) => Promise<{ file: string; args: string[]; env?: NodeJS.ProcessEnv; info: string }>;
 
 export interface RemoteProcess {
   info: string;
