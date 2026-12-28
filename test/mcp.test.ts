@@ -412,11 +412,15 @@ it("交接后仅目标 Run 可回读。首次发送前重启仍须显式输入�
   ]);
   expect(await moved.call("read_history", { sessionId: "other" }, true)).toMatchObject({ code: "InvalidArguments" });
   expect(await moved.call("delegate", {}, true)).toMatchObject({ code: "PermissionDenied" });
+  const before = await client.request({ type: "GetSessionInjections", sessionId });
+  expect(before.items.map(i => i.name)).toContain("read_history");
   await daemon.close();
   const restarted = await startDaemon({ home, drivers: [driver, target] });
   onTestFinished(() => restarted.close());
   const next = await connect();
   expect(target.turns).toEqual([]);
+  // 还没发出的回放也算进估算。
+  expect(await next.request({ type: "GetSessionInjections", sessionId })).toEqual(before);
   await next.request({ type: "SendTurn", sessionId, text: "now" });
   const stale = await stdio(files.socket, sessionId, runId);
   expect(await stale.call("read_history", {}, true)).toMatchObject({ code: "PermissionDenied" });
@@ -455,11 +459,15 @@ it("默认随授权注入，全局关闭立刻拒绝旧连接，只在轮间换 
   await next.request({ type: "SetGlobalDelegationTools", enabled: true });
   for (const [id, enabled] of [[sessionId, false], [other.id, true]] as const) {
     expect(await next.request({ type: "GetSessionInjections", sessionId: id })).toMatchObject({
-      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: false,
+      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: enabled,
     });
   }
+  // 重启后还没有打开原生会话，估算的就是下一条消息会注入的。
+  const injections = () => next.request({ type: "GetSessionInjections", sessionId: other.id });
+  const idle = await injections();
+  expect(idle.items.map(i => i.name)).toContain("delegate");
   await next.request({ type: "SendTurn", sessionId: other.id, text: "start" });
-  expect((await next.request({ type: "GetSessionInjections", sessionId: other.id })).delegationToolsEnabled).toBe(true);
+  expect(await injections()).toEqual(idle);
 });
 
 it("创建时显式拒绝委派，工具始终为空，不能用开关提权", async () => {

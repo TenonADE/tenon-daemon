@@ -245,7 +245,8 @@ export class Runs {
 
   replay(id: string) {
     const context = this.store.work.replay(id);
-    if (context && context.runId === this.live.get(id)?.run.id) return context;
+    // 没有打开的 Run 时看最后一个，重启后还没发出的回放仍会带上。
+    if (context && context.runId === (this.live.get(id)?.run ?? this.store.lastRun(id)).id) return context;
   }
 
   private currentInstructions(session: Session, tools: LiveRun["tools"], approval: boolean, submits: boolean, questionCards: boolean, partners?: string[]) {
@@ -327,8 +328,13 @@ export class Runs {
   injections(session: Session, preference = this.preference(session.id), live = this.live.get(session.id),
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
     const { known } = live?.instructions ?? this.store.work.instructions(session.id) ?? { known: [] };
-    return this.catalog(session, preference, live && live.native.alive !== false ? live : { tools: "off", partners: [] }, known, replay, live?.pluginTools,
-      live?.references, live?.submits, live?.questionCards);
+    if (live && live.native.alive !== false) {
+      return this.catalog(session, preference, live, known, replay, live.pluginTools, live.references, live.submits, live.questionCards);
+    }
+    // 原生会话还没打开时，按下一条消息会注入的估算。
+    const mcp = !!session.remote || this.registry.list().some(r => r.id === session.runtimeId && r.capabilities.sessionMcp);
+    return this.catalog(session, preference, { tools: mcp ? this.delegation(session, preference) : "off", partners: [] }, known, replay, undefined,
+      false, mcp && !!session.delegatedFrom?.submitResult, this.questionCards(session) && (!!session.topicOf || mcp));
   }
 
   private catalog(session: Session, preference: boolean, run: Pick<LiveRun, "tools" | "partners">, known: Instruction[], replay?: Omit<Replay, "runId">,
