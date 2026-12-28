@@ -186,7 +186,7 @@ tenon session plugins "$SESSION_ID" --clear
 ```
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
-- 记忆按会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 记忆按项目或会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具，绑定可以来自会话自己，也可以来自它所属项目的 `pluginIds`（`UpdateProject` 修改，存在 `config.json`，对已有会话从下一轮起生效）。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。目录外只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。旧记录没有文件版本时，只在用户请求时核对 Codex 线程、工具编号、路径与原始返回记录。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
@@ -345,7 +345,7 @@ tenon session super-agent "$ROOT" --agent-approval follow --clear-role
 
 不带选项时查看完整会话。只修改传入的项，`superAgentSettings` 只列出覆盖值，两项都恢复默认后省略。审批默认 `follow`，跟随全局 `agent-approval` 的 `superAgent` 开关。`on` 和 `off` 优先于全局设置。本机和跨机子任务都看直接上级的有效开关。关闭时正在判断的审批立即交给人。派出更高权限会话仍须用户授权。
 
-角色说明默认留空，不注入。`--role` 和 `--role-file` 二选一，按 UTF-8 读取文件，保留首尾空白和换行。最多 4000 个 Unicode 码点，空串和纯空白无效，用 `--clear-role` 清空。已送达的说明在当前上下文内保持原样，更换上下文后按新设置发送。
+长期要求默认留空，不注入。`--role` 和 `--role-file` 二选一，按 UTF-8 读取文件，保留首尾空白和换行。最多 4000 个 Unicode 码点，空串和纯空白无效，用 `--clear-role` 清空。已送达的说明在当前上下文内保持原样，更换上下文后按新设置发送。
 
 本机和已配对用户修改前须协商 `superAgentSettings`。会话须直接绑定声明 `coordinator` 的插件。停用后仍可修改，解绑后只保留设置，重新绑定并启用后生效。MCP、插件和 daemon 间连接不能修改。
 
@@ -571,7 +571,7 @@ tenon instructions set --base off
 | 提问卡说明 | `tenon` / `questionCards` | 开启提问卡的普通对话和 Super Agent 主对话，约 40 tokens。话题已有说明，不重复注入 |
 | 搭档 `@` 说明 | `tenon` / `partnerMentions` | 用户在这个会话里 `@` 过搭档，约 105 tokens，没有 `@` 时为 0 |
 | 插件说明 | `plugin:<id>` / `instructions` | 会话启用的插件声明了 `session.instructions` 时 |
-| Super Agent 角色说明 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
+| Super Agent 长期要求 | `plugin:<id>` / `roleInstructions` | 紧跟该协调插件的内置说明。仅给直接绑定且启用的总管，派出的子会话和话题不继承。默认增加 0 tokens，填写后按原文 Unicode 码点数除以 4 向上取整，单列并计入总量，不返回正文 |
 
 | harness | 送达方式 |
 | --- | --- |

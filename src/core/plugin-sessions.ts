@@ -1,13 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { EndStatus, GetDelegationTree, GetSnapshot, OpenPluginPanel, PluginContext, PluginManifest, Session, StreamData, Subscribe, PluginActivityItem } from "@tenonade/protocol";
+import type { EndStatus, GetDelegationTree, GetSnapshot, OpenPluginPanel, PluginContext, PluginManifest, StreamData, Subscribe, PluginActivityItem } from "@tenonade/protocol";
 import { fail } from "./errors.js";
 import type { Store } from "../storage/store.js";
 import type { Core } from "./core.js";
 import type { ActiveTurn } from "./runs.js";
-
-export function bound(session: Session, pluginId: string) {
-  return session.plugins?.find(p => p.pluginId === pluginId);
-}
 
 /** 插件看到的任务和目录只由宿主填写。子会话沿用上级任务的工作目录。 */
 export function pluginContext({ store, runs }: Core,
@@ -37,12 +33,12 @@ export async function readSession(core: Core, pluginId: string, command: GetSnap
     const root = path.length === 1 ? owner : store.session(path[0]!);
     // 只有主对话当前绑定的协调插件能跨到话题。用任务 ID 查树时仍以话题为根。
     if (root.topicOf) {
-      const binding = bound(store.session(root.topicOf), pluginId);
+      const binding = store.session(root.topicOf).plugins?.find(p => p.pluginId === pluginId);
       if (binding && core.plugins.coordinates([binding])) return root;
     }
     // 用户打开了这个任务的面板或视图时，插件可以读它和它派出的任务。
     if (!core.plugins.viewing(pluginId, sessionId) && !path.some(id =>
-      bound(store.session(id), pluginId) || core.plugins.viewing(pluginId, id))) {
+      core.plugins.bound(store.session(id), pluginId) || core.plugins.viewing(pluginId, id))) {
       fail("PermissionDenied", "Session outside plugin scope");
     }
     return session;

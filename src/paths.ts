@@ -103,6 +103,8 @@ export function updateProject(file: string, deviceId: string, change: UpdateProj
     const { id, name } = change.group;
     config.projects[index].group = groupMembers(config, id)[0]?.group ?? { id, name: name.trim(), updatedAt: Date.now() };
   }
+  if (change.pluginIds?.length) config.projects[index].pluginIds = change.pluginIds;
+  else if (change.pluginIds) delete config.projects[index].pluginIds;
   const project = projectsFrom(config.projects, deviceId)[index]!;
   writePrivateJson(file, config);
   return { ...project, repository: repository(project.path) };
@@ -171,7 +173,7 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "color" | "group"> & { id?: string; path: string })[], deviceId: string): Project[] {
+function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "color" | "group" | "pluginIds"> & { id?: string; path: string })[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
@@ -181,6 +183,7 @@ function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "col
       type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
       ...(item.avatar && { avatar: item.avatar }), ...(item.color && { color: item.color }), ...(item.group && { group: item.group }),
+      ...(item.pluginIds && { pluginIds: item.pluginIds }),
     });
     if (project?.type !== "Project" || ids.has(project.id)) throw new Error("Invalid or duplicate project");
     ids.add(project.id);
