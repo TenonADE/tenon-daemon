@@ -100,9 +100,13 @@ async function listModels(server: AppServer, config: Fields) {
         const { id, name } = fields(row);
         if (typeof id === "string" && id && id !== "default") tiers.set(id, { id, label: String(name || id) });
       }
-      if (tiers.size) descriptors.push({
-        type: "select", id: "serviceTier", label: "Speed", options: [{ id: "default", label: "Standard" }, ...tiers.values()],
-      });
+      if (tiers.size) {
+        const options: [ModelOptionChoice, ...ModelOptionChoice[]] = [{ id: "default", label: "Standard" }, ...tiers.values()];
+        // 用户在 config 里写的是档位的名字，如 fast，目录里的 id 是 priority。
+        const chosen = config.service_tier ?? model.defaultServiceTier;
+        const defaultValue = options.find(({ id, label }) => id === chosen || label.toLowerCase() === chosen)?.id ?? "default";
+        descriptors.push({ type: "select", id: "serviceTier", label: "Speed", options, defaultValue });
+      }
       models.set(id, { id, label: String(model.displayName || id), optionDescriptors: descriptors });
     }
     cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;

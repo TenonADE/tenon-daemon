@@ -674,16 +674,16 @@ it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可�
 });
 
 it.each([
-  [{}, "first", "high"], [{ model: "second", model_reasoning_effort: "low" }, "second", "low"],
-  [{ model: "custom", model_reasoning_effort: "unknown" }, undefined, "high"],
-])("Codex 的默认模型和深度以实际生效的配置为准 %j", async (config, model, effort) => {
+  [{}, "first", "high", "priority"], [{ model: "second", model_reasoning_effort: "low", service_tier: "flex" }, "second", "low", "flex"],
+  [{ model: "custom", model_reasoning_effort: "unknown", service_tier: "fast" }, undefined, "high", "priority"],
+])("Codex 的默认模型、深度和速度以实际生效的配置为准 %j", async (config, model, effort, serviceTier) => {
   vi.stubEnv("CODEX_TEST_CONFIG", JSON.stringify(config));
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const f = fixture();
   const { registry, runtime } = testCore(f.driver, f.input.project);
   const { defaultModelId, models } = await registry.discover(runtime.id);
   expect(defaultModelId).toBe(model);
-  expect(models[0]!.optionDescriptors[0]).toMatchObject({ id: "effort", defaultValue: effort });
+  expect(models[0]!.optionDescriptors).toMatchObject([{ id: "effort", defaultValue: effort }, { id: "serviceTier", defaultValue: serviceTier }]);
 });
 
 it.each([
@@ -700,7 +700,7 @@ it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", a
   expect(runtime.models[0]?.optionDescriptors.find(d => d.id === "serviceTier")).toEqual({
     type: "select", id: "serviceTier", label: "Speed", options: [
       { id: "default", label: "Standard" }, { id: "priority", label: "Fast" }, { id: "flex", label: "Flex" },
-    ],
+    ], defaultValue: "priority",
   });
   expect(runtime.models[1]?.optionDescriptors).toEqual([]);
   const { id: sessionId } = await create();
