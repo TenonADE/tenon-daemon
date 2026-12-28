@@ -209,3 +209,13 @@ it("Codex 命令终稿修正增量，保留退出码和用量窗口，MCP 与搜
     { kind: "read", rawInput: ["p"], content: [{ type: "markdown", text: "OK" }, { type: "ref" }] },
   ]);
 });
+
+it("Codex 子线程没有原文时，回答的回显不当作任务", () => {
+  const mapper = new CodexItems("child");
+  const message = (id: string, text: string, clientId?: string) =>
+    [...mapper.item({ type: "userMessage", id, clientId, content: [{ type: "text", text }] }, true)];
+  message("echo", "yes", "answer");
+  expect(mapper.task).toBeUndefined();
+  message("input", "check docs");
+  expect(mapper.task).toBe("check docs");
+});

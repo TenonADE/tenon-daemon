@@ -8,7 +8,11 @@ import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
 
 interface Child {
+  /** 卡片的路由。首轮用线程 ID，再次派活时加上子轮 ID。 */
+  id: string;
+  ended?: boolean;
   request?: Request;
+  backgroundEnd?: (status: EndStatus) => Promise<void>;
   requests: Map<string | number, AbortController>;
   lane: CodexItems;
   parent?: string;
@@ -56,6 +60,7 @@ export class BackgroundChildren {
     const id = String(params.threadId);
     const child = this.pending.get(id);
     if (!child) return false;
+    if (!child.backgroundEnd) return true;
     const { lane, stream } = child;
     if (request !== undefined) {
       if (!child.request || params.turnId !== child.turnId) return false;
@@ -69,14 +74,13 @@ export class BackgroundChildren {
       const turn = method === "turn/completed" && fields(params.turn);
       if (turn && turn.id !== child.turnId) return false;
       const status = turn ? turnEnded(turn).status : "failed";
-      const result = lane.final ?? child.result;
-      this.pending.delete(id);
-      cancelRequests(child);
-      for (const event of lane.finish(status)) stream?.enqueue(event);
-      stream?.enqueue({ type: "ChildEnded", id, status, task: child.task ?? lane.task, result, route: child.parent,
-        agentName: child.agentName, durationMs: turn ? duration(turn.durationMs) : undefined });
-      child.close?.();
-      this.changed();
+      child.durationMs = turn ? duration(turn.durationMs) : undefined;
+      child.status = status;
+      const finish = child.backgroundEnd;
+      child.backgroundEnd = undefined;
+      void finish(status).catch(() => child.close?.()).finally(() => {
+        if (this.pending.delete(id)) this.changed();
+      });
     } else if (params.turnId === child.turnId) {
       for (const event of lane.read({ method, params })) stream?.enqueue(event);
     }
@@ -84,9 +88,9 @@ export class BackgroundChildren {
   }
 
   close(cancelled: boolean) {
-    for (const [id, child] of this.pending) {
+    for (const child of this.pending.values()) {
       cancelRequests(child);
-      if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id, status: "cancelled", task: child.task });
+      if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id: child.id, status: "cancelled", task: child.task });
       child.close?.();
     }
     this.pending.clear();
@@ -105,17 +109,20 @@ export class Children {
       existing.agentName ||= name;
       return;
     }
-    // 新版只有 subAgentActivity 时没有 prompt。先查子线程首条用户输入，再处理子线程的回调。
-    if (!task) {
-      const [first] = await this.history(id).catch(() => []);
-      if (Array.isArray(first?.items)) {
-        const input = first.items.find(item => item.type === "userMessage")?.content;
-        if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
-      }
-    }
-    const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
-    this.threads.set(id, child);
-    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id, agentName: name,
+    yield* this.start(id, id, parent, task, name);
+  }
+
+  // 已结束的子线程又被派活。上一张卡保留结果，新一轮另建一张。
+  *restart(thread: string, turnId: string): Generator<RuntimeEvent> {
+    const { parent, agentName } = this.threads.get(thread)!;
+    const open = [...this.threads.values()].some(child => child.id === parent && !child.ended);
+    yield* this.start(thread, thread + ":" + turnId, open ? parent : undefined, undefined, agentName);
+  }
+
+  private *start(thread: string, id: string, parent?: string, task?: string, name?: string): Generator<RuntimeEvent> {
+    const child: Child = { id, requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
+    this.threads.set(thread, child);
+    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: thread, agentName: name,
       watch: signal => new ReadableStream<RuntimeEvent>({
         start(controller) {
           child.stream = controller;
@@ -168,7 +175,7 @@ export class Children {
       for (const value of turn.items) {
         const item = fields(value);
         if (item.type === "userMessage") {
-          if (!child.task && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
+          if (!child.task && !item.clientId && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
             child.task = item.content.map(block => block.text).join("");
           }
         } else if (item.type === "agentMessage" && (!item.phase || item.phase === "final_answer") && typeof item.text === "string") {
@@ -180,8 +187,8 @@ export class Children {
         }
       }
     }
-    if (!child.task) {
-      const parent = await this.history(child.parent ?? this.root);
+    if (!child.task && child.id === id) {
+      const parent = await this.history(this.threadOf(child.parent) ?? this.root);
       for (const turn of parent) {
         if (!Array.isArray(turn.items)) continue;
         const spawn = turn.items.find(item => item.tool === "spawnAgent" && receivers(item).includes(id));
@@ -193,34 +200,50 @@ export class Children {
     }
   }
 
+  private threadOf(route?: string) {
+    return [...this.threads].find(([, child]) => child.id === route)?.[0];
+  }
+
   cancelRequests(keepRunning: boolean) {
     for (const child of this.threads.values()) if (!keepRunning || !continues(child)) cancelRequests(child);
   }
 
   async *finish(end: EndStatus, background: BackgroundChildren, request?: Request): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
-      child.task ||= child.lane.task;
-      child.result = child.lane.final ?? child.result;
+      if (child.ended) continue;
       if (end === "completed" && continues(child)) {
         child.request = request;
+        child.backgroundEnd = async status => {
+          for await (const event of this.complete(id, child, status)) child.stream?.enqueue(event);
+        };
         background.add(id, child);
         continue;
       }
-      if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
-        try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
-      }
-      const status = child.status ?? (end === "cancelled" ? "cancelled" : "failed");
-      if (child.result && !child.lane.final) {
-        yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
-      }
-      yield* child.lane.finish(status);
-      const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
-        agentName: child.agentName, durationMs: child.durationMs,
-        ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
-      if (child.stream) {
-        child.stream.enqueue(event);
-        child.close?.();
-      } else yield event;
+      yield* this.complete(id, child, end);
     }
+  }
+
+  // 子轮先于父轮结束。保留登记，避免 wait 和重复的活动通知再建卡。
+  async *complete(id: string, child: Child, end: EndStatus): AsyncGenerator<RuntimeEvent> {
+    if (child.ended) return;
+    child.task ||= child.lane.task;
+    child.result = child.lane.final ?? child.result;
+    if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
+      try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
+    }
+    child.ended = true;
+    cancelRequests(child);
+    const status = child.status ?? (end === "cancelled" ? "cancelled" : "failed");
+    if (child.result && !child.lane.final) {
+      yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
+    }
+    yield* child.lane.finish(status);
+    const event: RuntimeEvent = { type: "ChildEnded", id: child.id, status, task: child.task, result: child.result, route: child.parent,
+      agentName: child.agentName, durationMs: child.durationMs,
+      ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
+    if (child.stream) {
+      child.stream.enqueue(event);
+      child.close?.();
+    } else yield event;
   }
 }

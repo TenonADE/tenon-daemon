@@ -103,6 +103,7 @@ export class Dialogs {
     }
     drafts.push({ type: "ItemAdded", item });
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)));
+    if (!existing) this.timeline.toolAdded(route);
     const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });

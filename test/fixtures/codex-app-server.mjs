@@ -115,11 +115,47 @@ function turn(threadId, text, id) {
       process.once("message", () => item("completed", { ...cmd, status: "completed", exitCode: 0 }));
       break;
     }
+    case "child-async":
+    case "child-form": {
+      item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["sub"], prompt: "ask" });
+      notify("turn/started", { threadId: "sub", turn: { id: "q" } });
+      if (text === "child-form") {
+        ask("mcpServer/elicitation/request", { threadId: "sub", turnId: "q", serverName: "reports", mode: "form",
+          message: "Continue?", requestedSchema: { type: "object", properties: {} } });
+        break;
+      }
+      notify("item/completed", { threadId: "sub", turnId: "q", item: { type: "agentMessage", id: "async",
+        delivery: "async", questions: [{ title: "Continue?" }] } });
+      turns.set("sub", { turnId: "q", item: (stage, value) => notify("item/" + stage, { threadId: "sub", turnId: "q", item: value }),
+        finish: () => {
+          notify("item/completed", { threadId: "sub", turnId: "q", item: { type: "agentMessage", id: "r", text: "done" } });
+          notify("turn/completed", { threadId: "sub", turn: { id: "q", status: "completed" } });
+          finish("parent");
+        } });
+      break;
+    }
+    case "child-again": {
+      const child = (turnId, method, extra) => notify(method, { threadId: "sub", turnId, ...extra });
+      const reply = (turnId, text) => {
+        child(turnId, "item/completed", { item: { type: "agentMessage", id: "msg", text } });
+        child(turnId, "turn/completed", { turn: { id: turnId, status: "completed" } });
+      };
+      item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["sub"], prompt: "first task" });
+      child("one", "turn/started", { turn: { id: "one" } });
+      reply("one", "first result");
+      child("two", "turn/started", { turn: { id: "two" } });
+      child("two", "item/completed", { item: { type: "userMessage", id: "input", content: [{ type: "text", text: "second task" }] } });
+      requests.set(id, () => { reply("two", "second result"); finish("parent"); });
+      send({ method: "item/commandExecution/requestApproval", id,
+        params: { threadId: "sub", turnId: "two", itemId: "tool", command: "pwd", reason: "Check again" } });
+      break;
+    }
+    case "background-empty":
     case "background": {
       const cmd = { type: "commandExecution", id: "bg", processId: "391", command: "sleep 3", source: "unifiedExecStartup" };
       item("started", { ...cmd, status: "inProgress" });
       item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent",
-        receiverThreadIds: ["child"], prompt: "Check" });
+        receiverThreadIds: ["child"], prompt: text === "background" ? "Check" : null });
       const child = (method, extra) => notify(method, { threadId: "child", turnId: "sub", ...extra });
       child("turn/started", { turn: { id: "sub" } });
       finish("primary");
@@ -306,6 +342,8 @@ function receive(frame) {
     case "thread/read":
       if (!p.includeTurns) return reply({ thread: { id: p.threadId, environments: workspaces.has(p.threadId)
         ? [{ environmentId: "local", cwd: workspaces.get(p.threadId) }] : [] } });
+      if (p.threadId === "child") return reply({ thread: { id: p.threadId, turns: [{ id: "sub",
+        items: [{ type: "userMessage", id: "input", content: [{ type: "text", text: "real task" }] }] }] } });
       return reply({ thread: { id: p.threadId, turns: [{ id: "same", status: "completed",
         items: [{ type: "agentMessage", id: "msg", text: "second result from history", phase: "final_answer" }] }] } });
     case "thread/fork":

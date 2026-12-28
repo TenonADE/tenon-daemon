@@ -772,6 +772,63 @@ it("完全放开已生效但更新回执丢失，下一轮先续接受限线程�
   expect(store.lastRun(sessionId).id).not.toBe(previous.id);
 });
 
+it.each(["child-async", "child-form"])("子 Agent 首次提问就计数，回答后子轮可以紧接着结束 %s", async text => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id } = await create();
+  await call({ type: "SendTurn", sessionId: id, text });
+  const card = () => store.snapshot(id).items.find(i => i.type === "subagent")!;
+  await vi.waitFor(() => expect(card()).toMatchObject({ status: "running", toolCount: 1 }));
+  const sessionId = card().childSessionId;
+  const question = await vi.waitFor(() => {
+    const q = store.snapshot(sessionId).items.find(i => i.type === "question");
+    expect(q).toBeDefined();
+    return q!;
+  });
+  if (text === "child-form") return;
+  await call({ type: "AnswerQuestion", sessionId, questionId: question.id, answer: { selected: [], text: "yes" } });
+  await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(card()).toMatchObject({ status: "completed", result: "done" });
+  expect(store.snapshot(sessionId).items.find(i => i.type === "tool")).toMatchObject({ status: "completed" });
+});
+
+it("已完成的子 Agent 再次被派活时另建一张卡，新一轮的审批照常送达", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id } = await create();
+  await call({ type: "SendTurn", sessionId: id, text: "child-again" });
+  const cards = () => store.snapshot(id).items.filter(i => i.type === "subagent");
+  await vi.waitFor(() => expect(cards()).toMatchObject([
+    { status: "completed", task: "first task", result: "first result" }, { status: "running", taskPending: true, toolCount: 1 },
+  ]));
+  const sessionId = cards()[1]!.childSessionId;
+  const approval = await vi.waitFor(() => {
+    const item = store.snapshot(sessionId).items.find(i => i.type === "approval");
+    expect(item).toBeDefined();
+    return item!;
+  });
+  await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision: "allowOnce" });
+  await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(cards()).toMatchObject([
+    { status: "completed", task: "first task", result: "first result" },
+    { status: "completed", task: "second task", result: "second result" },
+  ]);
+});
+
+it("后台子线程没有启动原文时从原生历史补回任务", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background-empty" });
+  const snapshot = () => store.snapshot(sessionId);
+  await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  f.children[0]!.send("command");
+  f.children[0]!.send("child");
+  await vi.waitFor(() => expect(snapshot().items.find(i => i.type === "subagent")).toMatchObject({
+    status: "completed", task: "real task", result: "child result",
+  }));
+});
+
 it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开轮", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);
