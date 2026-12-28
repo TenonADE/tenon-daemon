@@ -51,6 +51,7 @@ it.each([["发布计划", "发布计划（分叉）"], ["Release plan", "Release
 
 it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算内前缀只随一次显式输入发送", async () => {
   const { store, driver, sessionId, fork, send, call, source } = await fixture();
+  driver.usageRequest = { at: 100, inputTokens: 2 };
   const first = await send(sessionId, "earlier");
   const throughSeq = store.highWater(sessionId);
   await send(sessionId, "later");
@@ -65,6 +66,7 @@ it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算
     readOnly: false, canDelegate: false, config: source.config, unattended: false,
     forkedFrom: { at, sessionId, throughSeq, method: "replay", replayBudgetTokens: 16000 } });
   expect(copy.forkedFrom!.replayedTokens).toBeGreaterThan(0);
+  expect(copy.forkedFrom).not.toHaveProperty("cache");
   expect(store.work.override(copy.id)).toBe(false);
   expect(store.events(copy.id, 0, 100).map(e => e.type)).toEqual(["SessionCreated", "RunStarted"]);
   expect(store.snapshot(copy.id).items).toEqual([]);
@@ -188,10 +190,12 @@ it("无项目委派分叉保持目录，断开父链，MCP 只能回读新会话
 
 it("精确标识绑定原 Run，重启后优先原生，不带回放预算", async () => {
   const { store, source, driver, send, core, project, file } = await fixture();
+  driver.usageRequest = { at: 100, inputTokens: 2 };
   const t = await send(source.id, "first");
   store.work.savePoint(t.id, "native-turn");
   const input = store.snapshot(source.id).items[0]!.id;
   store.work.savePoint(t.id, "native-input", "input");
+  driver.usageRequest = { at: 200, inputTokens: 3 };
   await send(source.id, "excluded");
   const previous = store.lastRun(source.id);
   await core.close();
@@ -207,11 +211,13 @@ it("精确标识绑定原 Run，重启后优先原生，不带回放预算", asy
     nativeSessionId: previous.nativeSessionId, boundaryId: "native-turn", latest: false,
   });
   expect(copy.title).toBe("first (fork)");
-  expect(copy.forkedFrom).toMatchObject({ method: "native", replayedTokens: 0 });
+  expect(copy.forkedFrom).toMatchObject({ method: "native", replayedTokens: 0, cache: { lastRequestAt: 100 } });
+  expect(next.store.snapshot(copy.id).usage).toBeUndefined();
   expect(copy.forkedFrom).not.toHaveProperty("replayBudgetTokens");
   expect(next.store.work.replay(copy.id)).toBeUndefined();
   const byItem = await next.call({ ...command, at: { kind: "item", id: input } });
   expect(byItem).toMatchObject({ forkedFrom: { method: "native" } });
+  expect(byItem).not.toHaveProperty("forkedFrom.cache");
   expect(forkSession).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ boundaryId: "native-input" }));
   await next.call({ type: "SendTurn", sessionId: copy.id, text: "continue" });
   await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toBe("continue"));

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  applyItemDelta, type ForkPoint, type ForkSession, type HistoryMessage, type Request, type Run,
+  applyItemDelta, type ForkCache, type ForkPoint, type ForkSession, type HistoryMessage, type Request, type Run,
   type Session, type SessionItem,
 } from "@tenonade/protocol";
 import type { Replay } from "../storage/collaboration.js";
@@ -19,6 +19,7 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
   const high = store.highWater(sessionId);
   let throughSeq = 0;
   let run: Run | undefined;
+  let cache: ForkCache | undefined;
   let target: SessionItem | undefined;
   let started = false;
   let interleaved = false;
@@ -27,7 +28,14 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
     if (!page.length) break;
     for (const event of page) {
       cursor = event.seq;
-      if (event.type === "RunStarted") run = event.run;
+      if (event.type === "RunStarted") {
+        if (run?.nativeSessionId !== event.run.nativeSessionId) cache = undefined;
+        run = event.run;
+      }
+      // 仅保留截点内的计时信息，不复制来源的 token 用量。
+      if (event.type === "UsageUpdated" && event.lastRequestAt !== undefined) {
+        cache = { lastRequestAt: event.lastRequestAt, cacheTtlSeconds: event.cacheTtlSeconds };
+      }
       if (at.kind === "turn") {
         if (event.type === "TurnStarted" && event.turn.id === at.id) started = true;
         if (started && event.type === "TurnEnded" && event.turnId === at.id) throughSeq = cursor;
@@ -58,7 +66,7 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
   }
   const turnId = at.kind === "turn" ? at.id : target?.turnId;
   const point = !interleaved && turnId && store.work.nativePoint(run.id, turnId, target?.id);
-  return { throughSeq, prefix, run, point };
+  return { throughSeq, prefix, run, point, cache };
 }
 
 /** 已打开、尚未提交的新会话。prefix 是它从来源带来的历史。 */
@@ -73,8 +81,8 @@ async function openFork(runs: Runs, session: Session, sessionId: string, at: For
   preference: boolean, replayBudgetTokens = 16_000): Promise<Opened> {
   const { store } = runs;
   const source = store.session(sessionId);
-  const { throughSeq, prefix, run, point } = capture(store, sessionId, at);
-  session.forkedFrom = { sessionId, at, throughSeq, method: "native", replayedTokens: 0 };
+  const { throughSeq, prefix, run, point, cache } = capture(store, sessionId, at);
+  session.forkedFrom = { sessionId, at, throughSeq, method: "native", replayedTokens: 0, ...(cache && { cache }) };
   if (point && !run.peerId && !source.remote && !session.remote && run.runtimeId === session.runtimeId) {
     const live = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
     if (live) return { live, prefix };
