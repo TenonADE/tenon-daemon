@@ -11,23 +11,26 @@ export type Fields = Record<string, unknown>;
 type RequestId = number | string;
 export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 
+// Windows 直接运行原生程序。npm 包同时支持全局安装和提升到上级目录的依赖。
+function windowsBinaries(name: string) {
+  if (/\.exe$/i.test(name)) return [name];
+  const choices = [name + ".exe"];
+  if (name === "codex") {
+    for (const root of ["@openai/codex/node_modules/@openai/codex-win32-x64", "@openai/codex-win32-x64", "@openai/codex"]) {
+      const vendor = "node_modules/" + root + "/vendor/x86_64-pc-windows-msvc/";
+      choices.push(vendor + "bin/codex.exe", vendor + "codex/codex.exe");
+    }
+  }
+  if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
+    "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe");
+  return choices;
+}
+
 export function executable(name: string, path = process.env.PATH ?? "") {
+  const choices = process.platform === "win32" ? windowsBinaries(name) : [name];
   for (const directory of path.split(delimiter)) {
     if (!directory) continue;
     const dir = process.platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory;
-    // npm 的 Windows shim 是批处理，不能当二进制直接 spawn。优先原生程序，复用 npm 包内自带的 exe。
-    const choices = [name];
-    if (process.platform === "win32" && !/\.exe$/i.test(name)) {
-      choices.length = 0;
-      choices.push(name + ".exe");
-      if (name === "codex") {
-        const vendor = "vendor/x86_64-pc-windows-msvc/codex/codex.exe";
-        choices.push("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/" + vendor,
-          "node_modules/@openai/codex-win32-x64/" + vendor, "node_modules/@openai/codex/" + vendor);
-      }
-      if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
-        "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe");
-    }
     for (const candidate of choices) {
       const binary = resolve(dir, candidate);
       try {
