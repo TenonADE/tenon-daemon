@@ -6,7 +6,8 @@ import { Client } from "../api/client.js";
 import { RequestError } from "../core/errors.js";
 import { nodeEnv } from "../node.js";
 import { Logs } from "../logging/index.js";
-import { defaultHome, paths } from "../paths.js";
+import { defaultHome, paths, proxySettings } from "../paths.js";
+import { useSystemProxy } from "../runtime/proxy.js";
 import { alive } from "../update/job.js";
 import { readEntries } from "../update/state.js";
 import { serviceInstalled } from "./service.js";
@@ -14,6 +15,7 @@ import { loadShellEnv } from "./shell-env.js";
 
 async function bootstrap(shellEnv: boolean) {
   if (shellEnv) await loadShellEnv();
+  if (process.platform === "darwin") useSystemProxy(() => proxySettings(paths().config).system);
   const { startDaemon } = await import("../api/server.js");
   const { localClaudeDrivers } = await import("../runtime/claude/index.js");
   const { localCodexDrivers } = await import("../runtime/codex/index.js");

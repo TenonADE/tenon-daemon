@@ -196,6 +196,8 @@ tenon session plugins "$SESSION_ID" --clear
 
 `runtime list` 立即输出目录快照。Claude、Codex、agy、Grok、Cursor 和 Pi 即使没有安装也有固定 ID。`discovering` 表示正在探测，`ready` 表示探测成功，`not-installed` 表示未安装，`not-logged-in` 表示原生确认未登录，`failed` 附单行 `discoveryError`。能读到时返回 `cliVersion`。重复列出目录不会重试，`runtime refresh` 只刷新指定 ID，并发调用共用一次探测。新建会话、委派和交接只等待目标驱动。
 
+内置 CLI 按 `PATH` 顺序查找。用 `--shell-env` 启动时，还会在 `PATH` 末尾补上常见安装目录，例如 `~/.local/bin`、mise shims、Homebrew、`~/.claude/local` 和 `~/.gemini/bin`。第一个程序探测失败，且 `--version` 不能正常退出时，改用下一个能运行的，会话、额度查询和更新都沿用它。每次探测都会重新选择，前面的恢复后换回。全都运行不了时报 `failed`，不报 `not-installed`。桌面应用自带的 CLI 不在查找范围内。
+
 `defaultModelId` 是不选模型时会用的模型，总是 `models` 中某项的 ID，只在探测时读取，不另起进程或请求：Claude 取 `ANTHROPIC_MODEL` 或用户 `settings.json`，都没有时用清单的默认项；Codex 取用户 `config.toml` 顶层的 `model`，没有时用目录默认项，设了 `profile` 时不给；Pi 取用户 `settings.json` 的 `defaultProvider` 与 `defaultModel`；agy 和 Grok 取 ACP 会话的当前模型。Cursor 的只读目录没有当前模型，不提供默认值。读不到或不在清单中就不给。项目级配置不计入。
 
 目标不可用会分别报 `RuntimeNotInstalled`、`RuntimeNotLoggedIn` 或 `RuntimeDiscoveryFailed`。
@@ -632,7 +634,7 @@ tenon service uninstall
 - macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。新版登录项不再重定向到 `daemon.log`。已有登录项在重新安装后生效，原文件保留。
 - 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志目录）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
 - 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
-- macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
+- macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。没有代理变量时，Agent CLI 另取[系统代理](#系统代理)。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
 - `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，Claude 还在后台跑的命令和任务，以及插件用 `keepAlive` 报告的后台工作，例如终端面板里还在跑的命令。旧版 daemon 答不上来时按忙处理。
 - `tenon daemon stop --if-idle` 由 daemon 在同一步里判断并停止。忙时不停，输出当前状态，装成服务时也能用。桌面端更换或退出时先用它，用户确认后才用 `--force`。
 
@@ -789,6 +791,31 @@ Cursor 套餐查询只读取 Cursor CLI 的登录凭据（macOS 钥匙串，其�
 Tenon 只在后台探测、版本和登录检查、额度查询、更新检查和独立命名时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
 
 `Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。
+
+## 系统代理
+
+```sh
+tenon proxy status
+tenon proxy set --system off
+```
+
+在 macOS 上启动 Agent CLI 时（会话、续接、探测、登录检查、额度、命名和更新等），`src/runtime/discovery.ts` 的 `agentEnv` 按以下顺序决定代理：
+
+1. 环境里已有 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（不分大小写）中的任何一个，或 Claude 用户设置的 `env`、Pi 设置的 `httpProxy` 里写了代理，就以它为准，不读系统代理。
+2. 开关打开时用 `scutil --proxy` 读取当前的系统代理，每次启动都重新读，约几毫秒。HTTP、HTTPS、SOCKS 分别写入 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，大小写各一份。`NO_PROXY` 含 `localhost`、`127.0.0.1`、`::1` 和系统设置里的例外列表，`*.local` 写成 `.local`。
+3. 开关关闭、系统代理没开、读取失败或超过 1 秒时，不加任何变量。
+
+- 开关默认打开，存于 `config.json` 的 `proxy.system`，改动对之后启动的 CLI 生效。用户客户端协商 `proxySettings` 后可用 `GetProxySettings`、`SetProxySettings { system }` 读写，MCP 和 peer 不可用，其他系统上不提供。
+- 不支持自动代理配置（PAC），这种情况要自己设置代理变量。只开了 SOCKS 时，能否生效取决于 CLI 是否支持 `ALL_PROXY`。
+- 除了 Agent CLI，daemon 自己只有三处请求使用：首次下载 Claude Agent SDK、查询 CLI 最新版本、查询 Cursor 额度。中继、局域网、配对、直连、git、终端面板和插件不使用。远程执行时每台电脑用自己的代理，不互相传递。
+- 地址可能含账号密码，不写日志，不进协议、错误信息和数据库。
+
+daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次请求重新取代理：
+
+- 来源和上面的顺序相同，只是不看 Claude、Pi 自己的设置。关掉开关只影响系统代理，环境变量照常使用。先取 `HTTPS_PROXY`，没有时取 `ALL_PROXY`，同名时小写优先，没写协议的按 `http://` 处理。
+- `NO_PROXY` 支持 `*` 和按域名后缀匹配，`cursor.sh`、`.cursor.sh`、`*.cursor.sh` 效果相同。
+- 只支持 HTTP 和 HTTPS 代理，支持账号密码。请求走 CONNECT 隧道，证书照常校验，代理只看得到主机名，看不到 Cursor 令牌。
+- 只有 SOCKS、只有 `HTTP_PROXY`、地址写错或没有代理时，用 `fetch` 直连。代理连不上或拒绝时请求失败，不改为直连。
 
 ## 原生会话与权限
 

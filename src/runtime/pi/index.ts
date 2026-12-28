@@ -10,7 +10,7 @@ import type { NativeFork, OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, 
 import { turnError } from "../failure.js";
 import { encodeImages } from "../images.js";
 import { choices, tool } from "../items.js";
-import { cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
+import { agentEnv, cliVersion, localDriver, probeEnv, runCli } from "../discovery.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { agentDir, catalog, modelId, PiConfig } from "./config.js";
 import { Continuations } from "../continuations.js";
@@ -49,7 +49,7 @@ function dialog(frame: Fields) {
 export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
   function start(cwd: string, args: string[], env?: NodeJS.ProcessEnv, connect?: (child: ChildProcess) => void) {
     const argv = ["--mode", "rpc", ...args];
-    const child = launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true,
+    const child = launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env: agentEnv("pi", env), detached: true,
       stdio: ["pipe", "pipe", "pipe", ...(connect ? ["ipc" as const] : [])] }) as ChildProcessWithoutNullStreams;
     connect?.(child);
     const rpc = new Stdio(child, "Pi");
@@ -221,7 +221,7 @@ export function localPiDrivers(path?: string) {
 // 空模型目录本身不说明认证状态。只查原生就绪信息，不取凭据或刷新令牌。
 async function missingLogin(binary: string, provider: string, signal: AbortSignal) {
   try {
-    await runCli(binary, ["auth", "check", "--provider", provider, "--json", "--no-refresh"], { signal, env: probeEnv("pi"), timeout: 10_000 });
+    await runCli("pi", binary, ["auth", "check", "--provider", provider, "--json", "--no-refresh"], { signal, timeout: 10_000 });
     return false;
   } catch (error) {
     const { code, stdout } = error as { code?: number; stdout?: string };

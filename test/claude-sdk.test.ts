@@ -22,6 +22,7 @@ it("下载版本和校验值与开发依赖、锁文件一致", () => {
 it("没有 CLI 时不下载，并发探测共用下载，校验失败保留旧版并允许重试", async () => {
   const home = tempHome();
   vi.stubEnv("TENON_HOME", home);
+  vi.stubEnv("no_proxy", "*");
   const download = vi.fn().mockResolvedValueOnce(new Response("invalid"))
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
   vi.stubGlobal("fetch", download);

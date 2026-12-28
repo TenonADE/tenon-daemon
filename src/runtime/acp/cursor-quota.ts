@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import type { QuotaWindow } from "@tenonade/protocol";
-import { runCli } from "../discovery.js";
+import { run } from "../discovery.js";
+import { proxyFetch } from "../proxy.js";
 import { object, string } from "../stdio.js";
 
 const endpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
@@ -14,7 +15,7 @@ async function readToken(signal: AbortSignal) {
   let token: string | undefined;
   try {
     if (os === "darwin") {
-      const { stdout } = await runCli("/usr/bin/security", [
+      const { stdout } = await run("/usr/bin/security", [
         "find-generic-password", "-s", "cursor-access-token", "-a", "cursor-user", "-w",
       ], { signal, timeout: 2000 });
       token = stdout.trim();
@@ -49,7 +50,7 @@ export async function refreshCursorQuota(signal: AbortSignal): Promise<QuotaWind
   signal.throwIfAborted();
   let response: Response;
   try {
-    response = await fetch(endpoint, {
+    response = await proxyFetch(endpoint, {
       method: "POST", signal, redirect: "error", body: "{}",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
     });

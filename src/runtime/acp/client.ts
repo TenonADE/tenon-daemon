@@ -7,7 +7,7 @@ import { fail, RequestError } from "../../core/errors.js";
 import type { NativeCommand, NativeFork, OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { turnError } from "../failure.js";
 import type { Continuations } from "../continuations.js";
-import { probeEnv } from "../discovery.js";
+import { agentEnv, probeEnv } from "../discovery.js";
 import { encodeImages } from "../images.js";
 import { object, Stdio, string, TurnInbox, untilAbort, type Fields, type Launch } from "../stdio.js";
 import { externalSessions, externalTurns, type SessionLog } from "./external.js";
@@ -142,7 +142,7 @@ function start(options: Options, cwd: string, discover: boolean, tools?: string[
   const { harness, command, args, launch } = options;
   const argv = Array.isArray(args) ? [...args] : args(tools, remote, full);
   if (full) argv.push(options.fullAccessFlag!);
-  const env = discover ? probeEnv(harness) : undefined;
+  const env = agentEnv(harness, discover ? probeEnv(harness) : undefined);
   return new Stdio(launch ? launch(cwd, argv, env) : spawn(command, argv, { cwd, env, detached: true }), "ACP", harness);
 }
 

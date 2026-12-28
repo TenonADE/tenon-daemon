@@ -9,7 +9,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, agentApproval, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -261,6 +261,7 @@ export class Core {
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
+      case "GetProxySettings": return proxySettings(this.runs.config);
       case "ListPartners": return { type: "PartnerList", partners: readPartners(this.runs.config) };
       case "PreviewHandoff": {
         const session = this.store.session(command.sessionId);
@@ -424,6 +425,11 @@ export class Core {
       }
       case "SetInstructionSettings": {
         const result = instructionSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
+      case "SetProxySettings": {
+        const result = proxySettings(this.runs.config, command);
         this.store.commitBatch([], { request, result });
         return result;
       }

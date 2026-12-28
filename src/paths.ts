@@ -10,7 +10,7 @@ import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, decodeMessage, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
-  type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetContextSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetProxySettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { protectDirectory } from "./windows.js";
@@ -249,6 +249,18 @@ export function instructionSettings(file: string, change?: Omit<SetInstructionSe
     writePrivateJson(file, config);
   }
   return { type: "InstructionSettings" as const, ...settings };
+}
+
+/** 启动 Agent CLI 时是否带上 macOS 的系统代理。 */
+export function proxySettings(file: string, change?: Pick<SetProxySettings, "system">) {
+  const config = readConfig(file);
+  if (change) {
+    config.proxy = { system: change.system };
+    writePrivateJson(file, config);
+  }
+  const { system = true } = config.proxy ?? {};
+  if (typeof system !== "boolean") throw new Error("Invalid proxy configuration");
+  return { type: "ProxySettings" as const, system };
 }
 
 /** 每个 Runtime 的常用模型，按 Runtime ID 存。 */

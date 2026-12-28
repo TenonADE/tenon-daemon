@@ -14,7 +14,7 @@ import { logging } from "../../logging/index.js";
 import { CancelDeadline, killTree } from "../cancel.js";
 import type { OpenSession, RemoteHost, RuntimeDriver, RuntimeEvent, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { allowedNames, allowsTenonCall } from "../tenon-tools.js";
-import { localDriver, probeEnv } from "../discovery.js";
+import { agentEnv, localDriver, probeEnv } from "../discovery.js";
 import { elicit } from "../elicitation.js";
 import { encodeImages } from "../images.js";
 import { tool } from "../items.js";
@@ -101,7 +101,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     const { query } = await sdkFor(signal);
     const prompt = new PassThrough({ objectMode: true });
     const options: Options = {
-      pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), persistSession: false,
+      pathToClaudeCodeExecutable, cwd, env: agentEnv("claude", probeEnv("claude")), persistSession: false,
       settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, settingsDelivery: "initialize",
     };
     const sdk = query({ prompt, options: remote ? remoteOptions(options) : options });
@@ -162,7 +162,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       signal.addEventListener("abort", abort, { once: true });
       try {
         const sdk = query({ prompt: data, options: {
-          pathToClaudeCodeExecutable, cwd, env: probeEnv("claude"), abortController,
+          pathToClaudeCodeExecutable, cwd, env: agentEnv("claude", probeEnv("claude")), abortController,
           model, systemPrompt: instructions, maxTurns: 1, title: "Tenon Assist", persistSession: false,
           // 保留用户 env 和 apiKeyHelper 认证。安全模式关闭用户定制，正文不展开文件引用或命令。
           settingSources: ["user"], verbatimPrompts: true, tools: [], permissionMode: "dontAsk", strictMcpConfig: true,
@@ -193,7 +193,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       const { query } = await sdkFor(signal);
       const prompt = new PassThrough({ objectMode: true });
       const sdk = query({ prompt, options: {
-        pathToClaudeCodeExecutable, env: probeEnv("claude"), persistSession: false, settingSources: ["user"],
+        pathToClaudeCodeExecutable, env: agentEnv("claude", probeEnv("claude")), persistSession: false, settingSources: ["user"],
         systemPrompt: { type: "preset", preset: "claude_code" },
       } });
       try {
@@ -451,7 +451,7 @@ class ClaudeSession implements RuntimeSession {
     const options: Options = {
       pathToClaudeCodeExecutable: this.binary, cwd: this.cwd, additionalDirectories: this.additionalDirectories,
       spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
-        const subprocess = spawn(command, args, { cwd, env, signal, windowsHide: true, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+        const subprocess = spawn(command, args, { cwd, env: agentEnv("claude", env), signal, windowsHide: true, detached: true, stdio: ["pipe", "pipe", "ignore"] });
         const logger = logging.getStore()?.logger;
         subprocess.once("error", err => logger?.error({ harness: "claude", err }, "Harness process error"));
         subprocess.once("exit", (code, signal) => {

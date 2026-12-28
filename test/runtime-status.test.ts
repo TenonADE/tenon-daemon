@@ -3,7 +3,9 @@ import { once } from "node:events";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { localDriver, runCli } from "../src/runtime/discovery.js";
+import type { OpenSession, RuntimeSession } from "../src/runtime/driver.js";
 import { RuntimeRegistry } from "../src/runtime/registry.js";
 import { localClaudeDrivers } from "../src/runtime/claude/index.js";
 import { createGrokDriver, localAcpDrivers } from "../src/runtime/acp/index.js";
@@ -165,6 +167,86 @@ echo '{"type":"response","id":"2","success":true,"data":{"models":[]}}'
 cat >/dev/null
 `, { mode: 0o700 });
   expect(await registry.discover(id, true)).toMatchObject({ id, discoveryStatus: "not-logged-in", models: [], cliVersion: "1.10.0" });
+});
+
+// 每个参数是 PATH 中一个目录里的 demo 程序，calls 按“目录序号 参数”记录启动过的进程。
+function installed(...programs: string[]) {
+  const dirs = programs.map(() => tempHome());
+  const files = dirs.map(dir => join(dir, "demo"));
+  const log = join(dirs[0]!, "calls");
+  const write = (index: number, program: string) => writeFileSync(files[index]!, program.replace("LOG", `echo "${index} $1" >> '${log}'`), { mode: 0o700 });
+  programs.forEach((program, index) => write(index, program));
+  const opened: string[] = [];
+  const driver = localDriver("demo", binary => ({
+    harness: "demo", accountId: "default", capabilities: new FakeRuntime().capabilities,
+    async discover(signal) {
+      await runCli("demo", binary, ["probe"], { signal });
+      return { models: [], cliVersion: "1.2.3" };
+    },
+    async startSession() { opened.push(binary); return {} as RuntimeSession; },
+    async resumeSession() { opened.push(binary); return {} as RuntimeSession; },
+  }), dirs.join(":"));
+  const registry = new RuntimeRegistry("host");
+  onTestFinished(() => registry.close());
+  const { id } = registry.register(driver);
+  const calls = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  return { driver, files, write, opened, calls, discover: () => registry.discover(id, true) };
+}
+
+const working = "#!/bin/sh\nLOG\n";
+const broken = "#!/bin/sh\nLOG\nexit 1\n";
+
+it.each([
+  ["shim 没有激活的版本", broken],
+  ["不是本机能执行的格式", "\0\0\0\0"],
+  ["解释器已删除", "#!/missing/node\n"],
+])("PATH 里第一个程序%s时改用下一个，会话和更新检查沿用同一个", async (_name, program) => {
+  const { driver, files, write, opened, calls, discover } = installed(program, working);
+  expect(await discover()).toMatchObject({ discoveryStatus: "ready", cliVersion: "1.2.3" });
+  expect(driver.cli!()).toBe(files[1]);
+  await driver.startSession({} as OpenSession);
+  await driver.resumeSession!({} as OpenSession, "native");
+  expect(opened).toEqual([files[1], files[1]]);
+  expect(calls().filter(call => call.startsWith("1"))).toEqual(["1 --version", "1 probe"]);
+  // 前面的修好后，刷新时换回来。
+  write(0, working);
+  expect(await discover()).toMatchObject({ discoveryStatus: "ready" });
+  expect(driver.cli!()).toBe(files[0]);
+});
+
+it("所有程序都运行不了时报探测失败，不报未安装", async () => {
+  const { driver, files, discover } = installed(broken, broken);
+  const result = await discover();
+  expect(result).toMatchObject({ discoveryStatus: "failed", discoveryError: expect.stringContaining(files[0]!) });
+  expect(driver.cli!()).toBe(files[0]);
+});
+
+it("第一个程序能用或只有一个程序时，不多启动进程", async () => {
+  const both = installed(working, working);
+  await both.discover();
+  await both.discover();
+  expect(both.calls()).toEqual(["0 probe", "0 probe"]);
+  const only = installed(broken);
+  expect(await only.discover()).toMatchObject({ discoveryStatus: "failed" });
+  // 探测失败后由目录读一次版本，原来就有。
+  expect(only.calls()).toEqual(["0 probe", "0 --version"]);
+});
+
+it("程序能运行但探测失败时如实报错，不换下一个", async () => {
+  const { driver, files, calls, discover } = installed("#!/bin/sh\nLOG\n[ \"$1\" = --version ]\n", working);
+  expect(await discover()).toMatchObject({ discoveryStatus: "failed" });
+  expect(driver.cli!()).toBe(files[0]);
+  expect(calls().some(call => call.startsWith("1"))).toBe(false);
+});
+
+it("关闭时停止查找下一个程序", async () => {
+  const { driver, calls } = installed("#!/bin/sh\nLOG\n[ \"$1\" = --version ] && exec /bin/sleep 30\nexit 1\n", working);
+  const abort = new AbortController();
+  const result = expect(driver.discover!(abort.signal)).rejects.toThrow("closed");
+  await vi.waitFor(() => expect(calls()).toContain("0 --version"));
+  abort.abort(new Error("closed"));
+  await result;
+  expect(calls()).toEqual(["0 probe", "0 --version"]);
 });
 
 it("只刷新指定 Runtime，同 ID 复用在途探测并推送前后状态", async () => {

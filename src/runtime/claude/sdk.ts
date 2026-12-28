@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { paths, privateDirectory } from "../../paths.js";
+import { proxyFetch } from "../proxy.js";
 import { executable } from "../stdio.js";
 
 export type ClaudeSdk = typeof import("@anthropic-ai/claude-agent-sdk");
@@ -14,7 +15,7 @@ export const integrity = "sha512-hdFaGUX33nWSO+jr3wkwv48JOYfmWsyetA6u6HB5P9ig925
 const url = `https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-${version}.tgz`;
 
 async function download() {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const response = await proxyFetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok || !response.body) throw new Error(`npm registry HTTP ${response.status}`);
   const chunks: Uint8Array[] = [];
   let size = 0;
