@@ -122,7 +122,12 @@ export function program() {
   daemon.command("status").action(async () => print(await status()));
   daemon.command("stop").option("--force", "Stop even when installed as a service, until the next login")
     .option("--if-idle", "Stop only when no work is running, otherwise leave it running and print its status")
-    .action(async ({ force, ifIdle }) => print(await stop({ force, idle: ifIdle })));
+    .addOption(new Option("--expected-pid <pid>").hideHelp())
+    .action(async ({ force, ifIdle, expectedPid }) => {
+      const pid = expectedPid === undefined ? 0 : Number(expectedPid);
+      if (expectedPid !== undefined && (!Number.isSafeInteger(pid) || pid < 2)) throw new Error("Invalid daemon PID");
+      print(await stop({ force, idle: ifIdle, expectedPid: pid }));
+    });
 
   // 由系统的一次性任务运行，执行 daemon 已受理的更新。
   cli.command("update-worker", { hidden: true }).action(runUpdate);

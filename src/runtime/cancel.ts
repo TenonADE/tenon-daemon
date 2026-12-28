@@ -42,6 +42,10 @@ export function processes() {
  */
 export function killTree(child: ChildProcess, keep?: Set<number>) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32" && !keep) {
+    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, timeout: 3000 });
+    return;
+  }
   // 只在强制取消时取一次快照，先处理后代，避免父进程退出后失去归属关系。
   const children = processes();
   const descendants = new Set(children.get(child.pid)?.filter(pid => !keep?.has(pid)));

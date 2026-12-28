@@ -13,7 +13,8 @@ import {
   type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetProxySettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
-import { checkRelayUrl, DEFAULT_RELAY_URL, normalizeRelayUrl } from "@tenonade/protocol/connection";
+import { protectDirectory } from "./windows.js";
+import { windowsPipe, checkRelayUrl, DEFAULT_RELAY_URL, normalizeRelayUrl } from "@tenonade/protocol/connection";
 import { repository } from "./workspaces/metadata.js";
 
 export const defaultHome = () => process.env.TENON_HOME || join(homedir(), ".tenon");
@@ -23,9 +24,9 @@ export function paths(home = defaultHome()) {
   const run = join(root, "run");
   const data = join(root, "data");
   const keys = join(root, "keys");
-  const socket = join(run, "daemon.sock");
+  const socket = process.platform === "win32" ? windowsPipe(root) : join(run, "daemon.sock");
   // macOS 的 sockaddr_un.sun_path 还要留一个 NUL，避免 Node 截短后连到其他端点。
-  if (Buffer.byteLength(socket) > (process.platform === "darwin" ? 103 : 107)) {
+  if (process.platform !== "win32" && Buffer.byteLength(socket) > (process.platform === "darwin" ? 103 : 107)) {
     throw new Error("TENON_HOME is too long for a Unix socket");
   }
   return {
@@ -128,6 +129,7 @@ export function updateProjectGroup(file: string, { groupId, name }: UpdateGroup)
 export function privateDirectory(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
+  if (process.platform === "win32") return protectDirectory(path);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.()) throw new Error(`Unsafe directory: ${path}`);
   chmodSync(path, 0o700);
 }
@@ -152,7 +154,9 @@ export function checkScratch(file: string, project: Project) {
     if (!["scratch", "agents"].some(kind => root === join(dirname(file), kind)) || project.id !== "scratch:" + basename(project.path)) throw new Error();
     for (const path of [root, project.path]) {
       const stat = lstatSync(path);
-      if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error();
+      if (!stat.isDirectory()) throw new Error();
+      if (process.platform === "win32") protectDirectory(path);
+      else if (stat.uid !== process.getuid?.() || (stat.mode & 0o077)) throw new Error();
     }
   } catch {
     fail("WorkspaceUnavailable", "Private workspace is missing or unsafe");

@@ -67,10 +67,10 @@ export async function startDetached(shellEnv = false, updating = false) {
     if (current.running) return { running: true, pid: current.pid };
   }
   const child = fork(new URL("../cli.js", import.meta.url), ["daemon", "start", ...(shellEnv ? ["--shell-env"] : [])], {
-    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
+    detached: true, windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, ...nodeEnv },
   });
   const ready = Promise.withResolvers<void>();
-  const timer = setTimeout(() => ready.reject(new Error("Daemon start timed out")), 15_000);
+  const timer = setTimeout(() => ready.reject(new Error("Daemon start timed out")), process.platform === "win32" ? 45_000 : 15_000);
   child.once("error", ready.reject);
   child.once("exit", code => ready.reject(new Error(`Daemon exited before ready (${code})`)));
   child.once("message", message => {
@@ -124,15 +124,18 @@ export async function status() {
 }
 
 /** idle：由 daemon 判断并停止，有工作在进行时不停，返回当前状态。 */
-export async function stop({ force = false, idle = false } = {}) {
+export async function stop({ force = false, idle = false, expectedPid = 0 } = {}) {
   if (!force && !idle && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
-  if (idle) {
-    if (current.busy) return current;
+  if (expectedPid && expectedPid !== current.pid) return current;
+  if (idle || process.platform === "win32") {
+    // Windows 的 SIGTERM 会跳过 daemon.close()，改由后台自己清理任务和插件。
+    const interrupt = force && !idle;
+    if (current.busy && !interrupt) return current;
     const client = await Client.connect(paths().socket);
     try {
-      await client.request({ type: "StopDaemon" });
+      await client.request({ type: "StopDaemon", ...(interrupt && { forcePid: current.pid }) });
     } catch (error) {
       if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "DaemonBusy") {
         return { ...current, busy: true };

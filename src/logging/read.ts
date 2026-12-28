@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 import type { LogData } from "@tenonade/protocol";
@@ -11,9 +11,13 @@ function collect(paths: string[], now: number) {
   for (const path of paths) {
     let fd;
     try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Windows 的日志目录已限制为当前用户。系统没有 O_NOFOLLOW，核对打开前后的文件标识。
+      const entry = process.platform === "win32" ? lstatSync(path) : undefined;
+      if (entry && !entry.isFile()) continue;
+      fd = openSync(path, entry ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW);
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.()) continue;
+      if (!stat.isFile() || stat.nlink !== 1) continue;
+      if (entry ? entry.dev !== stat.dev || entry.ino !== stat.ino : stat.uid !== process.getuid?.()) continue;
       const lines = readFileSync(fd, "utf8").split("\n");
       // 正在追加或上次异常退出时，末尾可能只有半行。
       lines.pop();

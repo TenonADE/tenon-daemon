@@ -574,7 +574,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "GetProxySettings" }, { type: "SetProxySettings", system: false },
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "ReadProjectAvatar", projectId: "work" }, { type: "UpdateProject", projectId: "work", color: "teal" },
-    { type: "GetDaemonStatus" }, { type: "StopDaemon" },
+    { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "StopDaemon", forcePid: process.pid },
     { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" }, { type: "ReadLogs" }, { type: "GetUpdateStatus" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });

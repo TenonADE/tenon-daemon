@@ -11,16 +11,35 @@ export type Fields = Record<string, unknown>;
 type RequestId = number | string;
 export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 
+// Windows 直接运行原生程序。npm 包同时支持全局安装和提升到上级目录的依赖。
+function windowsBinaries(name: string) {
+  if (/\.exe$/i.test(name)) return [name];
+  const choices = [name + ".exe"];
+  if (name === "codex") {
+    for (const root of ["@openai/codex/node_modules/@openai/codex-win32-x64", "@openai/codex-win32-x64", "@openai/codex"]) {
+      const vendor = "node_modules/" + root + "/vendor/x86_64-pc-windows-msvc/";
+      choices.push(vendor + "bin/codex.exe", vendor + "codex/codex.exe");
+    }
+  }
+  if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
+    "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe");
+  return choices;
+}
+
 // 按 PATH 顺序逐个查找，只取第一个时不会检查后面的目录。
 export function* executables(name: string, path = process.env.PATH ?? ""): Generator<string, undefined> {
+  const choices = process.platform === "win32" ? windowsBinaries(name) : [name];
   for (const directory of path.split(delimiter)) {
     if (!directory) continue;
-    const binary = resolve(directory, name);
-    try {
-      accessSync(binary, constants.X_OK);
-      if (!statSync(binary).isFile()) continue;
-    } catch { continue; }
-    yield binary;
+    const dir = process.platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory;
+    for (const candidate of choices) {
+      const binary = resolve(dir, candidate);
+      try {
+        accessSync(binary, constants.X_OK);
+        if (!statSync(binary).isFile()) continue;
+      } catch { continue; }
+      yield binary;
+    }
   }
 }
 

@@ -271,12 +271,14 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "CreatePairingOffer":
       case "ListTrustedClients":
       case "RevokeTrustedClient":
-        // 只有 Unix socket 入口持有管理权限。邀请不进入业务回执或事件日志。
-        if (!local || mcp) fail("Forbidden", "Requires the local Unix socket");
+        // 只有本机用户连接持有管理权限。邀请不进入业务回执或事件日志。
+        if (!local || mcp) fail("Forbidden", "Requires a local user connection");
         if (command.type === "GetDaemonStatus") return { type: "DaemonStatus", busy: core.busy };
         if (command.type === "StopDaemon") {
           // 判断和停止之间不能有异步间隙，否则会打断刚进来的任务。
-          if (core.busy) fail("DaemonBusy", "Tasks are still running");
+          if (command.forcePid !== undefined) {
+            if (process.platform !== "win32" || command.forcePid !== process.pid) fail("InvalidArguments", "Unexpected daemon PID");
+          } else if (core.busy) fail("DaemonBusy", "Tasks are still running");
           caller.stop();
           return { type: "Ok" };
         }

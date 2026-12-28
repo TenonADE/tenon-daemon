@@ -104,6 +104,8 @@ it("空闲停止由 daemon 判断，正在打开 Agent 或有轮次在进行时�
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const busy = { running: true, pid: process.pid, version: "0.1.0", busy: true };
   const refused = async () => {
+    expect(await stop({ force: true, expectedPid: process.pid + 1 })).toEqual(busy);
+    await expect(client.request({ type: "StopDaemon", forcePid: process.pid + 1 })).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
     expect(await stop({ idle: true })).toEqual(busy);
     await expect(client.request({ type: "StopDaemon" })).rejects.toMatchObject({ detail: { code: "DaemonBusy" } });
   };
