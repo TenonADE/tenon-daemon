@@ -159,9 +159,9 @@ it("内置驱动缺失仍有稳定槽位，手动刷新识别新安装的 CLI", 
 if [ "$1" = "--version" ]; then echo '1.10.0'; exit; fi
 if [ "$1" = "auth" ]; then echo '{"status":"not_ready","reason":"credentials_not_configured"}'; exit 1; fi
 read -r line
-echo '{"type":"response","id":"1","success":true,"data":{"models":[]}}'
+echo '{"type":"response","id":"1","success":true,"data":{"model":{"provider":"test"}}}'
 read -r line
-echo '{"type":"response","id":"2","success":true,"data":{"model":{"provider":"test"}}}'
+echo '{"type":"response","id":"2","success":true,"data":{"models":[]}}'
 cat >/dev/null
 `, { mode: 0o700 });
   expect(await registry.discover(id, true)).toMatchObject({ id, discoveryStatus: "not-logged-in", models: [], cliVersion: "1.10.0" });
