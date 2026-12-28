@@ -1,4 +1,9 @@
 import { spawnSync } from "node:child_process";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
+import { isIP, type Socket } from "node:net";
+import { ReadableStream } from "node:stream/web";
+import { connect } from "node:tls";
 
 const names = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
 let source: { enabled: () => boolean; scutil: string } | undefined;
@@ -37,4 +42,63 @@ export function systemProxy(env: NodeJS.ProcessEnv): Record<string, string> | un
   const own = (env.NO_PROXY ?? env.no_proxy ?? "").split(",").filter(Boolean);
   vars.NO_PROXY = [...new Set(["localhost", "127.0.0.1", "::1", ...own, ...exceptions])].join();
   return Object.fromEntries(Object.entries(vars).flatMap(([name, value]) => [[name, value], [name.toLowerCase(), value]]));
+}
+
+/** 请求这个主机要用的 HTTP 代理，来源和 Agent CLI 相同。返回 undefined 时直连，包括只有 SOCKS 或地址写错。 */
+function proxyFor(host: string) {
+  const env = hasProxy(process.env) ? process.env : systemProxy(process.env) ?? {};
+  const value = env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY;
+  if (!value) return;
+  const proxy = value.includes("://") ? value : "http://" + value;
+  if (!/^https?:/i.test(proxy) || !URL.canParse(proxy)) return;
+  const direct = (env.no_proxy || env.NO_PROXY || "").toLowerCase().split(/[,\s]+/).filter(Boolean)
+    .some(entry => entry === "*" || `.${host}`.endsWith("." + entry.replace(/^\*?\./, "")));
+  if (!direct) return new URL(proxy);
+}
+
+/** 让代理接通目标主机的 443 端口。不用 Node 的 proxyEnv：它等代理应答时不能中止，报错里还有代理地址。 */
+function openTunnel(proxy: URL, host: string, signal: AbortSignal) {
+  const { protocol, username, password } = proxy;
+  const login = username || password ? Buffer.from(decodeURIComponent(`${username}:${password}`)).toString("base64") : undefined;
+  proxy.username = proxy.password = "";
+  return new Promise<Socket>((resolve, reject) => {
+    // 不指定 servername 时，Node 会用 Host 头里的目标主机校验代理的证书。
+    const servername = isIP(proxy.hostname) ? "" : proxy.hostname;
+    (protocol === "https:" ? https : http).request(proxy, {
+      method: "CONNECT", path: host + ":443", agent: false, signal, servername,
+      headers: { Host: host + ":443", ...(login && { "Proxy-Authorization": "Basic " + login }) },
+    }).on("connect", (response, socket) => {
+      if (response.statusCode === 200) return resolve(socket);
+      socket.destroy();
+      reject(Object.assign(new Error("Proxy refused the tunnel"), { code: "ERR_PROXY_TUNNEL" }));
+    }).on("error", reject).end();
+  });
+}
+
+type Init = { signal: AbortSignal; method?: string; headers?: Record<string, string>; body?: string; redirect?: "error" };
+
+/**
+ * 请求固定的 https 地址，有代理时经 CONNECT 隧道，代理只看得到主机名。没有代理时就是 fetch。
+ * 走代理时不跟随跳转，3xx 原样返回。出错时只留错误码，不带出代理的地址。
+ */
+export async function proxyFetch(url: string, init: Init): Promise<Response> {
+  const { hostname } = new URL(url);
+  const proxy = proxyFor(hostname);
+  if (!proxy) return fetch(url, init);
+  const { signal, method, headers, body } = init;
+  const failure = (error: unknown) => {
+    signal.throwIfAborted();
+    return new TypeError("fetch failed", { cause: { code: (error as NodeJS.ErrnoException).code } });
+  };
+  async function* read(response: IncomingMessage) {
+    try { yield* response; } catch (error) { throw failure(error); }
+  }
+  try {
+    const socket = await openTunnel(proxy, hostname, signal);
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const createConnection = () => connect({ socket, servername: hostname });
+      https.request(url, { createConnection, defaultPort: 443, method, headers, signal }, resolve).on("error", reject).end(body);
+    });
+    return new Response(ReadableStream.from(read(response)) as BodyInit, { status: response.statusCode });
+  } catch (error) { throw failure(error); }
 }

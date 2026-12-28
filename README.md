@@ -807,8 +807,15 @@ tenon proxy set --system off
 
 - 开关默认打开，存于 `config.json` 的 `proxy.system`，改动对之后启动的 CLI 生效。用户客户端协商 `proxySettings` 后可用 `GetProxySettings`、`SetProxySettings { system }` 读写，MCP 和 peer 不可用，其他系统上不提供。
 - 不支持自动代理配置（PAC），这种情况要自己设置代理变量。只开了 SOCKS 时，能否生效取决于 CLI 是否支持 `ALL_PROXY`。
-- 只用于 Agent CLI。daemon 自己的请求（如查询 CLI 最新版本、Cursor 额度）、git、终端面板和插件不使用。远程执行时每台电脑用自己的代理，不互相传递。
+- 除了 Agent CLI，daemon 自己只有三处请求使用：首次下载 Claude Agent SDK、查询 CLI 最新版本、查询 Cursor 额度。中继、局域网、配对、直连、git、终端面板和插件不使用。远程执行时每台电脑用自己的代理，不互相传递。
 - 地址可能含账号密码，不写日志，不进协议、错误信息和数据库。
+
+daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次请求重新取代理：
+
+- 来源和上面的顺序相同，只是不看 Claude、Pi 自己的设置。关掉开关只影响系统代理，环境变量照常使用。先取 `HTTPS_PROXY`，没有时取 `ALL_PROXY`，同名时小写优先，没写协议的按 `http://` 处理。
+- `NO_PROXY` 支持 `*` 和按域名后缀匹配，`cursor.sh`、`.cursor.sh`、`*.cursor.sh` 效果相同。
+- 只支持 HTTP 和 HTTPS 代理，支持账号密码。请求走 CONNECT 隧道，证书照常校验，代理只看得到主机名，看不到 Cursor 令牌。
+- 只有 SOCKS、只有 `HTTP_PROXY`、地址写错或没有代理时，用 `fetch` 直连。代理连不上或拒绝时请求失败，不改为直连。
 
 ## 原生会话与权限
 

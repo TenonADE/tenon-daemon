@@ -28,7 +28,8 @@ else { ${code} }
 function versions(version: string) {
   const request = vi.fn(async () => Response.json({ version, latest: { cli: { version } } }));
   vi.stubGlobal("fetch", request);
-  onTestFinished(() => { vi.unstubAllGlobals(); });
+  vi.stubEnv("no_proxy", "*");
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
   return request;
 }
 

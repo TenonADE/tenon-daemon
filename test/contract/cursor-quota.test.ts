@@ -17,6 +17,7 @@ beforeEach(() => {
   platform.mockReturnValue("darwin");
   security.mockResolvedValue({ stdout: token + "\n" });
   vi.stubGlobal("fetch", http);
+  vi.stubEnv("no_proxy", "*");
 });
 
 afterEach(() => {

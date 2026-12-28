@@ -5,6 +5,7 @@ import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import type { QuotaWindow } from "@tenonade/protocol";
 import { run } from "../discovery.js";
+import { proxyFetch } from "../proxy.js";
 import { object, string } from "../stdio.js";
 
 const endpoint = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
@@ -49,7 +50,7 @@ export async function refreshCursorQuota(signal: AbortSignal): Promise<QuotaWind
   signal.throwIfAborted();
   let response: Response;
   try {
-    response = await fetch(endpoint, {
+    response = await proxyFetch(endpoint, {
       method: "POST", signal, redirect: "error", body: "{}",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
     });

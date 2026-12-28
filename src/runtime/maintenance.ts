@@ -8,6 +8,7 @@ import type { Runtime, RuntimeUpdateInfo } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { maxFrameBytes } from "../wire.js";
 import { agentEnv, cliVersion, runCli } from "./discovery.js";
+import { proxyFetch } from "./proxy.js";
 import { object, string, untilAbort } from "./stdio.js";
 
 // 地址、程序和参数由内置驱动固定。instructions 仅供展示，绝不解析或执行。
@@ -57,7 +58,7 @@ export async function checkUpdate(runtime: Runtime, binary: string, signal: Abor
       const url = sources.get(harness);
       if (!url) throw new Error("Unknown CLI");
       currentVersion = await cliVersion(binary, harness, signal);
-      const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      const response = await proxyFetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
       if (!response.ok) throw new Error("Version lookup failed");
       const result = object(await response.json());
       latestVersion = string(harness === "agy" ? object(object(result.latest).cli).version : result.version);
