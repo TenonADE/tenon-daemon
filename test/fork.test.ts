@@ -219,6 +219,9 @@ it("精确标识绑定原 Run，重启后优先原生，不带回放预算", asy
   expect(byItem).toMatchObject({ forkedFrom: { method: "native" } });
   expect(byItem).not.toHaveProperty("forkedFrom.cache");
   expect(forkSession).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ boundaryId: "native-input" }));
+  const changed = next.store.session(source.id);
+  next.store.commit(source.id, [{ type: "SessionUpdated", session: { ...changed, config: { modelId: "demo" } } }]);
+  expect(await next.call(command)).not.toHaveProperty("forkedFrom.cache");
   await next.call({ type: "SendTurn", sessionId: copy.id, text: "continue" });
   await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toBe("continue"));
 });

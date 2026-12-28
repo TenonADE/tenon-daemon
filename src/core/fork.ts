@@ -20,6 +20,7 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
   let throughSeq = 0;
   let run: Run | undefined;
   let cache: ForkCache | undefined;
+  let modelId: string | undefined;
   let target: SessionItem | undefined;
   let started = false;
   let interleaved = false;
@@ -31,6 +32,10 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
       if (event.type === "RunStarted") {
         if (run?.nativeSessionId !== event.run.nativeSessionId) cache = undefined;
         run = event.run;
+      }
+      if (event.type === "TurnStarted") {
+        if (modelId !== event.turn.config.modelId) cache = undefined;
+        modelId = event.turn.config.modelId;
       }
       // 仅保留截点内的计时信息，不复制来源的 token 用量。
       if (event.type === "UsageUpdated" && event.lastRequestAt !== undefined) {
@@ -66,7 +71,7 @@ export function capture(store: Store, sessionId: string, at: ForkPoint) {
   }
   const turnId = at.kind === "turn" ? at.id : target?.turnId;
   const point = !interleaved && turnId && store.work.nativePoint(run.id, turnId, target?.id);
-  return { throughSeq, prefix, run, point, cache };
+  return { throughSeq, prefix, run, point, cache, modelId };
 }
 
 /** 已打开、尚未提交的新会话。prefix 是它从来源带来的历史。 */
@@ -81,8 +86,8 @@ async function openFork(runs: Runs, session: Session, sessionId: string, at: For
   preference: boolean, replayBudgetTokens = 16_000): Promise<Opened> {
   const { store } = runs;
   const source = store.session(sessionId);
-  const { throughSeq, prefix, run, point, cache } = capture(store, sessionId, at);
-  session.forkedFrom = { sessionId, at, throughSeq, method: "native", replayedTokens: 0, ...(cache && { cache }) };
+  const { throughSeq, prefix, run, point, cache, modelId } = capture(store, sessionId, at);
+  session.forkedFrom = { sessionId, at, throughSeq, method: "native", replayedTokens: 0, ...(cache && modelId === session.config.modelId && { cache }) };
   if (point && !run.peerId && !source.remote && !session.remote && run.runtimeId === session.runtimeId) {
     const live = await runs.open(session, signal, { preference, fork: { nativeSessionId: run.nativeSessionId, ...point } });
     if (live) return { live, prefix };

@@ -595,7 +595,7 @@ tenon instructions set --base off
 
 协商 `snapshotPaging` 后，`GetSnapshot` 可带 `limit` 只取最近一段，再用 `before` 往前翻。每页按索引从新到旧逐行读，条数或单帧大小先到为止，不读整个会话。首屏另带窗口外未结束的条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/events.md#分页)。
 
-`tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。原生分叉还保留截点内最近一次主线请求的时间和已知的缓存时长，供侧栏估算，不复制请求用量。
+`tenon session fork "$SESSION_ID" --turn "$TURN_ID"` 或 `--item "$ITEM_ID"` 选择分叉点，可传 `--title` 和 `--budget`。来源必须可写且空闲。按轮次取到 `TurnEnded`，按条目取到首次终态并排除在它之后插入的内容。新会话的 `forkedFrom` 保存来源、截止水位、方式和回放估算量。模型设置相同的原生分叉还保留截点内最近一次主线请求的时间和已知的缓存时长，供侧栏估算，不复制请求用量。
 
 Claude 以原生消息 UUID 截断，支持已核对的首条输入、Agent 末块和轮次。Codex 以 `thread/fork.lastTurnId` 截到指定轮末，核对新线程的最后一轮。agy 1.6.1 只在声明 `session/fork` 且最新一轮的原生记录未变时分叉整段。跨 Runtime、没有精确标识或原生记录已不可读时改用回放。一旦发出原生创建请求，失败或无法确认新 ID 就报 `ForkFailed`，不重发也不再创建回放会话。
 
