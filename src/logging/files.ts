@@ -41,6 +41,7 @@ export class LogFiles {
     this.match = new RegExp("^" + kind + "-(\\d+)-[a-f0-9-]+\\.jsonl$");
   }
 
+  get paths() { return this.files.map(file => file.path); }
   get size() { return this.files.reduce((total, file) => total + file.size, 0); }
 
   async scan(clear = false) {

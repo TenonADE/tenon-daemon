@@ -256,6 +256,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       // 委派连接和 MCP 协商不到 remoteUpdate，已在前面拒绝。
       case "GetUpdateStatus": return updates.status(command.updateId);
       case "StartUpdate": return updates.start(command);
+      case "ReadLogs": return logs.read();
       case "GetLogStatus": return logs.status();
       case "SetTestLogging": return logs.status(command.enabled);
       case "ClearLogs": return logs.status("clear");
@@ -392,7 +393,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
-        displaySettings: !mcp, logManagement: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
+        displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin",

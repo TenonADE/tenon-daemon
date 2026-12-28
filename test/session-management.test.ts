@@ -275,7 +275,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
   }
   expect(agent.features).toMatchObject({ projectDirectories: false, assistSettings: false, inputSuggestions: false, lanControl: false,
     instructionSettings: false, superAgentSettings: false, steerReferences: false, inputCommands: false, fileSearch: false, messageSearch: false,
-    projectRemoval: false, daemonControl: false, logManagement: false });
+    projectRemoval: false, daemonControl: false, logManagement: false, logExport: false });
   for (const command of [
     { type: "ListDirectory" }, { type: "SetLanEnabled", enabled: true },
     { type: "GetAssistSettings" }, { type: "SetAssistSettings", title: { mode: "off" } },
@@ -286,7 +286,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     { type: "SearchMessages", query: "hi", limit: 1 },
     { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "StopDaemon", forcePid: process.pid },
-    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" },
+    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" }, { type: "ReadLogs" },
   ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
 });

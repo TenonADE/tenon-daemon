@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import { Stdio } from "../src/runtime/stdio.js";
@@ -143,6 +145,75 @@ it("按批次大小轮转，两类预算分别为 20 MB、50 MB，启动和每�
   expect((await logs.status()).sizeBytes).toBeLessThan(bytes);
   expect(logRecords(home, "daily")).toHaveLength(1);
   expect(logRecords(home, "test")).toEqual([]);
+});
+
+function unpack(data: string) {
+  return gunzipSync(Buffer.from(data, "base64")).toString();
+}
+
+it("等写入队列落盘，按记录时间合并最近 24 小时的日常和测试日志", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const now = Date.now();
+  vi.setSystemTime(now - 86_400_001);
+  const logs = await start(tempHome(), undefined, alpha);
+  logs.logger.info("Expired");
+  logs.detail("Expired trace", {});
+  vi.setSystemTime(now - 86_400_000);
+  logs.detail("Boundary", {});
+  vi.setSystemTime(now - 2);
+  logs.logger.info("Daily");
+  vi.setSystemTime(now - 1);
+  logs.detail("Trace", {});
+  vi.setSystemTime(now);
+  logs.logger.info("最新");
+  const result = await logs.read();
+  expect(result).toMatchObject({ type: "LogData", truncated: false });
+  expect(unpack(result.data).trimEnd().split("\n").map(line => JSON.parse(line).msg))
+    .toEqual(["Boundary", "Daily", "Trace", "最新"]);
+});
+
+it("超出 gzip 上限只丢较早的整行，保留最新记录", async () => {
+  const home = tempHome();
+  const now = Date.now();
+  const lines = Array.from({ length: 12 }, (_, i) =>
+    JSON.stringify({ time: now - 12 + i, msg: randomBytes(64 * 1024).toString("base64") }) + "\n");
+  mkdirSync(join(home, "logs"));
+  writeFileSync(join(home, "logs", "daily-" + now + "-abc.jsonl"), lines.join(""));
+  const { data, truncated } = await (await start(home)).read();
+  expect(truncated).toBe(true);
+  expect(Buffer.from(data, "base64").length).toBeLessThanOrEqual(512 * 1024);
+  expect(unpack(data)).toBe(lines.slice(-7).join(""));
+});
+
+it("没有日志也返回合法的空 gzip", async () => {
+  const { data, truncated } = await (await start(tempHome())).read();
+  expect(truncated).toBe(false);
+  expect(unpack(data)).toBe("");
+});
+
+it("已登记的文件在读取前消失，仍返回其余日志", async () => {
+  const home = tempHome();
+  const logs = await start(home, undefined, alpha);
+  logs.logger.info("Gone");
+  logs.detail("Remaining", {});
+  await logs.status();
+  const dir = join(home, "logs");
+  renameSync(join(dir, readdirSync(dir).find(name => name.startsWith("daily-"))!), join(dir, "removed"));
+  expect(JSON.parse(unpack((await logs.read()).data)).msg).toBe("Remaining");
+});
+
+it("本机读取日志，命令只记一次，协议摘要不含返回内容", async () => {
+  const { home, client } = await launch();
+  expect(client.features.logExport).toBe(true);
+  await client.request({ type: "SetTestLogging", enabled: true });
+  const { data } = await client.request({ type: "ReadLogs" }, "export");
+  expect(unpack(data)).toContain("SetTestLogging");
+  await client.request({ type: "GetLogStatus" });
+  const daily = logRecords(home, "daily");
+  const test = logRecords(home, "test");
+  expect(daily.filter(row => row.commandType === "ReadLogs")).toMatchObject([{ requestId: "export" }]);
+  expect(test).toContainEqual(expect.objectContaining({ requestId: "export", resultType: "LogData" }));
+  expect(JSON.stringify({ daily, test })).not.toContain(data);
 });
 
 it("低空间分级暂停，写失败停写，恢复后继续且不延长测试期限", async () => {
