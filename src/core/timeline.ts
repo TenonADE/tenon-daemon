@@ -7,6 +7,7 @@ import type { RuntimeEvent, RuntimeTool } from "../runtime/driver.js";
 import { fits } from "../storage/segments.js";
 import type { NewEvent, Store } from "../storage/store.js";
 
+type CloseTool = (id: string, completed: boolean) => void;
 type Target = { sessionId: string; turnId: string; run: Run };
 interface Child extends Target {
   parent: Target;
@@ -89,11 +90,11 @@ export class Timeline {
     }));
   }
 
-  accept(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>, closeTool: (id: string, completed: boolean) => void) {
+  accept(event: Exclude<RuntimeEvent, { type: "TurnEnded" }>, closeTool: CloseTool) {
     const { route } = event;
     const { sessionId, turnId, run } = this.target(route);
     switch (event.type) {
-      case "ChildStarted": return this.startChild(event);
+      case "ChildStarted": return this.startChild(event, closeTool);
       case "ChildEnded": return this.endChild(event);
       case "UsageUpdated":
         this.usage(event, sessionId, run.id);
@@ -153,7 +154,7 @@ export class Timeline {
     };
   }
 
-  private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>) {
+  private startChild(event: Extract<RuntimeEvent, { type: "ChildStarted" }>, closeTool: CloseTool) {
     if (this.children.has(event.id)) return;
     const parent = this.target(event.route);
     const { projectId, runtimeId, remote, workspace } = this.store.session(parent.sessionId);
@@ -189,13 +190,13 @@ export class Timeline {
     if (event.watch) {
       child.watch = new AbortController();
       const signal = AbortSignal.any([this.shutdown, child.watch.signal]);
-      const job = this.observe(event.id, event.watch(signal), signal).finally(() => this.watching.delete(job));
+      const job = this.observe(event.id, event.watch(signal), signal, closeTool).finally(() => this.watching.delete(job));
       this.watching.add(job);
     }
   }
 
   // 后台观察只接受本人路由的只读事件。原生任务结束和父轮结束可以先后任意到达。
-  private async observe(id: string, stream: AsyncIterable<RuntimeEvent>, signal: AbortSignal) {
+  private async observe(id: string, stream: AsyncIterable<RuntimeEvent>, signal: AbortSignal, closeTool: CloseTool) {
     try {
       for await (const event of stream) {
         if (signal.aborted) break;
@@ -203,7 +204,7 @@ export class Timeline {
         if (event.type === "TurnEnded" || event.type === "ChildStarted" || event.type === "ChildEnded" || event.route !== id) {
           throw new Error("Invalid background child event");
         }
-        this.accept(event, () => {});
+        this.accept(event, closeTool);
       }
     } catch { /* 原生记录缺失或观察中断，只结束这张卡片。 */ }
     this.endChild({ type: "ChildEnded", id, status: "failed", reason: "Incomplete background subtask result" });

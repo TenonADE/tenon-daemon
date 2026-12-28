@@ -116,6 +116,7 @@ function turn(threadId, text, id) {
       break;
     }
     case "child-async":
+    case "child-async-background":
     case "child-form": {
       item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["sub"], prompt: "ask" });
       notify("turn/started", { threadId: "sub", turn: { id: "q" } });
@@ -130,8 +131,9 @@ function turn(threadId, text, id) {
         finish: () => {
           notify("item/completed", { threadId: "sub", turnId: "q", item: { type: "agentMessage", id: "r", text: "done" } });
           notify("turn/completed", { threadId: "sub", turn: { id: "q", status: "completed" } });
-          finish("parent");
+          if (text === "child-async") finish("parent");
         } });
+      if (text === "child-async-background") finish("parent");
       break;
     }
     case "child-again": {

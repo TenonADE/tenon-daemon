@@ -792,6 +792,25 @@ it.each(["child-async", "child-form"])("子 Agent 首次提问就计数，回答
   expect(store.snapshot(sessionId).items.find(i => i.type === "tool")).toMatchObject({ status: "completed" });
 });
 
+it.each(["yes", "dropped"])("主 Agent 那一轮先结束，回答子 Agent 的提问仍能送到，没有回显时不算已回答 %s", async text => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id } = await create();
+  await call({ type: "SendTurn", sessionId: id, text: "child-async-background" });
+  await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
+  const card = () => store.snapshot(id).items.find(i => i.type === "subagent")!;
+  expect(card()).toMatchObject({ status: "running" });
+  const sessionId = card().childSessionId;
+  const question = () => store.snapshot(sessionId).items.find(i => i.type === "question")!;
+  const answer = call({ type: "AnswerQuestion", sessionId, questionId: question().id, answer: { selected: [], text } });
+  if (text === "yes") await expect(answer).resolves.toMatchObject({ type: "Ok" });
+  else await expect(answer).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });
+  expect(f.requests("turn/steer")).toMatchObject([{ params: { threadId: "sub", expectedTurnId: "q", input: [{ text }] } }]);
+  await vi.waitFor(() => expect(card()).toMatchObject({ status: "completed", result: "done" }));
+  expect(question()).toMatchObject({ status: text === "yes" ? "answered" : "expired" });
+  expect(store.session(id).background).toBeUndefined();
+});
+
 it("已完成的子 Agent 再次被派活时另建一张卡，新一轮的审批照常送达", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);
