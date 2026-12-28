@@ -190,6 +190,20 @@ it.each([
   expect(store.snapshot(card.childSessionId).entities.slice(1)).toMatchObject([{ status: childStatus }, { status: childStatus }]);
 });
 
+it("任务原文缺失时立即发运行卡，重启后清除临时标记且不重建", () => {
+  const store = new Store(":memory:");
+  onTestFinished(() => store.close());
+  store.commit(session.id, [{ type: "SessionCreated", session }, { type: "RunStarted", run }, { type: "TurnStarted", turn }]);
+  const timeline = new Timeline(store, run, turn, new AbortController().signal, new Set());
+  timeline.accept({ type: "ChildStarted", id: "child", agentName: "audit" }, () => {});
+  const [card] = store.snapshot(session.id).items;
+  expect(card).toMatchObject({ status: "running", taskPending: true, agentName: "audit" });
+  store.recover();
+  const cards = store.snapshot(session.id).items;
+  expect(cards.filter(item => item.type === "subagent")).toMatchObject([{ id: card!.id, status: "failed", task: "" }]);
+  expect(cards[0]).not.toHaveProperty("taskPending");
+});
+
 it("原生子任务尚未回读出原文时中断，恢复父卡片与只读子会话的双向链接", () => {
   const store = new Store(":memory:");
   onTestFinished(() => store.close());

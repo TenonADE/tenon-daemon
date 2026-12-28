@@ -228,7 +228,7 @@ export class CodexTurn {
         }
         const thread = idOf(params.threadId);
         const child = this.children.threads.get(thread);
-        if (thread !== this.threadId && !child) {
+        if (child?.ended || thread !== this.threadId && !child) {
           if (id !== undefined) this.server.reject(id, "Unknown Codex thread");
           continue;
         }
@@ -245,6 +245,7 @@ export class CodexTurn {
             if (!child.turnId || turn.id === child.turnId) {
               child.status = turnEnded(turn).status;
               child.durationMs = duration(turn.durationMs);
+              yield* this.children.complete(thread, child, child.status);
             }
             continue;
           }
@@ -289,7 +290,7 @@ export class CodexTurn {
           }
           if (item.type === "subAgentActivity" || item.type === "collabAgentToolCall") {
             yield* this.children.activity(item, lane.route);
-            continue;
+            if (item.tool !== "wait") continue;
           }
           if (item.type === "agentMessage" && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) {
             if (method === "item/completed") yield* this.asyncQuestion(message, lane);

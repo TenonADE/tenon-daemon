@@ -283,13 +283,21 @@ it.each(files)("离线回放原生事件 %s", async file => {
       expect(card.toolCount).toBe(child.items.filter(item => item.type === "tool").length);
       if (provider === "codex") {
         expect(card).toMatchObject({ agentName: "first_line", durationMs: 10339 });
+        const changes = events.flatMap(e => (e.type === "ItemAdded" || e.type === "ItemUpdated") && e.item.id === card.id ? [e.item] : []);
+        expect(changes[0]).toMatchObject({ status: "running", taskPending: true, toolCount: 0 });
+        expect(changes).toContainEqual(expect.objectContaining({ status: "running", toolCount: 1 }));
+        expect(changes.at(-1)).not.toHaveProperty("taskPending");
+        const stop = events.findIndex(e => e.type === "ItemUpdated" && e.item.id === card.id && e.item.status === "completed");
+        const wait = events.findIndex(e => e.type === "ItemUpdated" && e.item.type === "tool" && e.item.title === "wait_agent");
+        expect(stop).toBeGreaterThan(0);
+        expect(wait).toBeGreaterThan(stop);
         expect(child.entities.slice(1)).toMatchObject([
           { type: "Run", status: "completed" }, { type: "Turn", status: "completed", text: "tenon:item:" + card.id },
         ]);
         expect(child.items.some(item => item.type === "reasoning")).toBe(true);
         expect(child.items.some(item => item.type === "userMessage" || item.type === "error")).toBe(false);
       }
-      expect(items.some(item => item.type === "tool")).toBe(false);
+      expect(items.filter(item => item.type === "tool").map(item => item.title)).toEqual(provider === "codex" ? ["wait_agent"] : []);
       break;
     }
     case "compaction":

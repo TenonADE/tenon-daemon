@@ -31,7 +31,8 @@ export function sessionEntries(items: SessionItem[]): Entry[] {
         reason, task: clipText(task, 300), ...(receipt && { summary: receiptSummary(receipt) }) } };
     }
     if (item.type === "subagent") {
-      const { childSessionId, task, result = "", reason } = item;
+      const { childSessionId, result = "", reason } = item;
+      const task = item.taskPending ? "" : item.task;
       return { ...base, body: [task, result].join("\n"), view: { type, id, turnId, status, childSessionId, reason,
         task: clipText(task, 300), result: clipText(result, 1200) } };
     }

@@ -818,7 +818,8 @@ export class Store {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {
         if (status === "completed") continue; // 同步任务由 Timeline 收尾，原生后台任务可跨轮返回。
-        append({ type: "ItemUpdated", item: { ...item, status: status === "cancelled" ? status : "failed",
+        append({ type: "ItemUpdated", item: { ...item, ...(item.taskPending && { task: "", taskPending: undefined }),
+          status: !item.taskPending && status === "cancelled" ? status : "failed",
           reason: reason ?? "Subtask returned an incomplete result" } });
       } else if (item.type !== "userMessage" && item.type !== "notice" && item.type !== "error") {
         const completedText = status === "completed" && ["agentMessage", "reasoning", "plan"].includes(item.type);
@@ -858,10 +859,10 @@ export class Store {
         if (source.parentSessionId && source.parentItemId) {
           const card = this.item(source.parentSessionId, source.parentItemId);
           if (card?.type === "subagent" && card.status === "running") {
-            this.commit(source.parentSessionId, [{ type: "ItemUpdated", item: { ...card, status: "failed", reason } }]);
+            this.commit(source.parentSessionId, [{ type: "ItemUpdated", item: { ...card, ...(card.taskPending && { task: "", taskPending: undefined }), status: "failed", reason } }]);
           }
         }
-        // 原生任务尚未取得 prompt 时，父卡片不能用占位文本提前发布。
+        // 旧版本可能尚未给缺少任务原文的子会话建卡。
         const pending = this.db.prepare(`
           SELECT id, json_extract(payload, '$.parentItemId') AS card FROM sessions
           WHERE json_extract(payload, '$.parentSessionId') = ?

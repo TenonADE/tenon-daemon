@@ -8,6 +8,7 @@ import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
 
 interface Child {
+  ended?: boolean;
   request?: Request;
   requests: Map<string | number, AbortController>;
   lane: CodexItems;
@@ -105,14 +106,6 @@ export class Children {
       existing.agentName ||= name;
       return;
     }
-    // 新版只有 subAgentActivity 时没有 prompt。先查子线程首条用户输入，再处理子线程的回调。
-    if (!task) {
-      const [first] = await this.history(id).catch(() => []);
-      if (Array.isArray(first?.items)) {
-        const input = first.items.find(item => item.type === "userMessage")?.content;
-        if (Array.isArray(input) && input.every(block => block.type === "text")) task = input.map(block => block.text).join("");
-      }
-    }
     const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
     this.threads.set(id, child);
     yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id, agentName: name,
@@ -199,28 +192,37 @@ export class Children {
 
   async *finish(end: EndStatus, background: BackgroundChildren, request?: Request): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
-      child.task ||= child.lane.task;
-      child.result = child.lane.final ?? child.result;
+      if (child.ended) continue;
       if (end === "completed" && continues(child)) {
         child.request = request;
         background.add(id, child);
         continue;
       }
-      if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
-        try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
-      }
-      const status = child.status ?? (end === "cancelled" ? "cancelled" : "failed");
-      if (child.result && !child.lane.final) {
-        yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
-      }
-      yield* child.lane.finish(status);
-      const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
-        agentName: child.agentName, durationMs: child.durationMs,
-        ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
-      if (child.stream) {
-        child.stream.enqueue(event);
-        child.close?.();
-      } else yield event;
+      yield* this.complete(id, child, end);
     }
+  }
+
+  // 子轮先于父轮结束。保留登记，避免 wait 和重复的活动通知再建卡。
+  async *complete(id: string, child: Child, end: EndStatus): AsyncGenerator<RuntimeEvent> {
+    if (child.ended) return;
+    child.task ||= child.lane.task;
+    child.result = child.lane.final ?? child.result;
+    if (end === "completed" && (!child.task || !child.lane.final || !child.status)) {
+      try { yield* this.recover(id, child); } catch { /* 回读失败只结束对应子任务。 */ }
+    }
+    child.ended = true;
+    cancelRequests(child);
+    const status = child.status ?? (end === "cancelled" ? "cancelled" : "failed");
+    if (child.result && !child.lane.final) {
+      yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
+    }
+    yield* child.lane.finish(status);
+    const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
+      agentName: child.agentName, durationMs: child.durationMs,
+      ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
+    if (child.stream) {
+      child.stream.enqueue(event);
+      child.close?.();
+    } else yield event;
   }
 }

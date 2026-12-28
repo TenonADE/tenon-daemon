@@ -873,7 +873,7 @@ Pi 独立后台任务在父轮结束后继续观察。按原生父会话文件�
 
 Claude 按 `parent_tool_use_id` 路由子会话明细。`tool_progress` 的父 ID 也可能指向 Bash 等普通工具，进度帧不参与路由。Codex 按子线程路由。父 `subagent` 的 `childSessionId` 指向只读会话。子会话保存 `parentSessionId`、`parentItemId`，独立订阅和取快照。可应答原生子任务正在等待的审批和提问，单独发送、引导、取消或交接会返回 `ReadOnlySession`。
 
-缺原文时先回读原生历史。Codex 通过 app-server 的 `thread/read` 查询子线程输入和父线程的 `spawnAgent.prompt`。密文、启动回执、通知摘要和父用户的输入均不能当作子任务原文。
+创建子会话就插入父卡片，缺原文时标记 `taskPending`，工具数随调用更新。Codex 子轮结束时立即结算该卡，缺原文时回读原生历史。等待子 Agent 的操作保留为单独的工具条目。Codex 通过 app-server 的 `thread/read` 查询子线程输入和父线程的 `spawnAgent.prompt`。密文、启动回执、通知摘要和父用户的输入均不能当作子任务原文。
 
 原生任务成功且有终稿时，卡片、子轮次和子 Run 保留 `completed`。缺任务原文时卡片传 `task: ""`，用 `reason` 说明原因。缺终稿时标记失败。空任务无法分段传输超长终稿，此时仅卡片标记失败并提示查看子会话。启动时任务原文缺失或超出单帧时，子轮次的 `Turn.text` 存父条目引用，不伪造用户消息。
 

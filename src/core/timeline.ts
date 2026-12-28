@@ -120,6 +120,14 @@ export class Timeline {
           if (next.kind === "execute") next.output = "";
         }
         this.store.commit(sessionId, [this.redact({ type, item: next })]);
+        if (route !== undefined && item.type === "tool" && (!before || before.status === "pending")) {
+          const { parent, card } = this.children.get(route)!;
+          const toolCount = this.store.toolCount(sessionId);
+          if (card.toolCount !== toolCount) {
+            card.toolCount = toolCount;
+            this.store.commit(parent.sessionId, [{ type: "ItemUpdated", item: { ...card } }]);
+          }
+        }
         break;
       }
       default: throw new Error("Invalid runtime event");
@@ -161,7 +169,8 @@ export class Timeline {
     const task = this.redact(event.task ?? "");
     const card: SubagentItem = {
       type: "subagent", id: parentItemId, turnId: parent.turnId, childSessionId: id,
-      task, status: "running", agentName: this.redact(event.agentName),
+      task: task || "Original subtask text pending", ...(!task && { taskPending: true }),
+      status: "running", agentName: this.redact(event.agentName), toolCount: 0,
     };
     const turn: Turn = {
       type: "Turn", id: randomUUID(), runId: run.id, status: "running", config: session.config, text: task,
@@ -172,7 +181,7 @@ export class Timeline {
     else drafts.push({ type: "TurnStarted", turn: { ...turn, text: "tenon:item:" + parentItemId } });
     this.store.commitBatch([
       { sessionId: id, drafts },
-      { sessionId: parent.sessionId, drafts: task ? [{ type: "ItemAdded", item: card }] : [] },
+      { sessionId: parent.sessionId, drafts: [{ type: "ItemAdded", item: { ...card } }] },
     ]);
     const child: Child = { sessionId: id, turnId: turn.id, run, parent, card };
     this.children.set(event.id, child);
@@ -203,16 +212,16 @@ export class Timeline {
     const child = this.children.get(event.id);
     if (!child || child.ended) return;
     const { card, sessionId, parent, turnId, run } = child;
-    const task = event.task || card.task;
+    const task = event.task || (card.taskPending ? "" : card.task);
     const missingResult = event.status === "completed" && event.result === undefined;
     const missing = missingResult ? `Original subtask ${task ? "result" : "text and result"} unavailable in native history` :
       !task ? "Original subtask text unavailable in native history" : undefined;
     const status = missingResult || (!task && event.status !== "completed") ? "failed" : event.status;
     const reason = this.redact(status === "failed" ? missing ?? event.reason : event.reason);
-    const item = this.redact({ ...card, task, status, reason: missing ?? reason, result: event.result,
+    const item = this.redact({ ...card, taskPending: undefined, task, status, reason: missing ?? reason, result: event.result,
       agentName: event.agentName ?? card.agentName, durationMs: event.durationMs, toolCount: this.store.toolCount(sessionId) });
     // 空任务不能开启 running 增量流，超帧时仅卡片缺结果，子会话保留实际终态。
-    if (!task && !fits(parent.sessionId, { type: "ItemAdded", item: { ...item, startedAt: Date.now() } })) {
+    if (!task && !fits(parent.sessionId, { type: "ItemUpdated", item: { ...item, startedAt: Date.now(), endedAt: Date.now() } })) {
       item.status = "failed";
       item.reason += "; result too long, see the child session";
       delete item.result;
@@ -220,7 +229,7 @@ export class Timeline {
     this.store.commitBatch([
       { sessionId, drafts: [{ type: "TurnEnded", turnId, status, reason, error: status === "failed" ? turnError(reason ?? "") : undefined },
         { type: "RunEnded", runId: run.id, status, reason }] },
-      { sessionId: parent.sessionId, drafts: [{ type: card.task ? "ItemUpdated" : "ItemAdded", item }] },
+      { sessionId: parent.sessionId, drafts: [{ type: "ItemUpdated", item }] },
     ]);
     child.ended = true;
     child.watch?.abort();
