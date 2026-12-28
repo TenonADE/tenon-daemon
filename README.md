@@ -139,6 +139,8 @@ node dist/cli.js daemon stop
 
 本机用户和已配对用户协商 `logManagement` 后可调用 `GetLogStatus`、`SetTestLogging { enabled }` 和 `ClearLogs`。委派连接和 MCP 不开放。清理只删这两类日志，保留开关和任务记录。三条命令均返回 `LogStatus`，包含 `testEnabled`、开启时的 `testExpiresAt`（Unix 毫秒，内测版不会到期，固定返回两小时后）、合计 `sizeBytes` 和全部停写标记 `writeStopped`。
 
+本机和已配对用户可独立协商 `logExport`，普通中继也可用，委派连接和 MCP 不开放。`ReadLogs` 按时间合并最近 24 小时的日常和测试日志，以 `LogData` 单帧返回。`data` 是 JSONL 经 gzip 压缩后再用标准 base64 编码的内容。压缩后超过 512 KiB 时丢弃较早的整行，`truncated` 为 `true`。daemon 不上传日志。
+
 ### 本地插件
 
 只安装信任的本地目录。插件以当前用户身份运行，没有系统级隔离。预览只读清单和目录，显示全部贡献、SHA-256 摘要和绑定时的估算注入量。安装再次预览，确认后复核摘要。脚本可用 `--yes` 跳过确认。

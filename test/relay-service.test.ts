@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { decodeMessage, type Command, type SessionItem, type ToolItem } from "@tenonade/protocol";
 import { generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
@@ -117,6 +118,24 @@ it("换域名后不复用密钥或路由，恢复原域名且重新输入后可�
   await configure(a.url, true, accessToken);
   await vi.waitFor(() => expect(a.requests).toHaveLength(2));
   expect(header(a,1)["sec-websocket-protocol"]).toBe(header(a,0)["sec-websocket-protocol"]);
+});
+
+it("普通中继允许已配对用户读取日志，仍不开放日志管理", async () => {
+  const relay = await fakeRelay((ws, count) => {
+    if (count === 1) ws.send(JSON.stringify({ type: "registered", tier: "ordinary" }));
+  });
+  const { client, daemon } = await launch();
+  await client.request({ type: "SetRelay", enabled: true, full: false, url: relay.url });
+  await vi.waitFor(async () => expect(await client.request({ type: "GetRelayStatus" })).toMatchObject({ state: "online" }));
+  const { link } = await client.request({ type: "CreatePairingOffer" });
+  const connected = once(relay.server, "connection");
+  const [control] = relay.server.clients;
+  control!.send(JSON.stringify({ type: "incoming", channel: "ordinary", connectionId: "a".repeat(43) }));
+  const [socket] = await connected;
+  const phone = await secureClient(socket, daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey);
+  expect(await phone.hello(clientFeatures)).toMatchObject({ relayTier: "ordinary", features: { logExport: true, logManagement: false } });
+  expect(await phone.call({ type: "ReadLogs" })).toMatchObject({ result: { type: "LogData" } });
+  expect(await phone.call({ type: "ClearLogs" })).toMatchObject({ error: { code: "PeerUnsupported" } });
 });
 
 async function environment() {
