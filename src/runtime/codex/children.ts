@@ -1,13 +1,14 @@
 import type { EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
-import { CodexItems, turnEnded } from "./events.js";
+import { asksAsync, CodexItems, turnEnded } from "./events.js";
 import { agentName, duration } from "./history.js";
 import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
-// 父轮结束后，子线程的审批和回答仍由原轮处理。
+// 父轮结束后，子线程的审批、提问和回答仍由原轮处理。
 interface Owner {
   request?: (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
+  question: (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
   echo: (thread: string, item: Fields) => void;
   settle: (thread: string, lane: CodexItems) => AsyncGenerator<RuntimeEvent>;
 }
@@ -88,8 +89,13 @@ export class BackgroundChildren {
         if (this.pending.delete(id)) this.changed();
       });
     } else if (params.turnId === child.turnId) {
-      if (method === "item/started" || method === "item/completed") child.owner?.echo(id, fields(params.item));
-      for (const event of lane.read({ method, params })) stream?.enqueue(event);
+      let events = lane.read(message);
+      if (method === "item/started" || method === "item/completed") {
+        const item = fields(params.item);
+        child.owner?.echo(id, item);
+        if (method === "item/completed" && asksAsync(item) && child.owner) events = child.owner.question(message, lane);
+      }
+      for (const event of events) stream?.enqueue(event);
     }
     return true;
   }

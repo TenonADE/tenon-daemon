@@ -792,16 +792,23 @@ it.each(["child-async", "child-form"])("子 Agent 首次提问就计数，回答
   expect(store.snapshot(sessionId).items.find(i => i.type === "tool")).toMatchObject({ status: "completed" });
 });
 
-it.each(["yes", "dropped"])("主 Agent 那一轮先结束，回答子 Agent 的提问仍能送到，没有回显时不算已回答 %s", async text => {
+it.each([
+  ["child-async-background", "yes"], ["child-async-background", "dropped"], ["child-async-late", "yes"], ["child-async-late", "dropped"],
+])("主 Agent 那一轮先结束，之前和之后的子 Agent 提问都能回答，没有回显时不算已回答 %s %s", async (scene, text) => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);
   const { id } = await create();
-  await call({ type: "SendTurn", sessionId: id, text: "child-async-background" });
+  await call({ type: "SendTurn", sessionId: id, text: scene });
   await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
   const card = () => store.snapshot(id).items.find(i => i.type === "subagent")!;
   expect(card()).toMatchObject({ status: "running" });
   const sessionId = card().childSessionId;
   const question = () => store.snapshot(sessionId).items.find(i => i.type === "question")!;
+  if (scene === "child-async-late") {
+    expect(question()).toBeUndefined();
+    f.children[0]!.send("ask");
+  }
+  await vi.waitFor(() => expect(question()).toBeDefined());
   const answer = call({ type: "AnswerQuestion", sessionId, questionId: question().id, answer: { selected: [], text } });
   if (text === "yes") await expect(answer).resolves.toMatchObject({ type: "Ok" });
   else await expect(answer).rejects.toMatchObject({ detail: { code: "SteerUnconfirmed" } });

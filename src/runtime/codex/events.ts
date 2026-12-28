@@ -16,6 +16,11 @@ export function turnEnded(turn: Fields): End {
   return { type: "TurnEnded", status: "failed", reason, error: turnError(reason, turn.error) };
 }
 
+/** 0.177 起的异步提问，写在 Agent 消息里。 */
+export function asksAsync(item: Fields) {
+  return item.type === "agentMessage" && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length > 0;
+}
+
 export function status(item: Fields, done: boolean): ItemStatus {
   if (!done) return "running";
   if (item.status === "interrupted" || item.status === "cancelled") return "cancelled";
@@ -202,7 +207,7 @@ export class CodexItems extends Items {
         break;
       case "agentMessage":
       case "plan": {
-        if (!historical && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) break;
+        if (!historical && asksAsync(item)) break;
         if (before && !done) break;
         const text = typeof item.text === "string" ? item.text : before && "text" in before ? before.text ?? "" : "";
         if (item.type === "plan") yield this.put({ type: item.type, id, text, steps: [], status: state });
