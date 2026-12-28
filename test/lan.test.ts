@@ -222,6 +222,11 @@ it("已配对用户协商日志管理后可开关和清理，未协商时拒绝"
   expect(await old.call({ type: "GetLogStatus" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   const remote = await dial(parsePairingLink(link).publicKey);
   await remote.hello({ logManagement: true });
+  expect(await remote.call({ type: "ReadLogs" })).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const reader = await dial(parsePairingLink(link).publicKey);
+  await reader.hello({ logExport: true });
+  expect(await reader.call({ type: "ReadLogs" })).toMatchObject({ result: { type: "LogData", truncated: false } });
+  expect(await reader.call({ type: "ClearLogs" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   expect(await remote.call({ type: "SetTestLogging", enabled: true })).toMatchObject({ result: { testEnabled: true } });
   const { testExpiresAt } = await local.request({ type: "GetLogStatus" });
   expect(await remote.call({ type: "ClearLogs" })).toMatchObject({ result: { sizeBytes: 0, testExpiresAt } });
@@ -552,9 +557,9 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   // 即使 ClientHello.clientId 和已配对用户相同，也只能取得 daemon 权限。
   const remote = await dial(publicKey, first.secretKey);
   remote.send({ type: "Hello", versions: PROTOCOL_VERSIONS,
-    features: { ...peerFeatures, agentApproval: false, logManagement: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, peerRelay: true } });
+    features: { ...peerFeatures, agentApproval: false, logManagement: true, logExport: true, superAgentSettings: true, sessionActivity: true, snapshotPaging: true, peerRelay: true } });
   expect(await remote.next()).toMatchObject({ type: "Welcome",
-    features: { remoteRun: true, sessionActivity: false, snapshotPaging: false, peerRelay: false, heartbeat: true, hostRoutes: true } });
+    features: { remoteRun: true, logExport: false, sessionActivity: false, snapshotPaging: false, peerRelay: false, heartbeat: true, hostRoutes: true } });
   expect(await remote.next()).toMatchObject({ type: "HostRoutes" });
   expect(await remote.call({ type: "SetSuperAgentSettings", sessionId: "p", agentApproval: true }))
     .toMatchObject({ error: { code: "PeerUnsupported" } });
@@ -570,7 +575,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
     { type: "ListCommands" }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
     { type: "ReadProjectAvatar", projectId: "work" }, { type: "UpdateProject", projectId: "work", color: "teal" },
     { type: "GetDaemonStatus" }, { type: "StopDaemon" },
-    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" }, { type: "GetUpdateStatus" },
+    { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" }, { type: "ReadLogs" }, { type: "GetUpdateStatus" },
   ] as const) expect(await remote.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
   const resolve = request({ type: "ResolveDelegationTarget" });
   const identity = vi.fn();
@@ -984,7 +989,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",
       "Subscribe", "GetSnapshot", "Delegate", "CancelDelegation", "GetDelegationTree", "GetSessionInjections",
       "ListDelegationTargets", "ListRemoteProjects", "ListPlugins", "ListPartners"],
-    localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
+    localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
       "SetUnattended", "UpdateSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "DecideApproval", "AnswerQuestion",

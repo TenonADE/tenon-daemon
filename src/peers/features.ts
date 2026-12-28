@@ -10,7 +10,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
-  instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, superAgentSettings: false,
+  instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
   directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false,
@@ -21,7 +21,7 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
-  displaySettings: true, logManagement: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
+  displaySettings: true, logManagement: true, logExport: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
   projectAvatars: true, partners: true, favoriteModels: true, projectPlugins: true, proxySettings: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
@@ -46,6 +46,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (["GetLogStatus", "SetTestLogging", "ClearLogs"].includes(command.type) && !features.logManagement) {
     fail("PeerUnsupported", "Log management unavailable");
   }
+  if (command.type === "ReadLogs" && !features.logExport) fail("PeerUnsupported", "Log export unavailable");
   if (command.type === "GetSnapshot" && command.limit !== undefined && !features.snapshotPaging) {
     fail("PeerUnsupported", "Upgrade the daemon to load sessions in pages");
   }

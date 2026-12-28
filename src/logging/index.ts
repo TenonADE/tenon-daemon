@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { LogStatus, Message } from "@tenonade/protocol";
 import { pino } from "pino";
 import { freeBytes, LogFiles, minFree, prepare, type Category } from "./files.js";
+import { readLogs } from "./read.js";
 import { redact } from "./redact.js";
 import { version } from "../version.js";
 
@@ -190,6 +191,11 @@ export class Logs {
       await this.daily.append(daily);
       if (!this.low) await this.test.append(test);
     });
+  }
+
+  async read() {
+    await this.work;
+    return readLogs([...this.daily.paths, ...this.test.paths], Date.now());
   }
 
   async status(action?: "clear" | boolean): Promise<LogStatus> {
