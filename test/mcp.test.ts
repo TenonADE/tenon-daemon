@@ -455,11 +455,15 @@ it("默认随授权注入，全局关闭立刻拒绝旧连接，只在轮间换 
   await next.request({ type: "SetGlobalDelegationTools", enabled: true });
   for (const [id, enabled] of [[sessionId, false], [other.id, true]] as const) {
     expect(await next.request({ type: "GetSessionInjections", sessionId: id })).toMatchObject({
-      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: false,
+      globalDelegationTools: true, sessionDelegationTools: enabled, delegationToolsEnabled: enabled,
     });
   }
+  // 重启后还没有打开原生会话，估算的就是下一条消息会注入的。
+  const injections = () => next.request({ type: "GetSessionInjections", sessionId: other.id });
+  const idle = await injections();
+  expect(idle.items.map(i => i.name)).toContain("delegate");
   await next.request({ type: "SendTurn", sessionId: other.id, text: "start" });
-  expect((await next.request({ type: "GetSessionInjections", sessionId: other.id })).delegationToolsEnabled).toBe(true);
+  expect(await injections()).toEqual(idle);
 });
 
 it("创建时显式拒绝委派，工具始终为空，不能用开关提权", async () => {
