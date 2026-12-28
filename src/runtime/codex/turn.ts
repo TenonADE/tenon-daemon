@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
-import { fail, notDelivered } from "../../core/errors.js";
+import { fail, notDelivered, RequestError } from "../../core/errors.js";
 import type { RemoteHost, RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
 import { elicit } from "../elicitation.js";
@@ -102,6 +102,7 @@ export class CodexTurn {
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
     const receipt = Promise.withResolvers<boolean>();
+    let timer: NodeJS.Timeout | undefined;
     this.receipts.set(clientUserMessageId, { ...receipt, threadId });
     try {
       // 轮次可能先结束。回显缺失只在 RPC 成功后才表示送达不明。
@@ -109,8 +110,13 @@ export class CodexTurn {
         threadId, expectedTurnId, clientUserMessageId, input: await input(text, images, this.host),
       }).catch(steerError), signal);
       if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
+      // RPC 只表示入队。原生轮次可能一直不再输出，单独限制回显等待，不中断轮次。
+      timer = setTimeout(() => receipt.reject(new RequestError({
+        type: "CommandError", code: "SteerUnconfirmed", message: "Codex steer echo timed out",
+      })), 30_000);
       if (!await untilAbort(receipt.promise, signal)) throw new Error("Codex steer was not delivered");
     } finally {
+      clearTimeout(timer);
       this.receipts.delete(clientUserMessageId);
     }
   }
