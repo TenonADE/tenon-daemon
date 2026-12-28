@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import { logging } from "../../logging/index.js";
 import type { HostProgram, OpenSession, RemoteHost, RemoteProcess } from "../driver.js";
+import { agentEnv } from "../discovery.js";
 import { inside } from "../remote-tools.js";
 import { executable, fields, object, string, untilAbort, type Fields } from "../stdio.js";
 import { AppServer } from "./rpc.js";
@@ -21,7 +22,7 @@ const isolated = [...quiet, "-c", "project_root_markers=[]", ...[
 
 // config/read 可能含服务凭据，不能进入原生帧日志。
 async function probe<T>(file: string, signal: AbortSignal, read: (server: AppServer) => Promise<T>) {
-  const server = logging.exit(() => new AppServer(spawn(file, ["app-server", "--stdio", ...quiet]), () => {}, () => {}));
+  const server = logging.exit(() => new AppServer(spawn(file, ["app-server", "--stdio", ...quiet], { env: agentEnv("codex") }), () => {}, () => {}));
   try {
     await untilAbort(server.ready, signal);
     return await untilAbort(read(server), signal);
@@ -109,7 +110,7 @@ export function codexProgram(binary?: string): HostProgram {
       if (!["workspaceWrite", "readOnly", "dangerFullAccess"].includes(String(object(sandbox).type))) unsupported("sandbox");
       return { cwd, rules, project, approvalPolicy, approvalsReviewer, sandboxPolicy: sandbox };
     });
-    return { file, args: ["exec-server", "--listen", "stdio"], info: JSON.stringify(info) };
+    return { file, args: ["exec-server", "--listen", "stdio"], env: agentEnv("codex"), info: JSON.stringify(info) };
   };
 }
 
@@ -204,7 +205,7 @@ export class CodexRemote {
   }
 
   launch(cwd: string) {
-    const env = { ...process.env, HOME: cwd, CODEX_HOME: this.home, CODEX_SQLITE_HOME: this.home };
+    const env = agentEnv("codex", { ...process.env, HOME: cwd, CODEX_HOME: this.home, CODEX_SQLITE_HOME: this.home });
     return spawn(this.file, ["app-server", "--stdio", ...isolated], { env, cwd });
   }
 

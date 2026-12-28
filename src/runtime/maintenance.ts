@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Runtime, RuntimeUpdateInfo } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { maxFrameBytes } from "../wire.js";
-import { cliVersion, probeEnv, runCli } from "./discovery.js";
+import { agentEnv, cliVersion, runCli } from "./discovery.js";
 import { object, string, untilAbort } from "./stdio.js";
 
 // 地址、程序和参数由内置驱动固定。instructions 仅供展示，绝不解析或执行。
@@ -47,9 +47,7 @@ export async function checkUpdate(runtime: Runtime, binary: string, signal: Abor
     let latestVersion: string | undefined;
     let manual = !runtime.capabilities.updateCli;
     if (harness === "grok") {
-      const { stdout } = await runCli(binary, ["update", "--check", "--json"], {
-        signal, timeout: 15_000, env: probeEnv(harness),
-      });
+      const { stdout } = await runCli(harness, binary, ["update", "--check", "--json"], { signal, timeout: 15_000 });
       const result = JSON.parse(stdout);
       if (result.error) throw new Error("Grok check failed");
       currentVersion = string(result.currentVersion);
@@ -96,7 +94,7 @@ export async function updateCli(runtime: Runtime, binary: string, shutdown: Abor
   if (!args) fail("RuntimeUpdateFailed", "Unknown CLI updater");
   await using stdout = await outputFile(), stderr = await outputFile();
   shutdown.throwIfAborted();
-  const child = spawn(binary, args, { detached: true, stdio: ["ignore", stdout.fd, stderr.fd] });
+  const child = spawn(binary, args, { env: agentEnv(runtime.harness), detached: true, stdio: ["ignore", stdout.fd, stderr.fd] });
   const done = new Promise<string | undefined>(resolve => {
     child.once("error", error => resolve(error.message));
     child.once("close", (code, signal) => resolve(code === 0 ? undefined : runtime.harness + " update exited (" + (signal ?? code) + ")"));

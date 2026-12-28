@@ -634,7 +634,7 @@ tenon service uninstall
 - macOS：写入 ~/Library/LaunchAgents/，登录图形会话后运行，异常退出时重启，注销后停止。新版登录项不再重定向到 `daemon.log`。已有登录项在重新安装后生效，原文件保留。
 - 三条命令使用相同的 `TENON_HOME`；非默认目录按绝对路径的短哈希区分。安装记录当前 Node、CLI 绝对路径和 PATH，环境变化或需要重启时再次 install。status 输出 JSON：installed、file、running 和 logs（日志目录）。running 表示服务管理器的运行状态，另用 `tenon daemon status` 确认 socket 就绪。
 - 安装后 `tenon daemon stop` 只提示管理方式，加 `--force` 才停止，下次登录会再启动。uninstall 停止服务并移除服务配置，保留日志和数据。
-- macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
+- macOS 的 install 和 uninstall 可加 `--next-login`，只改登录项文件，不影响正在运行的 daemon，下次登录时生效。桌面端的“开机自启”用的就是它。登录项用 `tenon daemon start --shell-env` 启动：从登录 shell 读取一次 PATH、代理和 API key 等环境变量，这些值不写进 plist，读取失败时用 plist 里的 PATH。没有代理变量时，Agent CLI 另取[系统代理](#系统代理)。登录项启动时若已有 daemon 在运行，会正常退出，不会反复重试。
 - `tenon daemon status` 返回 running、pid、version 和 busy。busy 由 daemon 判断，表示现在停止会打断工作：进行中或正在启动的轮次（含其他电脑借这台运行的）、处理中的修改请求，Claude 还在后台跑的命令和任务，以及插件用 `keepAlive` 报告的后台工作，例如终端面板里还在跑的命令。旧版 daemon 答不上来时按忙处理。
 - `tenon daemon stop --if-idle` 由 daemon 在同一步里判断并停止。忙时不停，输出当前状态，装成服务时也能用。桌面端更换或退出时先用它，用户确认后才用 `--force`。
 
@@ -791,6 +791,24 @@ Cursor 套餐查询只读取 Cursor CLI 的登录凭据（macOS 钥匙串，其�
 Tenon 只在后台探测、版本和登录检查、额度查询、更新检查和独立命名时给支持的 CLI 传入禁用自动更新的环境变量。新建、续接和分叉的会话进程沿用 harness 原本的更新行为。
 
 `Runtime.quota.windows` 中的比例表示已用份额，时间为 Unix 毫秒，只有原生提供的剩余值才带单位。额度随 `RuntimeUpdated` 整项推送，不进入会话日志，也不从 token 用量推算。查询期间到达的回报优先，查询失败保留上次快照，确认账号切换或退出登录后丢弃旧值。
+
+## 系统代理
+
+```sh
+tenon proxy status
+tenon proxy set --system off
+```
+
+在 macOS 上启动 Agent CLI 时（会话、续接、探测、登录检查、额度、命名和更新等），`src/runtime/discovery.ts` 的 `agentEnv` 按以下顺序决定代理：
+
+1. 环境里已有 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（不分大小写）中的任何一个，或 Claude 用户设置的 `env`、Pi 设置的 `httpProxy` 里写了代理，就以它为准，不读系统代理。
+2. 开关打开时用 `scutil --proxy` 读取当前的系统代理，每次启动都重新读，约几毫秒。HTTP、HTTPS、SOCKS 分别写入 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`，大小写各一份。`NO_PROXY` 含 `localhost`、`127.0.0.1`、`::1` 和系统设置里的例外列表，`*.local` 写成 `.local`。
+3. 开关关闭、系统代理没开、读取失败或超过 1 秒时，不加任何变量。
+
+- 开关默认打开，存于 `config.json` 的 `proxy.system`，改动对之后启动的 CLI 生效。用户客户端协商 `proxySettings` 后可用 `GetProxySettings`、`SetProxySettings { system }` 读写，MCP 和 peer 不可用，其他系统上不提供。
+- 不支持自动代理配置（PAC），这种情况要自己设置代理变量。只开了 SOCKS 时，能否生效取决于 CLI 是否支持 `ALL_PROXY`。
+- 只用于 Agent CLI。daemon 自己的请求（如查询 CLI 最新版本、Cursor 额度）、git、终端面板和插件不使用。远程执行时每台电脑用自己的代理，不互相传递。
+- 地址可能含账号密码，不写日志，不进协议、错误信息和数据库。
 
 ## 原生会话与权限
 

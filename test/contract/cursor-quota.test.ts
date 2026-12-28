@@ -7,7 +7,7 @@ const { platform, security, readFile } = vi.hoisted(() => ({
 }));
 vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), platform }));
 vi.mock("node:fs/promises", async original => ({ ...await original<typeof import("node:fs/promises")>(), readFile }));
-vi.mock("../../src/runtime/discovery.js", () => ({ runCli: security }));
+vi.mock("../../src/runtime/discovery.js", () => ({ run: security }));
 
 const http = vi.fn<typeof fetch>();
 const token = "test-only-credential";

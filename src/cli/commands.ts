@@ -10,7 +10,7 @@ import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { findPartner, sameName } from "../core/partners.js";
 import { parseRemoteProject } from "../core/remote-projects.js";
-import { addProject, baseInstructions, paths, readDirectAssist, readLan, readProjects, readRelay, setDirectAssist, setLan, setRelay } from "../paths.js";
+import { addProject, baseInstructions, paths, proxySettings, readDirectAssist, readLan, readProjects, readRelay, setDirectAssist, setLan, setRelay } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { projectList, repository } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection, tokenInput } from "./input.js";
@@ -518,6 +518,12 @@ export function program() {
   instructions.command("set").requiredOption("--base <state>").action(({ base }) => {
     if (base !== "on" && base !== "off") throw new Error("Expected on or off");
     print({ base: baseInstructions(paths().config, base === "on") });
+  });
+  const proxy = cli.command("proxy").description("View or change whether agents use the macOS system proxy");
+  proxy.command("status").action(() => print({ system: proxySettings(paths().config).system }));
+  proxy.command("set").requiredOption("--system <state>").action(({ system }) => {
+    if (system !== "on" && system !== "off") throw new Error("Expected on or off");
+    print({ system: proxySettings(paths().config, { system: system === "on" }).system });
   });
   const delegation = cli.command("delegation");
   delegation.command("targets").requiredOption("--from <sessionId>").option("--peer <peerId>").option("--source-project <id>")

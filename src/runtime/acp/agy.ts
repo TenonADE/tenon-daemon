@@ -1,5 +1,5 @@
 import { fail } from "../../core/errors.js";
-import { probeEnv, runCli } from "../discovery.js";
+import { runCli } from "../discovery.js";
 import type { RuntimeEvent } from "../driver.js";
 import { allowsTenonCall } from "../tenon-tools.js";
 import { offered } from "./dialogs.js";
@@ -64,7 +64,7 @@ export function createAgyDriver(command = "agy", launch?: Launch) {
     listHostedCommands: listAgyHostedCommands,
     openRemote: (input, host) => AgyRemote.open(input, host),
     async refreshQuota(signal) {
-      const { stdout } = await runCli(command, ["usage", "--json"], { signal, env: probeEnv("agy"), timeout: 30_000 });
+      const { stdout } = await runCli("agy", command, ["usage", "--json"], { signal, timeout: 30_000 });
       return agyQuota(JSON.parse(stdout));
     },
     initialize(info, _config, _tenonTools, remote) {
