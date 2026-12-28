@@ -11,15 +11,21 @@ export type Fields = Record<string, unknown>;
 type RequestId = number | string;
 export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 
-export function executable(name: string, path = process.env.PATH ?? "") {
+// 按 PATH 顺序逐个查找，只取第一个时不会检查后面的目录。
+export function* executables(name: string, path = process.env.PATH ?? ""): Generator<string, undefined> {
   for (const directory of path.split(delimiter)) {
     if (!directory) continue;
     const binary = resolve(directory, name);
     try {
       accessSync(binary, constants.X_OK);
-      if (statSync(binary).isFile()) return binary;
-    } catch { /* 继续搜索 PATH。 */ }
+      if (!statSync(binary).isFile()) continue;
+    } catch { continue; }
+    yield binary;
   }
+}
+
+export function executable(name: string, path?: string) {
+  return executables(name, path).next().value;
 }
 
 // 先排入原生帧，再逐个交给内核。等用户回答时仍可接收撤回、中断和断开。

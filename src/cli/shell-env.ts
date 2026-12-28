@@ -52,6 +52,7 @@ export async function loadShellEnv(shell = process.env.SHELL || userInfo().shell
   process.env.PATH = [...new Set([
     ...(process.env.PATH ?? "").split(delimiter),
     join(home, ".local/bin"), join(home, ".local/share/mise/shims"), "/opt/homebrew/bin", "/usr/local/bin",
-    join(home, ".grok/bin"), join(home, ".npm-global/bin"), join(home, ".bun/bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+    join(home, ".grok/bin"), join(home, ".npm-global/bin"), join(home, ".bun/bin"),
+    join(home, ".claude/local"), join(home, ".gemini/bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin",
   ])].filter(Boolean).join(delimiter);
 }
