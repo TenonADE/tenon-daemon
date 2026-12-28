@@ -9,7 +9,7 @@ import type {
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, savePartner, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, agentApproval, assistSettings, instructionSettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -418,6 +418,13 @@ export class Core {
       }
       case "SetInstructionSettings": {
         const result = instructionSettings(this.runs.config, command);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
+      case "SetFavoriteModels": {
+        this.registry.get(command.runtimeId);
+        saveFavoriteModels(this.runs.config, command.runtimeId, command.modelIds);
+        const result = this.registry.setFavorites(command.runtimeId, command.modelIds);
         this.store.commitBatch([], { request, result });
         return result;
       }

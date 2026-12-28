@@ -35,7 +35,7 @@ export class RuntimeRegistry {
   private readonly manual = new Set<string>();
   private readonly shutdown = new AbortController();
 
-  constructor(readonly deviceId: string, private readonly store?: Store) {}
+  constructor(readonly deviceId: string, private readonly store?: Store, private readonly favorites: Record<string, string[]> = {}) {}
 
   register(driver: RuntimeDriver): Runtime {
     const { deviceId } = this;
@@ -46,6 +46,7 @@ export class RuntimeRegistry {
     const runtime = decodeEntity({ type: "Runtime", id, deviceId, harness, accountId, capabilities, models: [],
       discoveryStatus: driver.cli && !driver.cli() ? "not-installed" : driver.discover ? "discovering" : "ready" });
     if (runtime?.type !== "Runtime") throw new Error("Invalid runtime");
+    if (this.favorites[id]) runtime.favoriteModelIds = this.favorites[id];
     if (!driver.discover) runtime.quota = currentQuota(this.store?.quota(id));
     this.entries.set(id, { runtime, driver, accountRevision: 0 });
     return runtime;
@@ -104,6 +105,13 @@ export class RuntimeRegistry {
       this.publish(runtime);
     }
     return entry.discovery;
+  }
+
+  setFavorites(id: string, modelIds: string[]) {
+    const { runtime } = this.get(id);
+    runtime.favoriteModelIds = modelIds;
+    this.publish(runtime);
+    return { ...runtime };
   }
 
   private publish(runtime: Runtime) {
@@ -296,7 +304,7 @@ export function requirePartnerConfig(runtime: Runtime, config: SessionConfig) {
   if (runtime.discoveryStatus !== "ready") return;
   requireConfig(runtime, config);
   const effort = runtime.models.find(model => model.id === config.modelId)!.optionDescriptors
-    .find(option => option.type === "select" && ["effort", "thinking", "reasoning_effort"].includes(option.id));
+    .find(option => option.type === "select" && ["effort", "thinking", "reasoning_effort", "thought_level"].includes(option.id));
   if (effort?.type === "select" && config.options?.[effort.id] === undefined) {
     fail("InvalidArguments", `This model needs the option ${effort.id}: ${effort.options.map(option => option.id).join(", ")}`);
   }

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
@@ -7,7 +6,7 @@ import { object, string, type Fields, type Stdio } from "../stdio.js";
 
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 
-function modelId(model: Fields) {
+export function modelId(model: Fields) {
   if (string(model.provider) && string(model.id)) return `${model.provider}/${model.id}`;
 }
 
@@ -18,27 +17,20 @@ function levels(model: Fields) {
     mapping[level] !== null && (level !== "xhigh" && level !== "max" || mapping[level] !== undefined)) : [];
 }
 
-export function catalog(response: Fields): RuntimeModel[] {
+/** thinking 是新会话实际会用的强度，设了模型以外的强度时由 Pi 就近调整。 */
+export function catalog(response: Fields, thinking?: unknown): RuntimeModel[] {
   const models = new Map<string, RuntimeModel>();
   if (!Array.isArray(response.models)) throw new Error("Invalid Pi get_available_models response");
   for (const model of response.models) {
     const id = modelId(model);
     if (!id) throw new Error("Missing Pi model provider or ID");
     const [first, ...rest] = levels(model).map(id => ({ id, label: id }));
+    const defaultValue = [first, ...rest].find(level => level?.id === thinking)?.id;
     models.set(id, { id, label: string(model.name) ?? id, optionDescriptors: first ? [
-      { type: "select", id: "thinking", label: "Reasoning effort", options: [first, ...rest] },
+      { type: "select", id: "thinking", label: "Reasoning effort", options: [first, ...rest], ...(defaultValue && { defaultValue }) },
     ] : [] });
   }
   return [...models.values()];
-}
-
-/** Pi 设置里成对指定的默认模型。没有指定时由 Pi 按可用账号挑选，这里不猜。 */
-export function defaultModel() {
-  try {
-    const file = join(agentDir(), "settings.json");
-    const { defaultProvider, defaultModel: id } = JSON.parse(readFileSync(file, "utf8"));
-    return modelId({ provider: defaultProvider, id });
-  } catch { /* 没有设置文件时不给默认模型。 */ }
 }
 
 export class PiConfig {
