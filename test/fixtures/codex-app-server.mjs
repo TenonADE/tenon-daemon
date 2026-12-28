@@ -134,6 +134,22 @@ function turn(threadId, text, id) {
         } });
       break;
     }
+    case "child-again": {
+      const child = (turnId, method, extra) => notify(method, { threadId: "sub", turnId, ...extra });
+      const reply = (turnId, text) => {
+        child(turnId, "item/completed", { item: { type: "agentMessage", id: "msg", text } });
+        child(turnId, "turn/completed", { turn: { id: turnId, status: "completed" } });
+      };
+      item("completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["sub"], prompt: "first task" });
+      child("one", "turn/started", { turn: { id: "one" } });
+      reply("one", "first result");
+      child("two", "turn/started", { turn: { id: "two" } });
+      child("two", "item/completed", { item: { type: "userMessage", id: "input", content: [{ type: "text", text: "second task" }] } });
+      requests.set(id, () => { reply("two", "second result"); finish("parent"); });
+      send({ method: "item/commandExecution/requestApproval", id,
+        params: { threadId: "sub", turnId: "two", itemId: "tool", command: "pwd", reason: "Check again" } });
+      break;
+    }
     case "background-empty":
     case "background": {
       const cmd = { type: "commandExecution", id: "bg", processId: "391", command: "sleep 3", source: "unifiedExecStartup" };

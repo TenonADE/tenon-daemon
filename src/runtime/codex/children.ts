@@ -8,6 +8,8 @@ import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
 
 interface Child {
+  /** 卡片的路由。首轮用线程 ID，再次派活时加上子轮 ID。 */
+  id: string;
   ended?: boolean;
   request?: Request;
   backgroundEnd?: (status: EndStatus) => Promise<void>;
@@ -86,9 +88,9 @@ export class BackgroundChildren {
   }
 
   close(cancelled: boolean) {
-    for (const [id, child] of this.pending) {
+    for (const child of this.pending.values()) {
       cancelRequests(child);
-      if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id, status: "cancelled", task: child.task });
+      if (cancelled) child.stream?.enqueue({ type: "ChildEnded", id: child.id, status: "cancelled", task: child.task });
       child.close?.();
     }
     this.pending.clear();
@@ -107,9 +109,20 @@ export class Children {
       existing.agentName ||= name;
       return;
     }
-    const child: Child = { requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
-    this.threads.set(id, child);
-    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: id, agentName: name,
+    yield* this.start(id, id, parent, task, name);
+  }
+
+  // 已结束的子线程又被派活。上一张卡保留结果，新一轮另建一张。
+  *restart(thread: string, turnId: string): Generator<RuntimeEvent> {
+    const { parent, agentName } = this.threads.get(thread)!;
+    const open = [...this.threads.values()].some(child => child.id === parent && !child.ended);
+    yield* this.start(thread, thread + ":" + turnId, open ? parent : undefined, undefined, agentName);
+  }
+
+  private *start(thread: string, id: string, parent?: string, task?: string, name?: string): Generator<RuntimeEvent> {
+    const child: Child = { id, requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
+    this.threads.set(thread, child);
+    yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: thread, agentName: name,
       watch: signal => new ReadableStream<RuntimeEvent>({
         start(controller) {
           child.stream = controller;
@@ -162,7 +175,7 @@ export class Children {
       for (const value of turn.items) {
         const item = fields(value);
         if (item.type === "userMessage") {
-          if (!child.task && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
+          if (!child.task && !item.clientId && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
             child.task = item.content.map(block => block.text).join("");
           }
         } else if (item.type === "agentMessage" && (!item.phase || item.phase === "final_answer") && typeof item.text === "string") {
@@ -174,8 +187,8 @@ export class Children {
         }
       }
     }
-    if (!child.task) {
-      const parent = await this.history(child.parent ?? this.root);
+    if (!child.task && child.id === id) {
+      const parent = await this.history(this.threadOf(child.parent) ?? this.root);
       for (const turn of parent) {
         if (!Array.isArray(turn.items)) continue;
         const spawn = turn.items.find(item => item.tool === "spawnAgent" && receivers(item).includes(id));
@@ -185,6 +198,10 @@ export class Children {
         }
       }
     }
+  }
+
+  private threadOf(route?: string) {
+    return [...this.threads].find(([, child]) => child.id === route)?.[0];
   }
 
   cancelRequests(keepRunning: boolean) {
@@ -221,7 +238,7 @@ export class Children {
       yield child.lane.put({ type: "agentMessage", id: "report", status: "completed", text: child.result });
     }
     yield* child.lane.finish(status);
-    const event: RuntimeEvent = { type: "ChildEnded", id, status, task: child.task, result: child.result, route: child.parent,
+    const event: RuntimeEvent = { type: "ChildEnded", id: child.id, status, task: child.task, result: child.result, route: child.parent,
       agentName: child.agentName, durationMs: child.durationMs,
       ...(status === "failed" ? { reason: "Codex child thread did not finish successfully" } : {}) };
     if (child.stream) {

@@ -221,13 +221,21 @@ export class CodexTurn {
         if (method === "thread/started") {
           const thread = fields(params.thread);
           const parent = idOf(params.parentThreadId);
-          if (parent === this.threadId || this.children.threads.has(parent)) {
-            yield* this.children.register(idOf(thread.id), parent === this.threadId ? undefined : parent, undefined, agentName(thread.agentPath));
+          const owner = this.children.threads.get(parent);
+          if (parent === this.threadId || owner) {
+            yield* this.children.register(idOf(thread.id), owner?.id, undefined, agentName(thread.agentPath));
           }
           continue;
         }
         const thread = idOf(params.threadId);
-        const child = this.children.threads.get(thread);
+        let child = this.children.threads.get(thread);
+        if (child?.ended && method === "turn/started") {
+          const next = idOf(fields(params.turn).id);
+          if (next !== child.turnId) {
+            yield* this.children.restart(thread, next);
+            child = this.children.threads.get(thread);
+          }
+        }
         if (child?.ended || thread !== this.threadId && !child) {
           if (id !== undefined) this.server.reject(id, "Unknown Codex thread");
           continue;

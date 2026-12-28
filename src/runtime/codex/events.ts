@@ -195,7 +195,8 @@ export class CodexItems extends Items {
         if (item.tool === "wait") yield this.put(tool(id, "other", "wait_agent", null, state));
         break;
       case "userMessage":
-        if (!this.task && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
+        // 带 clientId 的是 Tenon 送进去的回答，不是任务原文。
+        if (!this.task && !item.clientId && Array.isArray(item.content) && item.content.every(block => block.type === "text")) {
           this.task = item.content.map(block => block.text).join("");
         }
         break;

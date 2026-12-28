@@ -792,6 +792,29 @@ it.each(["child-async", "child-form"])("子 Agent 首次提问就计数，回答
   expect(store.snapshot(sessionId).items.find(i => i.type === "tool")).toMatchObject({ status: "completed" });
 });
 
+it("已完成的子 Agent 再次被派活时另建一张卡，新一轮的审批照常送达", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id } = await create();
+  await call({ type: "SendTurn", sessionId: id, text: "child-again" });
+  const cards = () => store.snapshot(id).items.filter(i => i.type === "subagent");
+  await vi.waitFor(() => expect(cards()).toMatchObject([
+    { status: "completed", task: "first task", result: "first result" }, { status: "running", taskPending: true, toolCount: 1 },
+  ]));
+  const sessionId = cards()[1]!.childSessionId;
+  const approval = await vi.waitFor(() => {
+    const item = store.snapshot(sessionId).items.find(i => i.type === "approval");
+    expect(item).toBeDefined();
+    return item!;
+  });
+  await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision: "allowOnce" });
+  await vi.waitFor(() => expect(store.snapshot(id).entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(cards()).toMatchObject([
+    { status: "completed", task: "first task", result: "first result" },
+    { status: "completed", task: "second task", result: "second result" },
+  ]);
+});
+
 it("后台子线程没有启动原文时从原生历史补回任务", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);
