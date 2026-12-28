@@ -5,13 +5,19 @@ import { CodexItems, turnEnded } from "./events.js";
 import { agentName, duration } from "./history.js";
 import { fields, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
-type Request = (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
+// 父轮结束后，子线程的审批和回答仍由原轮处理。
+interface Owner {
+  request?: (message: Incoming, lane: CodexItems) => Generator<RuntimeEvent>;
+  echo: (thread: string, item: Fields) => void;
+  settle: (thread: string, lane: CodexItems) => AsyncGenerator<RuntimeEvent>;
+}
 
 interface Child {
   /** 卡片的路由。首轮用线程 ID，再次派活时加上子轮 ID。 */
   id: string;
+  thread: string;
   ended?: boolean;
-  request?: Request;
+  owner?: Owner;
   backgroundEnd?: (status: EndStatus) => Promise<void>;
   requests: Map<string | number, AbortController>;
   lane: CodexItems;
@@ -63,8 +69,8 @@ export class BackgroundChildren {
     if (!child.backgroundEnd) return true;
     const { lane, stream } = child;
     if (request !== undefined) {
-      if (!child.request || params.turnId !== child.turnId) return false;
-      for (const event of child.request(message, lane)) stream?.enqueue(event);
+      if (!child.owner?.request || params.turnId !== child.turnId) return false;
+      for (const event of child.owner.request(message, lane)) stream?.enqueue(event);
       return true;
     }
     if (method === "serverRequest/resolved") {
@@ -82,6 +88,7 @@ export class BackgroundChildren {
         if (this.pending.delete(id)) this.changed();
       });
     } else if (params.turnId === child.turnId) {
+      if (method === "item/started" || method === "item/completed") child.owner?.echo(id, fields(params.item));
       for (const event of lane.read({ method, params })) stream?.enqueue(event);
     }
     return true;
@@ -120,7 +127,7 @@ export class Children {
   }
 
   private *start(thread: string, id: string, parent?: string, task?: string, name?: string): Generator<RuntimeEvent> {
-    const child: Child = { id, requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
+    const child: Child = { id, thread, requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
     this.threads.set(thread, child);
     yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: thread, agentName: name,
       watch: signal => new ReadableStream<RuntimeEvent>({
@@ -204,16 +211,26 @@ export class Children {
     return [...this.threads].find(([, child]) => child.id === route)?.[0];
   }
 
+  of(lane: CodexItems) {
+    return [...this.threads.values()].find(child => child.lane === lane);
+  }
+
+  running(thread: string) {
+    const child = this.threads.get(thread);
+    return !!child && !child.ended && !!continues(child);
+  }
+
   cancelRequests(keepRunning: boolean) {
     for (const child of this.threads.values()) if (!keepRunning || !continues(child)) cancelRequests(child);
   }
 
-  async *finish(end: EndStatus, background: BackgroundChildren, request?: Request): AsyncGenerator<RuntimeEvent> {
+  async *finish(end: EndStatus, background: BackgroundChildren, owner: Owner): AsyncGenerator<RuntimeEvent> {
     for (const [id, child] of [...this.threads].reverse()) {
       if (child.ended) continue;
       if (end === "completed" && continues(child)) {
-        child.request = request;
+        child.owner = owner;
         child.backgroundEnd = async status => {
+          for await (const event of owner.settle(id, child.lane)) child.stream?.enqueue(event);
           for await (const event of this.complete(id, child, status)) child.stream?.enqueue(event);
         };
         background.add(id, child);

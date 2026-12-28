@@ -52,6 +52,8 @@ export class CodexTurn {
   readonly late: (Incoming | Error)[] = [];
   private readonly terminals = new Set<string>();
   private ended = false;
+  /** 父轮正常结束，还没结束的子线程转入后台。 */
+  private keepsChildren = false;
   private readonly deadline = new CancelDeadline();
   private cancelling?: Promise<void>;
 
@@ -97,8 +99,13 @@ export class CodexTurn {
     return this.steerInput(this.threadId, expectedTurnId, text, signal, images);
   }
 
+  // 父轮结束后，转入后台的子线程仍能接收回答。
+  private open(threadId: string) {
+    return !this.ended || this.keepsChildren && this.children.running(threadId);
+  }
+
   private async steerInput(threadId: string, expectedTurnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
-    if (this.ended || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
+    if (!this.open(threadId) || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
     const receipt = Promise.withResolvers<boolean>();
@@ -190,18 +197,43 @@ export class CodexTurn {
     yield lane.put(call);
     const signal = this.callbacks.signal;
     void ask(item.questions, call, this.callbacks, signal, lane.route, true).then(result => {
-      if (this.ended || signal.aborted) return;
+      const thread = idOf(params.threadId);
+      if (!this.open(thread) || signal.aborted) return;
       const text = Object.values(result.answers).map(answer => answer.answers.join(", ")).join("\n");
-      const send = () => this.steerInput(idOf(params.threadId), idOf(params.turnId), text, signal);
+      const send = () => this.steerInput(thread, idOf(params.turnId), text, signal);
       // 明确拒绝才补发一次。主线程和子线程都要等对应的用户消息回显。
       const delivery = send().catch(error => {
-        if (!notDelivered(error) || this.ended || signal.aborted) throw error;
+        if (!notDelivered(error) || !this.open(thread) || signal.aborted) throw error;
         return send();
       }).then(() => lane.put({ ...call, status: "completed" }), () => lane.put({ ...call, status: "failed" }));
-      const key = JSON.stringify([params.threadId, itemId]);
+      const key = JSON.stringify([thread, itemId]);
       this.answers.set(key, { lane, delivery });
-      void delivery.then(() => this.answered({ ...params, itemId }));
+      void delivery.then(() => this.ended ? this.report(key) : this.answered({ ...params, itemId }));
     }).catch(() => this.answered({ ...params, itemId }, true));
+  }
+
+  // 父轮已结束，结果改从子线程自己的流交付。
+  private async report(key: string) {
+    const answer = this.answers.get(key);
+    if (!answer) return;
+    const event = await answer.delivery;
+    if (this.answers.delete(key)) this.children.of(answer.lane)?.stream?.enqueue(event);
+  }
+
+  private echo(thread: string, item: Fields) {
+    if (item.type !== "userMessage" || typeof item.clientId !== "string") return;
+    const receipt = this.receipts.get(item.clientId);
+    if (receipt?.threadId === thread) receipt.resolve(true);
+  }
+
+  // 回显和结束帧可能连续到达，须在子路由关闭之前提交问答结果。
+  private async *settle(thread: string, lane: CodexItems): AsyncGenerator<RuntimeEvent> {
+    for (const receipt of this.receipts.values()) if (receipt.threadId === thread) receipt.resolve(false);
+    for (const [key, answer] of this.answers) {
+      if (answer.lane !== lane) continue;
+      this.answers.delete(key);
+      yield await answer.delivery;
+    }
   }
 
   async *events(): AsyncGenerator<RuntimeEvent> {
@@ -253,13 +285,7 @@ export class CodexTurn {
             if (!child.turnId || turn.id === child.turnId) {
               child.status = turnEnded(turn).status;
               child.durationMs = duration(turn.durationMs);
-              // 回显和结束帧可能连续到达，须在子路由关闭之前提交问答结果。
-              for (const receipt of this.receipts.values()) if (receipt.threadId === thread) receipt.resolve(false);
-              for (const [key, answer] of this.answers) {
-                if (answer.lane !== lane) continue;
-                this.answers.delete(key);
-                yield await answer.delivery;
-              }
+              yield* this.settle(thread, lane);
               yield* this.children.complete(thread, child, child.status);
             }
             continue;
@@ -299,10 +325,7 @@ export class CodexTurn {
             if (method === "item/completed") this.terminals.delete(idOf(item.id));
             else if (item.source === "unifiedExecStartup" || item.source === "agent") this.terminals.add(idOf(item.id));
           }
-          if (item.type === "userMessage" && typeof item.clientId === "string") {
-            const receipt = this.receipts.get(item.clientId);
-            if (receipt?.threadId === thread) receipt.resolve(true);
-          }
+          this.echo(thread, item);
           if (item.type === "subAgentActivity" || item.type === "collabAgentToolCall") {
             yield* this.children.activity(item, lane.route);
             if (item.tool !== "wait") continue;
@@ -330,14 +353,18 @@ export class CodexTurn {
     } finally {
       this.deadline.stop();
       this.ended = true;
+      this.keepsChildren = !this.cancelling && end.status === "completed";
       this.controller.close();
       for (const pending of this.requests.values()) pending.abort();
-      this.children.cancelRequests(!this.cancelling && end.status === "completed");
+      this.children.cancelRequests(this.keepsChildren);
       for await (const message of this.inbox) this.late.push(message);
-      for (const receipt of this.receipts.values()) receipt.resolve(false);
+      for (const receipt of this.receipts.values()) if (!this.open(receipt.threadId)) receipt.resolve(false);
     }
     // 回显后可能紧接 turn/completed，先结算已经提交的答案，再关闭提问工具。
-    for (const { delivery } of this.answers.values()) yield await delivery;
+    for (const [key, { lane, delivery }] of this.answers) {
+      if (lane.route && this.open(this.children.of(lane)!.thread)) void this.report(key);
+      else yield await delivery;
+    }
     if (this.cancelling) {
       await this.commands.drain();
       end = { type: "TurnEnded", status: "cancelled" };
@@ -352,8 +379,11 @@ export class CodexTurn {
       }
     }
     // 父轮返回后仍由原轮的回调处理远端子线程审批。
-    yield* this.children.finish(end.status, this.background,
-      this.host ? (message, lane) => this.handleRequest(message, lane) : undefined);
+    yield* this.children.finish(end.status, this.background, {
+      request: this.host ? (message, lane) => this.handleRequest(message, lane) : undefined,
+      echo: (thread, item) => this.echo(thread, item),
+      settle: (thread, lane) => this.settle(thread, lane),
+    });
     yield* this.root.finish(end.status);
     yield { ...end, finalText: this.root.final ?? "" };
   }
