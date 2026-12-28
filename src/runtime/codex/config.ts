@@ -61,13 +61,13 @@ export function checkSettings(runtimeId: string, config: SessionConfig, result: 
 
 /**
  * 上下文占用的分母：用户设了自动压缩值或上下文大小就用它，否则用 Codex 报告的上限。
- * Codex 报告的上限已扣掉约 5% 的预留。比设置低得更多，说明模型撑不到设的大小，设置没有生效。
+ * Codex 报告的上限已扣掉 5% 的预留。比设置低得更多，说明模型撑不到设的大小，设置没有生效。
  */
 export function contextLimit(config: Fields, reported: unknown) {
   if (typeof reported !== "number") return reported;
   const { model_auto_compact_token_limit: compact, model_context_window: window } = config;
   if (typeof compact === "number" && compact > 0) return Math.min(compact, reported);
-  return typeof window === "number" && window > 0 && reported >= window * 0.9 ? window : reported;
+  return typeof window === "number" && window > 0 && reported >= Math.floor(window * 0.95) ? window : reported;
 }
 
 /** 目录里的默认标记和默认深度不看用户配置，config 里设了的以 config 为准。 */
@@ -111,6 +111,8 @@ async function listModels(server: AppServer, config: Fields) {
     }
     cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
   } while (cursor);
+  // 用户在 config 里写了目录以外的模型，也要列出，否则会被当成没有默认模型。
+  if (defaultModelId && !models.has(defaultModelId)) models.set(defaultModelId, { id: defaultModelId, label: defaultModelId, optionDescriptors: [] });
   return { models: [...models.values()], defaultModelId };
 }
 

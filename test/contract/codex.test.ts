@@ -675,7 +675,7 @@ it("Codex 模型超时保留旧值，下一次使用重试，正常空目录可�
 
 it.each([
   [{}, "first", "high", "priority"], [{ model: "second", model_reasoning_effort: "low", service_tier: "flex" }, "second", "low", "flex"],
-  [{ model: "custom", model_reasoning_effort: "unknown", service_tier: "fast" }, undefined, "high", "priority"],
+  [{ model: "custom", model_reasoning_effort: "unknown", service_tier: "fast" }, "custom", "high", "priority"],
 ])("Codex 的默认模型、深度和速度以实际生效的配置为准 %j", async (config, model, effort, serviceTier) => {
   vi.stubEnv("CODEX_TEST_CONFIG", JSON.stringify(config));
   onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -683,11 +683,12 @@ it.each([
   const { registry, runtime } = testCore(f.driver, f.input.project);
   const { defaultModelId, models } = await registry.discover(runtime.id);
   expect(defaultModelId).toBe(model);
+  expect(models.map(({ id }) => id)).toContain(model);
   expect(models[0]!.optionDescriptors).toMatchObject([{ id: "effort", defaultValue: effort }, { id: "serviceTier", defaultValue: serviceTier }]);
 });
 
 it.each([
-  [{}, 380000], [{ model_context_window: 400000 }, 400000], [{ model_context_window: 1000000 }, 380000],
+  [{}, 380000], [{ model_context_window: 400000 }, 400000], [{ model_context_window: 420000 }, 380000],
   [{ model_context_window: 400000, model_auto_compact_token_limit: 200000 }, 200000],
 ])("Codex 上下文占用按用户设置的大小算 %j", (config, limit) => {
   expect(contextLimit(config, 380000)).toBe(limit);
