@@ -79,9 +79,9 @@ export class PluginHost extends EventEmitter<{
       checkManifest(manifest);
       checkTools([manifest]);
       const previous = saved.find(info => info.builtin && info.manifest.id === id);
-      // 按需启动的插件不注入、不占进程，默认启用。
-      const enabled = previous?.enabled ?? !!manifest.activation;
       const { session, coordinator } = manifest.contributes;
+      // 内置协调插件始终启用，按需启动的插件默认启用。
+      const enabled = !!coordinator || (previous?.enabled ?? !!manifest.activation);
       const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true,
         status: enabled ? "starting" : "disabled",
         // 协调角色另有绑定方式，其余会话工具才能对所有会话生效。
@@ -192,6 +192,7 @@ export class PluginHost extends EventEmitter<{
   async setEnabled({ pluginId, enabled, autoBind }: SetPluginEnabled) {
     const plugin = this.get(pluginId);
     const { info: old } = plugin;
+    if (!enabled && old.builtin && old.manifest.contributes.coordinator) fail("Forbidden", "Domo is always enabled");
     if (autoBind && old.autoBind === undefined) fail("Forbidden", "Plugin cannot apply to all sessions");
     const start = enabled && !plugin.rpc;
     const info = { ...old, enabled,
@@ -212,7 +213,7 @@ export class PluginHost extends EventEmitter<{
 
   async remove(pluginId: string) {
     const plugin = this.get(pluginId);
-    if (plugin.info.builtin) fail("Forbidden", "Disable the builtin plugin instead");
+    if (plugin.info.builtin) fail("Forbidden", "Builtin plugins cannot be removed");
     await this.stop(plugin);
     rmSync(join(this.directory, pluginId), { recursive: true, force: true });
     writePrivateJson(this.file, this.list().filter(info => info !== plugin.info));

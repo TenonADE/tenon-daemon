@@ -347,7 +347,7 @@ it("已配对用户能订阅插件列表和变更，不能远端预览、安装�
   expect(await remote.call({ type: "ListPlugins" })).toMatchObject({ type: "Response", result: { plugins: [plugin] } });
 });
 
-it("已配对用户协商后可远程启停内置插件及其开关，其他插件和 MCP 仍被拒绝", async () => {
+it("已配对用户协商后可远程启停内置插件及其开关，不能关闭内置 Domo，其他插件和 MCP 仍被拒绝", async () => {
   const builtins = tempHome();
   cpSync(sessionProbe(true, "memory"), join(builtins, "memory"), { recursive: true });
   cpSync(sessionProbe(false, "super-agent"), join(builtins, "super-agent"), { recursive: true });
@@ -359,16 +359,15 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
     remote.call({ type: "SetPluginEnabled", pluginId, enabled, ...rest });
   const lead = "super-agent";
   expect((await local.request({ type: "ListPlugins" })).plugins).toMatchObject([
-    { enabled: false, autoBind: false }, { enabled: false },
+    { enabled: false, autoBind: false }, { enabled: true },
   ]);
-  expect(await set(lead, true)).toMatchObject({ result: { enabled: true, status: "running" } });
-  expect(await set(lead, false)).toMatchObject({ result: { enabled: false, status: "disabled" } });
-  expect(await set(lead, true)).toMatchObject({ result: { enabled: true } });
   expect(await set("memory", true)).toMatchObject({ result: { enabled: true, autoBind: false } });
   expect(await set("memory", true, { autoBind: true })).toMatchObject({ result: { autoBind: true } });
   expect(await set("memory", false)).toMatchObject({ result: { enabled: false, autoBind: false } });
 
   const forbidden = { type: "Error", error: { code: "Forbidden" } };
+  expect(await set(lead, false)).toMatchObject(forbidden);
+  expect(await set(lead, true)).toMatchObject({ result: { enabled: true, status: "running" } });
   expect(await set(lead, true, { autoBind: true })).toMatchObject(forbidden);
   const path = "test/fixtures/plugins/probe";
   const { digest } = await local.request({ type: "InspectPlugin", path });
@@ -380,7 +379,7 @@ it("已配对用户协商后可远程启停内置插件及其开关，其他插�
 
   const old = await dial(parsePairingLink(link).publicKey);
   await old.hello({ plugins: true });
-  expect(await old.call({ type: "SetPluginEnabled", pluginId: lead, enabled: false })).toMatchObject(forbidden);
+  expect(await old.call({ type: "SetPluginEnabled", pluginId: "memory", enabled: true })).toMatchObject(forbidden);
   const { runtimes: [runtime] } = await local.request({ type: "ListRuntimes" });
   const { projects: [project] } = await local.request({ type: "ListProjects" });
   const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id, projectId: project!.id });
