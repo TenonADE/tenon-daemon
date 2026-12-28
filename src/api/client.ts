@@ -9,6 +9,7 @@ import {
 import { checkCancelled, RequestError } from "../core/errors.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
 import { encode } from "../wire.js";
+import { connectWindowsPipe } from "../windows.js";
 import { readFrames } from "./frames.js";
 
 export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
@@ -30,7 +31,7 @@ export class Client extends EventEmitter<{
   features = negotiatePeerFeatures();
 
   static async connect(path: string, mcp?: McpContext) {
-    const socket = connect(path);
+    const socket = process.platform === "win32" ? await connectWindowsPipe(path) : connect(path);
     const client = new Client(message => socket.write(encode(message)), () => socket.destroy(), clientFeatures);
     socket.setTimeout(5000, () => socket.destroy(new Error("Handshake timed out")));
     socket.on("error", err => client.disconnected(err));

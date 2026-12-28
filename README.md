@@ -1,6 +1,6 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。Windows 预览版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。桌面端和 CLI 在握手前通过 Windows API 核对该连接服务端的账户。Windows 预览版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
 
 ## 开发与验证
 
@@ -218,7 +218,7 @@ tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
 - 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
-- `daemon stop --if-idle` 经 socket 发 `StopDaemon`。其余情况下 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
+- `daemon stop --if-idle` 经本机连接发 `StopDaemon`。Windows 确认中断后也用这个请求，带上目标进程号，由后台完成清理。其他平台的 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
 - `run/` 权限 0700，`run/daemon.sock` 权限 0600。同一目录只能有一个监听者。macOS 上完整 socket 路径不得超过 103 字节。
 - 换了 daemon 版本后第一次启动时，先把数据库备份为 `data/tenon.db.backup-<原版本>` 再打开，`data/tenon.db.version` 记录最近打开它的版本。复制前已取得监听权，并把 WAL 并入主文件、关闭连接。在 APFS 上是写时复制，不占额外时间和空间。备份失败则不启动。新版连续运行一分钟后删除备份。在此之前换回原来的版本，原来的版本启动时用备份还原，之后写入的内容不保留。远程更新、SSH 更新和桌面端更换 daemon 都适用。0.2.0-alpha.5 及更早的版本不会还原，需要停止 daemon 后手动用备份覆盖 `tenon.db`，并删除同名的 `-wal` 和 `-shm`。

@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
-import { readFileSync, unlinkSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "../api/client.js";
 import { RequestError } from "../core/errors.js";
@@ -124,15 +124,18 @@ export async function status() {
 }
 
 /** idle：由 daemon 判断并停止，有工作在进行时不停，返回当前状态。 */
-export async function stop({ force = false, idle = false } = {}) {
+export async function stop({ force = false, idle = false, expectedPid = 0 } = {}) {
   if (!force && !idle && serviceInstalled()) throw new Error("Managed by a system service. Run tenon service status to inspect it or tenon service uninstall to stop and remove it");
   const current = await status();
   if (!current.running) return current;
-  if (idle || (process.platform === "win32" && !current.busy)) {
-    if (current.busy) return current;
+  if (expectedPid && expectedPid !== current.pid) return current;
+  if (idle || process.platform === "win32") {
+    // Windows 的 SIGTERM 会跳过 daemon.close()，改由后台自己清理任务和插件。
+    const interrupt = force && !idle;
+    if (current.busy && !interrupt) return current;
     const client = await Client.connect(paths().socket);
     try {
-      await client.request({ type: "StopDaemon" });
+      await client.request({ type: "StopDaemon", ...(interrupt && { forcePid: current.pid }) });
     } catch (error) {
       if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "DaemonBusy") {
         return { ...current, busy: true };
@@ -142,21 +145,7 @@ export async function stop({ force = false, idle = false } = {}) {
     } finally {
       client.close();
     }
-  } else {
-    process.kill(current.pid, "SIGTERM");
-    // Windows 强制结束没有 SIGTERM 回调。确认该进程已退出后清理它留下的 pid。
-    if (process.platform === "win32") {
-      const file = paths().pid;
-      for (let i = 0; i < 100; i++) {
-        try { process.kill(current.pid, 0); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-          if (readPid(file)?.pid === current.pid) unlinkSync(file);
-          return { running: false } as const;
-        }
-        await delay(50);
-      }
-    }
-  }
+  } else process.kill(current.pid, "SIGTERM");
   // 关闭期间监听路径仍被占用，但服务端已停止握手。
   const file = paths().pid;
   const deadline = Date.now() + 10_000;

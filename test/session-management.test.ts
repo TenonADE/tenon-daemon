@@ -285,7 +285,7 @@ it("agent 不能管理任务或添加项目，也看不到已归档的下级", a
     { type: "GetProxySettings" }, { type: "SetProxySettings", system: false },
     { type: "SearchMessages", query: "hi", limit: 1 },
     { type: "ListCommands", sessionId }, { type: "SearchFiles", projectId: "work", query: "", limit: 1 }, { type: "RemoveProject", projectId: "work" },
-    { type: "GetDaemonStatus" }, { type: "StopDaemon" },
+    { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "StopDaemon", forcePid: process.pid },
     { type: "GetLogStatus" }, { type: "SetTestLogging", enabled: true }, { type: "ClearLogs" },
   ] as const) await expect(agent.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
   expect((await agent.request({ type: "ListSessions" })).sessions.map(s => s.id)).toEqual([sessionId]);
