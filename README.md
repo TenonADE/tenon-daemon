@@ -171,10 +171,9 @@ tenon plugin remove probe
 
 ### 内置插件
 
-记忆和 Super Agent 随 daemon 提供，默认关闭，不能移除。“请求”和“用量”也随 daemon 提供，它们不注入内容，默认启用，打开时才启动。本机用户和已配对的远端用户都能启停。已有独立安装的同名插件继续使用原安装。
+内置插件不能移除。内置 Super Agent（Domo）始终开启，启动时忽略以前保存的关闭状态，本机和远端都不能关闭。启动失败可用 `tenon plugin enable super-agent` 重试。普通对话不增加注入。记忆默认关闭，“请求”和“用量”默认启用且不注入内容，打开时才启动。本机和已配对的远端用户都能启停这些可选插件。已有独立安装的同名插件继续使用原安装。
 
 ```sh
-tenon plugin enable super-agent
 tenon plugin enable memory
 tenon session plugins "$OTHER_SESSION_ID" --plugin memory
 tenon plugin enable memory --all-sessions true

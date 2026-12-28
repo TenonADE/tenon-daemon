@@ -31,6 +31,8 @@ async function setup() {
     const client = await Client.connect(files.socket);
     onTestFinished(() => client.close());
     const list = async () => (await client.request({ type: "ListPlugins" })).plugins;
+    await vi.waitFor(async () => expect((await list()).find(p => p.manifest.id === "super-agent")?.status).toBe("running"),
+      { timeout: 10_000 });
     const memoryInfo = async () => (await list()).find(p => p.manifest.id === "memory");
     const runtimeId = (await client.request({ type: "ListRuntimes" })).runtimes[0]!.id;
     const enable = (pluginId: string, enabled = true, autoBind?: boolean) =>
@@ -58,10 +60,26 @@ async function setup() {
 
 // 单仓不含发行包，跨仓用 pnpm build:bundled 后运行本组测试。
 describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plugin.json"))))("发行内置插件", () => {
+  it("内置 Domo 忽略已保存的关闭状态，协议和 CLI 都不能关闭，普通对话不增加注入", async () => {
+    const { daemon, home, list, start } = await setup();
+    const domo = (await list()).find(p => p.manifest.id === "super-agent")!;
+    expect(domo.enabled).toBe(true);
+    await daemon.close();
+    writePrivateJson(resolve(home, "data/plugins.json"), [{ ...domo, enabled: false, status: "disabled" }]);
+    const after = await start();
+    expect((await after.list()).find(p => p.manifest.id === "super-agent")?.enabled).toBe(true);
+    const forbidden = { detail: { code: "Forbidden", message: expect.stringContaining("always enabled") } };
+    await expect(after.enable("super-agent", false)).rejects.toMatchObject(forbidden);
+    await expect(useCli(home)("plugin", "disable", "super-agent")).rejects.toMatchObject(forbidden);
+    const plain = await after.create();
+    const injections = await after.client.request({ type: "GetSessionInjections", sessionId: plain.id });
+    expect(injections.items).toEqual([]);
+    await expect(plain.invoke("task", { op: "list" })).rejects.toMatchObject(denied);
+  });
+
   it("命令行可新建及修改多项目绑定，@ 多个会话后保留引用", async () => {
     const { create, home, runtimeId } = await setup();
     const cli = useCli(home);
-    await cli("plugin", "enable", "super-agent");
     const session = await cli("session", "create", "--runtime", runtimeId, "--title", "release",
       "--plugin", "super-agent", "--managed-project", "a", "--managed-project", "b");
     expect(session).toMatchObject({ title: "release", plugins: [...managed, memory] });
@@ -73,8 +91,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
   });
 
   it("Super Agent 用自己的目录，移除项目时收缩范围，一个不剩时写自己的目录", async () => {
-    const { client, projects, home, enable, create } = await setup();
-    await enable("super-agent");
+    const { client, projects, home, create } = await setup();
     const only = await create(undefined, [{ pluginId: "super-agent", projectIds: ["a"] }]);
     const both = await create(undefined, managed);
     const session = async (id: string) => (await client.request({ type: "ListSessions" })).sessions.find(s => s.id === id)!;
@@ -90,12 +107,12 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }, memory]);
   });
 
-  it("默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
+  it("记忆默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
     const { daemon, client, projects, home, driver, list, enable, create, start } = await setup();
     const panel = (id: string) => ({ enabled: true, status: "idle", manifest: { id } });
     const off = (id: string) => ({ builtin: true, enabled: false, manifest: { id } });
     expect(await list()).toMatchObject([panel("files"), panel("git"), { ...off("memory"), autoBind: false },
-      panel("requests"), off("super-agent"), panel("terminal"), panel("usage")]);
+      panel("requests"), { builtin: true, enabled: true, manifest: { id: "super-agent" } }, panel("terminal"), panel("usage")]);
     expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory"]);
     await expect(client.request({ type: "RemovePlugin", pluginId: "memory" })).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     const original = await create();
@@ -150,7 +167,6 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
   it("多个负责人可同时负责相同项目，任务、会话和私有记忆隔离，读写项目记忆受绑定限制", async () => {
     const { create, client, enable, memoryInfo, runtimeId } = await setup();
     const before = await create();
-    expect((await enable("super-agent")).status).toBe("running");
     const one = await create("a", managed);
     const two = await create("b", managed);
     // 创建 Super Agent 只为它自己打开记忆。
@@ -192,14 +208,13 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
       .rejects.toMatchObject({ detail: { code: "NotPending" } });
     await expect(one.invoke("read_session", child)).rejects.toMatchObject(denied);
     await expect(one.data("memory_list", { projectId: "b" })).rejects.toMatchObject({ detail: { code: "PluginError" } });
-    await enable("super-agent", false);
+    await expect(enable("super-agent", false)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     expect(await one.data("memory_list")).toEqual([{ id: "x", content: "one only" }]);
-    await expect(one.invoke("list_projects")).rejects.toMatchObject(denied);
+    expect(await one.invoke("list_projects")).toEqual([{ id: "a", name: "a", path: expect.any(String) }]);
   });
 
-  it("话题只读主对话的私有记忆、项目记忆和任务清单，主对话停用插件后收回", async () => {
-    const { create, client, enable, agent } = await setup();
-    await enable("super-agent");
+  it("话题只读主对话的私有记忆、项目记忆和任务清单，主对话解绑协调插件后收回", async () => {
+    const { create, client, agent } = await setup();
     const main = await create("a", managed);
     await main.data("memory_item", { op: "create", id: "x", content: "private" });
     await main.data("memory_item", { op: "create", id: "p", content: "shared", projectId: "a" });
@@ -231,13 +246,12 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     if (context?.type !== "contextRefresh") throw new Error("Expected collected context");
     expect(context.sections).toMatchObject([{ pluginId: "memory", text: expect.stringContaining("private") },
       { pluginId: "super-agent", text: expect.stringContaining("Build") }, { kind: "userMessages" }, { kind: "recentMessages", text: expect.stringContaining("User: 聊登录") }]);
-    await enable("super-agent", false);
+    await client.request({ type: "SetSessionPlugins", sessionId: main.id, plugins: [memory] });
     await expect(invoke("task", { op: "list" })).rejects.toMatchObject(denied);
   });
 
   it("只有创建时绑定的会话是 Super Agent，解绑后可以重新绑定，负责的项目可以省略", async () => {
-    const { create, client, enable, runtimeId } = await setup();
-    await enable("super-agent");
+    const { create, client, runtimeId } = await setup();
     const bind = async (sessionId: string, plugins: SessionPlugin[]) =>
       (await client.request({ type: "SetSessionPlugins", sessionId, plugins })).plugins;
     await expect(bind((await create()).id, managed)).rejects.toMatchObject({ detail: { code: "Forbidden" } });
