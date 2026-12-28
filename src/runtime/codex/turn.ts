@@ -12,7 +12,7 @@ import { object } from "../stdio.js";
 import { Children, type BackgroundChildren } from "./children.js";
 import { agentName, duration } from "./history.js";
 import type { Commands } from "./commands.js";
-import { CodexItems, turnEnded } from "./events.js";
+import { asksAsync, CodexItems, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
@@ -330,7 +330,7 @@ export class CodexTurn {
             yield* this.children.activity(item, lane.route);
             if (item.tool !== "wait") continue;
           }
-          if (item.type === "agentMessage" && item.delivery === "async" && Array.isArray(item.questions) && item.questions.length) {
+          if (asksAsync(item)) {
             if (method === "item/completed") yield* this.asyncQuestion(message, lane);
             continue;
           }
@@ -381,6 +381,7 @@ export class CodexTurn {
     // 父轮返回后仍由原轮的回调处理远端子线程审批。
     yield* this.children.finish(end.status, this.background, {
       request: this.host ? (message, lane) => this.handleRequest(message, lane) : undefined,
+      question: (message, lane) => this.asyncQuestion(message, lane),
       echo: (thread, item) => this.echo(thread, item),
       settle: (thread, lane) => this.settle(thread, lane),
     });
