@@ -27,6 +27,8 @@ async function* watch(signal: AbortSignal): AsyncIterable<RuntimeEvent> {
 class Boss extends FakeRuntime {
   readonly inputs: { native: string; text: string }[] = [];
   usage?: Partial<UsageUpdated>;
+  /** 每轮最后的回复之前说的话。 */
+  progress: string[] = [];
   broken = false;
   gate?: PromiseWithResolvers<void>;
   opening = 0;
@@ -44,6 +46,7 @@ class Boss extends FakeRuntime {
   private wrap<T extends Awaited<ReturnType<FakeRuntime["startSession"]>>>(session: T) {
     const { inputs } = this;
     const usage = () => this.usage;
+    const progress = () => this.progress;
     const drop = () => this.drop;
     let alive = true;
     Object.defineProperty(session, "alive", { get: () => alive });
@@ -57,6 +60,7 @@ class Boss extends FakeRuntime {
         throw new Error("Disconnected");
       }
       const text = taskText(turn.text.split("</tenon-event>\n").at(-1)!);
+      for (const [i, text] of progress().entries()) yield { type: "ItemAdded", item: { type: "agentMessage", id: "progress" + i, status: "completed", text } };
       if (text === "subagent") yield { type: "ChildStarted", id: "native", task: "look", watch };
       for await (const event of send({ ...turn, text: text.includes("<tenon-event") || text === "" ? "ok" : text }, callbacks)) {
         if (event.type !== "UsageUpdated") yield event;
@@ -123,7 +127,7 @@ const usage = (percent: number, age = 2 * hour, extra: Partial<UsageUpdated> = {
 it("手动更换：同一会话换新的原生会话，带上插件内容、用户原话和最近对话，并重送说明", async () => {
   const s = await setup({ title: "Open tasks", entries: ["Ship v1\nneeds review"], omitted: 2, more: "Call boss_tasks." });
   await s.send("先别发布");
-  for (let i = 0; i < 8; i++) await s.send("step " + i);
+  for (let i = 0; i < 8; i++) await s.send(`step ${i} ` + "话".repeat(700));
   const old = await s.native();
   expect(s.driver.inputs[0]!.text).toBe("先别发布");
   expect(await s.refresh()).toEqual({ type: "Ok" });
@@ -131,12 +135,12 @@ it("手动更换：同一会话换新的原生会话，带上插件内容、用�
   const [item] = await s.refreshes();
   expect(item).toMatchObject({ status: "completed", trigger: "manual", startedAt: expect.any(Number), sections: [
     { kind: "plugin", pluginId: "boss", count: 1, omitted: 2, text: "- Ship v1\n  needs review\n(2 not included. Call boss_tasks.)" },
-    { kind: "userMessages", count: 3, omitted: 0, text: "- 先别发布\n- step 0\n- step 1" },
-    { kind: "recentMessages", count: 12, omitted: 3 },
+    { kind: "userMessages", count: 5, omitted: 0, text: expect.stringMatching(/^- 先别发布\n- step 0 [^]*\n- step 3 话+$/) },
+    { kind: "recentMessages", count: 8, omitted: 5 },
   ] });
   const latest = item!.sections[2]!.text;
-  expect(latest).toMatch(/^- User: step 2\n- You: step 2\n/);
-  expect(latest).toContain("3 not included. Search older messages with read_session, sessionId " + s.root);
+  expect(latest).toMatch(/^- User: step 4 话+\n- You: step 4 话+\n/);
+  expect(latest).toContain("5 not included. Search older messages with read_session, sessionId " + s.root);
   expect(s.calls()[0].params).toEqual({ sessionId: s.root, maxTokens: 4000 });
 
   await s.send("next");
@@ -151,6 +155,17 @@ it("手动更换：同一会话换新的原生会话，带上插件内容、用�
   await s.send("again");
   expect(s.driver.inputs.at(-1)!.text).toBe("again");
   expect((await s.turns()).length).toBe(11);
+});
+
+it("每轮只带最后的回复，过程中的话不占篇幅", async () => {
+  const s = await setup();
+  s.driver.progress = ["先看代码", "再跑测试"];
+  for (let i = 0; i < 8; i++) await s.send("step " + i);
+  await s.refresh();
+  const [{ sections }] = await s.refreshes() as [ContextRefreshItem];
+  expect(sections.at(-1)).toMatchObject({ kind: "recentMessages", count: 16, omitted: 16 });
+  expect(sections.at(-1)!.text).toMatch(/^- User: step 0\n- You: step 0\n- User: step 1\n/);
+  expect(sections.at(-1)!.text).not.toMatch(/先看代码|再跑测试/);
 });
 
 it("分层说明在新的原生会话里重新送达", async () => {
@@ -323,7 +338,7 @@ it("更换后还没发消息就重启，下一条消息仍带上整理过的内�
 it("内容超限时各部分互不挤占，总量不超过 16k，被截的写明去处", async () => {
   const s = await setup({ entries: Array.from({ length: 50 }, (_, i) => `task ${i} ` + "记".repeat(500)), more: "Call boss_tasks." });
   await s.send("最早的要求" + "旧".repeat(9000));
-  await s.send("长要求" + "新".repeat(3000));
+  await s.send("长要求" + "新".repeat(2000));
   for (let i = 0; i < 8; i++) await s.send(`step ${i} ` + "话".repeat(700));
   await s.refresh();
   const [{ sections, estimatedTokens }] = await s.refreshes() as [ContextRefreshItem];
@@ -332,10 +347,10 @@ it("内容超限时各部分互不挤占，总量不超过 16k，被截的写明
   expect(estimatedTokens).toBeGreaterThan(12_000);
   expect(plugin!.estimatedTokens).toBeLessThanOrEqual(4000);
   expect(plugin!.text).toMatch(/^- task 0 [^]*not included\. Call boss_tasks\.\)$/);
-  expect(recent!.estimatedTokens).toBeLessThanOrEqual(3100);
+  expect(recent!.estimatedTokens).toBeLessThanOrEqual(6100);
   expect(recent!.text).toContain("You: step 7");
   // 从新到旧放，放满为止，最早那条只留开头。
-  expect(users!.text).toContain("长要求" + "新".repeat(3000));
+  expect(users!.text).toContain("长要求" + "新".repeat(2000));
   expect(users!.text).toMatch(/最早的要求旧+ \[truncated\]/);
   expect(users!.text).toMatch(/Search older messages with read_session/);
   await s.send("next");
