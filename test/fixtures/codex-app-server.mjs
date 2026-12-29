@@ -262,7 +262,6 @@ function turn(threadId, text, id) {
 }
 
 function receive(frame) {
-  process.send(frame);
   const { id, method, params: p } = frame;
   const reply = result => send({ id, result });
   const settings = {
