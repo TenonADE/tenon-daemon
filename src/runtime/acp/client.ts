@@ -427,6 +427,7 @@ class AcpSession implements RuntimeSession {
         ? (this.remote ? await untilAbort(this.remote.images(turn.images), signal) : encodeImages(turn.images))
         : undefined;
       signal.throwIfAborted();
+      this.usage.begin(!!next);
       const prompts = this.prompts = next ? undefined : new AcpPrompts(rpc, sessionId, active, turn, log?.readInputs,
         encoded, this.remote ? images => this.remote!.images(images) : undefined);
       let terminal: End | undefined;
@@ -466,6 +467,7 @@ class AcpSession implements RuntimeSession {
             yield* items.unrecognized(String(method));
             continue;
           }
+          this.usage.discardTiming();
           const call = items.call(permission ? object(params.toolCall) : {
             toolCallId: params.toolCallId ?? "question:" + id, name: "elicitation",
           });
@@ -492,6 +494,7 @@ class AcpSession implements RuntimeSession {
             void work.then(reply, cancel);
           }
         } else if (method === "session/update") {
+          this.usage.observe(update);
           if (update.sessionUpdate === "usage_update") yield* this.usage.window(update);
           else if (update.sessionUpdate === "user_message_chunk") prompts?.echoInput(update);
           else {
@@ -502,6 +505,7 @@ class AcpSession implements RuntimeSession {
             yield* items.read(update);
           }
         } else if (notifications && method === notifications.method) {
+          this.usage.observe(update);
           const events = this.jobs?.notification(update);
           if (events) yield* events;
           else if (!notifications.updates.has(String(update.sessionUpdate))) yield* items.unrecognized(`${method}/${update.sessionUpdate}`);
@@ -533,6 +537,7 @@ class AcpSession implements RuntimeSession {
     if (!this.connection.capabilities.steer) throw new RequestError({ type: "UnsupportedCapability", runtimeId: this.runtimeId, capability: "steer" });
     if (this.active?.id !== turnId) fail("TurnNotActive", "No matching ACP turn");
     if (!this.prompts || this.pending.size) fail("SessionBusy", "ACP is waiting for input");
+    this.usage.discardTiming();
     await this.prompts.steer(text, signal, images);
   }
 

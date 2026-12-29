@@ -12,7 +12,7 @@ import { object } from "../stdio.js";
 import { Children, type BackgroundChildren } from "./children.js";
 import { agentName, duration } from "./history.js";
 import type { Commands } from "./commands.js";
-import { asksAsync, CodexItems, turnEnded } from "./events.js";
+import { asksAsync, CodexItems, CodexTiming, turnEnded } from "./events.js";
 import { approve, ask, requestPermissions } from "./permissions.js";
 import { fields, idOf, untilAbort, type AppServer, type Fields, type Incoming } from "./rpc.js";
 
@@ -43,6 +43,7 @@ export class CodexTurn {
   private readonly receipts = new Map<string, PromiseWithResolvers<boolean> & { threadId: string }>();
   private readonly answers = new Map<string, { lane: CodexItems; delivery: Promise<RuntimeEvent> }>();
   private readonly root = new CodexItems();
+  private readonly timing = new CodexTiming();
   private readonly children: Children;
   private readonly requests = new Map<string | number, AbortController>();
   private controller!: ReadableStreamDefaultController<Incoming | Error>;
@@ -77,6 +78,7 @@ export class CodexTurn {
     await this.commands.drain();
     const content = await input(this.turn.text, this.turn.images, this.host);
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
+    this.timing.start();
     const result = await this.server.request("turn/start", {
       threadId: this.threadId, clientUserMessageId: this.turn.id, input: content, ...options,
     }).catch(error => {
@@ -162,8 +164,13 @@ export class CodexTurn {
     }
     const requests = this.requestsFor(idOf(params.threadId));
     if (requests.has(id)) return;
+    const timing = lane === this.root ? this.timing : undefined;
+    const wait = "request:" + id;
+    timing?.pause(wait);
     const call = mcp ? tool("elicitation:" + id, "other", "MCP · " + String(params.serverName ?? "Codex"), null, "pending") :
       lane.callbackTool(method, params);
+    // 命令或改动可能先要求审批，答复后仍须等工具本身结束。
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") timing?.pause(call.id);
     if (!mcp && !lane.items.has(call.id)) yield lane.put(call);
     const controller = new AbortController();
     requests.set(id, controller);
@@ -179,7 +186,10 @@ export class CodexTurn {
       this.server.reply(id, result);
     }, () => {
       if (!controller.signal.aborted) this.server.reject(id, "Request cancelled");
-    }).finally(() => requests.delete(id));
+    }).finally(() => {
+      timing?.resume(wait);
+      requests.delete(id);
+    });
   }
 
   private answered(params: Incoming["params"], failed = false) {
@@ -306,6 +316,7 @@ export class CodexTurn {
           yield* this.handleRequest(message, lane);
           continue;
         }
+        const timing = child ? undefined : this.timing.observe(message);
         if (method === "tenon/questionEnded") {
           const key = JSON.stringify([thread, params.itemId]);
           const delivery = this.answers.get(key)?.delivery;
@@ -345,7 +356,7 @@ export class CodexTurn {
           end = turnEnded({ status: "failed", error });
           break;
         }
-        yield* lane.read(message);
+        yield* lane.read(message, timing);
       }
     } catch (error) {
       const reason = (error as Error).message.slice(0, 65_536);

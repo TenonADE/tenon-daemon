@@ -1,5 +1,6 @@
 import type { PlanStep, UsageRequest } from "@tenonade/protocol";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
+import { RequestTiming } from "../request-timing.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
 import { object, string, type Fields } from "../stdio.js";
@@ -36,8 +37,44 @@ export class AcpUsage {
   private contextUsedTokens?: number;
   private contextLimitTokens?: number;
   private seen?: Counts;
+  private timing?: RequestTiming;
+  private readonly tools = new Set<string>();
 
   constructor(private turnUsage?: (meta: Fields) => unknown) {}
+
+  begin(continuation: boolean) {
+    this.seen = undefined;
+    this.tools.clear();
+    this.timing = continuation ? undefined : new RequestTiming();
+  }
+
+  discardTiming() {
+    this.timing = undefined;
+  }
+
+  observe(update: Fields) {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk":
+      case "tool_call_delta_chunk":
+        this.timing?.output();
+        break;
+      case "compaction_update":
+      case "compaction_summary_chunk":
+        this.discardTiming();
+        break;
+      case "tool_call":
+      case "tool_call_update": {
+        this.discardTiming();
+        // 只有逐次报告用量的宿主，才能把末个工具结束当作下一次请求的开始。
+        if (!this.turnUsage || !this.seen || typeof update.toolCallId !== "string") break;
+        if (update.status === "completed" || update.status === "failed" || update.status === "cancelled") {
+          if (this.tools.delete(update.toolCallId) && !this.tools.size) this.timing = new RequestTiming();
+        } else this.tools.add(update.toolCallId);
+        break;
+      }
+    }
+  }
 
   private report(current?: Counts, request?: UsageRequest): RuntimeEvent {
     return { type: "UsageUpdated", inputTokens: this.inputTokens + (current?.input ?? 0),
@@ -58,9 +95,12 @@ export class AcpUsage {
   *window(update: Fields): Generator<RuntimeEvent> {
     if (count(update.used)) this.contextUsedTokens = update.used;
     if (count(update.size) && update.size) this.contextLimitTokens = update.size;
-    const current = counts(object(this.turnUsage?.(object(update._meta))));
+    const usage = object(this.turnUsage?.(object(update._meta)));
+    const current = counts(usage);
     const request = current && this.since(current);
     if (!request) return;
+    if (usage.modelCalls === undefined || usage.modelCalls === 1) Object.assign(request, this.timing?.finish(request.at));
+    this.discardTiming();
     this.seen = current;
     yield this.report(current, request);
   }
@@ -69,9 +109,13 @@ export class AcpUsage {
     const meta = object(result._meta);
     const usage = object(result.usage ?? meta.usage ?? this.turnUsage?.(meta));
     const total = counts(usage);
-    if (!total) return;
-    const request = this.since(total);
+    const request = total && this.since(total);
+    if (request && usage.modelCalls === 1 && !this.seen && result.stopReason === "end_turn") {
+      Object.assign(request, this.timing?.finish(request.at));
+    }
+    this.discardTiming();
     this.seen = undefined;
+    if (!total) return;
     this.inputTokens += total.input;
     this.outputTokens += total.output;
     // 只给整轮合计时，一轮里的多次请求无法拆开。

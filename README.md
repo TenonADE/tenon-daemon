@@ -832,6 +832,15 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 | `full-access` | `bypassPermissions` 并显式启用 `allowDangerouslySkipPermissions` | `never` / `danger-full-access` / `user` |
 | `--plan` | `plan` 优先，保留显式权限选择 | `collaborationMode.mode = plan`，权限独立 |
 
+### 请求计时
+
+`UsageUpdated.request` 和 `ListUsageRequests` 中的 `durationMs` 包含等首段输出的 `firstTokenMs`。仅当两者已知且差值为正时，用 `outputTokens * 1000 / (durationMs - firstTokenMs)` 算每秒输出 token 数。计时随请求存入 JSON，旧记录不补值。
+
+- Claude 用 `message_start` 的到达时间减去该帧的 `ttft_ms` 还原起点，首个内容块到达时记首段，`message_delta` 报用量时结束。`at` 仍取 `message_start`。
+- Codex 从 `turn/start` 或所有工具和审批结束时开始，首个模型条目或输出增量记首段。首个工具或审批开始时结束，没有工具时用新的用量通知。
+- Pi 用助手消息的 `timestamp`，缺失时用本次 `turn_start`。首个 `message_update` 记首段，助手的 `message_end` 结束。
+- ACP 从 `session/prompt` 发出开始，逐次报告用量的宿主也从末个工具结束重新计时。首段取思考、正文或工具参数增量，结束取本次用量更新或明确只有一次调用的回复。合计多次不计时。
+
 ### Claude Code
 
 - 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。

@@ -3,6 +3,7 @@ import type { Query, SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-a
 import type { ClaudeSdk } from "./sdk.js";
 import type { EndStatus, UsageRequest, UsageUpdated } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
+import { RequestTiming } from "../request-timing.js";
 import { turnError } from "../failure.js";
 import { Items } from "../items.js";
 import { withSignal } from "./permissions.js";
@@ -44,8 +45,14 @@ export class ClaudeUsage {
   // result 才给出整段合计，在此之前先计入已经完成的请求。
   private partial = { input: 0, output: 0 };
   private request?: UsageRequest;
+  private timing?: RequestTiming;
   private window: Pick<UsageUpdated, "contextUsedTokens" | "contextLimitTokens" | "context" | "costUsd"> = {};
   private readonly seen = new Set<string>();
+
+  discardRequest() {
+    this.request = undefined;
+    this.timing = undefined;
+  }
 
   private report(change: Pick<UsageUpdated, "request" | "cacheTtlSeconds"> = {}): RuntimeEvent {
     return { type: "UsageUpdated", inputTokens: this.inputTokens + this.partial.input,
@@ -73,14 +80,23 @@ export class ClaudeUsage {
       // 子 agent 的帧只带生成途中的输出计数，不当作实际输出量。
       yield this.report({ request });
     }
+    if (frame.type === "system" && (frame.subtype === "api_retry" || frame.subtype === "compact_boundary" ||
+        frame.subtype === "status" && frame.status === "compacting")) this.timing = undefined;
     if (frame.type !== "stream_event" || frame.parent_tool_use_id) return;
     const { event } = frame;
     if (event.type === "message_start") {
       this.request = { at: Date.now(), model: event.message.model, ...counts(event.message.usage) };
+      // 每个 message_start 的 ttft_ms 从本次请求发出算起，result 上的时间覆盖整轮。
+      const wait = frame.ttft_ms;
+      this.timing = wait !== undefined && Number.isSafeInteger(wait) && wait > 0 && wait <= this.request.at
+        ? new RequestTiming(this.request.at - wait) : undefined;
+    } else if (event.type === "content_block_start" || event.type === "content_block_delta") {
+      this.timing?.output();
     } else if (event.type === "message_delta" && this.request && event.usage) {
       const usage: TokenCounts = event.usage;
-      const request = { ...this.request, ...(typeof usage.input_tokens === "number" && counts(usage)), outputTokens: usage.output_tokens ?? 0 };
-      this.request = undefined;
+      const request = { ...this.request, ...this.timing?.finish(),
+        ...(typeof usage.input_tokens === "number" && counts(usage)), outputTokens: usage.output_tokens ?? 0 };
+      this.discardRequest();
       this.partial.input += size(request);
       this.partial.output += request.outputTokens;
       this.window = { ...this.window, ...await withSignal(signal, () => this.measure(sdk)) };
@@ -97,7 +113,7 @@ export class ClaudeUsage {
     this.inputTokens += input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0);
     this.outputTokens += result.usage.output_tokens;
     this.partial = { input: 0, output: 0 };
-    this.request = undefined;
+    this.discardRequest();
     const models = Object.values(result.modelUsage ?? {});
     const limit = models.length === 1 ? models[0]?.contextWindow : undefined;
     // SDK 的费用已含同一原生会话之前的累计。启动失败时为 0，不当作实际费用。
