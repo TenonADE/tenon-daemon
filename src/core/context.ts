@@ -9,7 +9,7 @@ import type { Runs } from "./runs.js";
 
 // 各部分先留出自己的份额，插件用不完的才让给用户原话。标题和说明另占 margin。
 export const contextBudget = 16_000;
-const limits = { total: contextBudget, margin: 500, plugins: 8_000, plugin: 4_000, recent: 3_000, message: 800, recentMessages: 12 };
+const limits = { total: contextBudget, margin: 500, plugins: 8_000, plugin: 4_000, recent: 6_000, message: 800 };
 const collectTimeout = 5_000;
 const defaultTtlSeconds = 3_600;
 
@@ -89,16 +89,25 @@ async function collectPlugins(runs: Runs, session: Session, signal: AbortSignal)
 
 function collectMessages(newestFirst: Iterable<{ index: number; message: HistoryMessage }>, budget: number, more: string) {
   const recent: string[] = [], users: string[] = [];
-  let left = Math.min(limits.recent, budget), newest = 0, skipped = 0, full = false;
-  for (const { index, message: { role, text } } of newestFirst) {
+  let left = Math.min(limits.recent, budget), newest = 0, skipped = 0, full = false, answered: string | undefined;
+  for (const { index, message: { itemId, role, text } } of newestFirst) {
     newest ||= index;
     // 插件和审批的唤醒消息也存成用户条目，不是用户说的话。
     if (!text || text.startsWith("<tenon-event ")) continue;
+    // Agent 的条目 ID 以轮次开头。每轮只带最后的回复，过程中的话占掉篇幅却没有结论。
+    const [turn, inTurn] = itemId.split(":", 2);
+    if (role === "assistant" && inTurn) {
+      if (turn === answered) {
+        skipped++;
+        continue;
+      }
+      answered = turn;
+    }
     if (!full) {
       const long = contextTokens(text) > limits.message;
       const line = entry((role === "user" ? "User: " : "You: ") + (long ? clip(text, limits.message) + mark : text));
       const cost = contextTokens(line) + 1;
-      full = recent.length >= limits.recentMessages || cost > left;
+      full = cost > left;
       if (!full) {
         recent.push(line);
         left -= cost;
