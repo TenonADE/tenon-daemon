@@ -164,6 +164,7 @@ function turn(threadId, text, id) {
       const child = (method, extra) => notify(method, { threadId: "child", turnId: "sub", ...extra });
       child("turn/started", { turn: { id: "sub" } });
       finish("primary");
+      turns.set("child", { turnId: "sub", end: status => child("turn/completed", { turn: { id: "sub", status } }) });
       process.once("message", () => {
         item("completed", { ...cmd, status: "completed", aggregatedOutput: "late", exitCode: 0 });
         process.once("message", () => {

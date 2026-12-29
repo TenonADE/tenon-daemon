@@ -21,11 +21,13 @@ it("重启清除后台状态，完整快照和首屏保留改名前的轮次结�
   store.commit(session.id, [
     { type: "SessionCreated", session: { ...session } }, { type: "RunStarted", run },
     { type: "TurnStarted", turn: { ...turn } }, { type: "TurnEnded", turnId: turn.id, status: "completed" },
-    { type: "SessionUpdated", session: { ...session, background: true, title: "new" } },
+    { type: "SessionUpdated", session: { ...session, background: true, title: "new",
+      backgroundTasks: [{ id: "a", name: "build", startedAt: 1, kind: "command", stoppable: true }] } },
   ]);
   expect(store.snapshot(session.id).lastTurnEndedSeq).toBe(4);
   store.recover();
   expect(store.session(session.id).background).toBeUndefined();
+  expect(store.session(session.id).backgroundTasks).toBeUndefined();
   expect(store.events(session.id, 5, store.highWater(session.id))).toContainEqual(expect.objectContaining({ type: "SessionUpdated" }));
   for (const snapshot of [store.snapshot(session.id), store.snapshotPage(session.id, 1)]) {
     expect(snapshot.cursor).toBeGreaterThan(4);

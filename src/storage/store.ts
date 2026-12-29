@@ -731,7 +731,7 @@ export class Store {
           if (draft.type === "RunEnded") {
             // 包括 daemon 重启后补写的终态，重连回放也要看到清除。
             const session = this.session(sessionId);
-            if (session.background) append({ type: "SessionUpdated", session: { ...session, background: undefined } });
+            if (session.background) append({ type: "SessionUpdated", session: { ...session, background: undefined, backgroundTasks: undefined } });
           }
           append(draft);
         }

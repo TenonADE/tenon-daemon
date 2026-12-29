@@ -237,6 +237,8 @@ export class Timeline {
     child.watch?.abort();
   }
 
+  childSessionId(route: string) { return this.children.get(route)?.sessionId; }
+
   *backgroundChildren() {
     for (const [route, child] of this.children) {
       if (child.watch && !child.ended) yield { route, sessionId: child.sessionId, signal: child.watch.signal };

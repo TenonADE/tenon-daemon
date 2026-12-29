@@ -33,7 +33,7 @@ type Link = {
 const upgradeDelays = [30_000, 60_000, 120_000, 300_000];
 
 export type PeerHandler = (
-  caller: { sourcePeerId: string; access: PeerAccess; agentApproval: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
+  caller: { sourcePeerId: string; access: PeerAccess; agentApproval: boolean; backgroundTasks?: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
   streams: Subscriptions,
 ) => Promise<CommandResult>;
 

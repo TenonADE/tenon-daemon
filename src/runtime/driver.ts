@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, BackgroundTask, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   ListRemoteCommands, RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
@@ -209,6 +209,9 @@ export interface RuntimeSession {
   continued?(): Promise<string | undefined>;
   /** 轮次结束后仍有后台命令或任务在原生进程里运行。 */
   readonly background?: boolean;
+  /** 子任务以 ChildStarted.id 为路由，Tenon 子会话 ID 由发起端填充。 */
+  readonly backgroundTasks?: BackgroundTask[];
+  stopBackgroundTask?(id: string, signal: AbortSignal): Promise<void>;
   /** 归档时关闭会话能一并停止后台命令和子会话。 */
   readonly stoppableBackground?: boolean;
   /** 原生端在两轮之间也可能报告后台状态变化。 */

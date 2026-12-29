@@ -37,6 +37,7 @@ import { Approvals, type Review } from "./approvals.js";
 import { collectContext, contextStatus, untouchedContext, type NewContext } from "./context.js";
 import { untilAbort } from "../runtime/stdio.js";
 import { Dialogs } from "./dialogs.js";
+import { stopBackgroundTask } from "../runtime/background.js";
 import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
@@ -560,6 +561,13 @@ export class Core {
         const reply = dialogs.answer(command, request, undefined, device);
         // 关闭 daemon 时不能先等异步回答的回执，再关闭负责结算它的轮次。
         return reply instanceof Promise ? untilAbort(reply, this.shutdown.signal) : reply;
+      }
+      case "StopBackgroundTask": {
+        this.store.session(command.sessionId);
+        await stopBackgroundTask(this.runs.live.get(command.sessionId)?.native, command.taskId, signal);
+        const result = { type: "Ok" } as const;
+        this.store.commit(command.sessionId, [], { request, result });
+        return result;
       }
       case "CancelTurn": {
         const { native, active } = this.activeTurn(command);
@@ -1297,12 +1305,13 @@ export class Core {
     const { sessionId } = live.run;
     this.suggestions.clear(sessionId);
     this.runs.live.set(sessionId, live);
-    live.native.onBackgroundChange = () => {
-      if (this.runs.live.get(sessionId) !== live || (live.active && live.native.background)) return;
-      const session = this.store.session(sessionId);
-      this.store.commit(sessionId, [{ type: "SessionUpdated", session: { ...session, background: live.native.background || undefined } }]);
-    };
     const timeline = new Timeline(this.store, live.run, turn, this.shutdown.signal, this.watching);
+    live.native.onBackgroundChange = () => {
+      if (this.runs.live.get(sessionId) !== live) return;
+      const session = this.store.session(sessionId);
+      this.updateBackground(session, live.native, timeline);
+      this.store.commit(sessionId, [{ type: "SessionUpdated", session }]);
+    };
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
       waiting => this.links.waiting(sessionId, waiting));
     live.continued = undefined;
@@ -1485,6 +1494,7 @@ export class Core {
           requireCapability(runtime, "subagents", native);
         }
         timeline.accept(event, (id, completed) => dialogs.closeTool(id, completed));
+        if (event.type === "ChildStarted" && native.background) native.onBackgroundChange?.();
         if ((event.type === "ItemAdded" || event.type === "ItemUpdated") && !event.route &&
             event.item.type === "compaction" && event.item.status === "completed") this.runs.compacted(live);
         dialogs.observe(event);
@@ -1508,6 +1518,16 @@ export class Core {
     return this.turn(run, tenonEvent("result", resultReminder), this.store.session(sessionId).config);
   }
 
+  private updateBackground(session: Session, native: LiveRun["native"], timeline: Timeline) {
+    session.background = native.background || undefined;
+    const tasks = session.background && native.backgroundTasks;
+    session.backgroundTasks = tasks?.length ? tasks.map(({ childRoute, ...task }) => {
+      const previous = session.backgroundTasks?.find(item => item.id === task.id);
+      const childSessionId = task.kind === "subagent" ? timeline.childSessionId(childRoute ?? task.id) ?? previous?.childSessionId : undefined;
+      return timeline.redact({ ...task, childSessionId });
+    }) : undefined;
+  }
+
   private recordEnd({ run, native }: LiveRun, active: ActiveTurn, end: End, closing = false,
     reminder?: { turn: Turn; plugins: PluginManifest[] }) {
     const { status, reason, finalText } = end;
@@ -1517,8 +1537,8 @@ export class Core {
     const session = this.store.session(run.sessionId);
     const ended = closing || status === "failed" || native.alive === false;
     let changed = false;
-    if (!ended && !!session.background !== !!native.background) {
-      session.background = native.background || undefined;
+    if (!ended && (session.background || native.background)) {
+      this.updateBackground(session, native, active.timeline);
       changed = true;
     }
     if (!closing && session.workspace) {

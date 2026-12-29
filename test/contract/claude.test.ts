@@ -36,6 +36,7 @@ function mockSdk(script: Script) {
   const init = vi.fn(async (): Promise<object> => ({ models: [] }));
   const setPermissionMode = vi.fn(async (mode: string) => ({ mode }));
   const applyFlagSettings = vi.fn(async () => {});
+  const stopTask = vi.fn(async (_id: string) => {});
   const interrupt = vi.fn(async () => {});
   const getSettings = vi.fn(async (): Promise<object> => ({}));
   const closed = vi.fn();
@@ -48,11 +49,11 @@ function mockSdk(script: Script) {
     const stream = script(prompt, options);
     // 只模拟驱动使用的控制请求和流，不启动 CLI 或请求 API。
     return {
-      next: () => stream.next(), initializationResult: init, interrupt, setPermissionMode, applyFlagSettings, getSettings,
+      next: () => stream.next(), initializationResult: init, stopTask, interrupt, setPermissionMode, applyFlagSettings, getSettings,
       return: async () => { closed(); return stream.return(); },
     } as unknown as Query;
   });
-  return { driver: createClaudeDriver(), init, interrupt, closed, setPermissionMode, applyFlagSettings, getSettings };
+  return { driver: createClaudeDriver(), stopTask, init, interrupt, closed, setPermissionMode, applyFlagSettings, getSettings };
 }
 
 runtimeContract("Claude", scenario => {
@@ -889,12 +890,14 @@ it("异步子任务先于任务声明发帧，启动回执和通知摘要不充�
     yield { type: "assistant", message: { id: "parent", content: [
       { type: "tool_use", id: "spawn", name: "Task", input: { prompt: "all\nlines", run_in_background: true } },
     ] } };
+    yield { ...tasks(), tasks: [{ task_id: "agent", task_type: "local_agent", description: "" }] };
     yield { type: "system", subtype: "task_started", task_type: "local_agent", task_id: "agent", tool_use_id: "spawn", is_backgrounded: true };
     yield { type: "user", tool_use_result: { status: "async_launched", agentId: "agent" },
       message: { content: [{ type: "tool_result", tool_use_id: "spawn", content: "launch receipt" }] } };
     yield result;
     yield { type: "prompt_suggestion", suggestion: "中间建议" };
     yield { type: "system", subtype: "task_notification", status: "completed", summary: "summary", task_id: "agent" };
+    yield tasks();
   });
   vi.mocked(getSubagentMessages).mockResolvedValue([{
     type: "assistant", uuid: randomUUID(), session_id: "native", parent_tool_use_id: "spawn", parent_agent_id: null,
@@ -907,6 +910,11 @@ it("异步子任务先于任务声明发帧，启动回执和通知摘要不充�
   const items = store.snapshot(sessionId).items;
   const card = items.find(item => item.type === "subagent")!;
   expect(card).toMatchObject({ task: "all\nlines", status: "completed", result: " full\nresult " });
+  const updates = store.events(sessionId, 0, store.highWater(sessionId)).filter(e => e.type === "SessionUpdated");
+  expect(updates).toContainEqual(expect.objectContaining({ session: expect.objectContaining({
+    backgroundTasks: [expect.objectContaining({ id: "agent", name: card.task, childSessionId: card.childSessionId })],
+  }) }));
+  expect(store.session(sessionId).backgroundTasks).toBeUndefined();
   expect(items.some(item => item.type === "tool")).toBe(false);
   expect(store.snapshot(card.childSessionId).items.some(item => item.type === "tool")).toBe(true);
   expect(getSubagentMessages).toHaveBeenCalledOnce();
@@ -1266,6 +1274,50 @@ function* finished() {
   yield { type: "system", subtype: "init" };
 }
 
+it("Claude 在回复中保留后台清单，只停指定命令，忽略 ambient 与前台命令", async () => {
+  const stopped = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const sdk = mockSdk(async function* (prompts) {
+    for await (const { uuid } of prompts) {
+      yield { type: "assistant", message: { id: "m", content: [
+        { type: "tool_use", id: "tool", name: "Bash", input: { command: "cd /tmp && sleep 42" } },
+        { type: "tool_use", id: "foreground", name: "Bash", input: { command: "pwd" } },
+      ] } };
+      const watch = { task_id: "watch", description: "Observe", task_type: "monitor" };
+      const list = { ...tasks(), tasks: [watch, { task_id: "job", task_type: "local_bash" }, { task_id: "quiet", ambient: true }] };
+      yield list;
+      yield list;
+      yield { type: "system", subtype: "task_started", task_id: "job", tool_use_id: "tool" };
+      await stopped.promise;
+      yield { ...tasks(), tasks: [watch] };
+      await finish.promise;
+      yield tasks();
+      yield { ...result, user_message_uuids: [uuid] };
+    }
+  });
+  sdk.stopTask.mockImplementation(async () => stopped.resolve());
+  const { store, create, call } = testCore(sdk.driver);
+  onTestFinished(() => { stopped.resolve(); finish.resolve(); });
+  const { id: sessionId } = await create();
+  const jobs = () => store.session(sessionId).backgroundTasks;
+  await call({ type: "SendTurn", sessionId, text: "start" });
+  await vi.waitFor(() => expect(jobs()).toMatchObject([{ kind: "watch" },
+    { id: "job", command: "cd /tmp && sleep 42", name: "sleep 42", stoppable: true }]));
+  const first = jobs()![0];
+  // 只记录初始清单和工具关联。重复清单不再发会话更新。
+  expect(store.events(sessionId, 0, store.highWater(sessionId))
+    .filter(e => e.type === "SessionUpdated" && e.session.backgroundTasks)).toHaveLength(2);
+  const stop = { type: "StopBackgroundTask", sessionId, taskId: "job" } as const;
+  await call(stop);
+  await vi.waitFor(() => expect(jobs()).toEqual([first]));
+  await call(stop);
+  expect(sdk.stopTask.mock.calls).toEqual([["job"]]);
+  expect(sdk.interrupt).not.toHaveBeenCalled();
+  expect(store.running).toBe(true);
+  finish.resolve();
+  await vi.waitFor(() => expect(jobs()).toBeUndefined());
+});
+
 it("后台命令结束后 Claude 自己继续，记为新一轮，运行期间算作还有工作", async () => {
   const release = Promise.withResolvers<void>();
   const sdk = mockSdk(async function* (prompts) {
@@ -1343,6 +1395,7 @@ it.each(["finished", "exit", "error"])("回复后才开始的后台命令实时�
     stop.resolve();
   }
   await vi.waitFor(() => expect(store.session(sessionId).background).toBeUndefined());
+  expect(store.session(sessionId).backgroundTasks).toBeUndefined();
   expect(core.busy).toBe(false);
   expect(store.events(sessionId, cursor, store.highWater(sessionId))).toMatchObject([
     { type: "SessionUpdated", session: { background: true } }, { type: "SessionUpdated" },

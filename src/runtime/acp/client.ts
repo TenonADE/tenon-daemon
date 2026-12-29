@@ -28,6 +28,7 @@ export interface TurnLog {
 
 interface Background {
   readonly next: Continuations<Fields>;
+  readonly backgroundTasks: RuntimeSession["backgroundTasks"];
   readonly running: boolean;
   receive(frame: Fields, active?: TurnInbox): boolean;
   rememberTask(update: Fields, items: AcpItems): void;
@@ -323,6 +324,7 @@ class AcpSession implements RuntimeSession {
   private closing?: Promise<void>;
   private readonly jobs?: Background;
   onBackgroundChange?: () => void;
+  get backgroundTasks() { return this.jobs?.backgroundTasks; }
   get background() { return !!this.jobs?.running; }
   get stoppableBackground() { return !!this.jobs; }
   continued?: RuntimeSession["continued"];

@@ -161,7 +161,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       const access = lan.authorize(sourcePeerId, command, "projectId" in command ? command.projectId : undefined);
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
-      return peers.handleRequest({ sourcePeerId, access, agentApproval: features.agentApproval }, request, signal, sink, streams);
+      return peers.handleRequest({ sourcePeerId, access, agentApproval: features.agentApproval, backgroundTasks: features.backgroundTasks }, request, signal, sink, streams);
     }
     // 会话工具可以请本机 daemon 列出总管负责的远端项目里的会话，由 authorizeMcp 限制范围。
     if (peerCommand(command) && !(mcp && (command.type === "ListPeerSessions" || command.type === "SendRemoteMessage"))) fail("PermissionDenied", "Requires an authenticated daemon");
@@ -394,7 +394,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
         peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin",
       };

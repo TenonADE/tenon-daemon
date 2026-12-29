@@ -528,6 +528,31 @@ async function withBackground(reply: (callbacks: TurnCallbacks) => AsyncIterable
   return { ...f, id, native, sent, items, session, complete };
 }
 
+it("远端清单同步并停止单项，旧端只有后台标志", async () => {
+  const { id, client, native, session, peer } = await withBackground();
+  const task = { id: "job", kind: "command", startedAt: 55, name: "sleep 5", stoppable: true };
+  Object.assign(native, { backgroundTasks: [task] });
+  native.onBackgroundChange?.();
+  await wait(async () => expect((await session()).backgroundTasks).toEqual([task]));
+  native.stopBackgroundTask = async () => { throw new Error("termination refused"); };
+  await expect(client.request({ type: "StopBackgroundTask", sessionId: id, taskId: task.id }))
+    .rejects.toMatchObject({ detail: { message: "termination refused" } });
+  const stop = native.stopBackgroundTask = vi.fn(async () => {
+    Object.assign(native, { background: false, backgroundTasks: undefined });
+    native.onBackgroundChange?.();
+  });
+  await client.request({ type: "StopBackgroundTask", sessionId: id, taskId: task.id });
+  expect(stop).toHaveBeenCalledWith("job", expect.any(AbortSignal));
+  await wait(async () => expect((await session()).backgroundTasks).toBeUndefined());
+  peer.features.backgroundTasks = false;
+  await expect(peer.request({ type: "RemoteRunInput", runId: "old", input: { type: "stopBackgroundTask", taskId: task.id } }))
+    .rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
+  Object.assign(native, { background: true, backgroundTasks: [task] });
+  native.onBackgroundChange?.();
+  await wait(async () => expect((await session()).background).toBe(true));
+  expect((await session()).backgroundTasks).toBeUndefined();
+});
+
 it("后台命令跨轮显示为运行中，结束后更新结果，续写自动回到 A 且只记一次", async () => {
   const { id, items, session, complete, done, snap, sent, send, b, client } = await withBackground();
   expect(await items("tool")).toMatchObject([{ status: "running", output: "started\n" }]);

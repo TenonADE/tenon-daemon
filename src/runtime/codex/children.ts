@@ -1,4 +1,4 @@
-import type { EndStatus } from "@tenonade/protocol";
+import type { BackgroundTask, EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import { asksAsync, CodexItems, turnEnded } from "./events.js";
@@ -17,6 +17,7 @@ interface Child {
   /** 卡片的路由。首轮用线程 ID，再次派活时加上子轮 ID。 */
   id: string;
   thread: string;
+  startedAt: number;
   ended?: boolean;
   owner?: Owner;
   backgroundEnd?: (status: EndStatus) => Promise<void>;
@@ -56,7 +57,19 @@ export class BackgroundChildren {
 
   constructor(private changed: () => void) {}
 
-  get running() { return this.pending.size > 0; }
+  get tasks(): BackgroundTask[] {
+    return [...this.pending.values()].map(child => ({
+      id: child.id, kind: "subagent", startedAt: child.startedAt, stoppable: !!child.turnId,
+      name: child.agentName || child.task?.trim() || child.lane.task?.trim() || child.thread,
+    }));
+  }
+
+  async stop(id: string, server: AppServer) {
+    const child = [...this.pending.values()].find(child => child.id === id);
+    if (child?.turnId && child.backgroundEnd) {
+      await server.request("turn/interrupt", { threadId: child.thread, turnId: child.turnId }, 3000);
+    }
+  }
 
   add(id: string, child: Child) {
     this.pending.set(id, child);
@@ -133,7 +146,7 @@ export class Children {
   }
 
   private *start(thread: string, id: string, parent?: string, task?: string, name?: string): Generator<RuntimeEvent> {
-    const child: Child = { id, thread, requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
+    const child: Child = { id, thread, startedAt: Date.now(), requests: new Map(), lane: new CodexItems(id), task, parent, agentName: name };
     this.threads.set(thread, child);
     yield { type: "ChildStarted", route: parent, id, task, nativeSessionId: thread, agentName: name,
       watch: signal => new ReadableStream<RuntimeEvent>({

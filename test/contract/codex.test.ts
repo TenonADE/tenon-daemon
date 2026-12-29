@@ -880,6 +880,38 @@ it("后台子线程没有启动原文时从原生历史补回任务", async () =
   }));
 });
 
+it("回复时单独停止 Codex 后台命令，子任务仍能打开，重复停止成功", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const jobs = () => store.session(sessionId).backgroundTasks;
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  await vi.waitFor(() => expect(jobs()).toMatchObject([
+    { kind: "command", stoppable: true, command: "sleep 3" },
+    { kind: "subagent", name: "Check", childSessionId: expect.any(String) },
+  ]));
+  const [command, child] = jobs()!;
+  await call({ type: "SendTurn", sessionId, text: "wait" });
+  await vi.waitFor(() => expect(f.requests("turn/start")).toHaveLength(2));
+  for (let i = 0; i < 2; i++) await call({ type: "StopBackgroundTask", sessionId, taskId: command!.id });
+  expect(f.requests("thread/backgroundTerminals/terminate")).toMatchObject([{ params: { processId: "391" } }]);
+  expect(f.requests("turn/interrupt")).toHaveLength(0);
+  expect(jobs()).toEqual([child]);
+  expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "running" });
+});
+
+it("只中断指定后台子线程，终端仍在运行", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "background" });
+  await vi.waitFor(() => expect(store.session(sessionId).backgroundTasks).toHaveLength(2));
+  await call({ type: "StopBackgroundTask", sessionId, taskId: "child" });
+  await vi.waitFor(() => expect(store.session(sessionId).backgroundTasks).toMatchObject([{ kind: "command" }]));
+  expect(f.requests("turn/interrupt")).toMatchObject([{ params: { threadId: "child", turnId: "sub" } }]);
+  expect(f.requests("thread/backgroundTerminals/terminate")).toHaveLength(0);
+});
+
 it("Codex 后台命令和子线程跨轮各自收尾，不误取消或重复开轮", async () => {
   const f = fixture();
   const { create, call, store } = testCore(f.driver, f.input.project);
@@ -922,6 +954,7 @@ it("Codex 审批过的后台命令没有进程标识也要确认归档，结束�
   await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision: "allowOnce" });
   await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
   await expect(call(archive)).rejects.toMatchObject({ detail: { code: "BackgroundRunning" } });
+  expect(store.session(sessionId).backgroundTasks).toMatchObject([{ stoppable: false }]);
   f.children[0]!.send("done");
   await vi.waitFor(() => expect(snapshot().items.find(i => i.type === "tool")?.status).toBe("completed"));
   await expect(call(archive)).resolves.toMatchObject({ archived: true });
@@ -952,6 +985,7 @@ it("Codex 空闲时进程断开，收起后台标记并结束未交回的命令�
   await vi.waitFor(() => expect(store.session(sessionId).background).toBe(true));
   f.children[0]!.kill("SIGKILL");
   await vi.waitFor(() => expect(store.session(sessionId).background).toBeUndefined());
+  expect(store.session(sessionId).backgroundTasks).toBeUndefined();
   expect(store.snapshot(sessionId).items.map(item => item.status)).not.toContain("running");
 });
 

@@ -1042,6 +1042,7 @@ it("Grok 后台子任务保留任务原文和终稿，主会话单独接收子�
   await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
   const cards = () => snapshot().items.filter(i => i.type === "subagent");
   expect(cards()).toMatchObject([{ task: "Check all lines", status: "running" }]);
+  expect(store.session(sessionId).backgroundTasks).toMatchObject([{ kind: "subagent", childSessionId: expect.any(String), stoppable: false }]);
   expect(store.session(sessionId).background).toBe(true);
   f.children.at(-1)!.send("done");
   await vi.waitFor(() => expect(snapshot().entities.filter(i => i.type === "Turn")).toMatchObject([
@@ -1061,6 +1062,7 @@ it("Grok 后台终端写回原命令，自发续写按原生 prompt ID 结算一
   await call({ type: "SendTurn", sessionId, text: "background" });
   const snapshot = () => store.snapshot(sessionId);
   await vi.waitFor(() => expect(snapshot().entities.at(-1)).toMatchObject({ status: "completed" }));
+  expect(store.session(sessionId).backgroundTasks).toMatchObject([{ kind: "command", command: "sleep 9", stoppable: false }]);
   expect(store.session(sessionId).background).toBe(true);
   const tools = () => snapshot().items.filter(i => i.type === "tool");
   expect(tools()).toMatchObject([{ status: "running" }]);
@@ -1127,6 +1129,7 @@ async function background() {
 
 it("Pi 后台任务在父轮结束后继续，跨轮进度和原生终稿各一份，原文文件晚到也能读回", async () => {
   const { store, child, cards, send, status, output, sessionId } = await background();
+  expect(store.session(sessionId).backgroundTasks).toMatchObject([{ kind: "subagent", childSessionId: expect.any(String), stoppable: false }]);
   expect(store.session(sessionId).background).toBe(true);
   await send("continue");
   expect(store.session(sessionId).background).toBe(true);
