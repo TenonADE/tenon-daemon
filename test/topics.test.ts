@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, SendTurn, Session, SessionItem, TopicProposalItem, TopicResultItem } from "@tenonade/protocol";
+import type { BatchQuestions, Command, QuestionBatchAnswers, OpenTopic, SendTurn, Session, SessionItem, TopicProposalItem, TopicResultItem, UsageUpdated } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
@@ -24,6 +24,8 @@ class TopicRuntime extends FakeRuntime {
   readonly steered: string[] = [];
   native!: Awaited<ReturnType<FakeRuntime["startSession"]>>;
   steerError?: Error;
+  /** 每轮报告的用量，默认用 FakeRuntime 的。 */
+  usage?: Partial<UsageUpdated>;
   wake?: PromiseWithResolvers<"accepted" | "rejected" | "lost">;
   broken = false;
   closed = 0;
@@ -59,6 +61,7 @@ class TopicRuntime extends FakeRuntime {
       await steer(id, text);
     };
     const wake = () => this.wake;
+    const usage = () => this.usage;
     session.sendTurn = async function* (turn, callbacks) {
       const gate = wake();
       if (gate && /kind="topic(_result)?"/.test(turn.text)) {
@@ -72,7 +75,7 @@ class TopicRuntime extends FakeRuntime {
         }
       }
       if (callbacks.forkPoint) callbacks.forkPoint("point:" + turn.id);
-      yield* send(turn, callbacks);
+      for await (const event of send(turn, callbacks)) yield event.type === "UsageUpdated" ? { ...event, ...usage() } : event;
     };
     this.native = session;
     return session;
@@ -154,20 +157,59 @@ async function setup(driver = new TopicRuntime()) {
 const draft = (title = "登录方案") => ({ title, message: "先比较两种方案", toDecide: "选哪种" });
 
 it("总管和话题换 Runtime 在原会话更换上下文，保留彼此的关系", async () => {
-  const { client, main, open, piId, sessions, items, send, snap } = await setup();
+  const { client, main, open, piId, sessions, items, send, snap, driver } = await setup();
   const topic = await open();
   const before = await sessions();
+  // 原来的 Agent 已经满足自动整理的条件，换过之后不再整理一次。
+  driver.usage = { contextUsedTokens: 900, contextLimitTokens: 1000, request: { at: Date.now() - 7_200_000, inputTokens: 1 } };
   for (const session of [main, topic]) {
     const sessionId = session.id;
     await send(sessionId, "继续");
+    if (session === main) expect(await client.request({ type: "GetContextStatus", sessionId })).toMatchObject({ autoRefresh: true });
     const moved = await client.request({ type: "Handoff", sessionId, toRuntimeId: piId, config: { permissionMode: "full-access" } });
     expect(moved).toMatchObject({ id: sessionId, runtimeId: piId });
+    await send(sessionId, "接着做");
     expect(moved.topicOf).toBe(session.topicOf);
     expect((await snap(sessionId)).entities.filter(e => e.type === "Run").map(r => r.status)).toEqual(["completed", "running"]);
     expect(await items("contextRefresh", sessionId)).toHaveLength(1);
     expect(await items("handoffTo", sessionId)).toEqual([]);
   }
   expect((await sessions()).sort()).toEqual(before.sort());
+});
+
+it("还没说过话时换 Agent 不整理，全新打开；从主对话带来的内容还在，之后连着换也不重复整理", async () => {
+  const { client, main, open, piId, items, send, snap, pi, driver, runtime } = await setup();
+  const move = (sessionId: string, toRuntimeId: string) => client.request({ type: "Handoff", sessionId, toRuntimeId, config: { permissionMode: "full-access" } });
+  const runs = async (id: string) => (await snap(id)).entities.filter(e => e.type === "Run");
+  const resumed = [vi.spyOn(pi, "resumeSession"), vi.spyOn(driver, "resumeSession")];
+
+  await client.request({ type: "SetSuperAgentSettings", sessionId: main.id, roleInstructions: "Answer in haiku." });
+  await move(main.id, piId);
+  const [before, after] = await runs(main.id);
+  expect(after).toMatchObject({ runtimeId: piId, status: "running" });
+  expect(after!.nativeSessionId).not.toBe(before!.nativeSessionId);
+  const cut = await send(main.id, "第一件事");
+  expect(pi.turns).toHaveLength(1);
+  expect(pi.opened.at(-1)!.instructions).toContain("Answer in haiku.");
+  expect(pi.turns[0]!.text).toMatch(/第一件事$/);
+  expect(pi.turns[0]!.text).not.toContain('kind="context"');
+  expect(await items("contextRefresh")).toEqual([]);
+
+  const topic = await open({ at: { kind: "turn", id: cut.id } });
+  await move(topic.id, runtime.id);
+  await move(topic.id, piId);
+  // 只有开话题时的那张。
+  expect(await items("contextRefresh", topic.id)).toHaveLength(1);
+  await send(topic.id, "聊聊");
+  expect(pi.turns.at(-1)!.text.match(/User: 第一件事/g)).toHaveLength(1);
+  expect(pi.turns.at(-1)!.text).toMatch(/聊聊$/);
+  expect(await items("contextRefresh", topic.id)).toHaveLength(1);
+  for (const resume of resumed) expect(resume).not.toHaveBeenCalled();
+
+  await move(topic.id, runtime.id);
+  await send(topic.id, "继续");
+  expect(await items("contextRefresh", topic.id)).toHaveLength(2);
+  expect(driver.turns.at(-1)!.text).toContain("User: 聊聊");
 });
 
 it("协调插件收到新话题，重启和重新绑定时先收到主对话再收到所有话题", async () => {
