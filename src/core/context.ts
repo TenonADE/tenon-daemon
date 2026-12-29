@@ -138,6 +138,14 @@ export async function collectContext(runs: Runs, session: Session, trigger: Cont
   };
 }
 
+/** 带来的内容还没送出、之后也没有新消息时，换 Agent 不用重新整理，原样带走。空对话没有要带的。其余返回 undefined。 */
+export function untouchedContext(runs: Runs, sessionId: string): Pick<Partial<NewContext>, "replay"> | undefined {
+  const replay = runs.replay(sessionId);
+  const [latest] = runs.store.work.messages(sessionId, true);
+  if (replay?.sent || (latest?.index ?? 0) !== (replay?.omittedThrough ?? 0)) return;
+  return replay ? { replay } : {};
+}
+
 export function contextStatus(runs: Runs, session: Session, waiting: boolean, now = Date.now()): ContextStatus {
   const { contextUsedTokens: used, contextLimitTokens: limit, lastRequestAt, cacheTtlSeconds = defaultTtlSeconds } =
     runs.store.usage(session.id) ?? {};

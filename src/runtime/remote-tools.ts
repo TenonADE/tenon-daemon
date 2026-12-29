@@ -226,8 +226,8 @@ export class RemoteTools {
     let output = "", code: number | undefined, timedOut = false, interrupted = false;
     const limit = Math.min(timeout ?? 120_000, 600_000);
     try {
-      // 退出时附上最后所在的目录，命令自己的退出码不变。
-      const script = `trap 'printf "%s" "${id}$PWD"' EXIT\ncd ${quote(start)} 2>/dev/null\n${command}`;
+      // 退出时附上最后所在的目录，命令自己的退出码不变。两种输出走同一条管道，先后才不会乱。
+      const script = `exec 2>&1\ntrap 'printf "%s" "${id}\${PWD}${id}"' EXIT\ncd ${quote(start)} 2>/dev/null\n${command}`;
       for await (const part of this.host.exec(id, script, limit)) {
         if (part.type === "chunk") output += part.text;
         else ({ code, timedOut, cancelled: interrupted } = part);
@@ -235,10 +235,9 @@ export class RemoteTools {
     } finally {
       signal.removeEventListener("abort", cancel);
     }
-    const mark = output.lastIndexOf(id);
-    const end = mark < 0 ? start : output.slice(mark + id.length);
-    if (mark >= 0) output = output.slice(0, mark);
-    output = output.trimEnd();
+    // 后台子进程可能在标记之后还有输出，只去掉标记。
+    const [before = "", end = start, after = ""] = output.split(id);
+    output = (before + after).trimEnd();
     let shown = shorten(output, bashLimit);
     const moved = agent ? end !== start : !inside(this.cwd, end);
     if (!agent) this.shell = moved ? this.cwd : end;

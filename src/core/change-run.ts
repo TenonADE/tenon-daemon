@@ -7,10 +7,10 @@ import { permission, transition, update, type Delegations } from "./delegation.j
 import { checkCancelled, fail } from "./errors.js";
 import type { LiveRun, Runs } from "./runs.js";
 
-// 原生端成功打开后才切换投影。旧会话在提交前一直可用。
+// 原生端成功打开后才切换投影。旧会话在提交前一直可用。传 context 时开全新的原生会话，没有 item 就不留整理记录。
 export async function changeRun(
   runs: Runs, links: Delegations, origin: Session, command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins,
-  signal: AbortSignal, request?: Request, references = false, context?: NewContext, partners?: string[],
+  signal: AbortSignal, request?: Request, references = false, context?: Partial<NewContext>, partners?: string[],
 ) {
   const { store } = runs;
   const { id } = origin;
@@ -54,7 +54,7 @@ export async function changeRun(
     if (live) {
       if (current) drafts.push({ type: "RunEnded", runId: current.run.id, status: "completed" });
       drafts.push({ type: "RunStarted", run: live.run });
-      if (context) drafts.push({ type: "ItemAdded", item: context.item });
+      if (context?.item) drafts.push({ type: "ItemAdded", item: context.item });
       const link = links.incoming(id);
       if (link) {
         const next = transition(link, link.delegation.state, {

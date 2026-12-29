@@ -34,7 +34,7 @@ import { promptTitle, startTitle } from "./titles.js";
 import { Suggestions } from "./suggestions.js";
 import { InputCommands } from "./commands.js";
 import { Approvals, type Review } from "./approvals.js";
-import { collectContext, contextStatus, type NewContext } from "./context.js";
+import { collectContext, contextStatus, untouchedContext, type NewContext } from "./context.js";
 import { untilAbort } from "../runtime/stdio.js";
 import { Dialogs } from "./dialogs.js";
 import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from "./errors.js";
@@ -532,7 +532,7 @@ export class Core {
             fail("InvalidHandoffTarget", "Choose a different runtime");
           }
           if (source.topicOf || this.runs.superAgent(source)) {
-            const context = await collectContext(this.runs, source, "manual", operation);
+            const context = untouchedContext(this.runs, source.id) ?? await collectContext(this.runs, source, "manual", operation);
             return this.change(command, operation, request, false, context);
           }
           this.checkExecution(source);
@@ -786,7 +786,7 @@ export class Core {
   }
 
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
-    references = false, context?: NewContext, partners?: string[]) {
+    references = false, context?: Partial<NewContext>, partners?: string[]) {
     const session = this.store.session(command.sessionId);
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
