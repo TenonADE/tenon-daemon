@@ -16,7 +16,7 @@ import { requireCapability, requireConfig } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { HostedRecord } from "../storage/store.js";
 import { permission } from "./delegation.js";
-import { stopBackgroundTask } from "../runtime/background.js";
+import { clipTasks, stopBackgroundTask } from "../runtime/background.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { HostedTurn, type Pending } from "./hosted-turn.js";
 import type { Runs } from "./runs.js";
@@ -215,7 +215,7 @@ export class HostedRuns {
       this.mcp.get(token)!.run = run;
       native.onBackgroundChange = () => run.latest?.emit({
         type: "BackgroundChanged", running: !!run.native.background,
-        tasks: backgroundTasks ? run.native.backgroundTasks : undefined,
+        tasks: backgroundTasks && run.native.backgroundTasks ? clipTasks(run.native.backgroundTasks) : undefined,
       });
       sink.output.once("close", run.disconnected);
       return { type: "RemoteRun" as const, runId, nativeSessionId, permissionMode, stoppableBackground: native.stoppableBackground };

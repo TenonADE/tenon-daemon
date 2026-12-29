@@ -315,6 +315,33 @@ it("CLI 支持多选加自由输入，校验选项和题目归属", async () => 
     .toMatchObject({ status: "answered", answer: { selected: ["1", "2"], text: "more" } });
 });
 
+it("后台命令里的密文在后面几轮结束后仍然屏蔽", async () => {
+  const { create, client, driver } = await launch();
+  const start = vi.spyOn(driver, "startSession");
+  const { id: sessionId } = await create();
+  const snap = () => client.request({ type: "GetSnapshot", sessionId });
+  const ended = (count: number) => vi.waitFor(async () =>
+    expect((await snap()).entities.filter(e => e.type === "Turn" && e.status === "completed")).toHaveLength(count));
+  const value = "private-" + randomUUID();
+  await client.request({ type: "SendTurn", sessionId, text: "secret" });
+  const item = await vi.waitFor(async () => {
+    const found = (await snap()).items.find(i => i.type === "question");
+    expect(found).toBeDefined();
+    return found!;
+  });
+  await client.request({ type: "AnswerQuestion", sessionId, questionId: item.id, answer: { selected: [], text: value } });
+  await ended(1);
+  const native = await start.mock.results[0]!.value;
+  const command = "deploy --token " + value;
+  Object.assign(native, { background: true, backgroundTasks: [{ id: "job", kind: "command", name: command, command, startedAt: 1, stoppable: false }] });
+  native.onBackgroundChange();
+  await client.request({ type: "SendTurn", sessionId, text: "hello" });
+  await ended(2);
+  const state = await snap();
+  expect(state.entities.find(e => e.type === "Session")).toMatchObject({ backgroundTasks: [{ command: "deploy --token [redacted]" }] });
+  expect(JSON.stringify(state)).not.toContain(value);
+});
+
 it("密文只从 stdin 进入回调，CLI、工具回显、事件、SQLite 与 WAL 都不含答案", async () => {
   const { home, create, client, driver, files } = await launch();
   const cli = useCli(home);

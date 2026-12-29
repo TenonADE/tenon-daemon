@@ -534,6 +534,12 @@ it("远端清单同步并停止单项，旧端只有后台标志", async () => {
   Object.assign(native, { backgroundTasks: [task] });
   native.onBackgroundChange?.();
   await wait(async () => expect((await session()).backgroundTasks).toEqual([task]));
+  // 内联数据很长的几条命令合起来也放得进一帧，连接不断开。
+  const long = Array.from({ length: 6 }, (_, i) => ({ ...task, id: "long" + i, name: "node -e " + "x".repeat(300_000), command: "node -e " + "x".repeat(300_000) }));
+  Object.assign(native, { backgroundTasks: [task, ...long] });
+  native.onBackgroundChange?.();
+  await wait(async () => expect((await session()).backgroundTasks).toHaveLength(7));
+  expect((await session()).backgroundTasks![1]).toMatchObject({ name: "node -e…", command: "node -e…" });
   native.stopBackgroundTask = async () => { throw new Error("termination refused"); };
   await expect(client.request({ type: "StopBackgroundTask", sessionId: id, taskId: task.id }))
     .rejects.toMatchObject({ detail: { message: "termination refused" } });

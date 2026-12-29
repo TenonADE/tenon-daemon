@@ -37,7 +37,7 @@ import { Approvals, type Review } from "./approvals.js";
 import { collectContext, contextStatus, untouchedContext, type NewContext } from "./context.js";
 import { untilAbort } from "../runtime/stdio.js";
 import { Dialogs } from "./dialogs.js";
-import { stopBackgroundTask } from "../runtime/background.js";
+import { clipTasks, stopBackgroundTask } from "../runtime/background.js";
 import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
@@ -1309,7 +1309,7 @@ export class Core {
     live.native.onBackgroundChange = () => {
       if (this.runs.live.get(sessionId) !== live) return;
       const session = this.store.session(sessionId);
-      this.updateBackground(session, live.native, timeline);
+      this.updateBackground(session, live, timeline);
       this.store.commit(sessionId, [{ type: "SessionUpdated", session }]);
     };
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
@@ -1518,18 +1518,21 @@ export class Core {
     return this.turn(run, tenonEvent("result", resultReminder), this.store.session(sessionId).config);
   }
 
-  private updateBackground(session: Session, native: LiveRun["native"], timeline: Timeline) {
+  private updateBackground(session: Session, live: LiveRun, timeline: Timeline) {
+    const { native } = live;
     session.background = native.background || undefined;
-    const tasks = session.background && native.backgroundTasks;
-    session.backgroundTasks = tasks?.length ? tasks.map(({ childRoute, ...task }) => {
-      const previous = session.backgroundTasks?.find(item => item.id === task.id);
-      const childSessionId = task.kind === "subagent" ? timeline.childSessionId(childRoute ?? task.id) ?? previous?.childSessionId : undefined;
-      return timeline.redact({ ...task, childSessionId });
-    }) : undefined;
+    const tasks = session.background && native.backgroundTasks || [];
+    const owners = live.backgroundOwners = new Map(tasks.map(({ id }) => [id, live.backgroundOwners?.get(id) ?? timeline]));
+    session.backgroundTasks = tasks.length ? clipTasks(tasks.map(({ childRoute, ...task }) => {
+      const owner = owners.get(task.id)!;
+      const childSessionId = task.kind === "subagent" ? owner.childSessionId(childRoute ?? task.id) : undefined;
+      return owner.redact({ ...task, childSessionId });
+    })) : undefined;
   }
 
-  private recordEnd({ run, native }: LiveRun, active: ActiveTurn, end: End, closing = false,
+  private recordEnd(live: LiveRun, active: ActiveTurn, end: End, closing = false,
     reminder?: { turn: Turn; plugins: PluginManifest[] }) {
+    const { run, native } = live;
     const { status, reason, finalText } = end;
     const turnId = active.turn.id;
     const error = status === "failed" ? end.error ?? turnError(reason ?? "") : undefined;
@@ -1538,7 +1541,7 @@ export class Core {
     const ended = closing || status === "failed" || native.alive === false;
     let changed = false;
     if (!ended && (session.background || native.background)) {
-      this.updateBackground(session, native, active.timeline);
+      this.updateBackground(session, live, active.timeline);
       changed = true;
     }
     if (!closing && session.workspace) {

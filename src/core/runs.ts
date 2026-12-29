@@ -70,6 +70,8 @@ export interface LiveRun {
   questionCards: boolean;
   active?: ActiveTurn;
   backgroundDialogs?: Map<string, Dialogs>;
+  /** 后台任务由哪一轮发起。密文和子会话都只登记在那一轮。 */
+  backgroundOwners?: Map<string, Timeline>;
   /** 原生端已自己开始续写，还没为它开新一轮。 */
   continued?: string;
   remoteDelegations: Set<string>;
