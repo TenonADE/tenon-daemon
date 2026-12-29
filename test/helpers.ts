@@ -1,3 +1,4 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -83,4 +84,13 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
 export function untimed<T>(value: T): T {
   return JSON.parse(JSON.stringify(value, (key, field) =>
     ["createdAt", "updatedAt", "startedAt", "endedAt"].includes(key) ? undefined : field));
+}
+
+/** 把驱动发给假 Agent 的每一帧记进 frames。写入时就记，不由子进程经 IPC 报回来：那和 stdout 上的答复没有先后保证。 */
+export function recordInput(child: ChildProcessWithoutNullStreams, frames: object[]) {
+  const write = child.stdin.write.bind(child.stdin);
+  child.stdin.write = (line: string) => {
+    frames.push(JSON.parse(line) as object);
+    return write(line);
+  };
 }

@@ -13,7 +13,7 @@ import registerMcp from "../../src/runtime/pi/mcp.js";
 import { requireConfig } from "../../src/runtime/registry.js";
 import { TurnInbox, type Fields, type Launch } from "../../src/runtime/stdio.js";
 import { FakeRuntime } from "../fake-runtime.js";
-import { testCore, testProject } from "../helpers.js";
+import { recordInput, testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
 const prompts = {
@@ -36,6 +36,8 @@ function fixture(harness: string, project = testProject(), flavor = harness) {
     children.push(child);
     envs.push(env);
     launches.push({ cwd, args, servers: env?.TENON_PI_MCP_SERVERS });
+    recordInput(child, frames);
+    // 假 Agent 自己报告的，例如它建的子进程。
     child.on("message", (frame: Fields) => frames.push(frame));
     return child;
   };

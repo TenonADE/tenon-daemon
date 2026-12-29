@@ -40,7 +40,6 @@ function mapping() {
 }
 
 for await (const frame of frames(process.stdin)) {
-  process.send?.(frame);
   const { type, id } = frame;
   const message = frame.message && taskText(frame.message);
   const reply = data => send({ type: "response", id, success: true, command: type, data });

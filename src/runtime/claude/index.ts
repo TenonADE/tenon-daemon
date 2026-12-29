@@ -719,6 +719,7 @@ class ClaudeSession implements RuntimeSession {
       }
     } finally {
       active.deadline.stop();
+      this.usage.discardRequest();
       this.active = undefined;
       active.done.abort(new Error("Claude turn ended"));
     }
