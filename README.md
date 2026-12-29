@@ -784,6 +784,8 @@ tenon usage summary --by model --since "$SINCE_MS"
 | agy | 有，由相邻累计值相减 | 无 | 有 | 有 | 无 | 无 |
 | Grok | 只有整轮合计和请求次数 | 整轮只用一个模型时有 | 有 | 无，因此不自动更换上下文 | 无 | 无 |
 
+Claude 从 `message_start` 的 `message.usage.cache_creation` 读取缓存写入量。有写入时，1 小时的写入量不少于 5 分钟的就记 3600 秒，否则记 300 秒。没有写入时沿用上次的保留时长。
+
 ## 额度
 
 `tenon runtime quota "$RUNTIME_ID"` 请求手动刷新。Codex 通过 `account/rateLimits/read` 查询，agy 通过 `usage --json` 查询。模型调用时，Claude 的 `rate_limit_event` 和 Codex 的 `account/rateLimits/updated` 只更新本次报告的窗口。Pi 和 Grok 暂未获得原生额度信号。
