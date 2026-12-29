@@ -812,7 +812,7 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
   expect(await b.local.request({ ...set, projectOverrides: [] }))
     .toMatchObject({ policyRevision: 3, access: "collaborate", projectOverrides: [] });
   await call(fetching);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate", agentApproval: true });
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate", agentApproval: true, backgroundTasks: true });
   await b.local.request({ ...set, enabled: false });
   await wait({ state: "offline" });
   await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "TargetOffline" } });
