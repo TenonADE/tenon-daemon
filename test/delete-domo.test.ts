@@ -1,5 +1,5 @@
 import { hash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Session, StreamEnd } from "@tenonade/protocol";
@@ -304,4 +304,78 @@ it("删除 Domo 前先停止运行中的轮次与后台命令", async () => {
   const remaining = (await client.request({ type: "ListSessions", includeArchived: true })).sessions.map(s => s.id);
   expect(remaining).not.toContain(domo.id);
   expect(remaining).not.toContain(runningTask);
+});
+
+it("分叉对话引用 Domo 专属目录时，删除 Domo 保留该 scratch 项目和磁盘目录以便分叉对话续聊", async () => {
+  const { client, runtime, idle, home } = await setup();
+  // 不指定负责项目，Domo 仅拥有自己的 scratch:<domoId> 目录。
+  const domo = await client.request({
+    type: "CreateSession",
+    runtimeId: runtime.id,
+    title: "无项目总管",
+    plugins: [{ pluginId: "boss" }] satisfies Session["plugins"],
+    config: { permissionMode: "auto", modelId: "demo" },
+  });
+  const taskId = (await client.request({
+    type: "Delegate",
+    sessionId: domo.id,
+    delegationId: "d-scratch",
+    targetRuntimeId: runtime.id,
+    canDelegate: false,
+    task: "done",
+    notification: "none",
+  })).childSessionId!;
+  await idle(taskId);
+
+  const taskSnap = await client.request({ type: "GetSnapshot", sessionId: taskId });
+  const firstTurn = taskSnap.entities.find(e => e.type === "Turn")!;
+  const forked = await client.request({
+    type: "ForkSession",
+    sessionId: taskId,
+    at: { kind: "turn", id: firstTurn.id },
+    title: "专属目录分叉",
+  });
+  expect(forked.projectId).toBe(domo.projectId);
+
+  const agentDir = join(home, "agents", domo.id);
+  writeFileSync(join(agentDir, "shared.txt"), "keep for fork");
+
+  const deleted = await client.request({ type: "DeleteSession", sessionId: domo.id });
+  expect(new Set(deleted.sessionIds)).toEqual(new Set([domo.id, taskId]));
+
+  // 分叉对话仍引用 scratch:<domoId>，因此专属目录和项目记录均保留，且可正常续聊。
+  expect(existsSync(join(agentDir, "shared.txt"))).toBe(true);
+  await client.request({ type: "SendTurn", sessionId: forked.id, text: "continue" });
+  await idle(forked.id);
+  const afterSnap = await client.request({ type: "GetSnapshot", sessionId: forked.id });
+  expect(afterSnap.entities.filter(e => e.type === "Turn")).toHaveLength(1);
+});
+
+it("专属目录不可删时隔离磁盘清理异常：记忆和账本仍被删除且命令正常返回", async () => {
+  const { client, createDomo, home } = await setup();
+  const domo = await createDomo("只读目录总管");
+  const agentDir = join(home, "agents", domo.id);
+  const lockedSubdir = join(agentDir, "locked");
+  mkdirSync(lockedSubdir, { recursive: true });
+  writeFileSync(join(lockedSubdir, "keep.txt"), "readonly");
+
+  const memoryDir = join(home, "plugin-data", "memory", "agents", hash("sha256", JSON.stringify(domo.id)));
+  mkdirSync(memoryDir, { recursive: true });
+  writeFileSync(join(memoryDir, "m1.json"), "{}");
+  const ledgerFile = join(home, "plugin-data", "super-agent", hash("sha256", domo.id) + ".json");
+  mkdirSync(join(home, "plugin-data", "super-agent"), { recursive: true });
+  writeFileSync(ledgerFile, "{}");
+
+  // 去掉 lockedSubdir 的写权限，使 rmSync(agentDir) 在删除内部文件时失败。
+  chmodSync(lockedSubdir, 0o500);
+  try {
+    const deleted = await client.request({ type: "DeleteSession", sessionId: domo.id });
+    expect(deleted.sessionIds).toEqual([domo.id]);
+    expect(existsSync(memoryDir)).toBe(false);
+    expect(existsSync(ledgerFile)).toBe(false);
+    const remaining = (await client.request({ type: "ListSessions", includeArchived: true })).sessions.map(s => s.id);
+    expect(remaining).not.toContain(domo.id);
+  } finally {
+    chmodSync(lockedSubdir, 0o700);
+  }
 });

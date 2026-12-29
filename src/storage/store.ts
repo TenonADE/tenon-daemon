@@ -357,9 +357,9 @@ export class Store {
   }
 
   /** 在单一事务中永久删除目标会话集合及其全部级联数据、头像与不再被引用的附件和元数据。 */
-  deleteSessions(request: Request, ids: string[]): SessionDeleted {
+  deleteSessions(request: Request, ids: string[]): { result: SessionDeleted; removedScratchIds: Set<string> } {
     let deletedAttachments: string[] = [];
-    let deletedScratch = false;
+    const removedScratchIds = new Set<string>();
     const result = transaction(this.db, () => {
       const existing = [...new Set(ids)].filter(id => this.find(id));
       const [first, ...rest] = existing;
@@ -432,9 +432,13 @@ export class Store {
       this.db.prepare(`DELETE FROM native_instructions WHERE session_id IN (${inIds})`).run(idJson);
       this.db.prepare(`DELETE FROM sessions WHERE id IN (${inIds})`).run(idJson);
 
-      const scratchIds = existing.map(id => "scratch:" + id);
-      const removedScratch = this.db.prepare(`DELETE FROM scratch_projects WHERE id IN (${inIds})`).run(JSON.stringify(scratchIds));
-      deletedScratch = Number(removedScratch.changes) > 0;
+      // 仅清理不再被任何剩余会话（如独立分叉对话）引用的 scratch_projects 记录。
+      for (const id of existing) {
+        const scratchId = "scratch:" + id;
+        if (this.db.prepare("SELECT 1 FROM sessions WHERE json_extract(payload, '$.projectId') = ? LIMIT 1").get(scratchId)) continue;
+        const removed = this.db.prepare("DELETE FROM scratch_projects WHERE id = ?").run(scratchId);
+        if (Number(removed.changes) > 0) removedScratchIds.add(scratchId);
+      }
 
       // 仅清理不再被任何剩余会话引用的工作区元数据，绝不删除磁盘上的 git worktree。
       for (const workspaceId of workspaceIds) {
@@ -472,8 +476,8 @@ export class Store {
     }
     this.lists.emit("deleted", result.sessionIds);
     this.lists.emit("changed", "sessions");
-    if (deletedScratch) this.lists.emit("changed", "projects");
-    return result;
+    if (removedScratchIds.size) this.lists.emit("changed", "projects");
+    return { result, removedScratchIds };
   }
 
   nativeSessions(runtimeId: string) {

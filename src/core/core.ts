@@ -665,20 +665,32 @@ export class Core {
       }
 
       const finalIds = collectIds();
-      const result = this.store.deleteSessions(request, finalIds);
+      const { result, removedScratchIds } = this.store.deleteSessions(request, finalIds);
 
-      // 删除 Domo 专属工作目录（$TENON_HOME/agents/<domoId>），不触碰任何 git 仓库或 worktree。
-      const agentDir = scratchPath && dirname(resolve(scratchPath)) === agentRoot
-        ? resolve(scratchPath)
-        : join(agentRoot, sessionId);
-      if (dirname(agentDir) === agentRoot) {
-        rmSync(agentDir, { recursive: true, force: true });
-      }
-      // 清理 Domo 的内置插件私有数据（私有记忆目录与任务账本文件）。
+      const safeRemove = (path: string, label: string, recursive: boolean) => {
+        try {
+          rmSync(path, { recursive, force: true });
+        } catch (err) {
+          this.logger.warn({ err, sessionId, path }, `Remove deleted Domo ${label} failed`);
+        }
+      };
+
+      // 先清理 Domo 的内置插件私有数据（私有记忆目录与任务账本文件），再按引用情况清理专属工作目录。
+      // 三处各自独立容错，确保事务提交后不互相阻断，也不向客户端返回假失败。
       const memoryDir = join(home, "plugin-data", "memory", "agents", hash("sha256", JSON.stringify(sessionId)));
-      rmSync(memoryDir, { recursive: true, force: true });
+      safeRemove(memoryDir, "memory directory", true);
       const ledgerFile = join(home, "plugin-data", "super-agent", hash("sha256", sessionId) + ".json");
-      rmSync(ledgerFile, { force: true });
+      safeRemove(ledgerFile, "ledger file", false);
+
+      // 仅在确认不再被剩余会话（例如独立分叉对话）引用时删除 Domo 专属目录，绝不触碰任何 git 仓库或 worktree。
+      if (removedScratchIds.has("scratch:" + sessionId)) {
+        const agentDir = scratchPath && dirname(resolve(scratchPath)) === agentRoot
+          ? resolve(scratchPath)
+          : join(agentRoot, sessionId);
+        if (dirname(agentDir) === agentRoot) {
+          safeRemove(agentDir, "agent directory", true);
+        }
+      }
 
       return result;
     } finally {
