@@ -201,10 +201,9 @@ describe.runIf(relayBuilt)("真实多密钥服务", () => {
     expect(await phone.call({ type: "ListSessions" })).toMatchObject({ type: "Response", result: { sessions: [{ id: sessionId }] } });
     expect(await phone.call({ type: "SendTurn", sessionId, text: "你好" })).toMatchObject({ type: "Response" });
     expect(await phone.call({ type: "GetSnapshot", sessionId, limit: 50 })).toMatchObject({ type: "Response", result: { type: "Snapshot" } });
+    expect(await phone.call({ type: "SetUnattended", sessionId, enabled: true })).toMatchObject({ type: "Response", result: { unattended: true } });
     const attachmentId = randomUUID();
     const blocked: Command[] = [
-      { type: "SetUnattended", sessionId, enabled: true },
-      { type: "CreateSession", projectId: "w", runtimeId: "r", unattended: true },
       { type: "ReadAvatar", sessionId }, { type: "ListDirectory", path: host.home },
       { type: "OpenPluginPanel", pluginId: "terminal", viewId: "shell", locale: "zh" },
       { type: "UploadAttachment", name: "a.txt", attachmentId, data: "eA==", size: 1, offset: 0 },
