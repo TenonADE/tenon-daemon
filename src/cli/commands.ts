@@ -219,19 +219,8 @@ export function program() {
   }
   peer.command("grant <peerId>").description("View or change access granted to a peer")
     .addOption(new Option("--enabled <boolean>", "Enable or disable inbound access").choices(["true", "false"]))
-    .addOption(new Option("--access <level>").choices(["read-only", "collaborate", "full"]))
-    .option("--project <id>", "Set access for this project only")
-    .action((peerId, { enabled, access, project }) => withClient(async client => {
-      if (project !== undefined) {
-        if (!project || !access || enabled !== undefined) throw new Error("Use --project with --access only");
-        const { projectOverrides } = await client.request({ type: "GetPeerGrant", peerId });
-        return client.request({ type: "SetPeerGrant", peerId, projectOverrides: [
-          ...projectOverrides.filter(item => item.projectId !== project), { projectId: project, access },
-        ] });
-      }
-      if (enabled === undefined && !access) return client.request({ type: "GetPeerGrant", peerId });
-      return client.request({ type: "SetPeerGrant", peerId, access, enabled: enabled === undefined ? undefined : enabled === "true" });
-    }));
+    .action((peerId, { enabled }) => withClient(client => client.request(enabled === undefined ? { type: "GetPeerGrant", peerId }
+      : { type: "SetPeerGrant", peerId, enabled: enabled === "true" })));
   peer.command("forget <peerId>").action(peerId => withClient(client => client.request({ type: "ForgetPeer", peerId })));
 
   const plugin = cli.command("plugin");

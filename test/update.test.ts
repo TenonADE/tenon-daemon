@@ -241,7 +241,7 @@ it("本机和已配对的用户可以查询，委派连接、MCP 和插件不能
   const { secretKey, publicKey } = generateKeyPair();
   const peerId = Buffer.from(publicKey).toString("base64url");
   await paired.call({ type: "BindDelegationPeer", daemonPublicKey: peerId, deviceId: "source", name: "Source" });
-  await local.request({ type: "SetPeerGrant", peerId, enabled: true, access: "full" });
+  await local.request({ type: "SetPeerGrant", peerId, enabled: true });
   const peer = await dial(secretKey);
   expect(await peer.hello({ ...peerFeatures, hostRoutes: false, remoteUpdate: true })).toMatchObject({ features: { remoteUpdate: false } });
   for (const command of commands) expect(await peer.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });

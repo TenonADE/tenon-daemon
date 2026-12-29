@@ -21,7 +21,7 @@ const request: AcceptRemoteDelegation = {
     permissionMode: "full-access", unattended: false, canSteer: true },
 };
 const binding: RemoteBinding = { childSessionId: "child", workspaceId: "work", config: { permissionMode: "auto" },
-  deviceId: "B", permissionMode: "auto", effectiveAccess: "collaborate" };
+  deviceId: "B", permissionMode: "auto" };
 const command: Delegate = { type: "Delegate", sessionId: "parent", delegationId: "d", targetPeerId: target,
   targetRuntimeId: "r", task: "task", canDelegate: false, config: request.config };
 const parent: Session = { type: "Session", id: "parent", runtimeId: "local", projectId: "local",

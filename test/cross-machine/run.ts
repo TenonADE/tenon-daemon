@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Delegate, Delegation, DelegationItem, PeerAccess, PeerTarget, Snapshot } from "@tenonade/protocol";
+import type { Delegate, Delegation, DelegationItem, PeerTarget, Snapshot } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { Client } from "../../src/api/client.js";
 import { paths } from "../../src/paths.js";
@@ -63,10 +63,7 @@ await pair(async (a, b) => {
   const runtime = async () => (await b.request({ type: "ListRuntimes" })).runtimes;
   const targetRuntimeId = (await runtime())[0]!.id;
   const parent = await root(a, runtimeId, "A");
-  const grant = (access: PeerAccess, project?: PeerAccess) => b.request({
-    type: "SetPeerGrant", peerId: source, enabled: true, access,
-    projectOverrides: project ? [{ projectId: "B", access: project }] : [],
-  });
+  const grant = (enabled: boolean) => b.request({ type: "SetPeerGrant", peerId: source, enabled });
   const enable = (enabled = true) => a.request({ type: "SetPeerEnabled", peerId, enabled });
   const peer = async () => (await a.request({ type: "ListPeers" })).peers.find(p => p.peerId === peerId)!;
   const online = () => until(peer, p => p.state === "online");
@@ -96,12 +93,12 @@ await pair(async (a, b) => {
   if (!real) {
     await enable(false);
     await assert.rejects(send("off"), disabled);
-    await b.request({ type: "SetPeerGrant", peerId: source, enabled: false });
+    await grant(false);
     await enable();
     await until(peer, p => p.error === disabled.code);
     await assert.rejects(send("no-grant"), disabled);
   }
-  await grant(real ? "collaborate" : "full");
+  await grant(true);
   await enable();
   await online();
   // 先看待办怎样送到用户面前，上级判断审批另有一段。
@@ -112,10 +109,6 @@ await pair(async (a, b) => {
   if (real) {
     const runtimes = await until(runtime, rs => rs.every(r => r.discoveryStatus !== "discovering"), 60000);
     for (const r of runtimes) console.log(r.harness, r.cliVersion, r.discoveryStatus, r.capabilities.permissionModes);
-    const pi = runtimes.find(r => r.harness === "pi")!;
-    await assert.rejects(send("pi", { targetRuntimeId: pi.id }), { ...denied, message: /full-access/ });
-    assert.equal((await b.stats()).sessions, 0);
-    console.log("Pi PermissionDenied 需完全档");
     const only = process.argv[3];
     assert(!only || only === "claude" || only === "codex");
     for (const name of only ? [only] : ["claude", "codex"]) {
@@ -126,8 +119,7 @@ await pair(async (a, b) => {
         task: "只读取当前工作目录里的 answer.txt。仅返回文件中那一行，不要加格式、不要修改文件或执行其他任务。" });
       const result = await receipt(name);
       const snapshot = await b.snapshot(child.childSessionId!);
-      console.log(name, child.effectiveAccess, result.permissionMode, result.status, snapshot.usage);
-      assert.equal(child.effectiveAccess, "collaborate");
+      console.log(name, result.permissionMode, result.status, snapshot.usage);
       assert.equal(result.permissionMode, permissionMode);
       assert.equal(child.base?.resolvedCommit, b.head);
       const cwd = join(b.home, "data/workspaces", session(snapshot).workspaceId!);
@@ -135,7 +127,7 @@ await pair(async (a, b) => {
       assert.equal(result.text.trim(), b.answer);
     }
     if (only) scenario += " " + only;
-    return pass("answer.txt @" + b.head + "；工作区干净，Pi 协作档拒绝");
+    return pass("answer.txt @" + b.head + "；工作区干净");
   }
 
   const first = await a.control<Delegation>({ op: "cli", args: ["delegate", "--from", parent, "--peer", peerId,
@@ -150,15 +142,13 @@ await pair(async (a, b) => {
   const reverse = await root(b, targetRuntimeId, "B");
   await assert.rejects(b.request(command("reverse", { sessionId: reverse, targetPeerId: source,
     targetRuntimeId: runtimeId })), disabled);
-  await grant("full", "read-only");
-  await assert.rejects(send("read-only"), denied);
-  await b.request({ type: "SetPeerGrant", peerId: source, enabled: false });
+  await grant(false);
   await until(peer, p => p.error === disabled.code);
   await assert.rejects(send("revoked"), disabled);
-  await grant("full");
+  await grant(true);
   await enable();
   await online();
-  pass("默认单向完全档，关闭、反向、撤销 RemoteDelegationDisabled；项目只读 PermissionDenied");
+  pass("默认单向授权，关闭、反向、撤销 RemoteDelegationDisabled");
 
   const read = await send("read");
   assert.equal(read.base?.resolvedCommit, b.head);

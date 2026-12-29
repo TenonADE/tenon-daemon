@@ -259,11 +259,11 @@ it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责
     matches: [{ sessionId: topic.id, role: "assistant" }, { sessionId: topic.id, role: "user" }],
   });
   expect((await client.request({ type: "ListSessions" })).sessions.find(s => s.id === topic.id)).toMatchObject({ title: "聊聊登录", titleSource: "prompt" });
-  // 用户自己选的配置可以高于主对话，换 Agent 时只带权限。
+  // 用户自己选的配置可以高于主对话。换 Agent 时只带权限，对方没有这一档就用它的默认档。
   expect(await open({ config: { permissionMode: "full-access" }, title: "高" })).toMatchObject({ config: { permissionMode: "full-access" }, title: "高", titleSource: "user" });
-  await expect(open({ runtimeId: piId })).rejects.toMatchObject({ detail: expect.anything() });
+  expect(await open({ runtimeId: piId })).toMatchObject({ config: { permissionMode: "full-access" } });
   const other = await open({ runtimeId: piId, config: {}, message: { text: "第一句" } });
-  expect(other).toMatchObject({ runtimeId: piId, config: {} });
+  expect(other).toMatchObject({ runtimeId: piId, config: { permissionMode: "full-access" } });
   expect(pi.turns.map(t => t.text)).toEqual(["第一句"]);
   expect(await items("userMessage", other.id)).toMatchObject([{ text: "第一句" }]);
 });
@@ -462,15 +462,13 @@ it("总管提议只写条目，不等待。格式不对或不在轮次中时拒�
 });
 
 it("重复或同时点击同一提议只建一个话题，重启后仍返回原话题。第一句话标明由总管所写", async () => {
-  const { main, open, propose, items, driver, turns, restart, piId, idle, sessions } = await setup();
+  const { main, open, propose, items, driver, turns, restart, idle, sessions } = await setup();
   const item = await propose(draft(), draft("发布节奏"));
   const proposal = { itemId: item.id, topicId: item.topics[0].id };
   const second = { itemId: item.id, topicId: item.topics[1]!.id };
   for (const bad of [{ ...proposal, topicId: "gone" }, { ...proposal, itemId: "gone" }]) {
     await expect(open({ proposal: bad })).rejects.toMatchObject(error("NotFound"));
   }
-  await expect(open({ proposal, runtimeId: piId, config: {} })).rejects.toMatchObject(error("PermissionDenied"));
-  await expect(open({ proposal, config: { permissionMode: "full-access" } })).rejects.toMatchObject(error("PermissionDenied"));
   driver.broken = true;
   await expect(open({ proposal })).rejects.toBeDefined();
   driver.broken = false;
@@ -501,27 +499,12 @@ it("重复或同时点击同一提议只建一个话题，重启后仍返回原�
   expect(await after.sessions(true)).toHaveLength(before + 2);
 });
 
-it("打开提议的话题期间主对话调低档位，不创建话题，提议仍可开始。用户自己开的不受限", async () => {
-  const { main, client, open, propose, items, driver, sessions, idle } = await setup();
-  const item = await propose(draft());
-  const proposal = { itemId: item.id, topicId: item.topics[0].id };
-  const before = await sessions(true);
-  const count = driver.opened.length;
-  driver.gate = Promise.withResolvers();
-  const proposed = open({ proposal });
-  const refused = expect(proposed).rejects.toMatchObject(error("PermissionDenied"));
-  const own = open();
-  await wait(() => expect(driver.opened).toHaveLength(count + 2));
-  await client.request({ type: "SendTurn", sessionId: main.id, text: "收紧", config: { ...main.config, permissionMode: "approval-required" } });
-  await idle();
-  driver.gate.resolve();
-  await refused;
-  expect(driver.closed).toBe(1);
-  expect(await own).toMatchObject({ config: { permissionMode: "auto" } });
-  expect(await sessions(true)).toHaveLength(before.length + 1);
-  expect(await items("topicProposal")).toEqual([item]);
-  expect(driver.turns.some(turn => turn.text.includes(draft().message))).toBe(false);
-  expect(await open({ proposal })).toMatchObject({ config: { permissionMode: "approval-required" } });
+it("提议的话题可以比总管的权限高", async () => {
+  const { open, propose, piId } = await setup();
+  const { id: itemId, topics } = await propose(draft(), draft("发布节奏"));
+  const [first, second] = topics.map(topic => ({ itemId, topicId: topic.id }));
+  expect(await open({ proposal: first, config: { permissionMode: "full-access" } })).toMatchObject({ config: { permissionMode: "full-access" } });
+  expect(await open({ proposal: second, runtimeId: piId })).toMatchObject({ config: { permissionMode: "full-access" } });
 });
 
 it("提议首句发送前失败，原卡可重发；重连和重复点击不重复创建或发送", async () => {

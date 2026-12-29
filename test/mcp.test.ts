@@ -520,7 +520,7 @@ it("跨机 tools/list 与实际注入量一致，配对即开启，关闭出站�
 it("MCP 只匹配当前仓库，跨机幂等、回执、树和取消绑定发起 Run", async () => {
   const { a, b, driver, invitation, peerId, sessionId, deviceId, runtimeId, online } = await remotePair();
   await a.client.request({ type: "PairPeer", link: invitation });
-  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "collaborate" });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true });
   const scoped = await Client.connect(a.files.socket, { sessionId });
   onTestFinished(() => scoped.close());
   const raw = { type: "Delegate", sessionId, delegationId: "d", canDelegate: false,
@@ -910,7 +910,7 @@ it("协调会话跨机选择负责的其他项目时，用该仓库匹配目标�
   await a.client.request({ type: "InstallPlugin", path, digest });
   await a.client.request({ type: "SetPluginEnabled", pluginId: "probe", enabled: true });
   await a.client.request({ type: "PairPeer", link: invitation });
-  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "collaborate" });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await online();
   const { id } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,

@@ -224,13 +224,13 @@ it("none 仅记录状态和 revision，审批等待不产生回执", async () =>
   expect(driver.turns).toHaveLength(1);
 });
 
-it("未声明 auto 走目标原生默认并回显档位，显式 auto 仍报错", async () => {
+it("没指定权限又没有 auto 时用编辑前询问，显式 auto 仍报错", async () => {
   const driver = new FakeRuntime();
-  driver.capabilities.permissionModes = ["approval-required"];
-  driver.capabilities.defaultPermissionMode = "approval-required";
+  driver.capabilities.permissionModes = ["approval-required", "full-access"];
+  driver.capabilities.defaultPermissionMode = "full-access";
   const { store, delegate, card } = await setup(driver);
   const child = await delegate({ task: "fallback" });
-  expect(store.session(child).config).toEqual({});
+  expect(store.session(child).config).toEqual({ permissionMode: "approval-required" });
   await vi.waitFor(() => expect(card().receipt?.permissionMode).toBe("approval-required"));
   expect(card().delegation.permissionMode).toBe("approval-required");
   await expect(delegate({ delegationId: "bad", config: { permissionMode: "auto" } })).rejects.toMatchObject({
@@ -390,7 +390,7 @@ it("目标缺失、设备不匹配不入队，启动失败保留原因且不伪�
   expect(driver.turns).toEqual([]);
 });
 
-it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定权限的校验", async () => {
+it("原生会话用不了缺省的 auto 时换成编辑前询问，保留明确指定权限的校验", async () => {
   const { delegate, driver, card, store } = await setup();
   const open = driver.startSession.bind(driver);
   vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
@@ -399,7 +399,7 @@ it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定�
   }));
   const child = await delegate({ task: "ok" });
   await vi.waitFor(() => expect(card().receipt?.permissionMode).toBe("approval-required"));
-  expect(store.session(child).config).toEqual({});
+  expect(store.session(child).config).toEqual({ permissionMode: "approval-required" });
   expect(driver.turns.filter(t => taskText(t.text) === "ok")).toHaveLength(1);
   await expect(delegate({ delegationId: "explicit", config: { permissionMode: "auto" } }))
     .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", permissionMode: "auto" } });

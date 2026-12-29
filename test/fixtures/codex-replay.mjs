@@ -40,8 +40,8 @@ for await (const request of frames(process.stdin)) {
   else if (["model/list", "collaborationMode/list"].includes(method)) reply({ data: [] });
   else if (method === "config/read") reply({ config: {} });
   else if (method === "configRequirements/read") reply({});
-  else if (method === "thread/start") reply({ thread: { id: root }, approvalPolicy: "on-request",
-    approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false } });
+  else if (method === "thread/start") reply({ thread: { id: root }, approvalPolicy: params.approvalPolicy,
+    approvalsReviewer: params.approvalsReviewer, sandbox: { type: "workspaceWrite", networkAccess: false } });
   else if (method === "thread/unsubscribe") reply({ status: "unsubscribed" });
   else if (method === "thread/read") {
     reply(history?.thread.id === params.threadId ? history : { thread: { id: params.threadId, turns: [] } });

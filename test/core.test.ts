@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { RequestError } from "../src/core/errors.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -32,6 +33,32 @@ it("同 ID 并发创建只开一次原生会话，同 ID 不同载荷报错", as
   await expect(call({ ...command, projectId: "unlisted" })).rejects.toMatchObject({
     detail: { code: "ProjectNotFound" },
   });
+});
+
+it.each([
+  ["打开着", ["approval-required", "auto"], "auto"],
+  ["重新打开", ["approval-required", "auto"], "auto"],
+  ["重新打开", ["approval-required", "full-access"], "approval-required"],
+  ["重新打开", ["full-access"], "full-access"],
+  ["重新打开", [], undefined],
+] as const)("没选过权限的旧对话%s，支持 %o 时下次发送定为 %s", async (state, permissionModes, permissionMode) => {
+  const driver = new FakeRuntime();
+  driver.capabilities.permissionModes = [...permissionModes];
+  const project = testProject(), db = join(project.path, "old.db");
+  let context = testCore(driver, project, db);
+  const { id: sessionId } = await context.create();
+  context.store.commit(sessionId, [{ type: "SessionUpdated", session: { ...context.store.session(sessionId), config: {} } }]);
+  if (state === "重新打开") {
+    await context.core.close();
+    context = testCore(driver, project, db);
+  }
+  const { call, store } = context;
+  const seq = store.highWater(sessionId);
+  const config = permissionMode ? { permissionMode } : {};
+  expect(await call({ type: "SendTurn", sessionId, text: "one" })).toMatchObject({ config });
+  expect(store.session(sessionId).config).toEqual(config);
+  expect(store.events(sessionId, seq, store.highWater(sessionId))).toContainEqual(
+    expect.objectContaining({ type: "SessionUpdated", session: expect.objectContaining({ config }) }));
 });
 
 it("活动轮次互斥，steer 与取消必须命中正确的轮次", async () => {

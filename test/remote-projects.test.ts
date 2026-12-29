@@ -127,12 +127,11 @@ it("总管向只在 B 上的项目派任务，用 B 的 HEAD 开独立工作区�
     baseRef: "branch:topic" })).resolves.toMatchObject({ base: { type: "Branch", value: "topic", resolvedCommit: value } });
 });
 
-it("对方移除一个单独授权过的项目后，同一台电脑上的其他任务仍算连得上", async () => {
+it("对方移除一个项目后，同一台电脑上的其他任务仍算连得上", async () => {
   const { a, b, tool, id, solo, bind, boss, secret, runtimeId } = await setup();
   await a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(solo.id, secret.id) });
   const run = (delegationId: string, projectId: string) =>
     tool("delegate", { delegationId, projectId: id(projectId), targetRuntimeId: runtimeId, task: "x", canDelegate: false });
-  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, projectOverrides: [{ projectId: secret.id, access: "full" }] });
   await run("s", solo.id);
   await run("x", secret.id);
   const tree = () => a.client.request({ type: "GetDelegationTree", sessionId: boss.id });

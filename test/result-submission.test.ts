@@ -329,7 +329,7 @@ async function remote() {
   const { a, b, invitation, peerId, runtimeId, online, driver } = pair;
   await install(a.client);
   await a.client.request({ type: "PairPeer", link: invitation });
-  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true, access: "full" });
+  await b.request({ type: "SetPeerGrant", peerId: a.identity.peerId, enabled: true });
   await a.client.request({ type: "SetPeerEnabled", peerId, enabled: true });
   await online();
   const { id: root } = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,

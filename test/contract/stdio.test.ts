@@ -665,12 +665,12 @@ it("模型切换后选项被拒绝，下一次沿用原配置时先恢复默认�
   await expect(call({ type: "SendTurn", sessionId, text: "not sent", config: {
     modelId: "pro", options: { effort: "high" },
   } })).rejects.toMatchObject({ detail: { code: "InvalidSessionConfig" } });
-  expect(store.session(sessionId).config).toEqual({});
+  expect(store.session(sessionId).config).toEqual({ permissionMode: "auto" });
   expect(f.sent("session/prompt")).toHaveLength(0);
   await call({ type: "SendTurn", sessionId, text: "next" });
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   expect(f.sent("session/set_config_option").map(r => r.params)).toMatchObject([
-    { value: "pro" }, { value: "high" }, { value: "basic" },
+    { value: "auto" }, { value: "pro" }, { value: "high" }, { value: "basic" },
   ]);
 });
 

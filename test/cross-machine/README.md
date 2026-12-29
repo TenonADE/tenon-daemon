@@ -1,6 +1,6 @@
 # M2 双机验收
 
-从目标机 B 运行，来源机 A 通过 SSH 指定。默认 E01–E15 用 FakeRuntime，独立于 Vitest。E16 需显式传入 `--real`，会使用 B 已登录的 Claude（approval-required）、Codex（auto）各一轮，并校验 Pi 在协作档被拒绝。两机的主机名须不同。
+从目标机 B 运行，来源机 A 通过 SSH 指定。默认 E01–E15 用 FakeRuntime，独立于 Vitest。E16 需显式传入 `--real`，会使用 B 已登录的 Claude（approval-required）、Codex（auto）各一轮。两机的主机名须不同。
 
 ## 准备
 
@@ -32,6 +32,6 @@ node dist/e1/test/cross-machine/run.js --real
 - 设置 `E1_DIRECT` 后，B 只监听指定 IPv4 地址上的随机端口。脚本从 B 的配对邀请中只保留该地址和端口，A 直接拨号，重连沿用同一地址。无需 ControlMaster，不建 SSH 转发。日志只显示配对成功的端点。
 - 未设置时，两端只监听 127.0.0.1 随机端口，SSH -R 在 A 的临时目录下监听 Unix socket。
 
-只补跑一个驱动时可用 `--real claude` 或 `--real codex`，仍会校验 Pi。只在 B 本机调用真实驱动，任务只读临时 Git 提交里的随机值。E13 校验待办和隐私，包括直接上级通过 MCP 批准一次、转交人后清除摘要、受托轮次先结束、孙会话的审批保留及续聊提问清除。E14 校验重连游标，桌面交互见 desktop 的 e2e/peers.spec.ts。
+只补跑一个驱动时可用 `--real claude` 或 `--real codex`。只在 B 本机调用真实驱动，任务只读临时 Git 提交里的随机值。E13 校验待办和隐私，包括直接上级通过 MCP 批准一次、转交人后清除摘要、受托轮次先结束、孙会话的审批保留及续聊提问清除。E14 校验重连游标，桌面交互见 desktop 的 e2e/peers.spec.ts。
 
 按顺序打印 PASS 和证据。场景共享一次配对，失败即打印 FAIL 并非零退出。正常退出或断言失败时关闭进程、取消转发、清理临时目录。若控制机被强制终止，按日志中的路径和端口检查残留。专用 SSH 连接及临时系统账号由搭建环境的人在验收后关闭、删除。

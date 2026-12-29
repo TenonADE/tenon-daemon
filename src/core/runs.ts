@@ -17,6 +17,7 @@ import type { Notification, Replay, SessionMessage } from "../storage/collaborat
 import type { Store } from "../storage/store.js";
 import type { WorkspaceResolver } from "../workspaces/index.js";
 import { workspace } from "../workspaces/metadata.js";
+import { concrete, withoutAuto } from "./delegation.js";
 import type { Dialogs } from "./dialogs.js";
 import { nodeEnv } from "../node.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
@@ -442,6 +443,9 @@ export class Runs {
     if (pluginTools.length) checkTools(pluginTools);
     // 委派和交接已经探测过目标，同一次操作即使失败也只探测一次。
     const runtime = remote?.runtime ?? options.runtime ?? await untilAbort(this.registry.discover(session.runtimeId), signal);
+    // 没选过权限的在这里定下具体一档，调用方随会话保存。
+    const { config } = session;
+    session.config = concrete(runtime, config);
     requireConfig(runtime, session.config);
     checkCancelled(signal);
     if (previous) requireCapability(runtime, "resume");
@@ -465,7 +469,6 @@ export class Runs {
     const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.remotes!.peers,
       paths(dirname(this.config)).socket, id, registered, trusted, previous?.id,
       this.registry.hostDriver(runtime.harness)?.hostProgram) : this.registry.get(session.runtimeId).driver;
-    const prior = previous ?? this.live.get(session.id)?.run;
     let instructions = this.openInstructions(session, driver, mcp ? tools : "off", approval && mcp, submits && mcp, questionCards, partners, previous, fork);
     const input: OpenSession = { session, project, signal,
       tenonTools: trustedTools(registered, trusted),
@@ -473,9 +476,7 @@ export class Runs {
       attachments: this.store.attachments.root,
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
       instructions: join(instructions.system) || undefined,
-      ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}),
-      ...(prior?.runtimeId === session.runtimeId && session.config.planMode && !session.config.permissionMode
-        ? { permissionBeforePlan: this.store.permissionBeforePlan(prior) } : {}) };
+      ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}) };
     const listed = !remote && mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
       pluginTools, ready: listed.resolve,
@@ -528,6 +529,11 @@ export class Runs {
         questionCards, instructions, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
+      const next = withoutAuto(runtime, config, error);
+      if (next) {
+        session.config = next;
+        return this.open(session, signal, options);
+      }
       if (fork) {
         checkCancelled(signal);
         fail("ForkFailed", error instanceof Error ? error.message : "Runtime fork failed");

@@ -3,7 +3,7 @@ import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { PeerAccess, Turn } from "@tenonade/protocol";
+import type { Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
@@ -60,8 +60,10 @@ async function setup(sessionMcp = true, hostProgram?: HostProgram) {
   const invitation = encodePairingLink({ ...parsePairingLink(link), addresses: ["127.0.0.1:" + target.peers.lan.config.port] });
   const { peerId } = await client.request({ type: "PairPeer", link: invitation });
   const source = await client.request({ type: "GetPeerIdentity" });
-  const grant = (access: PeerAccess) => b.request({ type: "SetPeerGrant", peerId: source.peerId, enabled: true, access });
-  await grant("full");
+  const grant = async (enabled: boolean) => {
+    await b.request({ type: "SetPeerGrant", peerId: source.peerId, enabled });
+    if (enabled) await vi.waitFor(() => expect(daemon.peers.status(peerId)?.state).toBe("online"), { timeout: 4000 });
+  };
   const connect = async (enabled: boolean) => {
     await client.request({ type: "SetPeerEnabled", peerId, enabled });
     if (enabled) await vi.waitFor(() => expect(daemon.peers.status(peerId)?.state).toBe("online"));
@@ -76,19 +78,12 @@ async function setup(sessionMcp = true, hostProgram?: HostProgram) {
   return { home, client, grant, connect, key, driver, peer, enable, create, snap, files, localId: runtime.id };
 }
 
-it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已有 Run", async () => {
+it("只允许 A 本地逐个启用，B 收回授权就关闭已有 Run", async () => {
   const { client, grant, key, driver, peer, enable, create, home, snap } = await setup();
   const list = async () => (await client.request({ type: "ListRemoteRuntimes" })).runtimes[0];
   expect(await list()).toMatchObject({ remoteExecution: true, remoteExecutionEnabled: false });
   await expect(create()).rejects.toMatchObject(disabled);
   await expect(peer.request({ type: "SetRemoteExecution", ...key, enabled: true })).rejects.toMatchObject(denied);
-  await grant("read-only");
-  await expect(enable()).rejects.toMatchObject(failed("RemoteReadOnly"));
-  await grant("collaborate");
-  await expect(enable()).rejects.toMatchObject(failed("RemoteFullAccessRequired"));
-  await expect(peer.request({ type: "OpenRemoteRun", runId: "other", sessionId: "s", runtimeId: key.runtimeId,
-    config: {}, unattended: false, tools: [] })).rejects.toMatchObject(denied);
-  await grant("full");
   await enable();
   expect(await client.request({ type: "GetRemoteExecution", ...key })).toMatchObject({ enabled: true });
   expect(await list()).toMatchObject({ remoteExecutionEnabled: true });
@@ -96,10 +91,10 @@ it("只允许 A 本地逐个启用，B 独立检查完全档，降权关闭已�
   const runId = (await snap(id)).entities.find(e => e.type === "Run")!.id;
   await enable(false);
   await expect(create()).rejects.toMatchObject(disabled);
-  await grant("collaborate");
+  await grant(false);
   await vi.waitFor(() => expect(existsSync(driver.cwd)).toBe(false));
   await expect(driver.host.writeFile("closed", "bad")).rejects.toThrow(/disconnected/);
-  await grant("full");
+  await grant(true);
   const listener = vi.spyOn(peer, "request");
   peer.receive({ type: "RemoteHostCall", runId, callId: "late", input: { type: "write", path: "closed", text: "bad", offset: 0, last: true } });
   await list();

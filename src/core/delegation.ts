@@ -1,7 +1,7 @@
 import { tenonEvent, type Relation, type Sender } from "./history.js";
 import { randomUUID } from "node:crypto";
 import {
-  canTransitionDelegation, clipText, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
+  canTransitionDelegation, clipText, defaultPermission, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
   type Delegation, type DelegationItem, type DelegationPermissionMode, type DelegationReceipt, type DelegationState,
   type DelegationTree, type DelegationPermissionRequest, type EndStatus, type Runtime, type Session, type SessionConfig, type SessionRef, type Partner,
 } from "@tenonade/protocol";
@@ -15,8 +15,21 @@ import type { Grouping } from "./task-groups.js";
 import { fail, RequestError } from "./errors.js";
 
 export function permission(runtime: Runtime, config: SessionConfig, native?: RuntimeSession): DelegationPermissionMode {
-  return native?.permissionMode ?? config.permissionMode ?? native?.capabilities?.defaultPermissionMode
-    ?? runtime.capabilities.defaultPermissionMode ?? "runtime-default";
+  return native?.permissionMode ?? concrete(runtime, config).permissionMode ?? "runtime-default";
+}
+
+/** 没选过权限的定下具体一档。没有档位的 Agent 保持原样。 */
+export function concrete({ capabilities }: Runtime, config: SessionConfig): SessionConfig {
+  const permissionMode = config.permissionMode ?? defaultPermission(capabilities.permissionModes);
+  return permissionMode === config.permissionMode ? config : { ...config, permissionMode };
+}
+
+/** 模型或项目可能比 Runtime 目录更窄。没选过权限又用不了“自动”时给出下一档，其他情况返回空。 */
+export function withoutAuto({ capabilities }: Runtime, config: SessionConfig, error: unknown): SessionConfig | undefined {
+  if (config.permissionMode || !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
+      error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) return;
+  const permissionMode = defaultPermission(capabilities.permissionModes.filter(mode => mode !== "auto"));
+  return permissionMode && { ...config, permissionMode };
 }
 
 export function transition(item: DelegationItem, state: DelegationState, fields: Partial<Delegation> = {}): DelegationItem {
@@ -53,16 +66,9 @@ export function notificationText(notice: Omit<Notification, "parentSessionId">) 
 
 export async function openDelegated(runs: Runs, child: Session, runtime: Runtime,
   command: Pick<Delegate, "config">, signal: AbortSignal) {
-  try {
-    return await runs.open(child, signal, { runtime });
-  } catch (error) {
-    // 模型或项目级能力可能比 Runtime 目录更窄，仅缺省档位可以重开无输入的原生会话。
-    if (command.config?.permissionMode || child.config.permissionMode !== "auto" ||
-        !(error instanceof RequestError && error.detail.type === "UnsupportedCapability" &&
-          error.detail.capability === "permissionModes" && error.detail.permissionMode === "auto")) throw error;
-    delete child.config.permissionMode;
-    return runs.open(child, signal, { runtime });
-  }
+  // 没指定档位的交给 open 决定，用不了“自动”时它会换下一档。
+  if (!command.config?.permissionMode) delete child.config.permissionMode;
+  return runs.open(child, signal, { runtime });
 }
 
 /** 临时换模型时，搭档的模型选项不再适用。 */

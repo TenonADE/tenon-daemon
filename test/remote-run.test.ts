@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { applyItemDelta, type OpenRemoteRun, type PeerAccess, type RemoteRunEvent, type SessionItem, type Turn } from "@tenonade/protocol";
+import { applyItemDelta, type OpenRemoteRun, type RemoteRunEvent, type SessionItem, type Turn } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
@@ -47,8 +47,10 @@ async function setup(driver = new FakeRuntime()) {
   const invitation = encodePairingLink({ ...parsePairingLink(link), addresses: ["127.0.0.1:" + target.peers.lan.config.port] });
   const { peerId } = await client.request({ type: "PairPeer", link: invitation });
   const source = await client.request({ type: "GetPeerIdentity" });
-  const grant = (access: PeerAccess) => b.request({ type: "SetPeerGrant", peerId: source.peerId, enabled: true, access });
-  await grant("full");
+  const grant = async (enabled: boolean) => {
+    await b.request({ type: "SetPeerGrant", peerId: source.peerId, enabled });
+    if (enabled) await wait(async () => expect(daemon.peers.status(peerId)?.state).toBe("online"));
+  };
   const connect = async (enabled: boolean) => {
     await client.request({ type: "SetPeerEnabled", peerId, enabled });
     if (enabled) await wait(async () => expect(daemon.peers.status(peerId)?.state).toBe("online"));
@@ -73,13 +75,14 @@ async function setup(driver = new FakeRuntime()) {
   const calls = (method: string) => readFileSync(join(data, "calls.ndjson"), "utf8")
     .trim().split("\n").map(line => JSON.parse(line)).filter(c => c.method === method);
   const peer = daemon.peers.online(peerId);
+  const current = () => daemon.peers.online(peerId);
   const open: OpenRemoteRun = { type: "OpenRemoteRun", sessionId: "s", runId: "r", runtimeId: targetRuntimeId, config, tools: [], unattended: false };
   return { a, client, driver, home, files, b, start, target, remote, runtimeId, create, send, snap, done, settings,
-    grant, connect, calls, peer, open, targetRuntimeId };
+    grant, connect, calls, peer, current, open, targetRuntimeId };
 }
 
-it("远程草稿和会话共用清单，未启用、降权、读取失败或离线时仍有本机命令", async () => {
-  const { client, remote, targetRuntimeId: runtimeId, runtimeId: sourceRuntimeId, grant, driver, peer, create, start, connect } = await setup();
+it("远程草稿和会话共用清单，未启用、授权关闭、读取失败或离线时仍有本机命令", async () => {
+  const { client, remote, targetRuntimeId: runtimeId, runtimeId: sourceRuntimeId, grant, driver, create, start, connect } = await setup();
   const path = sessionProbe(true, "extra", { commands: [{ name: "docs", description: "Docs", prompt: "Write docs" }] });
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
@@ -107,8 +110,7 @@ it("远程草稿和会话共用清单，未启用、降权、读取失败或离�
   await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: false });
   await expect(existing()).resolves.toMatchObject(fallback);
   await client.request({ type: "SetRemoteExecution", ...remote, runtimeId, enabled: true });
-  await grant("collaborate");
-  await expect(peer.request({ type: "ListRemoteCommands", runtimeId, skills: [] })).rejects.toMatchObject(denied);
+  await grant(false);
   await expect(list()).resolves.toMatchObject(fallback);
   await connect(false);
   await expect(existing()).resolves.toMatchObject(fallback);
@@ -192,7 +194,7 @@ it("仅汇总启用的出站目标。CLI 可远端创建、跨机交接同名 Ru
   expect(await cli("handoff", sessionId, "--preview")).toMatchObject({ type: "HandoffPreview", fromSessionId: sessionId });
   const local = await cli("handoff", sessionId, "--runtime", runtimeId, "--model", "demo");
   expect(local).not.toHaveProperty("remote");
-  expect(local.config).toEqual({ modelId: "demo" });
+  expect(local.config).toEqual({ modelId: "demo", permissionMode: "auto" });
   const moved = await cli("handoff", local.id, ...args);
   expect(moved).toMatchObject({ remote });
   const snapshots = await Promise.all([sessionId, local.id, moved.id].map(snap));
@@ -216,24 +218,20 @@ it("插件面板在远程执行会话中拿到 A 的工作目录", async () => {
   expect(context).toMatchObject({ projectId: "work", projectRoot: a.home, cwd: a.home });
 });
 
-it("B 按已认证来源查 Run，只有完全档能打开和续接，降权清退", async () => {
-  const { peer, open, client, grant, start } = await setup();
+it("B 按已认证来源查 Run，收回授权就清退", async () => {
+  const { current, open, client, grant, start } = await setup();
   await expect(client.request(open)).rejects.toMatchObject(denied);
-  for (const access of ["read-only", "collaborate"] as const) {
-    await grant(access);
-    await expect(peer.request(open)).rejects.toMatchObject(denied);
-  }
   expect(start).not.toHaveBeenCalled();
-  await grant("full");
+  const peer = current();
   await peer.request(open);
   const watch = { type: "WatchRemoteRun", runId: open.runId } as const;
   await peer.request(watch);
   await peer.request({ type: "RemoteRunInput", runId: open.runId,
     input: { type: "configure", config: { permissionMode: "full-access" }, unattended: false } });
-  await grant("collaborate");
-  await expect(peer.request({ ...open, runId: "next", resumeRunId: open.runId })).rejects.toMatchObject(denied);
-  await grant("full");
-  await expect(peer.request(watch)).rejects.toMatchObject({ detail: { code: "NotFound" } });
+  await grant(false);
+  await expect(peer.request({ ...open, runId: "next", resumeRunId: open.runId })).rejects.toThrow();
+  await grant(true);
+  await expect(current().request(watch)).rejects.toMatchObject({ detail: { code: "NotFound" } });
   expect(start).toHaveBeenCalledOnce();
 });
 
@@ -299,7 +297,7 @@ it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原�
   await wait(async () => expect(closed).toHaveBeenCalledOnce());
 }, 10_000);
 
-it("A 处理远端审批、密文问答和无人值守，降权后不能开启", async () => {
+it("A 处理远端审批、密文问答和无人值守，授权关闭后不能开启", async () => {
   const { create, send, snap, done, driver, client, grant } = await setup();
   const { id: sessionId } = await create();
   await send(sessionId, "first");
@@ -321,9 +319,8 @@ it("A 处理远端审批、密文问答和无人值守，降权后不能开启",
   expect(driver.replies).toEqual(["allowOnce", text]);
   expect(JSON.stringify(await snap(sessionId))).not.toContain(text);
   await client.request({ type: "SetUnattended", sessionId, enabled: false });
-  await grant("collaborate");
-  await expect(client.request({ type: "SetUnattended", sessionId, enabled: true }))
-    .rejects.toMatchObject({ detail: { code: "RemoteFullAccessRequired" } });
+  await grant(false);
+  await expect(client.request({ type: "SetUnattended", sessionId, enabled: true })).rejects.toThrow();
 });
 
 it("B 的门面只列 A 给的工具，A 对伪造回调、错误参数和取消后调用再检查", async () => {
@@ -682,12 +679,12 @@ it.each(["断线", "收回权限"])("后台命令运行中%s，A 收起后台标
   const { id, items, session, connect, grant, send, done, driver, b } = await withBackground();
   await wait(async () => expect(await session()).toMatchObject({ background: true }));
   if (reason === "断线") await connect(false);
-  else await grant("collaborate");
+  else await grant(false);
   await wait(async () => expect((await session()).background).toBeUndefined());
   expect(await items("tool")).toMatchObject([{ status: "cancelled", output: "started\n" }]);
   await wait(async () => expect(await b.request({ type: "GetDaemonStatus" })).toMatchObject({ busy: false }));
   if (reason === "断线") await connect(true);
-  else await grant("full");
+  else await grant(true);
   await send(id, "next");
   await done(id, 2);
   expect(driver.resumed).toEqual(driver.started);
@@ -701,10 +698,10 @@ it.each(["断线", "收回权限"])("续写期间%s，这一轮失败，不重�
   complete();
   await wait(async () => expect(sent).toHaveLength(2));
   if (reason === "断线") await connect(false);
-  else await grant("collaborate");
+  else await grant(false);
   await done(id, 2, "failed");
   if (reason === "断线") await connect(true);
-  else await grant("full");
+  else await grant(true);
   await send(id, "next");
   await done(id, 3);
   expect(sent).toHaveLength(2);

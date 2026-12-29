@@ -214,10 +214,10 @@ tenon session create --project "$PROJECT_ID" --runtime "$RUNTIME_ID" \
 tenon send "$SESSION_ID" "继续原计划"
 tenon send "$SESSION_ID" "实施" --model "$MODEL_ID" --option effort=high \
   --permission-mode auto-accept-edits --no-plan
-tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
+tenon send "$SESSION_ID" "使用默认设置" --reset-config
 ```
 
-- 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
+- 新建时省略模型和选项沿用原生设置。权限没选过的定为 `auto`，不支持就用 `approval-required`，只有一档的用那一档，例如 Pi 是 `full-access`，并写回会话配置。旧会话在下次发送时补上。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`，权限回到默认档。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - `daemon stop --if-idle` 经本机连接发 `StopDaemon`。Windows 确认中断后也用这个请求，带上目标进程号，由后台完成清理。其他平台的 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
@@ -324,7 +324,7 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 | Harness | 传入方式 |
 | --- | --- |
-| Codex | 可写工作区档每轮的 `sandboxPolicy.writableRoots`，只读和完全放开两档不变 |
+| Codex | 可写工作区档每轮的 `sandboxPolicy.writableRoots`，能不能联网沿用用户配置的 `sandbox_workspace_write.network_access`，默认不能。只读和完全放开两档不变 |
 | Claude | SDK 的 `additionalDirectories` |
 | agy 和其他 ACP | 声明了 `sessionCapabilities.additionalDirectories` 时随 `session/new`、`session/resume` 传入 |
 | Grok、Pi | 不传。Grok 未声明这项能力，Pi 不限制目录 |
@@ -412,7 +412,7 @@ tenon session cancel "$ROOT"
 - 搭档存在 `config.json` 的 `partners`，`partner save` 按名字新建或整体替换，`--rename` 改名。`tenon delegate` 用 `--partner` 时不填 `--runtime`，另传的模型和权限只替换这一次的配置。规则见 [protocol 的搭档约定](../protocol/docs/v4.md#搭档)。
 - 用户消息的 `partners` 是 `@` 过的搭档。授权只从已保存的用户消息读取，在 `Runs` 里集中判断（`mentioned`、`delegation`、`available`、`requirePartner`）。原本没有委派工具的会话下一轮换上同一套工具，只能派给 `@` 过的搭档，`canDelegate` 必须为 false。话题只能派到主对话负责的本机项目。CLI 不提供 `@`。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，委派工具要求任务首行简述要做的事。标题略过开头的项目和路径说明，取首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
-- 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- 缺省优先 `auto`，目标不支持时用 `approval-required`，再没有就用它唯一的一档。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
 - 协作默认不需要审批，派更高权限的会话直接启动。开启“协作需要审批”后，本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。用户 `@` 过的搭档和总管派出的不经过此授权。`@` 搭档时 harness 自己对 `delegate` 工具的询问仍按 harness 的规则。跨机委派看发起方电脑的开关，目标电脑授予的范围始终有效。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - Super Agent 直接派出的子会话另有 `submit_result` 工具和一句说明，唤醒 Super Agent 的消息只带提交的摘要，全文留在回执和子会话。漏交时在子会话追加一次提醒轮，仍未提交就截取最后回复的 1200 个字符并注明。用户直接发起、取消、出错或还有后台任务的轮次不提醒。跨机委派相同，对端版本旧时由本机截取。
@@ -431,11 +431,9 @@ tenon peer identity
 tenon peer pair --stdin
 tenon peer list
 
-# B 核对 A 的固定公钥，按需要调低项目或整机授权
+# B 核对 A 的固定公钥，查看授权
 tenon peer list
 tenon peer grant -- "$A_PEER"
-tenon peer grant --project "$B_PROJECT" --access read-only -- "$A_PEER"
-tenon peer grant --access collaborate -- "$A_PEER"
 
 # A 等 B 状态变为 online，列出 B 授权的项目和 Runtime
 tenon peer list
@@ -450,8 +448,8 @@ tenon delegation cancel "$ROOT" verify
 ```
 
 - 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。自动授权只随新客户端配对生效一次。B 忘记来源或 A 更换 daemon 公钥后，重新关联保持关闭，需 B 本机用户手动启用。B 撤销客户端后，再接受新邀请会建立新授权。
-- `peer grant` 只带来源公钥时查看授权。`--access` 调整档位，`--enabled true|false` 单独改变开关。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
-- `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 在开启协作审批时还要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
+- `peer grant` 只带来源公钥时查看授权。`--enabled true|false` 改变开关。授权不分档位和项目，升级前调低过的来源会变为关闭，需要时重新打开。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
+- 开启协作审批时，还要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时不能委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。从 relay 切到直连不算断线，见[电脑之间的连接](#电脑之间的连接)。重试沿用相同 ID 及参数。
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
@@ -472,7 +470,7 @@ tenon delegation cancel "$ROOT" verify
 
 ### 远程执行
 
-`tenon session create` 和 `tenon handoff` 传 `--peer <peerId>` 即选择远程执行，省略时用本机。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。目前支持 Claude、Codex 和 Pi。使用 Codex 时，项目所在的 A 需要安装 Codex CLI，无需登录。运行模型的 B 需要使用文件凭据存储（`cli_auth_credentials_store = "file"`）。
+`tenon session create` 和 `tenon handoff` 传 `--peer <peerId>` 即选择远程执行，省略时用本机。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须开启对 A 的授权，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。目前支持 Claude、Codex 和 Pi。使用 Codex 时，项目所在的 A 需要安装 Codex CLI，无需登录。运行模型的 B 需要使用文件凭据存储（`cli_auth_credentials_store = "file"`）。
 
 - B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
 - Pi 的工作目录固定为 B 的 `~/.pi/agent/sessions/--tenon-remote--/`，会话记录也在这里，以离线模式启动，不安装 B 设置里缺少的包，也不刷新模型目录，沿用已缓存的。技能只读项目的 `.pi/skills` 和 `.agents/skills`，A 的 `.pi/settings.json` 里 `skills` 声明的目录不加载。
@@ -670,7 +668,7 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
 - daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。链接和推送的地址不含代理软件虚拟网卡的 `198.18.0.0/15`，其他 VPN 地址保留。
-- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
+- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
 - 同一受信设备使用新邀请重新配对时更新 `pairedAt`，本机邀请面板据此收起已使用的二维码和链接。免邀请重连不改配对时间。两者都不重置原有授权。
@@ -860,7 +858,7 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 - 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
 - 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
 - `@anthropic-ai/claude-agent-sdk` 仅作开发依赖，公开安装包不含 SDK 和它附带的 Claude Code 平台包。首次探测或使用 Claude 时优先从开发环境的 `node_modules` 加载，再读 `$TENON_HOME/claude-agent-sdk/<版本>/sdk.mjs`。没有缓存且检测到 `claude` 时才从 npm registry 下载固定版本。并发请求共用一次下载，按锁文件对应的 SHA-512 校验后用系统 `/usr/bin/tar` 提取独立的 `sdk.mjs`，同目录原子改名，新版加载成功后清理旧版。下载或校验失败的原因见 Claude 的 `discoveryError`，手动刷新 Runtime 可重试。升级时同步修改 `src/runtime/claude/sdk.ts` 的版本和校验值，并复核入口是否新增外部运行依赖。
-- 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
+- 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。Write、Edit、MultiEdit 审批前读取会话工作目录里的现有文件算出 diff，只读不超过 1 MiB 的普通文本文件，符号链接按实际位置判断。目录外、读不到或内容对不上时不给 diff，题面照旧显示原始输入。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
 - 引导等待原生用户消息 UUID 确认。成功的 `result` 即使报 `queued_turn_count: 0`，仍可能紧接着发来插话的 `started`。还有未确认的插话时最多等 5 秒，确认后在同一轮收完后续回复。超时报 `SteerUnconfirmed`，不重发，不复用可能迟到的输出流。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
 

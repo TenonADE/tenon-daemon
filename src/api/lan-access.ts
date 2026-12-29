@@ -2,14 +2,14 @@ import { logging } from "../logging/index.js";
 import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import {
-  canUsePeerCommand, effectivePeerAccess, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
+  canUsePeerCommand, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
   type CreatePairingOffer, type Device, type HostRoutes, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
   type PeerIdentity, type PeerTarget, type RevokeTrustedClient, type SetPeerGrant, type SetRelay, type TrustedClient,
 } from "@tenonade/protocol";
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
 import {
-  type paths, privateDirectory, readDirectAssist, readLan, readProjects, readRelay, readRelayToken, relayFiles, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
+  type paths, privateDirectory, readDirectAssist, readLan, readRelay, readRelayToken, relayFiles, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 import { detectTailscale, isProxyAddress } from "./network.js";
@@ -17,7 +17,6 @@ import { detectTailscale, isProxyAddress } from "./network.js";
 type Binding = {
   identity: PeerIdentity;
   grant: PeerGrant;
-  projects: { id: string; path: string }[];
 };
 type ClientRecord = TrustedClient & { assistSecret?: string; initialGrant?: true; binding?: Binding };
 export type LanCaller = { clientId: string } | { sourcePeerId: string; name: string };
@@ -52,6 +51,14 @@ export class LanAccess {
     const saved = readPrivate(files.trustedClients);
     this.clients = saved ? JSON.parse(saved.toString("utf8")) : [];
     if (!Array.isArray(this.clients)) throw new Error("Invalid trusted clients");
+    // 旧版可以按电脑和项目调低授权。现在只有开关，调低过的一律关闭，由用户决定要不要重新打开。
+    for (const { binding } of this.clients) {
+      if (!binding) continue;
+      const { grant } = binding;
+      if (grant.access !== "full" || grant.projectOverrides.some(item => item.access !== "full")) grant.enabled = false;
+      grant.access = "full";
+      grant.projectOverrides = [];
+    }
   }
 
   // 未使用 LAN 或跨机委派时不创建密钥，出站和监听共用同一份身份。
@@ -231,7 +238,7 @@ export class LanAccess {
     const identity: PeerIdentity = { type: "PeerIdentity", peerId, deviceId, name };
     // 只有新配对自带一次授权。忘记来源、换钥都不能重新领取，同钥补绑保留现有策略。
     const binding: Binding = previous && owner ? { ...previous, identity } : {
-      identity, projects: [],
+      identity,
       grant: { type: "PeerGrant", peerId, enabled: client.initialGrant === true, access: "full", projectOverrides: [], policyRevision: 0 },
     };
     this.replace(client, binding);
@@ -249,7 +256,7 @@ export class LanAccess {
 
   private summary({ identity, grant }: Binding): PeerTarget {
     return { ...identity, type: "PeerTarget", state: "disabled", outboundRegistered: false, outboundEnabled: false,
-      access: grant.enabled ? grant.access : undefined };
+      access: grant.enabled ? "full" : undefined };
   }
 
   sources() {
@@ -286,43 +293,20 @@ export class LanAccess {
     return binding.grant;
   }
 
-  setGrant({ peerId, enabled, access, projectOverrides }: SetPeerGrant) {
+  setGrant({ peerId, enabled, access = "full", projectOverrides = [] }: SetPeerGrant) {
+    if (access !== "full" || projectOverrides.length) fail("InvalidArguments", "Access levels were removed. Turn this computer off instead");
     const client = this.bound(peerId);
     if (!client?.binding) fail("NotFound", "Unknown delegation source");
-    const { grant: old, projects } = client.binding;
-    const grant: PeerGrant = {
-      ...old, enabled: enabled ?? old.enabled, access: access ?? old.access,
-      projectOverrides: projectOverrides ?? old.projectOverrides, policyRevision: old.policyRevision + 1,
-    };
-    let pins = projects;
-    if (projectOverrides) {
-      const registered = readProjects(this.files.config, this.device.id);
-      pins = projectOverrides.map(({ projectId }) => {
-        // 已移除的项目沿用原来的登记，不妨碍修改其他项目的授权。
-        const project = registered.find(item => item.id === projectId) ?? projects.find(item => item.id === projectId);
-        if (!project) fail("NotFound", "Unknown project");
-        return { id: project.id, path: project.path };
-      });
-    }
-    this.replace(client, { ...client.binding, grant, projects: pins });
+    const { grant: old } = client.binding;
+    const grant: PeerGrant = { ...old, enabled: enabled ?? old.enabled, policyRevision: old.policyRevision + 1 };
+    this.replace(client, { ...client.binding, grant });
     if (!grant.enabled) this.disconnect(peerId);
     return grant;
   }
 
-  // 自动匹配或按委派键找到实际项目后，业务层用该 ID 再次检查。
-  authorize(sourcePeerId: string, command: Command, projectId?: string) {
-    const binding = this.bound(sourcePeerId)?.binding;
-    if (!binding?.grant.enabled) fail("RemoteDelegationDisabled", "Peer grant disabled");
-    const { grant, projects } = binding;
-    const override = grant.projectOverrides.find(item => item.projectId === projectId);
-    if (override) {
-      const pin = projects.find(item => item.id === projectId);
-      const current = readProjects(this.files.config, this.device.id).find(item => item.id === projectId);
-      if (!pin || pin.path !== current?.path) fail("PermissionDenied", "Project registration changed");
-    }
-    const access = effectivePeerAccess(grant.access, override?.access);
-    if (!canUsePeerCommand(access, command)) fail("PermissionDenied", "Command outside peer grant");
-    return access;
+  authorize(sourcePeerId: string, command: Command) {
+    if (!this.bound(sourcePeerId)?.binding?.grant.enabled) fail("RemoteDelegationDisabled", "Peer grant disabled");
+    if (!canUsePeerCommand(command)) fail("PermissionDenied", "Command outside peer grant");
   }
 
   track(caller: LanCaller, disconnect: () => void) {

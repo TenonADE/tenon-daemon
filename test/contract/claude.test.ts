@@ -672,7 +672,11 @@ it.each(["allowOnce", "deny"] as const)("Claude ExitPlanMode %s 保留计划正�
   expect(sdk.setPermissionMode).toHaveBeenCalledTimes(allowed ? 2 : 1);
 });
 
-it.each(["live", "before-plan", "in-plan", "reset"])("Claude 单独开计划，%s 恢复进入计划前的有效权限", async restart => {
+it.each([
+  ["live", { permissionMode: "approval-required" }, "default"],
+  ["reopened", { permissionMode: "approval-required" }, "default"],
+  ["reopened", {}, "auto"],
+] as const)("Claude 批准计划后回到选定的权限 %s %o", async (state, chosen, restored) => {
   const sdk = mockSdk(async function* (prompts, options) {
     for await (const prompt of prompts) {
       if (prompt.message.content === "plan") await options.canUseTool!("ExitPlanMode", { plan: "核对" }, tool);
@@ -680,30 +684,21 @@ it.each(["live", "before-plan", "in-plan", "reset"])("Claude 单独开计划，%
     }
   });
   sdk.init.mockImplementation(async () => ({
-    current_permission_mode: vi.mocked(query).mock.calls.at(-1)![0].options?.permissionMode ?? "bypassPermissions", models: [],
+    current_permission_mode: vi.mocked(query).mock.calls.at(-1)![0].options?.permissionMode ?? "bypassPermissions",
+    models: [{ value: "demo", displayName: "Demo", supportsAutoMode: true }],
   }));
   const project = testProject(), db = join(project.path, "plan.db");
   let context = testCore(sdk.driver, project, db);
   const { id: sessionId } = await context.create();
-  const reopen = async () => {
+  const config = { ...chosen, planMode: true };
+  await context.call({ type: "SendTurn", sessionId, text: "draft", config });
+  await vi.waitFor(() => expect(context.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
+  if (state === "reopened") {
     await context.core.close();
     context = testCore(sdk.driver, project, db);
-  };
-  const done = () => vi.waitFor(() => expect(context.store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
-  await context.call({ type: "SendTurn", sessionId, text: "first", config: { permissionMode: "approval-required" } });
-  await done();
-  if (restart === "before-plan") await reopen();
-  if (restart === "reset") {
-    await context.call({ type: "SendTurn", sessionId, text: "reset", config: {} });
-    await done();
-  }
-  if (restart === "in-plan" || restart === "reset") {
-    await context.call({ type: "SendTurn", sessionId, text: "draft", config: { planMode: true } });
-    await done();
-    await reopen();
   }
   const { call, store } = context;
-  await call({ type: "SendTurn", sessionId, text: "plan", config: { planMode: true } });
+  await call({ type: "SendTurn", sessionId, text: "plan", config });
   const approval = await vi.waitFor(() => {
     const item = store.snapshot(sessionId).items.find(i => i.type === "approval");
     if (!item) throw new Error("Waiting for ExitPlanMode");
@@ -711,9 +706,8 @@ it.each(["live", "before-plan", "in-plan", "reset"])("Claude 单独开计划，%
   });
   await call({ type: "DecideApproval", sessionId, approvalId: approval.id, decision: "allowOnce" });
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
-  expect(sdk.setPermissionMode).toHaveBeenLastCalledWith(restart === "reset" ? "bypassPermissions" : "default");
-  expect(store.session(sessionId).config).toEqual(restart === "reset" ? { planMode: false }
-    : { permissionMode: "approval-required", planMode: false });
+  expect(sdk.setPermissionMode).toHaveBeenLastCalledWith(restored);
+  expect(store.session(sessionId).config).toEqual({ permissionMode: "auto", ...chosen, planMode: false });
 });
 
 it("Claude 开场即计划时还原本机原权限，tool_use 带计划时也生成条目", async () => {
@@ -790,7 +784,7 @@ it("读取模型的真实选项并使用原生控制请求调整权限和计划�
   });
   await session.configure!({}, signal);
   expect(vi.mocked(query).mock.calls.at(-1)![0].options).not.toHaveProperty("permissionMode");
-  expect((await create()).config).toEqual({});
+  expect((await create()).config).toEqual({ permissionMode: "auto" });
 });
 
 it("本地命令的输出照常显示，压缩后重发的旧输出不再显示", async () => {

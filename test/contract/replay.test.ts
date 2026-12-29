@@ -147,7 +147,8 @@ it.each(files)("离线回放原生事件 %s", async file => {
     expect(context.store.listSessions()).toEqual([]);
     return;
   }
-  const { id: sessionId } = await context.create();
+  // agy 的这两份录制用的是编辑前询问，其余没有声明档位。
+  const { id: sessionId } = await context.create(provider === "agy" && ["modes", "resume"].includes(scenario) ? { permissionMode: "approval-required" } : undefined);
   const prompts = rows.filter(row => row.type === "expect_outbound" &&
     ["prompt.offer", "turn/start", "thread/compact/start", "session/prompt", "prompt"].includes(row.label));
   expect(prompts.length).toBeGreaterThan(0);

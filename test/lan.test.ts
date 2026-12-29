@@ -506,7 +506,7 @@ function key() {
 }
 
 it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能重新取得授权", async () => {
-  const { dial, pair, local, daemon, start, home } = await launchLan();
+  const { dial, pair, local, daemon, start } = await launchLan();
   const { link } = await pair();
   const { publicKey } = parsePairingLink(link);
   const user = await dial(link);
@@ -517,8 +517,7 @@ it("忘记来源后保留用户配对，重启、原钥或换钥补绑都不能�
   const first = key().id;
   expect(await user.call(bind(first))).toMatchObject({ result: { peerId: first } });
   expect(await local.request({ type: "GetPeerGrant", peerId: first })).toMatchObject({ enabled: true, access: "full" });
-  await local.request({ type: "SetPeerGrant", peerId: first, enabled: false, access: "collaborate",
-    projectOverrides: [{ projectId: home, access: "read-only" }] });
+  await local.request({ type: "SetPeerGrant", peerId: first, enabled: false });
   await local.request({ type: "ForgetPeer", peerId: first });
   await daemon.close();
   const next = await start();
@@ -586,7 +585,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   const forged = { ...resolve, command: { ...resolve.command, sourcePeerId: key().id } };
   remote.send(forged);
   expect(await remote.next()).toMatchObject({ type: "Response" });
-  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full", agentApproval: false, backgroundTasks: true });
+  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, agentApproval: false, backgroundTasks: true });
   const second = key();
   expect(await user.call(bind(second.id))).toMatchObject({ result: { peerId: second.id } });
   await remote.closed;
@@ -672,12 +671,11 @@ it("一份邀请关联两把密钥，默认单向完全档，关闭授权后退�
   expect(updates.at(-1)).toMatchObject({ peerId, outboundRegistered: false, outboundEnabled: false });
 });
 
-it("重启和重复关联保留两端禁用与降档，撤销后新邀请才恢复默认授权", async () => {
+it("重启和重复关联保留两端禁用，撤销后新邀请才恢复默认授权", async () => {
   const { b, client, daemon, source, peerId, start, wait } = await paired();
   await wait({ state: "online" });
   await client.request({ type: "SetPeerEnabled", peerId, enabled: false });
-  const grant = await b.local.request({ type: "SetPeerGrant", peerId: source, enabled: false, access: "collaborate",
-    projectOverrides: [{ projectId: b.home, access: "read-only" }] });
+  const grant = await b.local.request({ type: "SetPeerGrant", peerId: source, enabled: false });
   await daemon.close();
   await b.daemon.close();
   const a2 = await start();
@@ -701,6 +699,24 @@ it("重启和重复关联保留两端禁用与降档，撤销后新邀请才恢�
   expect(await b2.local.request({ type: "GetPeerGrant", peerId: source })).toMatchObject({
     enabled: true, access: "full", projectOverrides: [], policyRevision: 0,
   });
+});
+
+it("旧版调低过授权的电脑升级后关闭，没调低的不变", async () => {
+  const { b, source, wait } = await paired();
+  await wait({ state: "online" });
+  const file = b.files.trustedClients;
+  let { daemon, local } = b;
+  for (const [grant, enabled] of [
+    [{ access: "full", projectOverrides: [{ projectId: b.home, access: "full" }] }, true],
+    [{ access: "full", projectOverrides: [{ projectId: b.home, access: "read-only" }] }, false],
+    [{ access: "collaborate", projectOverrides: [] }, false],
+  ] as const) {
+    await daemon.close();
+    const [client] = JSON.parse(readFileSync(file, "utf8"));
+    writePrivateJson(file, [{ ...client, binding: { ...client.binding, grant: { ...client.binding.grant, enabled: true, ...grant } } }]);
+    ({ daemon, local } = await b.start());
+    expect(await local.request({ type: "GetPeerGrant", peerId: source })).toMatchObject({ enabled, access: "full", projectOverrides: [] });
+  }
 });
 
 it("热关闭断开入站用户和 peer，保留本机 socket、信任和出站，旧邀请失效", async () => {
@@ -765,7 +781,7 @@ it("端口占用或配置写失败不替换监听，连续开关按请求顺序�
   expect(await local.request({ type: "GetLanStatus" })).toMatchObject({ enabled: false, port });
 });
 
-it("并发请求和推送共用一条认证连接，按请求复核机器和项目权限，禁用即断开", async () => {
+it("并发请求和推送共用一条认证连接，按请求复核授权，禁用即断开", async () => {
   const { b, daemon, source, peerId, enable, grant, wait } = await paired();
   await grant();
   await wait({ state: "online" });
@@ -800,19 +816,13 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
   ] as const) await expect(call(command)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   expect(seen).toHaveBeenCalledTimes(3);
   const set = { type: "SetPeerGrant", peerId: source } as const;
-  expect(await b.local.request({ ...set, access: "collaborate",
-    projectOverrides: [{ projectId: b.home, access: "read-only" }] })).toMatchObject({ policyRevision: 2, enabled: true });
-  await call(resolve);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only", agentApproval: true, backgroundTasks: true });
-  await expect(call(fetching)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
-  writePrivateJson(b.files.config, { projects: [{ id: b.home, path: tempHome() }] });
-  await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
-  await expect(b.local.request({ ...set, projectOverrides: [{ projectId: "unknown", access: "full" }] }))
-    .rejects.toMatchObject({ detail: { code: "NotFound" } });
-  expect(await b.local.request({ ...set, projectOverrides: [] }))
-    .toMatchObject({ policyRevision: 3, access: "collaborate", projectOverrides: [] });
+  // 旧版客户端还会按电脑或项目调低授权，拒绝它，授权不变。
+  for (const lowered of [{ access: "collaborate" as const }, { projectOverrides: [{ projectId: b.home, access: "read-only" as const }] }]) {
+    await expect(b.local.request({ ...set, ...lowered })).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+  }
+  expect(await b.local.request({ type: "GetPeerGrant", peerId: source })).toMatchObject({ enabled: true, access: "full", policyRevision: 1 });
   await call(fetching);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "collaborate", agentApproval: true, backgroundTasks: true });
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, agentApproval: true, backgroundTasks: true });
   await b.local.request({ ...set, enabled: false });
   await wait({ state: "offline" });
   await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "TargetOffline" } });

@@ -319,7 +319,9 @@ class CodexRuntime {
       }
       if (resumeId !== undefined && id !== resumeId) throw new Error("Codex thread/resume returned a different thread ID");
       if (remote) await untilAbort(remote.verify(this.server, result, input, !!resumeId), signal);
-      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config, additionalDirectories, remote?.defaults);
+      const settings = new ThreadConfig(this.server, runtimeId, id, project.path, result, config, additionalDirectories, remote?.defaults,
+        // 能不能联网沿用用户自己的 Codex 配置，默认不能。
+        object(native.sandbox_workspace_write).network_access === true);
       checkSettings(runtimeId, config, result);
       if (deferEnvironment) {
         await untilAbort(this.server.request("thread/settings/update", { threadId: id, cwd: project.path }), signal);

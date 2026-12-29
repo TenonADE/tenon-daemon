@@ -42,7 +42,7 @@ import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from 
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
-import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update, partnerConfig } from "./delegation.js";
+import { Delegations, checkCard, concrete, delegatedTitle, openDelegated, permission, transition, update, partnerConfig, withoutAuto } from "./delegation.js";
 import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
 import { agentEvent, askParent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
@@ -768,8 +768,7 @@ export class Core {
     if (session.remote && inbound) fail("PermissionDenied", "Cannot forward a remote delegation");
     if (!inbound) return;
     const runtime = this.registry.get(session.runtimeId).runtime;
-    const mode = permission(runtime, session.config, configuring ? undefined : live?.native);
-    authorizeInbound(this.remote!.peers.lan, inbound, session.projectId, runtime, mode, !!session.unattended);
+    authorizeInbound(this.remote!.peers.lan, inbound, permission(runtime, session.config, configuring ? undefined : live?.native));
   }
 
   private waiting(sessionId: string) {
@@ -1015,9 +1014,7 @@ export class Core {
     checkCancelled(signal);
     const checkChild = (config: Session["config"], live?: LiveRun) => {
       if (!inbound) return;
-      const mode = permission(target, config, live?.native);
-      authorizeInbound(this.remote!.peers.lan, inbound, command.projectId ?? parent.projectId,
-        target, mode, !!parent.unattended);
+      authorizeInbound(this.remote!.peers.lan, inbound, permission(target, config, live?.native));
     };
     if (inbound) {
       this.checkExecution(parent);
@@ -1216,7 +1213,7 @@ export class Core {
       const peer = !!sender && this.links.relation(session, sender) !== "parent";
       const addressed = !!command.references || peer;
       const attachments = this.attached(sessionId, command.attachments);
-      const config = command.config ?? session.config;
+      let config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
       if (this.contextStatus(session).autoRefresh) {
         // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
@@ -1235,9 +1232,18 @@ export class Core {
         const itemId = randomUUID();
         if (live && !session.remote && (command.config || Object.keys(config).length)) await this.registry.discover(live.runtime.id);
         if (live && live.native.alive !== false) {
-          requireConfig(live.runtime, config, live.native);
-          checkCancelled(operation);
-          await live.native.configure?.(config, operation, session.unattended);
+          const { runtime, native } = live;
+          const configure = async (next: Session["config"]) => {
+            requireConfig(runtime, next, native);
+            checkCancelled(operation);
+            await native.configure?.(next, operation, session.unattended);
+            config = next;
+          };
+          await configure(concrete(runtime, config)).catch(error => {
+            const next = withoutAuto(runtime, config, error);
+            if (!next) throw error;
+            return configure(next);
+          });
         }
         // 只在提交 TurnStarted 之前处理断线。输入一旦交给驱动，哪怕没有回执也不重发。
         if (!live || live.native.alive === false) {
@@ -1250,9 +1256,11 @@ export class Core {
           if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
           const context = saved?.runId === previous.id ? saved : undefined;
-          live = await this.runs.open({ ...session, config }, operation, {
+          const opening = { ...session, config };
+          live = await this.runs.open(opening, operation, {
             previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added, addressed,
           });
+          config = opening.config;
           if (context) replay = { ...context, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
         }
@@ -1280,7 +1288,7 @@ export class Core {
         }
         const snoozed = byUser && latest.snoozedUntil !== undefined;
         if (snoozed) delete latest.snoozedUntil;
-        if (command.config || first || snoozed) events.push({ type: "SessionUpdated", session: { ...latest, config } });
+        if (config !== session.config || first || snoozed) events.push({ type: "SessionUpdated", session: { ...latest, config } });
         if (receipts || message && !pluginId && !sender) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });
