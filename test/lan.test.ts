@@ -586,7 +586,7 @@ it("旧用户配对可补绑，用户和 daemon 公钥分离，换钥不继承�
   const forged = { ...resolve, command: { ...resolve.command, sourcePeerId: key().id } };
   remote.send(forged);
   expect(await remote.next()).toMatchObject({ type: "Response" });
-  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full", agentApproval: false });
+  expect(identity).toHaveBeenCalledWith({ sourcePeerId: first.id, access: "full", agentApproval: false, backgroundTasks: true });
   const second = key();
   expect(await user.call(bind(second.id))).toMatchObject({ result: { peerId: second.id } });
   await remote.closed;
@@ -803,7 +803,7 @@ it("并发请求和推送共用一条认证连接，按请求复核机器和项�
   expect(await b.local.request({ ...set, access: "collaborate",
     projectOverrides: [{ projectId: b.home, access: "read-only" }] })).toMatchObject({ policyRevision: 2, enabled: true });
   await call(resolve);
-  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only", agentApproval: true });
+  expect(seen).toHaveBeenLastCalledWith({ sourcePeerId: source, access: "read-only", agentApproval: true, backgroundTasks: true });
   await expect(call(fetching)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   writePrivateJson(b.files.config, { projects: [{ id: b.home, path: tempHome() }] });
   await expect(call(resolve)).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
@@ -992,7 +992,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
-      "SetUnattended", "UpdateSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "DecideApproval", "AnswerQuestion",
+      "SetUnattended", "UpdateSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
       "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",
       "SetAssistSettings", "ListUsageRequests", "SummarizeUsage", "RefreshContext", "GetContextStatus", "GetContextSettings",
