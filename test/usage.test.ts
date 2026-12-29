@@ -1,14 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import type { UsageRequest, UsageUpdated } from "@tenonade/protocol";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { Store } from "../src/storage/store.js";
 import { UsageStore } from "../src/storage/usage.js";
 import { Timeline } from "../src/core/timeline.js";
 import { agyTurnUsage } from "../src/runtime/acp/agy.js";
 import { AcpUsage } from "../src/runtime/acp/events.js";
 import { ClaudeUsage } from "../src/runtime/claude/events.js";
-import { PiUsage } from "../src/runtime/pi/events.js";
+import { CodexItems, CodexTiming } from "../src/runtime/codex/events.js";
+import { PiItems, PiUsage } from "../src/runtime/pi/events.js";
 import { tempHome } from "./helpers.js";
 
 const at = expect.any(Number);
@@ -167,4 +168,125 @@ it("agy 由本轮累计拆出单次请求并报告占用，Grok 只有整轮合�
     totalTokens: 107, modelCalls: 2, modelUsage: { "grok-4": {} } } } });
   expect(grok).toMatchObject({ inputTokens: 100, outputTokens: 7, contextUsedTokens: undefined,
     request: { model: "grok-4", inputTokens: 15, cacheReadTokens: 80, cacheWriteTokens: 5, outputTokens: 7, calls: 2 } });
+});
+
+function clock() {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  onTestFinished(() => { now.mockRestore(); });
+  return (time: number) => now.mockReturnValue(time);
+}
+
+it("Claude 从每条 message_start 的 ttft_ms 还原起点，首段取第一个块，at 保持不变", async () => {
+  const time = clock();
+  const usage = new ClaudeUsage();
+  const observe = async (event: object, ttft_ms?: number) => {
+    const frame = { type: "stream_event", event, ttft_ms };
+    const events = [];
+    for await (const e of usage.observe(frame as never, {} as never, new AbortController().signal)) events.push(e);
+    return events;
+  };
+  const start = { type: "message_start", message: { model: "m" } };
+  const end = { type: "message_delta", usage: { output_tokens: 2 } };
+  await observe(start, 200);
+  time(1010);
+  await observe({ type: "content_block_start", content_block: { type: "tool_use" } });
+  time(1100);
+  await observe({ type: "content_block_delta" });
+  time(1200);
+  expect(await observe(end)).toMatchObject([{ request: { at: 1000, durationMs: 400, firstTokenMs: 210 } }]);
+  await observe(start, 100);
+  await observe(start);
+  time(1500);
+  expect((await observe(end))[0]).not.toHaveProperty("request.durationMs");
+});
+
+it("Pi 助手时间早于 message_start，首个工具参数更新也算输出，重试和压缩不沿用起点", () => {
+  const time = clock();
+  const items = new PiItems(".", new PiUsage());
+  const read = (type: string, fields = {}) => [...items.read({ type, ...fields })];
+  const end = () => read("message_end", { message: { role: "assistant", stopReason: "toolUse",
+    usage: { input: 3, output: 2, totalTokens: 5 } } });
+  read("turn_start");
+  time(1200);
+  read("message_start", { message: { role: "assistant", timestamp: 1020 } });
+  read("message_update", { assistantMessageEvent: { type: "toolcall_delta" } });
+  time(1320);
+  expect(end()).toMatchObject([{ request: { at: 1320, durationMs: 300, firstTokenMs: 180 } }]);
+  for (const type of ["auto_retry_start", "auto_compaction_start"]) {
+    read("turn_start");
+    read(type);
+    time(Date.now() + 500);
+    expect(end()[0]).not.toHaveProperty("request.durationMs");
+  }
+});
+
+it("Codex 用量晚于并行工具和审批，前后两次请求都不计入等待和执行时间", () => {
+  const time = clock();
+  const timing = new CodexTiming();
+  const items = new CodexItems();
+  const emit = (method: string, params: Record<string, unknown>) => {
+    const frame = { method, params };
+    return [...items.read(frame, timing.observe(frame))];
+  };
+  const usage = (fresh = true) => emit("thread/tokenUsage/updated", { fresh, tokenUsage: {
+    total: { inputTokens: 20, outputTokens: 10 }, last: { inputTokens: 5, outputTokens: 4 },
+  } });
+  const tool = (id: string, state: string) => emit("item/" + state, { item: { type: "commandExecution", command: "pwd", id } });
+  timing.start();
+  time(1150);
+  emit("item/started", { item: { type: "reasoning", id: "r" } });
+  time(1400);
+  tool("a", "started");
+  tool("b", "started");
+  timing.pause("request:0");
+  time(2000);
+  tool("a", "completed");
+  time(9000);
+  timing.resume("request:0");
+  time(12000);
+  tool("b", "completed");
+  time(12010);
+  usage(false);
+  expect(usage()).toMatchObject([{ request: { durationMs: 400, firstTokenMs: 150 } }]);
+  time(12200);
+  emit("item/agentMessage/delta", { itemId: "m", delta: "ok" });
+  time(12500);
+  expect(usage()).toMatchObject([{ request: { durationMs: 500, firstTokenMs: 200 } }]);
+  timing.start();
+  emit("item/started", { item: { type: "contextCompaction", id: "c" } });
+  time(13500);
+  expect(usage()[0]).not.toHaveProperty("request.durationMs");
+  timing.start();
+  emit("error", { willRetry: true });
+  time(14500);
+  expect(usage()[0]).not.toHaveProperty("request.durationMs");
+});
+
+it("ACP 逐次用量按末个工具结束重新计时，整轮合计只在明确单次时计时", () => {
+  const time = clock();
+  const agy = new AcpUsage(agyTurnUsage);
+  const window = (n: number) => [...agy.window({ _meta: { antigravity: { turnUsage: { inputTokens: n, outputTokens: n } } } })];
+  agy.begin(false);
+  time(1100);
+  agy.observe({ sessionUpdate: "agent_thought_chunk" });
+  time(1300);
+  expect(window(5)).toMatchObject([{ request: { durationMs: 300, firstTokenMs: 100 } }]);
+  agy.observe({ sessionUpdate: "tool_call", toolCallId: "t" });
+  time(9000);
+  agy.observe({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
+  time(9050);
+  agy.observe({ sessionUpdate: "agent_message_chunk" });
+  time(9300);
+  expect(window(10)).toMatchObject([{ request: { durationMs: 300, firstTokenMs: 50 } }]);
+  const grok = new AcpUsage();
+  const prompt = (modelCalls?: number) => {
+    grok.begin(false);
+    time(Date.now() + 50);
+    grok.observe({ sessionUpdate: "agent_message_chunk" });
+    time(Date.now() + 250);
+    return [...grok.prompt({ stopReason: "end_turn", usage: { modelCalls, inputTokens: 5, outputTokens: 3 } })][0];
+  };
+  expect(prompt(1)).toMatchObject({ request: { durationMs: 300, firstTokenMs: 50 } });
+  expect(prompt(2)).not.toHaveProperty("request.durationMs");
+  expect(prompt()).not.toHaveProperty("request.firstTokenMs");
 });

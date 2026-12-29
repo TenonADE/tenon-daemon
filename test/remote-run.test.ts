@@ -408,10 +408,13 @@ it("父轮结束后观察原生子 agent，明细和终稿只写到 A", async ()
 });
 
 it("普通轮和插件唤醒轮的用量都先于 TurnEnded，RunStarted 带真实 peerId", async () => {
-  const { create, send, done, client, remote } = await setup();
+  const { create, send, done, client, remote, driver } = await setup();
+  const request = { at: 1000, inputTokens: 3, outputTokens: 7, durationMs: 500, firstTokenMs: 200 };
+  driver.usageRequest = request;
   const { id } = await create();
   await send(id, "first");
   await done(id);
+  driver.usageRequest = undefined;
   await client.request({ type: "InvokePluginAction", pluginId, actionId: "echo", values: { text: "send:" + id + ":wake" } });
   await done(id, 2);
   const stream = await subscribe(client, id, 0);
@@ -425,9 +428,14 @@ it("普通轮和插件唤醒轮的用量都先于 TurnEnded，RunStarted 带真�
       runId = event.run.id;
     }
     if (event.type === "TurnStarted") order.push(event.turn.origin?.kind ?? "user");
-    if (event.type === "UsageUpdated") expect(event.runId).toBe(runId);
+    if (event.type === "UsageUpdated") {
+      expect(event.runId).toBe(runId);
+      if (order.length === 1) expect(event.request).toEqual(request);
+    }
     if (event.type === "UsageUpdated" || event.type === "TurnEnded") order.push(event.type);
   }
+  const page = await client.request({ type: "ListUsageRequests", sessionId: id });
+  expect(page.requests.map(row => row.request)).toEqual([request]);
   expect(order).toEqual(["user", "UsageUpdated", "TurnEnded", "plugin", "UsageUpdated", "TurnEnded"]);
 });
 

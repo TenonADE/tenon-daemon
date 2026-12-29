@@ -1,5 +1,6 @@
-import type { DiffContent, ItemStatus, PlanStep } from "@tenonade/protocol";
+import type { DiffContent, ItemStatus, PlanStep, UsageRequest } from "@tenonade/protocol";
 import { imageVersion } from "../../storage/image-version.js";
+import { RequestTiming } from "../request-timing.js";
 import { turnError } from "../failure.js";
 import { turnDiff, unifiedDiff } from "../diff.js";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
@@ -107,6 +108,60 @@ function webSearch(id: string, item: Fields, state: ItemStatus): RuntimeTool {
   return result;
 }
 
+type Timing = Pick<UsageRequest, "durationMs" | "firstTokenMs">;
+
+// tokenUsage 可能等到工具执行完才到。先在首个工具或审批开始时结算，末个结束后再起表。
+export class CodexTiming {
+  private current?: RequestTiming;
+  private finished?: Timing;
+  private readonly pending = new Set<string>();
+
+  start() {
+    this.current = new RequestTiming();
+  }
+
+  pause(id: string) {
+    this.pending.add(id);
+    if (!this.current) return;
+    this.finished ??= this.current.finish();
+    this.current = undefined;
+  }
+
+  resume(id: string) {
+    if (this.pending.delete(id) && !this.pending.size) this.start();
+  }
+
+  observe({ method, params }: Incoming): Timing | undefined {
+    if (method === "thread/tokenUsage/updated" && params.fresh) {
+      if (this.finished) {
+        const timing = this.finished;
+        this.finished = undefined;
+        return timing;
+      }
+      const timing = this.current?.finish();
+      this.current = undefined;
+      return timing;
+    }
+    if (["item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"]
+      .includes(method) && params.delta) this.current?.output();
+    const item = method === "item/started" || method === "item/completed" ? fields(params.item) : undefined;
+    if (method === "error" || method === "thread/compacted" || item?.type === "contextCompaction") {
+      this.current = undefined;
+      this.finished = undefined;
+      this.pending.clear();
+    } else if (item && (item.type === "subAgentActivity" && item.kind === "started" ||
+        ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView",
+          "collabAgentToolCall"].includes(String(item.type)))) {
+      if (method === "item/started") {
+        this.current?.output();
+        this.pause(idOf(item.id));
+      } else this.resume(idOf(item.id));
+    } else if (method === "item/started" && ["agentMessage", "reasoning", "plan"].includes(String(item?.type))) {
+      this.current?.output();
+    }
+  }
+}
+
 export class CodexItems extends Items {
   private readonly sources = new Map<string, "summary" | "content">();
   private readonly outputBeforeCommand = new Map<string, string>();
@@ -125,7 +180,7 @@ export class CodexItems extends Items {
     return tool(id, "other", "request_user_input", { questions: p.questions }, "pending");
   }
 
-  *read({ method, params: p }: Incoming): Generator<RuntimeEvent> {
+  *read({ method, params: p }: Incoming, timing?: Timing): Generator<RuntimeEvent> {
     const delta = typeof p.delta === "string" ? p.delta : "";
     switch (method) {
       case "item/agentMessage/delta":
@@ -180,7 +235,7 @@ export class CodexItems extends Items {
         const model = string(p.model);
         const limit = usage.modelContextWindow;
         yield { type: "UsageUpdated", route: this.route, inputTokens, outputTokens,
-          ...(p.fresh && typeof input === "number" ? { request: { at: Date.now(), ...(model && { model }),
+          ...(p.fresh && typeof input === "number" ? { request: { at: Date.now(), ...timing, ...(model && { model }),
             inputTokens: Math.max(0, input - cached), ...(typeof read === "number" && { cacheReadTokens: read }),
             ...(typeof write === "number" && { cacheWriteTokens: write }),
             ...(typeof last.outputTokens === "number" && { outputTokens: last.outputTokens }) } } : {}),

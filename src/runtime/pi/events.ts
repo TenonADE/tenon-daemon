@@ -1,5 +1,6 @@
 import type { EndStatus, TurnError } from "@tenonade/protocol";
 import type { RuntimeEvent, RuntimeTool } from "../driver.js";
+import { RequestTiming } from "../request-timing.js";
 import { turnError } from "../failure.js";
 import { unifiedDiff } from "../diff.js";
 import { blocks, Items, tool, toolKind } from "../items.js";
@@ -10,7 +11,7 @@ export class PiUsage {
   private outputTokens = 0;
   private costUsd?: number;
 
-  *read(message: Fields, limit?: number): Generator<RuntimeEvent> {
+  *read(message: Fields, limit?: number, timing?: RequestTiming, at = Date.now()): Generator<RuntimeEvent> {
     const { input, output, totalTokens, cacheRead, cacheWrite, cost } = object(message.usage);
     if (typeof input !== "number" || typeof output !== "number") return;
     this.inputTokens += input;
@@ -19,7 +20,7 @@ export class PiUsage {
     if (typeof total === "number") this.costUsd = (this.costUsd ?? 0) + total;
     const model = string(message.model);
     yield { type: "UsageUpdated", inputTokens: this.inputTokens, outputTokens: this.outputTokens,
-      ...(typeof totalTokens === "number" && totalTokens > 0 ? { request: { at: Date.now(), ...(model && { model }), inputTokens: input,
+      ...(typeof totalTokens === "number" && totalTokens > 0 ? { request: { at, ...timing?.finish(at), ...(model && { model }), inputTokens: input,
         ...(typeof cacheRead === "number" && { cacheReadTokens: cacheRead }),
         ...(typeof cacheWrite === "number" && { cacheWriteTokens: cacheWrite }), outputTokens: output } } : {}),
       ...(this.costUsd !== undefined ? { costUsd: this.costUsd } : {}),
@@ -32,6 +33,7 @@ export class PiItems extends Items {
   private index = 0;
   private serial = 0;
   private compression?: string;
+  private timing?: RequestTiming;
   finalText = "";
   failure?: string;
   error?: TurnError;
@@ -44,13 +46,21 @@ export class PiItems extends Items {
   *read(event: Fields): Generator<RuntimeEvent> {
     const message = object(event.message);
     switch (event.type) {
+      case "turn_start":
+        this.timing = new RequestTiming();
+        break;
       case "message_start":
         if (message.role === "assistant") {
+          // Pi 创建流时写入 timestamp，message_start 本身可能到首段输出才发来。
+          if (typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) && message.timestamp > 0) {
+            this.timing = new RequestTiming(message.timestamp);
+          }
           this.index++;
           this.finalText = "";
         }
         break;
       case "message_update": {
+        this.timing?.output();
         const block = object(event.assistantMessageEvent);
         const id = `message:${this.index}:${block.contentIndex}`;
         if (block.type === "text_delta") yield* this.text(id, "agentMessage", string(block.delta) ?? "");
@@ -59,11 +69,14 @@ export class PiItems extends Items {
       }
       case "message_end": {
         if (message.role !== "assistant") break;
+        const at = Date.now();
         this.failure = message.stopReason === "error" || message.stopReason === "length"
           ? string(message.errorMessage) ?? `Pi stopReason ${message.stopReason}` : undefined;
         this.error = this.failure ? turnError(this.failure, message.error ?? message) : undefined;
         this.aborted = message.stopReason === "aborted";
         const status: EndStatus = this.aborted ? "cancelled" : this.failure ? "failed" : "completed";
+        const timing = status === "completed" ? this.timing : undefined;
+        this.timing = undefined;
         this.finalText = "";
         if (Array.isArray(message.content)) {
           for (const [i, block] of message.content.entries()) {
@@ -76,7 +89,7 @@ export class PiItems extends Items {
             }
           }
         }
-        yield* this.usage.read(message, this.limit);
+        yield* this.usage.read(message, this.limit, timing, at);
         break;
       }
       case "tool_execution_start":
@@ -86,6 +99,7 @@ export class PiItems extends Items {
         break;
       case "auto_compaction_start":
       case "compaction_start":
+        this.timing = undefined;
         this.compression = "compact:" + this.serial++;
         yield this.put({ type: "compaction", id: this.compression, status: "running" });
         break;
@@ -103,6 +117,7 @@ export class PiItems extends Items {
         break;
       }
       case "auto_retry_start":
+        this.timing = undefined;
         yield* this.retry(string(event.errorMessage) ?? "", event.attempt, event.delayMs);
         break;
       case "extension_error":
