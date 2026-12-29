@@ -10,7 +10,7 @@ import * as discovery from "../../src/runtime/discovery.js";
 import * as proxySource from "../../src/runtime/proxy.js";
 import type { OpenSession, RuntimeEvent, RuntimeImage, RuntimeSession, TurnCallbacks } from "../../src/runtime/driver.js";
 import { inspect } from "../../src/plugins/install.js";
-import { bossPlugin, request, testCore, testProject } from "../helpers.js";
+import { bossPlugin, recordInput, request, testCore, testProject } from "../helpers.js";
 import { idleExit, runtimeContract, type Scenario } from "./adapter-contract.js";
 
 interface Frame {
@@ -29,7 +29,7 @@ function fixture(project = testProject(), ...host: string[]) {
       const child = fork(new URL("../fixtures/codex-app-server.mjs", import.meta.url), host, {
         silent: true,
       }) as ChildProcessWithoutNullStreams;
-      child.on("message", (frame: Frame) => frames.push(frame));
+      recordInput(child, frames);
       children.push(child);
       return child;
     },

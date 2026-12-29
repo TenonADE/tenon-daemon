@@ -81,7 +81,6 @@ function mapping() {
 }
 
 for await (const frame of frames(process.stdin)) {
-  process.send?.(frame);
   if (frame.jsonrpc !== "2.0") throw new Error("Missing JSON-RPC version");
   const { method, params, id } = frame;
   const reply = result => send({ id, result });
