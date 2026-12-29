@@ -11,7 +11,7 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
+  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -97,7 +97,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string]; partners: [partners: Partner[]] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -354,6 +354,126 @@ export class Store {
 
   busy(sessionId: string) {
     return this.sessionTree(sessionId).some(row => row.busy);
+  }
+
+  /** 在单一事务中永久删除目标会话集合及其全部级联数据、头像与不再被引用的附件和元数据。 */
+  deleteSessions(request: Request, ids: string[]): SessionDeleted {
+    let deletedAttachments: string[] = [];
+    let deletedScratch = false;
+    const result = transaction(this.db, () => {
+      const existing = [...new Set(ids)].filter(id => this.find(id));
+      const [first, ...rest] = existing;
+      if (!first) fail("SessionNotFound", "Unknown session");
+      const idJson = JSON.stringify(existing);
+      const inIds = "SELECT value FROM json_each(?)";
+
+      // 收集待删会话引用的附件 ID（用户消息附件 + 工具内嵌落盘图片）与工作区元数据 ID。
+      const attachmentIds = new Set<string>();
+      for (const row of this.db.prepare(`SELECT payload FROM items WHERE session_id IN (${inIds})`).all(idJson)) {
+        const item = JSON.parse(String(row.payload)) as SessionItem;
+        if (item.type === "userMessage" && item.attachments) {
+          for (const attachment of item.attachments) attachmentIds.add(attachment.id);
+        } else if (item.type === "tool") {
+          for (const block of item.content) {
+            if (block.type === "ref" && block.uri.startsWith("tenon-image:stored:")) {
+              attachmentIds.add(block.uri.slice("tenon-image:stored:".length));
+            }
+          }
+        }
+      }
+      const workspaceIds = new Set<string>();
+      for (const id of existing) {
+        const workspaceId = this.find(id)?.workspaceId;
+        if (workspaceId) workspaceIds.add(workspaceId);
+      }
+
+      const runIds = this.db.prepare(`SELECT id FROM runs WHERE session_id IN (${inIds})`).all(idJson).map(r => String(r.id));
+      const runJson = JSON.stringify(runIds);
+      const turnIds = runIds.length
+        ? this.db.prepare(`SELECT id FROM turns WHERE run_id IN (${inIds})`).all(runJson).map(r => String(r.id))
+        : [];
+      const turnJson = JSON.stringify(turnIds);
+
+      // 按外键依赖从叶子表到根表逐层删除。
+      this.db.prepare(`DELETE FROM remote_cancel_requests WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM remote_received WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM remote_links WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM remote_changes WHERE child_id IN (${inIds}) OR turn_id IN (${inIds})`).run(idJson, turnJson);
+      this.db.prepare(`DELETE FROM remote_messages WHERE child_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM remote_cancels WHERE child_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM remote_delegations WHERE child_id IN (${inIds})`).run(idJson);
+
+      this.db.prepare(`DELETE FROM delegation_handoffs WHERE session_id IN (${inIds}) OR parent_id IN (${inIds})`).run(idJson, idJson);
+      this.db.prepare(`DELETE FROM reports WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM delegation_keys WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM agent_messages WHERE session_id IN (${inIds})`).run(idJson);
+
+      if (turnIds.length) {
+        this.db.prepare(`DELETE FROM task_results WHERE turn_id IN (${inIds}) OR work_turn IN (${inIds})`).run(turnJson, turnJson);
+        this.db.prepare(`DELETE FROM unsent_turns WHERE turn_id IN (${inIds})`).run(turnJson);
+        this.db.prepare(`DELETE FROM turn_questions WHERE turn_id IN (${inIds})`).run(turnJson);
+        this.db.prepare(`DELETE FROM native_points WHERE turn_id IN (${inIds})`).run(turnJson);
+      }
+
+      this.db.prepare(`DELETE FROM items WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM topic_messages WHERE topic_id IN (${inIds}) OR message_id IN (SELECT id FROM session_messages WHERE session_id IN (${inIds}))`).run(idJson, idJson);
+      this.db.prepare(`DELETE FROM session_messages WHERE session_id IN (${inIds})`).run(idJson);
+
+      this.db.prepare(`DELETE FROM replay WHERE session_id IN (${inIds}) OR run_id IN (${inIds})`).run(idJson, runJson);
+      if (runIds.length) this.db.prepare(`DELETE FROM turns WHERE run_id IN (${inIds})`).run(runJson);
+      this.db.prepare(`DELETE FROM runs WHERE session_id IN (${inIds})`).run(idJson);
+
+      this.db.prepare(`DELETE FROM events WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM usage WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM usage_requests WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM avatars WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM session_tools WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM fork_messages WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM native_instructions WHERE session_id IN (${inIds})`).run(idJson);
+      this.db.prepare(`DELETE FROM sessions WHERE id IN (${inIds})`).run(idJson);
+
+      const scratchIds = existing.map(id => "scratch:" + id);
+      const removedScratch = this.db.prepare(`DELETE FROM scratch_projects WHERE id IN (${inIds})`).run(JSON.stringify(scratchIds));
+      deletedScratch = Number(removedScratch.changes) > 0;
+
+      // 仅清理不再被任何剩余会话引用的工作区元数据，绝不删除磁盘上的 git worktree。
+      for (const workspaceId of workspaceIds) {
+        if (!this.db.prepare("SELECT 1 FROM sessions WHERE json_extract(payload, '$.workspaceId') = ? LIMIT 1").get(workspaceId)) {
+          this.db.prepare("DELETE FROM workspaces WHERE id = ?").run(workspaceId);
+        }
+      }
+
+      // 仅删除不再被任何剩余会话引用的附件记录。
+      if (attachmentIds.size) {
+        const unused: string[] = [];
+        for (const attachmentId of attachmentIds) {
+          const stillUsed = this.db.prepare("SELECT 1 FROM items WHERE instr(payload, ?) > 0 LIMIT 1").get(attachmentId);
+          if (!stillUsed) {
+            this.db.prepare("DELETE FROM attachments WHERE id = ?").run(attachmentId);
+            unused.push(attachmentId);
+          }
+        }
+        deletedAttachments = unused;
+      }
+
+      const deleted: SessionDeleted = { type: "SessionDeleted", sessionIds: [first, ...rest] };
+      const { requestId, command } = request;
+      this.db.prepare("INSERT INTO commands(request_id, command, response) VALUES (?, ?, ?)")
+        .run(requestId, this.commandKey(command), JSON.stringify({ type: "Response", requestId, result: deleted }));
+      return deleted;
+    });
+
+    this.attachments.remove(deletedAttachments);
+    // 唤醒并清理所有被删会话的事件监听（如内置协调插件的订阅）。
+    for (const id of result.sessionIds) {
+      const listeners = this.listeners.get(id);
+      this.listeners.delete(id);
+      listeners?.forEach(notify => notify(Number.MAX_SAFE_INTEGER));
+    }
+    this.lists.emit("deleted", result.sessionIds);
+    this.lists.emit("changed", "sessions");
+    if (deletedScratch) this.lists.emit("changed", "projects");
+    return result;
   }
 
   nativeSessions(runtimeId: string) {

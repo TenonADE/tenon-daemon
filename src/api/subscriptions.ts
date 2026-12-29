@@ -99,8 +99,25 @@ export class Subscriptions {
   private scheduled = false;
 
   constructor(private readonly sink: FrameSink, private readonly store: Store) {
+    const onDeleted = (sessionIds: string[]) => {
+      const dropped = new Set(sessionIds);
+      for (const [streamId, stream] of this.streams) {
+        if (!dropped.has(stream.sessionId)) continue;
+        stream.dispose();
+        this.streams.delete(streamId);
+        if (this.sink.output.writable) this.sink.send({ type: "StreamEnd", streamId, reason: "deleted" });
+      }
+      for (const id of dropped) {
+        this.activityUpdates.delete(id);
+        clearTimeout(this.textTimers.get(id));
+        this.textTimers.delete(id);
+        this.sentTexts.delete(id);
+      }
+    };
+    this.store.lists.on("deleted", onDeleted);
     sink.output.on("drain", () => this.schedule());
     sink.output.once("close", () => {
+      this.store.lists.off("deleted", onDeleted);
       this.stopPlugins?.();
       for (const stop of this.stopLists.values()) stop();
       for (const stop of this.stopViews.values()) stop();
@@ -456,6 +473,7 @@ export class Subscriptions {
     for (const sessionId of this.activityUpdates) {
       if (this.sink.output.writableNeedDrain) return;
       this.activityUpdates.delete(sessionId);
+      if (!this.store.find(sessionId)) continue;
       let activity = this.store.activity(sessionId);
       if (this.describe) {
         activity = this.describe(activity);
