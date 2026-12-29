@@ -16,6 +16,7 @@ import { requireCapability, requireConfig } from "../runtime/registry.js";
 import { untilAbort } from "../runtime/stdio.js";
 import type { HostedRecord } from "../storage/store.js";
 import { permission } from "./delegation.js";
+import { clipTasks, stopBackgroundTask } from "../runtime/background.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
 import { HostedTurn, type Pending } from "./hosted-turn.js";
 import type { Runs } from "./runs.js";
@@ -135,7 +136,7 @@ export class HostedRuns {
     return override ? { ...runtime, capabilities: { ...runtime.capabilities, ...override } } : runtime;
   }
 
-  private async open(source: string, command: OpenRemoteRun, signal: AbortSignal, sink: FrameSink, streams: Subscriptions) {
+  private async open(source: string, command: OpenRemoteRun, signal: AbortSignal, sink: FrameSink, streams: Subscriptions, backgroundTasks?: boolean) {
     const { store, registry } = this.runs;
     const { runId, sessionId, runtimeId, config, unattended, tools, resumeRunId } = command;
     const id = key(source, runId);
@@ -212,7 +213,10 @@ export class HostedRuns {
       store.saveHosted(source, runId, record);
       this.live.set(id, run);
       this.mcp.get(token)!.run = run;
-      native.onBackgroundChange = () => { run.latest?.emit({ type: "BackgroundChanged", running: !!run.native.background }); };
+      native.onBackgroundChange = () => run.latest?.emit({
+        type: "BackgroundChanged", running: !!run.native.background,
+        tasks: backgroundTasks && run.native.backgroundTasks ? clipTasks(run.native.backgroundTasks) : undefined,
+      });
       sink.output.once("close", run.disconnected);
       return { type: "RemoteRun" as const, runId, nativeSessionId, permissionMode, stoppableBackground: native.stoppableBackground };
     } catch (error) {
@@ -238,7 +242,7 @@ export class HostedRuns {
     turn.emit({ type: "Continued", text });
   }
 
-  readonly handle: PeerHandler = async ({ sourcePeerId: source, access }, { command }, signal, sink, streams) => {
+  readonly handle: PeerHandler = async ({ sourcePeerId: source, access, backgroundTasks }, { command }, signal, sink, streams) => {
     switch (command.type) {
       case "ListRemoteRuntimes": {
         const { registry } = this.runs;
@@ -265,7 +269,7 @@ export class HostedRuns {
       case "OpenRemoteRun": {
         const id = key(source, command.runId);
         if (this.opening.has(id) || this.runs.store.hosted(source, command.runId)) fail("RequestConflict", "Duplicate Run");
-        const opening = this.open(source, command, signal, sink, streams);
+        const opening = this.open(source, command, signal, sink, streams, backgroundTasks);
         this.opening.set(id, opening);
         try { return await opening; } finally { this.opening.delete(id); }
       }
@@ -296,6 +300,10 @@ export class HostedRuns {
       return { type: "Ok" };
     }
     if (!run.streamId) fail("StreamNotFound", "Watch Run before sending input");
+    if (input.type === "stopBackgroundTask") {
+      await stopBackgroundTask(native, input.taskId, signal);
+      return { type: "Ok" };
+    }
     if (input.type === "configure" || input.type === "send") {
       if (active && input.type === "configure" && isDeepStrictEqual(input.config, run.record.config)) {
         this.save(run, input.config, input.unattended);

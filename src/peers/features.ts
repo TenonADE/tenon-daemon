@@ -6,7 +6,7 @@ export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false,
+  backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
@@ -41,6 +41,10 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (!features.backgroundTasks && (command.type === "StopBackgroundTask" ||
+      command.type === "RemoteRunInput" && command.input.type === "stopBackgroundTask")) {
+    fail("PeerUnsupported", "Upgrade the daemon to stop individual background tasks");
+  }
   // 话题的第一条消息与发送同样的内容需要同样的能力。
   const message = command.type === "OpenTopic" ? command.message : command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
   if (["GetLogStatus", "SetTestLogging", "ClearLogs"].includes(command.type) && !features.logManagement) {

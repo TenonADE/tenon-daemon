@@ -66,6 +66,7 @@ export async function changeRun(
     }
     store.keepListFields(session);
     session.background = (live ?? current)?.native.background || undefined;
+    session.backgroundTasks = live ? undefined : store.session(id).backgroundTasks;
     if (binding || handoff) drafts.push({ type: "SessionUpdated", session });
     const result = handoff || binding ? session : context ? { type: "Ok" as const } : runs.injections(origin, preference, live ?? current, replay);
     store.commitBatch(groups, request && { request, result }, () => {

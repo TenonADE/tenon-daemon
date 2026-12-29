@@ -3,7 +3,7 @@ import { open, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { EndStatus } from "@tenonade/protocol";
+import type { BackgroundTask, EndStatus } from "@tenonade/protocol";
 import type { RuntimeEvent } from "../driver.js";
 import { blocks, Items, tool, toolKind } from "../items.js";
 import { object, string, untilAbort, type Fields, type Stdio } from "../stdio.js";
@@ -126,16 +126,24 @@ export class PiChildren {
 
   constructor(private readonly parent: string) {}
 
-  private running = 0;
+  private readonly running = new Map<string, BackgroundTask>();
   onBackgroundChange?: () => void;
-  get background() { return this.running > 0; }
+  get backgroundTasks() { return [...this.running.values()]; }
+  get background() { return this.running.size > 0; }
+
+  close() {
+    this.running.clear();
+    this.onBackgroundChange?.();
+  }
 
   private async *watch(child: Child, run: string, call: string, signal: AbortSignal) {
-    if (++this.running === 1) this.onBackgroundChange?.();
+    this.running.set(child.id, { id: child.id, kind: "subagent", name: child.task?.trim() || run,
+      startedAt: Date.now(), stoppable: false });
+    this.onBackgroundChange?.();
     try {
       yield* observe(child, run, call, this.parent, signal);
     } finally {
-      if (--this.running === 0) this.onBackgroundChange?.();
+      if (this.running.delete(child.id)) this.onBackgroundChange?.();
     }
   }
 

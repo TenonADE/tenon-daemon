@@ -1,3 +1,5 @@
+import type { BackgroundTask } from "@tenonade/protocol";
+import { commandName } from "../background.js";
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +87,7 @@ export function createGrokDriver(command = "grok", launch?: Launch) {
 
 interface Command {
   id: string;
+  startedAt: number;
   finish?: (result?: Fields) => void;
 }
 
@@ -92,6 +95,8 @@ interface Command {
 class GrokBackground {
   readonly next = new Continuations<Fields>();
   private wake?: string;
+  private readonly jobs = new Map<string, BackgroundTask>();
+  get backgroundTasks() { return [...this.jobs.values()]; }
   private readonly commands = new Map<string, Command>();
   private readonly children = new Map<string, PromiseWithResolvers<Fields>>();
   private readonly tasks = new Map<string, string>();
@@ -106,14 +111,15 @@ class GrokBackground {
     const notification = frame.method === "_x.ai/session_notification";
     if (frame.method === "_x.ai/task_backgrounded") {
       const task = string(update.task_id), call = string(update.tool_call_id);
-      if (task && call) this.commands.set(task, { id: "tool:" + call });
+      if (task && call) this.commands.set(task, { id: "tool:" + call, startedAt: Date.now() });
       return true;
     }
     if (frame.method === "_x.ai/task_completed") {
       const snapshot = object(update.task_snapshot);
       const id = String(snapshot.task_id);
       this.commands.get(id)?.finish?.(snapshot);
-      if (this.commands.delete(id) && !this.running) this.changed();
+      this.commands.delete(id);
+      if (this.jobs.delete(id)) this.changed();
       return true;
     }
     if (frame.method === "session/update" && update.sessionUpdate === "tool_call_update" &&
@@ -152,9 +158,10 @@ class GrokBackground {
   }
 
   *watchCommands(items: AcpItems, callbacks: TurnCallbacks): Generator<RuntimeEvent> {
-    for (const job of this.commands.values()) {
+    for (const [id, job] of this.commands) {
       const item = items.items.get(job.id);
       if (job.finish || item?.type !== "tool") continue;
+      if (!this.jobs.has(id)) this.addCommand(id, job, items);
       const finish = callbacks.backgroundTool?.(item);
       job.finish = result => {
         const status = !result || result.explicitly_killed ? "cancelled" : result.exit_code === 0 ? "completed" : "failed";
@@ -165,9 +172,24 @@ class GrokBackground {
     }
   }
 
+  private addCommand(id: string, job: Command, items: AcpItems) {
+    const item = items.items.get(job.id);
+    if (item?.type !== "tool") return;
+    const name = string(object(item.rawInput).description)?.trim() || commandName(item.command || item.title);
+    this.jobs.set(id, { id, kind: "command", command: item.command, name, startedAt: job.startedAt, stoppable: false });
+    this.changed();
+  }
+
   // 启动通知只有摘要。用同一工具回执里的 ID 关联原始 prompt。
   rememberTask(update: Fields, items: AcpItems) {
-    const text = string(object(update.rawOutput).text);
+    const output = object(update.rawOutput);
+    if (output.type === "BackgroundTaskStarted") {
+      const id = String(output.task_id);
+      const job = this.commands.get(id);
+      if (job) this.addCommand(id, job, items);
+      return;
+    }
+    const text = string(output.text);
     const id = text && /^Subagent started in background\.\nsubagent_id: ([\w-]+)\n/.exec(text)?.[1];
     if (!id) return;
     const tool = items.items.get("tool:" + update.toolCallId);
@@ -185,6 +207,9 @@ class GrokBackground {
     if (!done) return;
     const task = this.tasks.get(id);
     this.tasks.delete(id);
+    this.jobs.set(id, { id, kind: "subagent", name: string(update.description) || task?.trim() || id,
+      startedAt: Date.now(), stoppable: false });
+    this.changed();
     yield { type: "ChildStarted", id, task, nativeSessionId: string(update.child_session_id),
       watch: signal => this.report(id, done.promise, signal) };
   }
@@ -197,7 +222,11 @@ class GrokBackground {
       if (result !== undefined) yield { type: "ItemAdded", route: id, item: { id: "report", type: "agentMessage", status, text: result } };
       yield { type: "ChildEnded", id, status, result };
     } finally {
-      if (this.children.get(id)?.promise === done && this.children.delete(id) && !this.running) this.changed();
+      if (this.children.get(id)?.promise === done) {
+        this.children.delete(id);
+        this.jobs.delete(id);
+        this.changed();
+      }
     }
   }
 
@@ -207,6 +236,7 @@ class GrokBackground {
     for (const child of this.children.values()) child.resolve({ status: cancelled ? "cancelled" : "failed" });
     const running = this.running;
     this.commands.clear();
+    this.jobs.clear();
     this.children.clear();
     if (running) this.changed();
   }

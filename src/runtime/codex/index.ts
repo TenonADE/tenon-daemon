@@ -4,7 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { codexQuota } from "../quota.js";
 import { agentEnv, localDriver, probeEnv } from "../discovery.js";
-import type { SessionConfig } from "@tenonade/protocol";
+import type { BackgroundTask, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { allowedNames } from "../tenon-tools.js";
@@ -352,14 +352,20 @@ class CodexSession implements RuntimeSession {
   private active?: CodexTurn;
   private closing?: Promise<void>;
   readonly stoppableBackground = true;
-  background = false;
+  backgroundTasks: BackgroundTask[] = [];
+  get background() { return this.backgroundTasks.length > 0; }
   onBackgroundChange?: () => void;
 
   private changed() {
-    const running = this.commands.running || this.children.running;
-    if (running === this.background) return;
-    this.background = running;
+    const tasks = [...this.commands.tasks, ...this.children.tasks];
+    if (isDeepStrictEqual(tasks, this.backgroundTasks)) return;
+    this.backgroundTasks = tasks;
     this.onBackgroundChange?.();
+  }
+
+  stopBackgroundTask(id: string) {
+    const task = this.backgroundTasks.find(task => task.id === id);
+    return task?.kind === "subagent" ? this.children.stop(id, this.server) : this.commands.stop(id);
   }
 
   continued() { return this.next.wait(); }

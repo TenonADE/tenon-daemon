@@ -248,6 +248,7 @@ class PiSession implements RuntimeSession {
   private settled = false;
   onBackgroundChange?: () => void;
 
+  get backgroundTasks() { return this.children?.backgroundTasks; }
   get background() { return !!this.children?.background; }
   continued() { return this.next.wait(); }
 
@@ -269,6 +270,7 @@ class PiSession implements RuntimeSession {
     };
     rpc.disconnected = error => {
       this.next.close();
+      children?.close();
       this.active?.push(error);
     };
   }
@@ -443,6 +445,7 @@ class PiSession implements RuntimeSession {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.children?.close();
     if (this.active) {
       this.active.interrupt.abort();
       this.active.push(new Error("Pi closed"));

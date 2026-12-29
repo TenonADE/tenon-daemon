@@ -7,8 +7,10 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { EffortLevel, ModelInfo, Options, Query, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeModel, SessionConfig } from "@tenonade/protocol";
+import type { EffortLevel, ModelInfo, Options, Query, SDKBackgroundTasksChangedMessage, SDKMessage, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
+import { commandName } from "../background.js";
+import { object, string } from "../stdio.js";
+import type { BackgroundTask, RuntimeModel, SessionConfig } from "@tenonade/protocol";
 import { fail, RequestError } from "../../core/errors.js";
 import { logging } from "../../logging/index.js";
 import { CancelDeadline, killTree } from "../cancel.js";
@@ -341,7 +343,11 @@ class ClaudeSession implements RuntimeSession {
 
   private suggestion?: { turnId: string; text: Promise<string | undefined> };
   private idle?: { stop: AbortController; continued: Promise<string | undefined> };
-  background = false;
+  backgroundTasks: BackgroundTask[] = [];
+  get background() { return this.backgroundTasks.length > 0; }
+  private readonly tools = new Map<string, { command?: string; prompt?: string; startedAt: number }>();
+  private readonly starts = new Map<string, string>();
+  private tasks: SDKBackgroundTasksChangedMessage["tasks"] = [];
   onBackgroundChange?: () => void;
 
   private readonly usage = new ClaudeUsage();
@@ -377,24 +383,62 @@ class ClaudeSession implements RuntimeSession {
     return title;
   }
 
-  private setBackground(value: boolean) {
-    if (value === this.background) return;
-    this.background = value;
+  private trackTasks(frame: SDKMessage) {
+    if (frame.type === "assistant") {
+      for (const block of frame.message.content) {
+        if (block.type !== "tool_use") continue;
+        const input = object(block.input);
+        if (input.command || input.prompt) this.tools.set(block.id, {
+          command: string(input.command), prompt: string(input.prompt), startedAt: Date.now(),
+        });
+      }
+    } else if (frame.type === "system" && frame.subtype === "task_started" && frame.tool_use_id) {
+      // CLI 会先报清单，随后才给 task_id 与工具的关联。
+      this.starts.set(frame.task_id, frame.tool_use_id);
+      if (this.tasks.some(task => task.task_id === frame.task_id)) this.setBackground(this.tasks);
+    } else if (frame.type === "system" && frame.subtype === "background_tasks_changed") {
+      this.setBackground(frame.tasks.filter(task => !task.ambient));
+    } else if (frame.type === "result") {
+      this.tools.clear();
+      for (const id of this.starts.keys()) if (!this.tasks.some(task => task.task_id === id)) this.starts.delete(id);
+    }
+  }
+
+  private setBackground(tasks: SDKBackgroundTasksChangedMessage["tasks"]) {
+    this.tasks = tasks;
+    const next = tasks.map((task): BackgroundTask => {
+      const id = task.task_id;
+      const toolId = this.starts.get(id);
+      const tool = toolId ? this.tools.get(toolId) : undefined;
+      const previous = this.backgroundTasks.find(item => item.id === id);
+      const command = tool?.command ?? previous?.command;
+      const kind = task.task_type === "local_agent" ? "subagent" : task.task_type?.includes("monitor") ? "watch"
+        : command || task.task_type === "local_bash" ? "command" : "other";
+      const name = task.description?.trim() || (command && commandName(command)) || tool?.prompt?.trim() || previous?.name || id;
+      const start = object(task).start_time;
+      const startedAt = previous?.startedAt ?? (typeof start === "number" && Number.isSafeInteger(start) && start >= 0
+        ? start : tool?.startedAt ?? Date.now());
+      return { id, kind, command, name, startedAt, stoppable: true, childRoute: kind === "subagent" ? toolId : undefined };
+    });
+    if (isDeepStrictEqual(next, this.backgroundTasks)) return;
+    this.backgroundTasks = next;
     this.onBackgroundChange?.();
+  }
+
+  async stopBackgroundTask(id: string, signal: AbortSignal) {
+    await withSignal(signal, () => this.sdk.stopTask(id));
   }
 
   private async readFrame() {
     const sdk = this.sdk;
     const result = await sdk.next().catch(error => {
-      if (sdk === this.sdk) this.setBackground(false);
+      if (sdk === this.sdk) this.setBackground([]);
       throw error;
     });
     if (this.remote && !result.done) result.value = this.remote.frame(result.value);
     if (sdk === this.sdk) {
-      if (result.done) this.setBackground(false);
-      else if (result.value.type === "system" && result.value.subtype === "background_tasks_changed") {
-        this.setBackground(this.alive && result.value.tasks.some(task => !task.ambient));
-      }
+      if (result.done) this.setBackground([]);
+      else if (this.alive) this.trackTasks(result.value);
     }
     const frameId = !result.done ? logging.getStore()?.frame("claude", result.value, this.active?.id) : undefined;
     return { ...result, frameId };
@@ -538,13 +582,13 @@ class ClaudeSession implements RuntimeSession {
     const previous = this.sdk;
     this.idle?.stop.abort();
     this.suggestion = undefined;
-    this.setBackground(false);
+    this.setBackground([]);
     this.pendingFrame = undefined;
     this.input?.end();
     this.input = input;
     this.child = child;
     child?.once("exit", () => {
-      if (this.child === child) this.setBackground(false);
+      if (this.child === child) this.setBackground([]);
     });
     this.sdk = sdk;
     this.config = config;
@@ -770,6 +814,7 @@ class ClaudeSession implements RuntimeSession {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.setBackground([]);
     this.idle?.stop.abort();
     this.suggestion = undefined;
     this.active?.done.abort(new Error("Claude session closed"));

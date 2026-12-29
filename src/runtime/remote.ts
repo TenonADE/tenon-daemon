@@ -1,6 +1,6 @@
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import {
-  decodeMessage, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
+  decodeMessage, type BackgroundTask, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
   type RemoteRunData, type RemoteRunEvent, type RemoteRunInput, type RemoteRuntime, type ResolveRemoteCallback,
   type SessionConfig, type StreamEnd,
 } from "@tenonade/protocol";
@@ -87,6 +87,7 @@ class RemoteSession implements RuntimeSession {
   permissionMode?: PermissionMode;
   alive = true;
   background = false;
+  backgroundTasks?: BackgroundTask[];
   readonly stoppableBackground;
   onBackgroundChange?: () => void;
   private partial?: { turnId: string; route?: string; text: string };
@@ -124,8 +125,13 @@ class RemoteSession implements RuntimeSession {
 
   continued() { return this.next.promise; }
 
-  private setBackground(value: boolean) {
-    if (value === this.background) return;
+  async stopBackgroundTask(taskId: string, signal: AbortSignal) {
+    await this.input({ type: "stopBackgroundTask", taskId }, signal);
+  }
+
+  private setBackground(value: boolean, tasks?: BackgroundTask[]) {
+    if (!value && !this.background) return;
+    this.backgroundTasks = value && this.client.features.backgroundTasks ? tasks : undefined;
     this.background = value;
     this.onBackgroundChange?.();
   }
@@ -139,7 +145,7 @@ class RemoteSession implements RuntimeSession {
   }
 
   private update(turnId: string, data: BackgroundData, callbacks?: TurnCallbacks) {
-    if (data.type === "BackgroundChanged") return this.setBackground(data.running);
+    if (data.type === "BackgroundChanged") return this.setBackground(data.running, data.tasks);
     if (data.type === "Continued") {
       // 用户已先开始一轮，这次续写由 B 在那一轮之后再报告。
       if (!this.active) this.next.resolve(data.text);
