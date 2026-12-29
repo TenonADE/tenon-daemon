@@ -68,7 +68,7 @@ export class AcpUsage {
         this.discardTiming();
         // 只有逐次报告用量的宿主，才能把末个工具结束当作下一次请求的开始。
         if (!this.turnUsage || !this.seen || typeof update.toolCallId !== "string") break;
-        if (["completed", "failed", "cancelled"].includes(String(update.status))) {
+        if (update.status === "completed" || update.status === "failed" || update.status === "cancelled") {
           if (this.tools.delete(update.toolCallId) && !this.tools.size) this.timing = new RequestTiming();
         } else this.tools.add(update.toolCallId);
         break;

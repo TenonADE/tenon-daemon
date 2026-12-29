@@ -144,19 +144,24 @@ export class CodexTiming {
     }
     if (["item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"]
       .includes(method) && params.delta) this.current?.output();
-    const item = method === "item/started" || method === "item/completed" ? fields(params.item) : undefined;
-    if (method === "error" || method === "thread/compacted" || item?.type === "contextCompaction") {
+    const item = method === "item/started" || method === "item/completed" ? object(params.item) : undefined;
+    const type = string(item?.type) ?? "";
+    if (method === "error" || method === "thread/compacted" || type === "contextCompaction") {
       this.current = undefined;
       this.finished = undefined;
       this.pending.clear();
-    } else if (item && (item.type === "subAgentActivity" && item.kind === "started" ||
+    } else if (item && (type === "subAgentActivity" && item.kind === "started" ||
         ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView",
-          "collabAgentToolCall"].includes(String(item.type)))) {
-      if (method === "item/started") {
+          "collabAgentToolCall"].includes(type))) {
+      const id = string(item.id);
+      if (!id) {
+        this.current = undefined;
+        this.pending.clear();
+      } else if (method === "item/started") {
         this.current?.output();
-        this.pause(idOf(item.id));
-      } else this.resume(idOf(item.id));
-    } else if (method === "item/started" && ["agentMessage", "reasoning", "plan"].includes(String(item?.type))) {
+        this.pause(id);
+      } else this.resume(id);
+    } else if (method === "item/started" && ["agentMessage", "reasoning", "plan"].includes(type)) {
       this.current?.output();
     }
   }
