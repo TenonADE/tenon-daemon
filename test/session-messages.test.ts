@@ -175,10 +175,10 @@ it("自动批准不代批退出计划，要用户自己点", async () => {
       yield { type: "TurnEnded", status: "completed" };
     },
   }));
-  const { client, open, snap, idle } = await setup(driver);
+  const { client, runtime, open, snap, idle } = await setup(driver);
   const id = await open({ unattended: true });
   await client.request({ type: "SendTurn", sessionId: id, text: "x" });
-  const approvals = async () => (await snap(id)).items.filter(i => i.type === "approval");
+  const approvals = async (sessionId = id) => (await snap(sessionId)).items.filter(i => i.type === "approval");
   await wait(async () => expect(await approvals()).toMatchObject([{ status: "answered" }, { status: "pending" }]));
   for (const enabled of [false, true]) await client.request({ type: "SetUnattended", sessionId: id, enabled });
   const [, plan] = await approvals();
@@ -186,4 +186,24 @@ it("自动批准不代批退出计划，要用户自己点", async () => {
   await client.request({ type: "DecideApproval", sessionId: id, approvalId: plan!.id, decision: "deny" });
   await idle(id);
   expect(driver.replies).toEqual(["allowOnce", "deny"]);
+
+  // 派出的任务也一样：开着自动批准时不交给上级，中途打开就从上级收回。
+  const parent = await open();
+  const dispatch = async (delegationId: string, unattended: boolean) => {
+    await client.request({ type: "SetUnattended", sessionId: parent, enabled: unattended });
+    return (await client.request({ type: "Delegate", sessionId: parent, delegationId, targetRuntimeId: runtime.id, task: "x", canDelegate: false,
+      notification: "none" })).childSessionId!;
+  };
+  const exit = async (child: string) => (await approvals(child)).find(i => i.prompt === "exit");
+  const child = await dispatch("unattended", true);
+  await wait(async () => expect(await exit(child)).toMatchObject({ status: "pending" }));
+  expect(await exit(child)).not.toHaveProperty("reviewingSession");
+
+  const reviewed = await dispatch("reviewed", false);
+  await wait(async () => expect(await approvals(reviewed)).toMatchObject([{ status: "pending" }]));
+  await client.request({ type: "DecideApproval", sessionId: reviewed, approvalId: (await approvals(reviewed))[0]!.id, decision: "allowOnce" });
+  await wait(async () => expect(await exit(reviewed)).toMatchObject({ reviewingSession: parent }));
+  await client.request({ type: "SetUnattended", sessionId: reviewed, enabled: true });
+  expect(await exit(reviewed)).toMatchObject({ status: "pending" });
+  expect(await exit(reviewed)).not.toHaveProperty("reviewingSession");
 });

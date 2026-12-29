@@ -23,7 +23,7 @@ type Pending = {
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
-  /** 退出计划模式。自动批准不管它，要有人看过计划。 */
+  /** 退出计划模式。开着自动批准时不代批，也不交给上级，等用户看过计划。 */
   plan?: boolean;
   resolve: (value: QuestionAnswer | ApprovalDecision) => void;
   reject: (reason: unknown) => void;
@@ -122,8 +122,9 @@ export class Dialogs {
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval") {
       const owner = this.store.session(this.timeline.target().sessionId);
-      if (owner.unattended && !this.pending.get(id)!.plan) this.approve(sessionId, item);
-      else if (owner.id === sessionId && owner.delegatedFrom && item.options.includes("allowOnce")) {
+      if (owner.unattended) {
+        if (!this.pending.get(id)!.plan) this.approve(sessionId, item);
+      } else if (owner.id === sessionId && owner.delegatedFrom && item.options.includes("allowOnce")) {
         const parent = this.store.item(sessionId, parentItemId);
         if (parent?.type === "tool") {
           const secret = this.timeline.sensitive(item, tool) || !!this.filter?.sensitive([item.prompt, tool, parent.rawInput]);
@@ -165,7 +166,9 @@ export class Dialogs {
 
   approvePending() {
     for (const { sessionId, item, plan } of this.pending.values()) {
-      if (item.type === "approval" && !plan) this.approve(sessionId, item);
+      if (item.type !== "approval") continue;
+      if (plan) this.escalate(item.id);
+      else this.approve(sessionId, item);
     }
   }
 
