@@ -75,6 +75,8 @@ export class AgyChildren {
           child?.pending.push(undefined);
         } else if (child) {
           const call = tool("tool:" + row.step_index + ":" + i, toolKind(name), name, input);
+          const command = name === "run_command" && string(input.CommandLine);
+          if (command) Object.assign(call, { kind: "execute", command, cwd: string(input.Cwd), output: "" });
           child.pending.push(call);
           events.push(child.lane.put(call));
         }

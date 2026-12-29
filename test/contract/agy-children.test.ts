@@ -82,3 +82,16 @@ it("agy 启动、管理和等待不产生虚假任务，错误来源和消息送
   expect(result).toMatchObject([{ type: "ChildStarted", id: child }, { type: "ChildEnded", id: child, result: undefined }]);
   expect(JSON.stringify(result)).not.toContain("private");
 });
+
+it("agy 子任务的 run_command 归为运行命令，带上命令和目录", async () => {
+  const { f, source, child, call, create, link, launch, log } = fixture();
+  f.observe(call);
+  log(source, 0, "PLANNER_RESPONSE", launch("task\n1"));
+  log(source, 1, "GENERIC", create(child));
+  link(child, source, "task\n1");
+  log(child, 1, "PLANNER_RESPONSE", { tool_calls: [{ name: "run_command", args: { CommandLine: '"ls -la"', Cwd: '"/tmp"', WaitMsBeforeAsync: "500" } }] });
+  expect(await collect(f.read())).toMatchObject([
+    { type: "ChildStarted" },
+    { type: "ItemAdded", route: child, item: { kind: "execute", title: "run_command", command: "ls -la", cwd: "/tmp" } },
+  ]);
+});
