@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
+import { approvalPrompt } from "../src/mcp/tools.js";
 import { readSession } from "../src/core/plugin-sessions.js";
 import { inspect } from "../src/plugins/install.js";
 import { writePrivateJson } from "../src/paths.js";
@@ -18,7 +19,7 @@ import { launch, subscribe } from "./socket.js";
 
 const pluginId = "probe";
 const plugins = [{ pluginId }];
-const note = "<tenon-event kind=\"instructions\">\nUse probe_echo to echo text.\n</tenon-event>\n";
+const note = `<tenon-event kind="instructions">\n${approvalPrompt}\n\nUse probe_echo to echo text.\n</tenon-event>\n`;
 // 未声明系统提示入口的驱动，说明随消息发送。
 const viaMessage = () => Object.assign(new FakeRuntime(), { systemInstructions: false });
 const outside = { text: "Session outside plugin scope" };
@@ -114,13 +115,13 @@ it.each(["starting", "ending"])("%s 钩子失败结算 plugin 错误，未发送
   expect(driver.turns.at(-1)?.text).toBe(phase === "starting" ? note + "retry" : "retry");
 });
 
-it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都交给人", async () => {
+it("子任务的提问交回上级，没有 allowOnce 的审批、密文、MCP 表单和 URL 仍交给人", async () => {
   const driver = new FakeRuntime();
   const open = driver.startSession.bind(driver);
   vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
     async *sendTurn(_: unknown, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent> {
       const prompt = "choose";
-      await Promise.all([
+      const [, answer] = await Promise.all([
         callbacks.requestPermission({ prompt, options: ["allowSession", "deny"], tool: tool("read", "read", "read", null) }),
         ...[false, true].map(secret => callbacks.askQuestion({ prompt, multiSelect: false, allowFreeText: true, secret,
           options: [], tool: tool(String(secret), "other", "question", null) })),
@@ -129,13 +130,14 @@ it("没有 allowOnce 的审批、提问、密文、MCP 表单和 URL 都交给�
         elicit({ serverName: "s", mode: "url", url: "https://example.org/confirm" },
           tool("url", "other", "url", null), callbacks, callbacks.signal),
       ]);
+      expect(answer).toBeDefined();
       yield { type: "TurnEnded", status: "completed" };
     },
   }));
   const { delegate, snap } = await setup(driver);
   const child = await delegate();
   await vi.waitFor(async () => expect((await snap(child)).items.filter(i => i.type === "approval" || i.type === "question"))
-    .toMatchObject([{ options: ["allowSession", "deny"] }, { secret: false }, { secret: true },
+    .toMatchObject([{ options: ["allowSession", "deny"] }, { secret: true },
       { elicitation: { type: "form" } }, { elicitation: { type: "url" } }]));
   expect((await snap(child)).items.find(i => i.type === "approval")).not.toHaveProperty("reviewingSession");
 });
@@ -269,11 +271,11 @@ it.each([true, false])("忙时发信遵从 steer 能力 %s，排队消息在原�
     const messages = (await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage");
     expect(messages[0]).not.toHaveProperty("origin");
     expect(messages.at(-1)).toMatchObject({ origin: { kind: "plugin", pluginId } });
-    expect((await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage").at(-1)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin">\n.*\nhello\n<\/tenon-event>$/) });
+    expect((await snap()).items.filter(i => i.turnId === turnId && i.type === "userMessage").at(-1)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin" reminder="[^"]+">\nhello\n<\/tenon-event>$/) });
   } else {
     expect(await turns()).toHaveLength(2);
     await client.request({ type: "CancelTurn", sessionId: root, turnId });
-    expect(await done(3)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin">\n.*\nhello\n<\/tenon-event>$/), origin: { kind: "plugin", pluginId } });
+    expect(await done(3)).toMatchObject({ text: expect.stringMatching(/^<tenon-event kind="plugin" reminder="[^"]+">\nhello\n<\/tenon-event>$/), origin: { kind: "plugin", pluginId } });
   }
 });
 
@@ -289,7 +291,7 @@ it("交接到新原生上下文重新发送说明，与交接回放都只发送�
   await client.request({ type: "SendTurn", sessionId, text: "third" });
   await done(2, sessionId);
   const { text } = target.turns[0]!;
-  expect(text.startsWith(note + '<tenon-event kind="handoff">')).toBe(true);
+  expect(text.startsWith(note + '<tenon-event kind="handoff" ')).toBe(true);
   expect(text.endsWith("</tenon-event>\nsecond")).toBe(true);
   expect(target.turns[1]?.text).toBe("third");
 });
@@ -310,8 +312,10 @@ it("驱动报告失败也先运行结束钩子，保留驱动给出的失败原�
   expect(await done()).toMatchObject({ status: "failed", reason: "native failure" });
 });
 
-it("协调插件只影响直接绑定的上级，普通下级不继承", async () => {
+it("总管始终替子任务判断审批，不受两个协作开关影响，普通下级听开关", async () => {
   const { root, client, delegate, approval, done } = await setup(new FakeRuntime(), false);
+  const collaborate = (enabled: boolean, requireApproval: boolean) => client.request({ type: "SetGlobalDelegationTools", enabled, requireApproval });
+  await collaborate(true, true);
   const names = async (sessionId: string) => (await client.request({ type: "GetSessionInjections", sessionId })).items.map(i => i.name);
   expect(await names(root)).toContain("approve");
   const parent = await delegate("first");
@@ -322,12 +326,15 @@ it("协调插件只影响直接绑定的上级，普通下级不继承", async (
   expect(await approval(child)).not.toHaveProperty("reviewingSession");
   const direct = await delegate();
   await vi.waitFor(async () => expect(await approval(direct)).toMatchObject({ reviewingSession: root }));
-  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: false });
-  expect(await approval(direct)).not.toHaveProperty("reviewingSession");
-  expect(await names(root)).not.toContain("approve");
+  await collaborate(false, true);
+  await client.request({ type: "SetSuperAgentSettings", sessionId: root, agentApproval: false });
+  expect(await approval(direct)).toMatchObject({ reviewingSession: root });
+  expect(await names(root)).toEqual(expect.arrayContaining(["delegate", "send_message", "approve"]));
+  const off = await delegate();
+  await vi.waitFor(async () => expect(await approval(off)).toMatchObject({ reviewingSession: root }));
 });
 
-it("CLI 部分更新总管设置，有变化才通知，重启保留，逐项恢复后省略字段", async () => {
+it("CLI 部分更新总管设置，有变化才通知，重启保留，清除后省略字段", async () => {
   const { root, client, snap, home, daemon, driver, connect } = await setup(new FakeRuntime(), false);
   const cli = useCli(home);
   const settings = (...args: string[]) => cli("session", "super-agent", root, ...args);
@@ -338,26 +345,24 @@ it("CLI 部分更新总管设置，有变化才通知，重启保留，逐项恢
   const changed = vi.fn();
   client.on("list", changed);
   await client.request({ type: "ListSessions", subscribe: true });
-  const result = await settings("--agent-approval", "off", "--role", " 先问。 ");
-  expect(result).toMatchObject({ id: root, plugins: [{ pluginId, projectIds: ["work"] }], superAgentSettings: { agentApproval: false, roleInstructions: " 先问。 " } });
+  const result = await settings("--role", " 先问。 ");
+  expect(result).toMatchObject({ id: root, plugins: [{ pluginId, projectIds: ["work"] }], superAgentSettings: { roleInstructions: " 先问。 " } });
   expect(await stream.event()).toEqual({ type: "SessionUpdated", sessionId: root, seq: cursor + 1, session: result });
   await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("sessions"));
-  expect(await settings("--agent-approval", "off")).toEqual(result);
+  expect(await settings("--role", " 先问。 ")).toEqual(result);
   expect((await snap()).cursor).toBe(cursor + 1);
   expect(changed).toHaveBeenCalledTimes(1);
   const file = join(home, "role.txt");
   const roleInstructions = " \n先核对\r\n再派任务。\n ";
   writeFileSync(file, roleInstructions);
   const saved = await settings("--role-file", file);
-  expect(saved.superAgentSettings).toEqual({ agentApproval: false, roleInstructions });
+  expect(saved.superAgentSettings).toEqual({ roleInstructions });
   await daemon.close();
   const restarted = await startDaemon({ home, drivers: [driver] });
   onTestFinished(() => restarted.close());
   const local = await connect();
   expect((await local.request({ type: "GetSnapshot", sessionId: root })).entities[0]).toEqual(saved);
   expect(await settings()).toEqual(saved);
-  expect((await settings("--agent-approval", "on")).superAgentSettings).toEqual({ agentApproval: true, roleInstructions });
-  expect((await settings("--agent-approval", "follow")).superAgentSettings).toEqual({ roleInstructions });
   expect(await settings("--clear-role")).not.toHaveProperty("superAgentSettings");
 });
 
@@ -369,6 +374,7 @@ it("总管停用后可保存，解绑后保留但拒绝修改，重新绑定启�
   for (const fields of [{}, { roleInstructions: "" }, { roleInstructions: " \n\t" }, { roleInstructions: "🦊".repeat(4001) }]) {
     await expect(client.request({ ...set, ...fields })).rejects.toThrow();
   }
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await enable(false);
   const settings = { agentApproval: true, roleInstructions: "🦊".repeat(4000) };
   const names = async () => (await client.request({ type: "GetSessionInjections", sessionId: root })).items.map(i => i.name);
@@ -382,31 +388,4 @@ it("总管停用后可保存，解绑后保留但拒绝修改，重新绑定启�
   expect((await bind(plugins)).superAgentSettings).toEqual(settings);
   expect(await names()).toContain("roleInstructions");
   expect(await names()).toContain("approve");
-});
-
-it("总管审批双向覆盖全局，关闭和恢复跟随时按有效值撤回正在判断的请求", async () => {
-  const { client, root: sessionId, delegate, approval } = await setup(new FakeRuntime(), false);
-  const global = (superAgent: boolean) => client.request({ type: "SetAgentApproval", sessions: false, superAgent });
-  const set = (agentApproval: boolean | null) => client.request({ type: "SetSuperAgentSettings", sessionId, agentApproval });
-  const reviewing = { status: "pending", reviewingSession: sessionId };
-  await set(true);
-  const first = await delegate();
-  await vi.waitFor(async () => expect(await approval(first)).toMatchObject(reviewing));
-  await global(false);
-  expect(await approval(first)).toMatchObject(reviewing);
-  await set(null);
-  expect(await approval(first)).not.toHaveProperty("reviewingSession");
-  await set(true);
-  const second = await delegate();
-  await vi.waitFor(async () => expect(await approval(second)).toMatchObject(reviewing));
-  await set(false);
-  expect(await approval(second)).not.toHaveProperty("reviewingSession");
-  await global(true);
-  const third = await delegate();
-  await vi.waitFor(async () => expect(await approval(third)).toMatchObject({ status: "pending" }));
-  expect(await approval(third)).not.toHaveProperty("reviewingSession");
-  await set(null);
-  const fourth = await delegate();
-  await vi.waitFor(async () => expect(await approval(fourth)).toMatchObject(reviewing));
-  expect(await approval(second)).not.toHaveProperty("reviewingSession");
 });

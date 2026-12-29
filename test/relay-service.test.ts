@@ -75,7 +75,7 @@ it("长输出在分页前裁剪，实时增量逐条可解码，末帧按原序�
   expect(events.at(-1)).toMatchObject({ type: "ItemUpdated", item: snapshot.items[0] });
 });
 
-it("缺少审批内容时展示标记，拒绝仍然可用，完整审批才可以允许", () => {
+it("缺少审批内容时展示标记，仍由用户决定，也能开自动批准", () => {
   const store = memory();
   const parent = { ...tool, status: "pending" } satisfies ToolItem;
   const item = { type: "approval", id: "a", parentItemId: "tool", turnId: "t", status: "pending",
@@ -85,19 +85,13 @@ it("缺少审批内容时展示标记，拒绝仍然可用，完整审批才可�
   const allow = { type: "DecideApproval", sessionId: "s", approvalId: "a", decision: "allowOnce" } satisfies Command;
   const get = (truncatedItems?: string[]) => ordinary.message({ type: "Response", requestId: "x",
     result: { ...store.snapshot("s"), truncatedItems } });
-  expect(() => ordinary.restrict(allow)).toThrow();
-  get();
-  ordinary.restrict(allow);
-  expect(() => ordinary.restrict({ ...allow, sessionId: "other" })).toThrow();
-  expect(() => ordinary.restrict({ type: "DecideDelegation", sessionId: "s", delegationId: item.id, decision: "allowOnce" })).toThrow();
+  expect(get()).not.toHaveProperty("result.items.1.detailsOmitted");
   const diff = { type: "diff", path: "a", hunks: [], newText: "文".repeat(1024), additions: 1, deletions: 0, truncated: false } as const;
   expect(ordinaryItem({ ...item, diffs: [{ ...diff, hunks: [] }] })).toMatchObject({ detailsOmitted: true });
   expect(ordinaryItem({ ...item, diffs: [{ ...diff, hunks: [], newText: "文".repeat(1022) }] })).toHaveProperty("diffs");
   expect(get(["tool"])).toMatchObject({ result: { items: [{ id: "tool" }, { id: "a", detailsOmitted: true }] } });
-  expect(() => ordinary.restrict(allow)).toThrow();
-  ordinary.restrict({ ...allow, decision: "deny" });
-  expect(() => ordinary.restrict({ type: "SetUnattended", sessionId: "s", enabled: true })).toThrow();
-  ordinary.restrict({ type: "SetUnattended", sessionId: "s", enabled: false });
+  for (const command of [allow, { ...allow, decision: "deny" }, { type: "SetUnattended", sessionId: "s", enabled: true },
+    { type: "DecideDelegation", sessionId: "s", delegationId: "d", decision: "allowOnce" }] satisfies Command[]) ordinary.restrict(command);
 });
 
 it("换域名后不复用密钥或路由，恢复原域名且重新输入后可沿用原有配对", async () => {

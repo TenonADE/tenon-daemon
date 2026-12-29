@@ -10,6 +10,7 @@ import { status } from "../src/cli/daemon.js";
 import { paths, setLan, writePrivateJson } from "../src/paths.js";
 import type { OpenSession, RemoteHost, RuntimeEvent, RuntimeSession, RuntimeTool, RuntimeTurn, TurnCallbacks } from "../src/runtime/driver.js";
 import { Continuations } from "../src/runtime/continuations.js";
+import { approvalPrompt } from "../src/mcp/tools.js";
 import { Runs } from "../src/core/runs.js";
 import { fileDiff } from "../src/runtime/diff.js";
 import { tool } from "../src/runtime/items.js";
@@ -156,7 +157,7 @@ it("远端普通对话只按来源电脑的开关启用提问，执行端不放�
   const { client, create, start, b, driver, send, done } = await setup();
   await b.request({ type: "SetInstructionSettings", questionCards: true });
   await create();
-  const queries = ["list_runtimes", "list_sessions", "read_session", "get_delegation_tree"];
+  const queries = ["delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree", "approve", "escalate"];
   expect(start.mock.lastCall![0].tenonTools).toEqual(queries);
   await b.request({ type: "SetInstructionSettings", questionCards: false });
   await client.request({ type: "SetInstructionSettings", questionCards: true });
@@ -252,7 +253,7 @@ it("断线中断 B 的在途轮次，A 下一轮续接，不重发输入", async
   await send(id, "third");
   await done(id, 3);
   expect(driver.resumed).toEqual(driver.started);
-  expect(driver.turns.map(t => t.text)).toEqual(['<tenon-event kind="instructions">\nUse probe_echo to echo text.\n</tenon-event>\nfirst', "wait", "third"]);
+  expect(driver.turns.map(t => t.text)).toEqual([`<tenon-event kind="instructions">\n${approvalPrompt}\n\nUse probe_echo to echo text.\n</tenon-event>\nfirst`, "wait", "third"]);
   expect(calls("turn.ending")).toHaveLength(2);
   expect((await snap(id)).entities.filter(e => e.type === "Run")).toHaveLength(2);
 });

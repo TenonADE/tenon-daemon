@@ -4,7 +4,7 @@ import { removeWorkspace } from "../workspaces/remove.js";
 import type { WorkspaceRecord } from "../workspaces/index.js";
 import {
   checkDelegationTree, type DelegationTree, type CancelRemoteDelegation, type AckRemoteReceipt, type PeerEvent, type RemoteDelegationKey, type Delegation,
-  remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
+  higherPermission, remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
   type CommandResult, type ListPeerProjects, type ListPeerSessions, type Ok, type ReadPeerSession, type SendRemoteMessage,
@@ -369,13 +369,14 @@ export class RemoteDelegations {
     return peer;
   }
 
-  private async context(parent: Session, path: SessionRef[], signal: AbortSignal): Promise<ParentContext> {
+  private async context(parent: Session, path: SessionRef[], signal: AbortSignal, gated: boolean): Promise<ParentContext> {
     const live = this.runs.live.get(parent.id);
     const runtime = parent.remote ? live?.runtime ?? await this.runs.discover(parent, signal)
       : this.runs.registry.get(parent.runtimeId).runtime;
     const permissionMode = permission(runtime, parent.config, live?.native);
     const unattended = parent.unattended ?? false;
-    requireMode("full", permissionMode, undefined, unattended);
+    // 要问用户时，先得知道上级是哪一档才能比较。
+    if (gated) requireMode("full", permissionMode, undefined, unattended);
     return {
       path: path as ParentContext["path"], rootDeviceId: path[0]!.deviceId, rootSessionId: path[0]!.sessionId,
       permissionMode, unattended, canSteer: runtime.capabilities.steer &&
@@ -426,7 +427,8 @@ export class RemoteDelegations {
     }
     const { runtime, projectId, access } = target;
     const grouping = await this.groups.assign(command, parent, { peerId, projectId }, prior);
-    const parentContext = await this.context(store.session(parent.id), path, signal);
+    const gated = !!prior || this.runs.asks(parent);
+    const parentContext = await this.context(store.session(parent.id), path, signal, gated);
     // 预检期间用户可能收回了项目，登记授权或发往对端前再核对。
     const current = store.session(parent.id);
     if (managed && !manages(current)) fail("PermissionDenied", "Remote project outside coordinator scope");
@@ -438,10 +440,12 @@ export class RemoteDelegations {
       fail("PermissionDenied", "Remote delegation target changed");
     }
     checkCancelled(signal);
-    const permissionRequest = this.links.permissionRequest(parent.id, parentContext.permissionMode,
-      runtime, permissionMode, prior);
+    const permissionRequest = gated ? this.links.permissionRequest(parent.id, parentContext.permissionMode,
+      runtime, permissionMode, prior) : undefined;
     if (permissionRequest?.decision) parentContext.authorizedMode = permissionRequest.requestedMode;
-    if (!permissionRequest) requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);
+    if (!gated && (parentContext.permissionMode === "runtime-default" || higherPermission(parentContext.permissionMode, permissionMode))) {
+      parentContext.authorizedMode = permissionMode === "runtime-default" ? "full-access" : permissionMode;
+    } else if (!permissionRequest) requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);
     const key = { parentSessionId: parent.id, delegationId: command.delegationId };
     const request: AcceptRemoteDelegation = {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,

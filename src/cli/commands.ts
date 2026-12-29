@@ -356,20 +356,18 @@ export function program() {
     return withClient(client => client.request({ type: "SetUnattended", sessionId, enabled: state === "on" }));
   });
   session.command("super-agent <sessionId>").description("View or change Domo settings")
-    .addOption(new Option("--agent-approval <state>").choices(["follow", "on", "off"]))
     .addOption(new Option("--role <text>").conflicts(["roleFile", "clearRole"]))
     .addOption(new Option("--role-file <path>").conflicts("clearRole"))
     .option("--clear-role", "Remove the custom role instructions")
-    .action((sessionId, { agentApproval, role, roleFile, clearRole }) => withClient(async client => {
+    .action((sessionId, { role, roleFile, clearRole }) => withClient(async client => {
       const roleInstructions = clearRole ? null : roleFile === undefined ? role : await readFile(roleFile, "utf8");
-      if (agentApproval === undefined && roleInstructions === undefined) {
+      if (roleInstructions === undefined) {
         const { sessions } = await client.request({ type: "ListSessions", includeArchived: true });
         const session = sessions.find(s => s.id === sessionId);
         if (!session) throw new Error("Unknown session: " + sessionId);
         return session;
       }
-      return client.request({ type: "SetSuperAgentSettings", sessionId, roleInstructions,
-        agentApproval: agentApproval === undefined ? undefined : agentApproval === "follow" ? null : agentApproval === "on" });
+      return client.request({ type: "SetSuperAgentSettings", sessionId, roleInstructions });
     }));
   session.command("cancel <sessionId>").action(sessionId =>
     withClient(client => client.request({ type: "CancelSession", sessionId })));
@@ -496,13 +494,6 @@ export function program() {
       limit: limit === undefined ? undefined : Number(limit) })));
   usageRange(usage.command("summary").addOption(new Option("--by <group>").choices(["session", "runtime", "model"])))
     .action(({ by, ...range }) => withClient(client => client.request({ type: "SummarizeUsage", ...readRange(range), groupBy: by })));
-  const approval = cli.command("agent-approval");
-  approval.command("status").action(() => withClient(client => client.request({ type: "GetAgentApproval" })));
-  approval.command("set").requiredOption("--sessions <state>").requiredOption("--super-agent <state>")
-    .action(({ sessions, superAgent }) => {
-      if (![sessions, superAgent].every(value => value === "on" || value === "off")) throw new Error("Expected on or off");
-      return withClient(client => client.request({ type: "SetAgentApproval", sessions: sessions === "on", superAgent: superAgent === "on" }));
-    });
   const partner = cli.command("partner").description("Manage partners: preset agents for delegated tasks");
   partner.command("list").action(() => withClient(client => client.request({ type: "ListPartners" })));
   configurable(partner.command("save <name>").description("Create a partner, or replace the one with this name")
@@ -549,6 +540,13 @@ export function program() {
     const enabled = state === "on";
     if (!session) return withClient(client => client.request({ type: "SetGlobalDelegationTools", enabled }));
     return withClient(client => client.request({ type: "SetDelegationTools", sessionId: session, enabled }));
+  });
+  delegation.command("approval <state>").description("Ask the user before sessions delegate or message each other").action(state => {
+    if (state !== "on" && state !== "off") throw new Error("Expected on or off");
+    return withClient(async client => {
+      const { enabled } = await client.request({ type: "GetGlobalDelegationTools" });
+      return client.request({ type: "SetGlobalDelegationTools", enabled, requireApproval: state === "on" });
+    });
   });
   delegation.command("status").action(() => withClient(client => client.request({ type: "GetGlobalDelegationTools" })));
   cli.command("injections <sessionId>").action(sessionId =>

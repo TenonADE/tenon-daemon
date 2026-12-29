@@ -142,12 +142,13 @@ it("重试不改组也不另建，换了分组名报冲突", async () => {
 it("等待授权时已选定分组，之后的任务进同一个，批准后沿用", async () => {
   const driver = new FakeRuntime();
   driver.capabilities.permissionModes.push("full-access");
-  const { delegate, childGroup, client, main } = await setup(driver);
-  const waiting = await delegate("a", "登录", { config: { permissionMode: "full-access" } });
+  const { delegate, childGroup, client, parent } = await setup(driver);
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
+  const waiting = await delegate("a", "登录", { sessionId: parent, config: { permissionMode: "full-access" } });
   expect(waiting).toMatchObject({ state: "queued", group: { name: "登录" } });
   expect(waiting.childSessionId).toBeUndefined();
-  expect((await delegate("b", "登录")).group).toEqual(waiting.group);
-  const allowed = await client.request({ type: "DecideDelegation", sessionId: main.id, delegationId: "a", decision: "allowOnce" });
+  expect((await delegate("b", "登录", { sessionId: parent })).group).toEqual(waiting.group);
+  const allowed = await client.request({ type: "DecideDelegation", sessionId: parent, delegationId: "a", decision: "allowOnce" });
   expect(allowed.group).toEqual(waiting.group);
   expect(await childGroup(allowed)).toMatchObject(waiting.group!);
 });

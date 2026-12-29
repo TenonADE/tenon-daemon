@@ -104,6 +104,11 @@ await pair(async (a, b) => {
   await grant(real ? "collaborate" : "full");
   await enable();
   await online();
+  // 先看待办怎样送到用户面前，上级判断审批另有一段。
+  const review = (host: typeof a | typeof b, requireApproval: boolean) =>
+    host.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval });
+  await review(a, true);
+  await review(b, true);
   if (real) {
     const runtimes = await until(runtime, rs => rs.every(r => r.discoveryStatus !== "discovering"), 60000);
     for (const r of runtimes) console.log(r.harness, r.cliVersion, r.discoveryStatus, r.capabilities.permissionModes);
@@ -202,7 +207,7 @@ await pair(async (a, b) => {
   pass("unknown → " + accepted + "；首轮 1 次");
 
   const notifications = async (id: string) => turns(await a.snapshot(parent))
-    .filter(t => t.text.includes('<tenon-event kind="receipt">'))
+    .filter(t => t.text.includes('<tenon-event kind="receipt"'))
     .map(t => JSON.parse(t.text.split("\n")[2]!)).filter(r => r.delegationId === id).map(r => r.revision);
   const two = (await send("two", { task: "wait" })).childSessionId!;
   const waiting = (await last(b, two))!;
@@ -334,7 +339,7 @@ await pair(async (a, b) => {
     answer: { selected: ["1"], text: "" } });
   await finished(b, grand);
   assert.equal((await until(nested, i => i.pending?.length === 0)).delegation.revision, 1);
-  await a.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
+  await review(a, false);
   for (const tool of ["approve", "escalate"] as const) {
     const id = "review-" + tool;
     const child = (await send(id, { task: "approve", notification: "none" })).childSessionId!;
@@ -342,7 +347,7 @@ await pair(async (a, b) => {
     const ref = item.pending![0]!;
     assert.equal(ref.approval?.prompt, "Read file?");
     const wake = await until(() => last(a, parent), t => !!t?.text.includes(id) && t.status === "completed");
-    assert(wake && wake.text.includes('<tenon-event kind="approval">'));
+    assert(wake && wake.text.includes('<tenon-event kind="approval"'));
     const { approvalId } = JSON.parse(wake.text.split("\n").at(-2)!);
     assert.notEqual(approvalId, ref.itemId);
     assert.deepEqual(await a.control({ op: "decide", sessionId: parent, approvalId, tool }), { type: "Ok" });
@@ -360,7 +365,7 @@ await pair(async (a, b) => {
     await finished(b, child);
     await until(() => card(id), i => i.pending?.length === 0);
   }
-  await a.request({ type: "SetAgentApproval", sessions: false, superAgent: true });
+  await review(a, true);
   assert.equal(await a.control({ op: "privacy" }), true);
   pass("直接上级 approve 和 escalate，受托轮结束保留孙会话审批，续聊提问独立清除，密文 [redacted]，A 帧及 SQLite/WAL 无原文");
 

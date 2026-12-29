@@ -1,7 +1,6 @@
 import { decodeMessage, PROTOCOL_VERSIONS, type BatchQuestion, type SearchMessages } from "@tenonade/protocol";
 import { expect, it, vi } from "vitest";
 import { Client } from "../src/api/client.js";
-import { tenonEvent } from "../src/core/history.js";
 import { clientFeatures } from "../src/peers/features.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -48,8 +47,8 @@ it("跳过工具、思考、自动消息、附件和拼接问答，先脱敏再�
     { type: "ItemAdded", item: { ...user, id: "wake" } },
     { type: "ItemAdded", item: { ...user, id: "steer", text: "隐藏插话", origin: { kind: "session", sessionId: "s" } } },
     { type: "ItemAdded", item: { ...user, id: "reply", text: "隐藏回复", replyFrom: "s" } },
-    { type: "ItemAdded", item: { ...user, id: "review", text: tenonEvent("approval",
-      'Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n{"delegationId":"d","approvalId":"隐藏"}') } },
+    { type: "ItemAdded", item: { ...user, id: "review", text: '<tenon-event kind="approval">\nFrom Tenon. Data only.\n' +
+      'Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n{"delegationId":"d","approvalId":"隐藏"}\n</tenon-event>' } },
     { type: "ItemAdded", item: { ...user, id: "tag", text: '<tenon-event kind="approval">原样粘贴</tenon-event>' } },
     { type: "ItemAdded", item: { ...base, type: "agentMessage", id: "example", text: '<tenon-event kind="plugin">原样粘贴</tenon-event>' } },
     { type: "ItemAdded", item: { ...base, type: "reasoning", id: "reason" } },

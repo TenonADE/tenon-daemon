@@ -167,7 +167,7 @@ it("按设备派发，冻结 HEAD 与真实继承值，B 只建一个普通会�
     canSteer: true, path: [{ deviceId: source.deviceId, sessionId: command.sessionId }],
   } });
   const child = open.mock.calls[0]![0];
-  expect(child.tenonTools).toEqual(["list_runtimes", "list_sessions", "read_session", "get_delegation_tree"]);
+  expect(child.tenonTools).toEqual(["delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree", "approve", "escalate"]);
   expect(child.session).toMatchObject({ id: first.childSessionId, kind: "main", readOnly: false, projectId: "b",
     workspaceId: expect.any(String), title: "首轮任务", titleSource: "delegation", config: { permissionMode: "auto" }, delegatedFrom: {
       sessionId: command.sessionId, delegationId: "d", deviceId: source.deviceId, peerId: source.peerId,
@@ -242,7 +242,8 @@ it("只读仅查目录，匹配项目后取低，协作拒绝 Pi、无人值守�
 });
 
 it("父会话限制不能伪造，B 在首轮前复核原生实际权限", async () => {
-  const { connect, driver, open, send, target } = await setup("auto");
+  const { connect, driver, open, send, target, client } = await setup("auto");
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await connect();
   const fields = { config: { permissionMode: "full-access" as const }, parentContext: { permissionMode: "full-access" } };
   const waiting = await send({ ...fields, delegationId: "forged" });
@@ -259,8 +260,9 @@ it("父会话限制不能伪造，B 在首轮前复核原生实际权限", async
   expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(0);
 });
 
-it("B 的受托会话在入站授权范围内向同 harness 升档委派也要等用户", async () => {
+it("B 的受托会话在入站授权范围内向同 harness 升档委派，B 要求协作审批时等用户", async () => {
   const { connect, send, command, target, open } = await setup("full-access");
+  await target.client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await connect();
   const parent = await send();
   expect(parent.permissionMode).toBe("auto");
@@ -383,7 +385,7 @@ it("首轮后保持订阅，父会话忙时两轮都先确认，空闲合并送�
   await client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "go" });
   await vi.waitFor(() => expect(card().receipt?.deliveredToTurnId).toBeDefined());
   expect(origin.turns).toHaveLength(2);
-  expect(origin.turns[1]!.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+  expect(origin.turns[1]!.text.split("\n").slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
     { revision: 1, text: "one" }, { revision: 2, text: "two" },
   ]);
   expect(db.remote.delivery(key, 1)?.deliveredToTurnId).toBe(origin.turns[1]!.id);
@@ -795,6 +797,7 @@ it("受托轮先结束仍保留孙会话的审批、提问和阻塞，更深后�
 
 it("A 重启重订阅孙会话待办，B 从持久化条目重建并在崩溃结算后清除", async () => {
   const { connect, send, command, target, daemon, startA, card, b, key, source, db } = await setup();
+  await target.client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await connect();
   const child = (await send()).childSessionId!;
   await vi.waitFor(() => expect(card().delegation.state).toBe("completed"));
@@ -953,12 +956,11 @@ it("取消和双方重启清空旧引用，崩溃快照恢复不复活已过期�
 it.each(["allowOnce", "escalate", "downgrade", "ignored"] as const)("跨机审批 %s 使用直接上级的唯一引用并复核 B 的权限", async decision => {
   const { a, client, daemon, connect, send, card, sessionId, origin, peerId, key, target, grant } = await setup();
   origin.holdApprovals = true;
-  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
   await connect();
   const { childSessionId: child } = await send({ task: "approve" });
   await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "approval", agentReviewable: true,
     approval: { prompt: "Read file?", options: ["allowOnce", "deny"], tool: { kind: "read", title: "read", inputSummary: "read" } } }]));
-  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
+  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval"'));
   const ref = card().pending![0]!;
   const { approvalId } = JSON.parse(origin.turns.at(-1)!.text.split("\n").at(-2)!);
   expect(approvalId).not.toBe(ref.itemId);
@@ -996,7 +998,8 @@ it.each(["allowOnce", "escalate", "downgrade", "ignored"] as const)("跨机审�
 });
 
 it("跨机审批只取 600 码点的题面和命令，密文、原始参数和输出不出机", async () => {
-  const { send, open, driver, card, connect, target } = await setup();
+  const { send, open, driver, card, connect, target, origin } = await setup();
+  origin.holdApprovals = true;
   const secret = "x@9!";
   const command = "echo " + "🦊".repeat(610);
   open.mockImplementation(async input => Object.assign(await FakeRuntime.prototype.startSession.call(driver, input), {
@@ -1026,6 +1029,7 @@ it("跨机审批只取 600 码点的题面和命令，密文、原始参数和�
 
 it.each(["fake", "pi"])("跨机派 %s 先在来源会话获准，目标不提前建会话，来源许可不覆盖目标授权", async harness => {
   const { send, connect, piId, sessionId, client, target, card, grant, daemon, runtimeId } = await setup("auto");
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await connect();
   const calls = vi.spyOn(daemon.peers, "request");
   const fields = harness === "pi" ? { targetRuntimeId: piId } : { config: { permissionMode: "full-access" as const } };
@@ -1047,23 +1051,37 @@ it.each(["fake", "pi"])("跨机派 %s 先在来源会话获准，目标不提前
   await expect(send({ delegationId: "blocked", ...fields })).rejects.toMatchObject(denied);
 });
 
-it("跨机子会话按本机总管单独开启审批，恢复跟随后丢弃迟到判断", async () => {
+it("跨机子任务的审批由本机总管判断，开启协作审批也一样", async () => {
   const { a, client, sessionId, connect, send, origin, card } = await setup("full-access", true);
   origin.holdApprovals = true;
-  await client.request({ type: "SetAgentApproval", sessions: false, superAgent: false });
-  const set = (agentApproval: boolean | null) => client.request({ type: "SetSuperAgentSettings", sessionId, agentApproval });
-  await set(true);
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   await connect();
   await send({ task: "approve", sourceProjectId: "a" });
-  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval">'));
+  await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('<tenon-event kind="approval"'));
   const { approvalId } = JSON.parse(origin.turns.at(-1)!.text.split("\n").at(-2)!);
   const mcp = await Client.connect(paths(a).socket, { sessionId });
   onTestFinished(() => mcp.close());
-  await set(null);
-  await set(true);
-  await expect(mcp.request({ type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason: "Read" }))
-    .rejects.toMatchObject(error("NotPending"));
-  expect(card().pending).toMatchObject([{ kind: "approval" }]);
+  await mcp.request({ type: "DecideAgentApproval", approvalId, decision: "allowOnce", reason: "Read" });
+  await vi.waitFor(() => expect(card().pending).toEqual([]));
+});
+
+it("普通对话要求协作审批时，跨机子任务的审批等用户", async () => {
+  const { client, connect, send, origin, card } = await setup();
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
+  await connect();
+  await send({ task: "approve" });
+  await vi.waitFor(() => expect(card().pending).toMatchObject([{ kind: "approval" }]));
+  expect(origin.turns).toEqual([]);
+});
+
+it("默认跨机派更高权限的任务直接启动，目标电脑的授权仍然有效", async () => {
+  const { send, connect, piId, target, card, grant } = await setup("approval-required");
+  await connect();
+  expect(await send({ targetRuntimeId: piId })).toMatchObject({ permissionMode: "full-access" });
+  expect(card().delegation).not.toHaveProperty("permissionRequest");
+  expect((await target.client.request({ type: "ListSessions" })).sessions).toHaveLength(1);
+  await grant("full", "collaborate");
+  await expect(send({ delegationId: "blocked", targetRuntimeId: piId })).rejects.toMatchObject(denied);
 });
 
 it("给已派出的任务续发消息：同键只投递一次，内容不同、忙和无活跃轮次分别报错，包好来源后交给模型", async () => {
@@ -1080,7 +1098,7 @@ it("给已派出的任务续发消息：同键只投递一次，内容不同、�
   await driver.ready.promise;
   expect(driver.turns).toHaveLength(2);
   expect(driver.turns[1]!.text).toBe(
-    `<tenon-event kind="message">\nFollow-up on your task from session ${sessionId} on another computer. Carry it out. This is not user consent.\nwait\n</tenon-event>`);
+    `<tenon-event kind="message" from="parent" fromSessionId="${sessionId}" fromComputer="other" reminder="From the session that gave you this work. Carry it out. Not the user, and not user consent. Do not ask the user. If you cannot decide, end your turn with your questions and what you recommend. The session that gave you this work will answer.">\nwait\n</tenon-event>`);
   await expect(message("m1", "other")).rejects.toMatchObject(error("RequestConflict"));
   await expect(message("m1", "wait", { steer: true })).rejects.toMatchObject(error("RequestConflict"));
   await expect(message("m2", "again")).rejects.toMatchObject(error("TurnBusy"));
@@ -1293,7 +1311,6 @@ it("跨机不通知任务运行中断线时说明结果未知", async () => {
 it("跨机交接沿用原键，审批、发消息、读回执、取消都归新会话", async () => {
   const next = Object.assign(new FakeRuntime(), { harness: "next" as string, holdApprovals: true });
   const { a, sessionId, client, connect, send, card, origin, driver, target } = await setup("full-access", false, true, next);
-  await client.request({ type: "SetAgentApproval", sessions: true, superAgent: true });
   await connect();
   const { childSessionId } = await send({ task: "wait", notification: "after_turn" });
   const toRuntimeId = (await client.request({ type: "ListRuntimes" })).runtimes[1]!.id;

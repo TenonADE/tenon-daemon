@@ -56,46 +56,7 @@ async function replay(client: Client, sessionId: string): Promise<SessionItem[]>
   return [...items.values()];
 }
 
-async function activeTurn(client: Client, sessionId: string) {
-  try {
-    const { entities } = await client.request({ type: "GetSnapshot", sessionId });
-    return entities.find(entity => entity.type === "Turn" && entity.status === "running")?.id;
-  } catch (error) {
-    if (!isFrameTooLarge(error)) throw error;
-  }
-  let active: string | undefined;
-  for await (const event of events(client, sessionId)) {
-    if (event.type === "TurnStarted") active = event.turn.id;
-    else if (event.type === "TurnEnded") active = undefined;
-  }
-  return active;
-}
-
 const refused = (error: unknown, code: string) => error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === code;
-
-// 空闲时新开一轮，正在执行就插话。只在明确没送达时换另一种方式，送达不明的不重发。
-async function sendMessage(client: Client, sessionId: string, text: string) {
-  const start = () => client.request({ type: "SendTurn", sessionId, text });
-  try {
-    return await start();
-  } catch (error) {
-    if (!refused(error, "TurnBusy")) throw error;
-    let turnId: string | undefined;
-    try {
-      turnId = await activeTurn(client, sessionId);
-    } catch {
-      // 本轮引用的会话只能回复一次，不能插话。
-      throw error;
-    }
-    if (!turnId) return start();
-    try {
-      return await client.request({ type: "SteerTurn", sessionId, turnId, text });
-    } catch (error) {
-      if (!refused(error, "TurnNotActive")) throw error;
-      return start();
-    }
-  }
-}
 
 async function catalog(client: Client, sessionId: string) {
   const { delegationToolsEnabled, partnerToolsEnabled = false, items } = await client.request({ type: "GetSessionInjections", sessionId });
@@ -108,7 +69,8 @@ async function catalog(client: Client, sessionId: string) {
     items.some(item => item.source === "tenon" && item.name === "session_reference"),
     client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"),
     topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main,
-    client.features.questionBatches && items.some(item => item.source === "tenon" && item.name === "ask_questions"));
+    client.features.questionBatches && items.some(item => item.source === "tenon" && item.name === "ask_questions"),
+    items.some(item => item.source === "tenon" && item.name === "send_message"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools, main };
 }
@@ -175,8 +137,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       return delegate({ ...command, base: { type: match[1] === "branch" ? "Branch" : "Commit", value: match[2] } });
     }
     case "session_reference":
-      if (args.cursor !== undefined && args.text !== undefined) fail("InvalidArguments", "Choose read or reply");
-      return send({ type: args.text === undefined ? "ReadReference" : "ReplyToReference", ...args });
+      return send({ type: "ReadReference", ...args });
     case "list_projects": {
       const { projects } = await client.request({ type: "ListProjects" });
       const local = projects.map(({ id, name, path }) => ({ id, name, path }));
@@ -261,12 +222,13 @@ export async function call(client: Client, sessionId: string, name: string, args
           Object.values(args).some(value => typeof value !== "string" || !value)) {
         fail("InvalidArguments", "Use text with sessionId, or with delegationId and optional messageId");
       }
+      const message = (id: unknown) => send({ type: "SendSessionMessage", sessionId: id, text });
       const remote = (steer: boolean) =>
         send({ type: "SendRemoteMessage", key: { parentSessionId: sessionId, delegationId }, messageId, steer, text });
       try {
-        if (delegationId === undefined) return await sendMessage(client, args.sessionId as string, text as string);
+        if (delegationId === undefined) return await message(args.sessionId);
         const { localSessionId } = await client.request({ type: "ReadDelegation", delegationId: delegationId as string });
-        if (localSessionId) return await sendMessage(client, localSessionId, text as string);
+        if (localSessionId) return await message(localSessionId);
         return await remote(true).catch(error => {
           // 同一 messageId 上次可能已改为新开一轮送达，再核对一次。内容真的不同时仍会报 RequestConflict。
           if (refused(error, "TurnNotActive") || refused(error, "RequestConflict")) return remote(false);

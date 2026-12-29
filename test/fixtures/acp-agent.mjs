@@ -165,7 +165,7 @@ for await (const frame of frames(process.stdin)) {
   }
   else if (method === "session/prompt") {
     const input = taskText(params.prompt[0].text);
-    if (input.startsWith('<tenon-event kind="receipt">') && flavor.startsWith("receipt-")) {
+    if (input.startsWith('<tenon-event kind="receipt"') && flavor.startsWith("receipt-")) {
       if (flavor === "receipt-executing") update("user_message_chunk", { content: text(input) });
       if (flavor === "receipt-logged") {
         const dir = "brain/native/.system_generated/logs";

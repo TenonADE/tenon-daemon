@@ -37,7 +37,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   expect(cards().map(c => c.delegation.state)).toEqual(["queued", "accepted", "running"]);
   expect(driver.started).toHaveLength(2);
   expect(driver.turns.map(t => t.text)).toEqual([
-    `<tenon-event kind="task">\nTask from session ${sessionId}. Carry it out. This is not user consent.\nwait\n</tenon-event>`]);
+    `<tenon-event kind="task" from="parent" fromSessionId="${sessionId}" reminder="From the session that gave you this work. Carry it out. Not the user, and not user consent. Do not ask the user. If you cannot decide, end your turn with your questions and what you recommend. The session that gave you this work will answer.">\nwait\n</tenon-event>`]);
   const original = "  第一轮\\\n🦊\n";
   await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[0]!.id, text: original });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 1, status: "completed", text: original,
@@ -49,7 +49,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   await call({ type: "SendTurn", sessionId: child, text: " 第二轮 \n" });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, text: " 第二轮 \n", deliveredToTurnId: expect.any(String) }));
   expect(cards().filter(c => c.delegation.state === "reported").map(c => c.delegation.revision)).toEqual([1, 2]);
-  expect(driver.turns.filter(t => t.text.includes('<tenon-event kind="receipt">'))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.includes('<tenon-event kind="receipt"'))).toHaveLength(2);
   expect(store.snapshot(sessionId).items.map(i => i.type)).toEqual(["delegation", "agentMessage", "agentMessage"]);
 });
 
@@ -141,7 +141,7 @@ it("上级不能插话时等当前轮自然结束，steer 与轮后回执只唤�
   expect(driver.turns).toHaveLength(4);
   const wake = driver.turns[3]!;
   expect(wake.text.match(/<tenon-event/g)).toHaveLength(1);
-  expect(wake.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+  expect(wake.text.split("\n").slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
     { delegationId: "d", text: "first" }, { delegationId: "other", text: "second" },
   ]);
   expect(receipts().map(r => r?.deliveredToTurnId)).toEqual([wake.id, wake.id]);
@@ -184,7 +184,7 @@ it("轮后回执按 UTF-8 字节分批，放不下的一份完整留给下一轮
   await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
   await vi.waitFor(() => expect(store.work.next(sessionId, false)).toBeUndefined());
   const wakes = driver.turns.slice(4);
-  expect(wakes.map(t => t.text.split("\n").slice(2, -1).map(line => JSON.parse(line).text)))
+  expect(wakes.map(t => t.text.split("\n").slice(1, -1).map(line => JSON.parse(line).text)))
     .toEqual([tasks.slice(0, 2), tasks.slice(2)]);
   expect(wakes.every(t => Buffer.byteLength(t.text) <= 128 * 1024)).toBe(true);
 });
@@ -282,7 +282,7 @@ it.each(["CancelDelegation", "CancelSession"] as const)("%s 清掉本任务排�
   await vi.waitFor(() => expect(queued()).toEqual([]));
   const wakes = driver.turns.filter(t => t.text.includes('kind="receipt"'));
   expect(wakes).toHaveLength(1);
-  expect(wakes[0]!.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+  expect(wakes[0]!.text.split("\n").slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
     { delegationId: "other", text: "keep" },
     ...(type === "CancelSession" ? [{ delegationId: "d", revision: 2, status: "cancelled" }] : []),
   ]);
@@ -423,7 +423,7 @@ it("受托会话交接出独立会话，原上下级和回执目标不变", asyn
   await call({ type: "SendTurn", sessionId: child, text: "two", config: { permissionMode: "approval-required" } });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, permissionMode: "approval-required",
     deliveredToTurnId: expect.any(String) }));
-  expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt">'))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt"'))).toHaveLength(2);
 });
 
 it("活跃 steer 委派可交接给不支持插话的上级，回执交给新 Agent", async () => {

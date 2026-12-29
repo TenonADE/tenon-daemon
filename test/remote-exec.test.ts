@@ -135,7 +135,7 @@ it("CLI 只传电脑即可交接到远程执行，无 MCP 的驱动也能接收�
   expect((await snap(moved.id)).items).toMatchObject([{ type: "handoff", fromSessionId: id }]);
   await client.request({ type: "SendTurn", sessionId: moved.id, text: "continue" });
   await vi.waitFor(async () => expect((await snap(moved.id)).entities.at(-1)).toMatchObject({ type: "Turn", status: "completed" }));
-  expect(driver.turns[0]?.text).toContain('<tenon-event kind="handoff">');
+  expect(driver.turns[0]?.text).toContain('<tenon-event kind="handoff"');
   const local = await cli("handoff", moved.id, "--runtime", localId);
   expect(local).not.toHaveProperty("remote");
   expect((await snap(local.id)).items).toMatchObject([{ type: "handoff", fromSessionId: moved.id }]);

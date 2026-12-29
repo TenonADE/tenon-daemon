@@ -22,7 +22,6 @@ export function approvalFields(item: ApprovalItem, tool: ToolItem, secret: boole
     : params.join(" ") || tool.locations.map(l => l.path).join(", ") || tool.title;
   // Claude 的本地题面可能附带整行 JSON 输入。
   const prompt = item.prompt.split("\n").filter(line => !/^\s*[[{]/.test(line)).join("\n") || tool.title;
-  if (/https?:\/\//i.test([prompt, inputSummary, tool.title].join("\n"))) return {};
   return remoteApprovalFields({ ...item, prompt }, { secret: false, tool, inputSummary });
 }
 
@@ -44,7 +43,7 @@ export class Approvals {
 
   enabled(parent: Session) {
     const live = this.runs.live.get(parent.id);
-    return (live ? this.runs.available(parent, live) : this.runs.delegation(parent)) !== "off" && this.runs.approvalEnabled(parent) &&
+    return (live ? this.runs.available(parent, live) : this.runs.delegation(parent)) !== "off" && !this.runs.asks(parent) &&
       (!live?.active || live.approval);
   }
 
@@ -60,7 +59,7 @@ export class Approvals {
   private queue(parentId: string, childId: string, delegationId: string, approvalId: string,
     preview: RemoteApprovalPreview, remote?: Review["remote"]) {
     const data = JSON.stringify({ delegationId, approvalId, ...preview });
-    const text = tenonEvent("approval", "Use approve or escalate. Fields may truncate at 600 characters. Escalate if unsure.\n" + data);
+    const text = tenonEvent("approval", data);
     this.pending.set(approvalId, { parentId, childId, delegationId, approvalId, text, remote });
     this.notify(parentId);
   }
@@ -154,7 +153,7 @@ export class Approvals {
     }
     const child = this.runs.store.session(review.childId);
     const link = child.delegatedFrom;
-    if (!link || link.peerId || link.delegationId !== review.delegationId || child.unattended ||
+    if (!link || link.peerId || link.delegationId !== review.delegationId ||
         this.runs.store.work.resolve(parent.id, link.delegationId)?.delegation.childSessionId !== child.id) {
       fail("PermissionDenied", "Not a direct child");
     }

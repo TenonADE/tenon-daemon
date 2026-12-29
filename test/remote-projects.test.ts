@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { SessionPlugin } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
+import { Runs } from "../src/core/runs.js";
 import { call } from "../src/mcp/server.js";
 import { peerFeatures } from "../src/peers/features.js";
 import { bossPlugin, tempHome } from "./helpers.js";
@@ -188,7 +189,7 @@ it("@ 其他电脑的会话只授权当轮，只读且不预先带正文", async
   onTestFinished(() => agent.close());
   const reference = (args: object) => call(agent, sessionId, "session_reference", { ...args });
   expect(await reference({ sessionId: known })).toMatchObject({ messages: [{ text: "blue whale" }, { role: "assistant" }] });
-  await expect(reference({ sessionId: known, text: "reply" })).rejects.toMatchObject(error("ReadOnlySession"));
+  await expect(call(agent, sessionId, "send_message", { sessionId: known, text: "reply" })).rejects.toMatchObject(error("ReadOnlySession"));
   await expect(reference({ sessionId: other })).rejects.toMatchObject(error("PermissionDenied"));
   await a.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "done" });
   await wait(() => expect(reference({ sessionId: known })).rejects.toMatchObject(error("PermissionDenied")));
@@ -239,8 +240,10 @@ it("B 关闭授权后立即不能读，总管仍能用于本机项目，也看�
   expect(computers).toMatchObject([{ peerId, state: "disabled", projects: [{ id: solo.id, name: solo.name, unavailable: "revoked" }] }]);
 });
 
-it("不再负责远端项目时，撤回还在等授权的委派，其他的保留", async () => {
+it("升级前总管留下的待授权远端委派，不再负责该项目时撤回，其他的保留", async () => {
   const { a, driver, solo, secret, bind, runtimeId, peerId } = await setup();
+  vi.spyOn(Runs.prototype, "asks").mockReturnValue(true);
+  onTestFinished(() => { vi.restoreAllMocks(); });
   const boss = await a.client.request({ type: "CreateSession", runtimeId: a.runtime.id,
     config: { permissionMode: "approval-required" }, plugins: bind(solo.id) });
   const plugins = (...ids: string[]) => a.client.request({ type: "SetSessionPlugins", sessionId: boss.id, plugins: bind(...ids) });

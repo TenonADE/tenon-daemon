@@ -4,12 +4,12 @@ import { readSessionImage } from "./session-images.js";
 import { randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionItem,
-  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ReplyToReference, ResultSummary,
+  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionItem,
+  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, agentApproval, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
+import { addProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -45,8 +45,8 @@ import { avatarText, decodeAvatar } from "../storage/avatars.js";
 import { Delegations, checkCard, delegatedTitle, openDelegated, permission, transition, update, partnerConfig } from "./delegation.js";
 import { collectHandoff, handoffSession } from "./handoff.js";
 import { forkSession } from "./fork.js";
-import { agentEvent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
-import { partnerPrompt, resultReminder, steerReferences, type Instruction } from "./instructions.js";
+import { agentEvent, askParent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
+import { partnerPrompt, resultReminder, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
 import { redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
@@ -59,7 +59,6 @@ type SendOptions = {
   request?: Request;
   batch?: BatchReply;
   delivery?: ActiveTurn["delivery"] | Review;
-  reply?: { live: LiveRun; active: ActiveTurn };
   /** 由其他会话的 agent 发来。 */
   sender?: Sender;
   /** 话题的第一句话由总管写下时，它的主对话。 */
@@ -71,6 +70,11 @@ type SteerOptions = Pick<SendOptions, "request" | "sender" | "persist" | "batch"
   handing?: () => void;
   refused?: () => void;
 };
+
+/** 旧客户端的审批开关。普通会话的一项和“协作需要审批”相反，总管始终能判断。 */
+function approvalSetting({ requireApproval }: GlobalDelegationTools) {
+  return { type: "AgentApproval" as const, sessions: !requireApproval, superAgent: true };
+}
 
 type Launch = { command: Delegate; controller: AbortController; result: Promise<Delegation> };
 
@@ -258,7 +262,7 @@ export class Core {
         const tree = this.links.tree(session, this.deviceId);
         return this.remote ? this.remote.merge(tree) : tree;
       }
-      case "GetAgentApproval": return agentApproval(this.runs.config);
+      case "GetAgentApproval": return approvalSetting(this.runs.global());
       case "GetAssistSettings": return assistSettings(this.runs.config);
       case "GetContextSettings": return contextSettings(this.runs.config);
       case "GetInstructionSettings": return instructionSettings(this.runs.config);
@@ -314,7 +318,7 @@ export class Core {
     this.store.checkSteer(requestId, key);
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     // 开始提议时别的客户端可能也在等同一次创建，同样不随一个客户端断线而中止。
-    const operation = command.type === "SteerTurn" || command.type === "OpenTopic" && command.proposal ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
+    const operation = command.type === "SteerTurn" || command.type === "SendSessionMessage" || command.type === "OpenTopic" && command.proposal ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
     const result = this.execute(request, operation, caller, device).catch(error => {
       checkCancelled(operation);
       throw error;
@@ -329,7 +333,6 @@ export class Core {
 
   private async execute(request: Request, signal: AbortSignal, caller?: string, device?: AnswerDevice): Promise<CommandResult> {
     const { command } = request;
-    const sender = caller ? { sessionId: caller } : undefined;
     checkCancelled(signal);
     if ("sessionId" in command && command.sessionId && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
         this.store.session(command.sessionId).readOnly) {
@@ -479,7 +482,8 @@ export class Core {
       }
       case "SetAgentApproval":
       case "SetGlobalDelegationTools": {
-        const result = command.type === "SetAgentApproval" ? agentApproval(this.runs.config, command) : this.runs.global(command.enabled);
+        const result = command.type === "SetAgentApproval" ? approvalSetting(this.runs.global({ requireApproval: !command.sessions }))
+          : this.runs.global(command);
         this.approvals.recheck();
         this.store.commitBatch([], { request, result });
         return result;
@@ -517,12 +521,12 @@ export class Core {
             const turn = await this.send({ ...input, type: "SendTurn" }, signal, { request, batch });
             return input.type === "SteerTurn" ? { type: "Ok" as const } : turn;
           }
-          return input.type === "SendTurn" ? this.send(input, signal, { request, sender, batch })
-            : this.steer(input, signal, { request, sender, batch });
+          return input.type === "SendTurn" ? this.send(input, signal, { request, batch }) : this.steer(input, signal, { request, batch });
         };
-        if (sender) return deliver(command);
         return this.questions.send(command, deliver);
       }
+      case "SendSessionMessage":
+        return this.message(request, caller ?? fail("PermissionDenied", "Requires an MCP connection"), command, signal);
       case "DecideDelegation": return this.decideDelegation(request, command);
       case "CancelDelegation":
       case "CancelSession": return this.cancel(request, command.sessionId, command.type === "CancelDelegation" ? command.delegationId : undefined);
@@ -641,12 +645,13 @@ export class Core {
     const { sessionId, turnId, references, remoteReferences } = command;
     const { live, native, runtime, active } = this.activeTurn(command);
     const result = { type: "Ok" } as const;
-    this.checkExecution(this.store.session(sessionId));
+    const session = this.store.session(sessionId);
+    this.checkExecution(session);
     if (active.hook) fail("TurnBusy", "Waiting for a plugin");
     requireCapability(runtime, "steer", native);
     const mentions = this.mentions(command);
     // 运行中不能更换工具清单。两类工具都没有时在送达前拒绝，客户端会排到下一轮。
-    const byTools = this.runs.available(this.store.session(sessionId), live) !== "off";
+    const byTools = this.runs.available(session, live) !== "off";
     if (mentions && !live.references && !byTools) fail("TurnBusy", "This turn cannot read mentioned sessions. Send it as the next turn");
     const { partners, details } = this.partnerMentions(command);
     if (partners && live.tools === "unavailable") {
@@ -654,11 +659,11 @@ export class Core {
     }
     if (partners && live.tools === "off") fail("TurnBusy", "This turn cannot delegate to partners. Send it as the next turn");
     const attachments = this.attached(sessionId, command.attachments);
-    const input = sender ? agentEvent("message", sender, command.text)
+    const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
     const text = [input,
-      mentions && tenonEvent("references", JSON.stringify(mentions) + (live.references ? "" : "\n" + steerReferences)),
-      partners && tenonEvent("partners", details + "\n" + partnerPrompt)].filter(part => part !== undefined).join("\n\n");
+      mentions && this.referencesEvent(session, live, mentions),
+      partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
     const { turn } = active;
@@ -794,7 +799,7 @@ export class Core {
   }
 
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
-    references = false, context?: Partial<NewContext>, partners?: string[]) {
+    references = false, context?: Partial<NewContext>, partners?: string[], addressed?: boolean) {
     const session = this.store.session(command.sessionId);
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
@@ -807,7 +812,7 @@ export class Core {
         command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
       }
     }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners, addressed);
     this.approvals.recheck();
     if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
       const topics = this.plugins.coordinates(result.plugins)
@@ -1027,7 +1032,10 @@ export class Core {
     const { config } = resolveDelegate(command, current, target);
     requireConfig(target, config);
     const mode = permission(target, config);
-    const ask = this.links.permissionRequest(parent.id, parentMode, target, mode, prior);
+    // 用户 @ 的搭档是用户自己的选择，不再问一次。
+    const mentioned = !!partner && this.runs.mentioned(current).some(p => p.id === partner.id);
+    const gated = !!prior || this.runs.asks(current) && !mentioned;
+    const ask = gated ? this.links.permissionRequest(parent.id, parentMode, target, mode, prior) : undefined;
     const { item, child } = this.links.queue(command, current, target, path, turnId, ask, prior, grouping, partner && { request, partner });
     if (ask && !ask.decision) return item.delegation;
     if (item.notification !== "none" && this.runs.scope(current).coordinator) child.delegatedFrom!.submitResult = true;
@@ -1052,7 +1060,7 @@ export class Core {
       checkCancelled(signal);
       checkChild(child.config, live);
       const actual = permission(target, child.config, live.native);
-      if (higherPermission(ask?.requestedMode ?? parentMode, actual)) {
+      if (gated && higherPermission(ask?.requestedMode ?? parentMode, actual)) {
         fail("PermissionDenied", "Runtime opened with higher permissions than authorized");
       }
       const accepted = transition(pending, "accepted", {
@@ -1093,39 +1101,73 @@ export class Core {
         state: "running", permissionMode: permission(live.runtime, child.config, live.native), workspace,
       });
     });
-    this.begin(live, { ...turn, text: agentEvent("task", { sessionId, remote: !!peerId, workspace }, task) }, plugins);
+    this.begin(live, { ...turn, text: this.incoming(child, live, { sessionId, remote: !!peerId }, task, "task", workspace) }, plugins);
   }
 
   private turn(run: Run, text: string, config: Session["config"]): Turn {
     return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
   }
 
-  async reference(live: LiveRun, command: ReadReference | ReplyToReference, signal: AbortSignal) {
+  async reference(live: LiveRun, command: ReadReference) {
     const { sessionId } = command;
     const active = live.active!;
     const remote = !active.turn.references?.includes(sessionId) &&
       active.turn.remoteReferences?.find(ref => ref.sessionId === sessionId);
     if (remote) {
-      if (command.type === "ReplyToReference") {
-        fail("ReadOnlySession", "This session is on another computer and is read-only. Ask the user to reply there.");
-      }
       requireComputer(this.remote?.peers, remote.peerId);
       return this.remote!.peers.request(remote.peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor });
     }
-    if (command.type === "ReadReference") {
-      // 游标只属于这次引用，分页回读主线原文，不包含工具输入、审批或隐藏推理。
-      return readReference(this.store.work, sessionId, active.turn.id, command.cursor);
-    }
-    const targets = active.replies ??= new Set();
-    if (targets.has(sessionId)) fail("AlreadyReplied", "Already replied to this session in this turn");
-    if (this.store.session(sessionId).readOnly) fail("ReadOnlySession", "Native subagent sessions are read-only");
-    targets.add(sessionId);
+    // 游标只属于这次引用，分页回读主线原文，不包含工具输入、审批或隐藏推理。
+    return readReference(this.store.work, sessionId, active.turn.id, command.cursor);
+  }
+
+  private steerable(live: LiveRun) {
+    return live.runtime.capabilities.steer && live.native.capabilities?.steer !== false && !!live.native.steerTurn;
+  }
+
+  /** 给另一个会话发消息：空闲时开新一轮，忙时插话，插不进去就等它这一轮结束再送。 */
+  private async message(request: Request, from: string, { sessionId, text }: SendSessionMessage, signal: AbortSignal) {
+    const result = { type: "Ok" } as const;
+    const sender = { sessionId: from };
+    const session = this.store.session(sessionId);
+    const live = this.runs.live.get(sessionId);
+    const active = live?.active;
     try {
-      return await this.send({ type: "SendTurn", sessionId, text: command.text }, signal, { reply: { live, active } });
+      if (!active) {
+        await this.send({ type: "SendTurn", sessionId, text }, signal, { request, sender });
+        return result;
+      }
+      // 停在审批或提问上时不插话，免得被当成用户的回答。没有回信工具的，下一轮换上工具再收。
+      const answerable = this.links.relation(session, sender) === "parent" || this.runs.canMessage(session, live);
+      if (this.steerable(live) && !active.hook && !active.cancel && !active.dialogs.blocked && answerable) {
+        return await this.steer({ type: "SteerTurn", sessionId, turnId: active.turn.id, text }, signal, { request, sender });
+      }
     } catch (error) {
-      targets.delete(sessionId);
-      throw error;
+      if (!notDelivered(error) && !(error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "TurnBusy")) throw error;
     }
+    this.store.commitBatch([], { request, result }, () => this.store.work.addLetter(sessionId, from, text));
+    this.notify(sessionId);
+    return result;
+  }
+
+  /** 给模型看的来信，写明是谁发的、该怎么处理。 */
+  private incoming(session: Session, live: LiveRun, sender: Sender, text: string,
+    kind: Parameters<typeof agentEvent>[0] = "message", workspace?: DelegationWorkspace) {
+    return agentEvent(kind, { ...sender, title: sender.remote ? undefined : this.store.session(sender.sessionId).title, workspace,
+      relation: this.links.relation(session, sender), silent: this.links.silent(session), canReply: this.runs.canMessage(session, live) }, text);
+  }
+
+  private referencesEvent(session: Session, live: LiveRun, mentions: object[]) {
+    const reminder = `The user mentioned these sessions. Read them with ${live.references ? "session_reference" : "read_session"}.`
+      + (this.runs.canMessage(session, live) ? " If the user wants you to talk to one, use send_message. Sessions marked readOnly cannot be messaged." : "");
+    return tenonEvent("references", JSON.stringify(mentions), { reminder });
+  }
+
+  /** 本轮是上级派来的活时，模型的提问交回上级，不弹给用户。 */
+  private redirectQuestion(sessionId: string, turnId: string) {
+    const session = this.store.session(sessionId);
+    const speaker = session.delegatedFrom && this.store.work.speaker(sessionId, turnId);
+    if (speaker && this.links.relation(session, speaker) === "parent") return askParent(this.links.silent(session));
   }
 
   private mentions({ sessionId, references, remoteReferences }: SendTurn | SteerTurn) {
@@ -1160,8 +1202,8 @@ export class Core {
     return { type: "Ok" as const };
   }
 
-  private send(command: SendTurn, signal: AbortSignal, { request, delivery, reply, sender, opener, persist, batch }: SendOptions) {
-    const byUser = !delivery && !reply && !sender && !opener;
+  private send(command: SendTurn, signal: AbortSignal, { request, delivery, sender, opener, persist, batch }: SendOptions) {
+    const byUser = !delivery && !sender && !opener;
     const receipts = delivery && "notices" in delivery ? delivery : undefined;
     const message = delivery && "messageId" in delivery ? delivery : undefined;
     const pluginId = message?.pluginId;
@@ -1171,6 +1213,8 @@ export class Core {
       const mentions = this.mentions(command);
       const { partners, details } = this.partnerMentions(command);
       const added = partners?.map(p => p.id);
+      const peer = !!sender && this.links.relation(session, sender) !== "parent";
+      const addressed = !!command.references || peer;
       const attachments = this.attached(sessionId, command.attachments);
       const config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
@@ -1180,9 +1224,8 @@ export class Core {
       }
       const tools = this.runs.delegation(session, undefined, added);
       let current = this.runs.live.get(sessionId);
-      if (current && ((mentions && !current.references) || this.runs.toolsChanged(session, current) ||
-          ((added || current.tools !== "unavailable") && current.tools !== tools))) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added);
+      if (current && this.runs.outdated(session, current, tools, { references: !!mentions, required: !!added, addressed })) {
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added, addressed);
         current = this.runs.live.get(sessionId);
       }
       let live = current;
@@ -1208,7 +1251,7 @@ export class Core {
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
           const context = saved?.runId === previous.id ? saved : undefined;
           live = await this.runs.open({ ...session, config }, operation, {
-            previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added,
+            previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added, addressed,
           });
           if (context) replay = { ...context, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
@@ -1219,10 +1262,7 @@ export class Core {
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
         if (partners) turn.partners = partners;
-        if (reply) {
-          if (reply.live.active !== reply.active || reply.active.cancel) fail("TurnNotActive", "Reference expired");
-          turn.replyFrom = reply.live.run.sessionId;
-        } else if (opener) turn.replyFrom = opener.sessionId;
+        if (opener) turn.replyFrom = opener.sessionId;
         if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
           fail("NotPending", "Approval wake expired");
         }
@@ -1241,7 +1281,7 @@ export class Core {
         const snoozed = byUser && latest.snoozedUntil !== undefined;
         if (snoozed) delete latest.snoozedUntil;
         if (command.config || first || snoozed) events.push({ type: "SessionUpdated", session: { ...latest, config } });
-        if (receipts || message && !pluginId) {
+        if (receipts || message && !pluginId && !sender) {
           // 未创建子会话时没有子轮次。把结果通知给上级，避免在界面伪造用户输入。
           events.push({ type: "TurnStarted", turn });
         } else {
@@ -1254,8 +1294,8 @@ export class Core {
         const running = this.delegateRunning(session, permission(live.runtime, config, live.native));
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
-        // 从插话排到下一轮的回答，重试时仍按原命令返回 Ok。
-        const result = request?.command.type === "SteerTurn" ? { type: "Ok" as const } : turn;
+        // 从插话排到下一轮的回答和会话间的消息，重试时仍按原命令返回 Ok。
+        const result = request && request.command.type !== "SendTurn" ? { type: "Ok" as const } : turn;
         this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
@@ -1265,16 +1305,15 @@ export class Core {
           persist?.();
         });
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
-        const input = opener ? agentEvent("topic", { sessionId: opener.sessionId }, text)
-          : turn.replyFrom ? tenonEvent("reply", JSON.stringify({ sessionId: turn.replyFrom, text }))
-          : sender ? agentEvent("message", sender, text)
+        const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
+          : sender ? this.incoming(session, live, sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, mentions && tenonEvent("references", JSON.stringify(mentions)),
+        const prompt = [input, mentions && this.referencesEvent(session, live, mentions),
           partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
-          !!reply || byUser, receipts ?? message, opener);
+          peer || byUser, receipts ?? message, opener);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
         }
@@ -1313,7 +1352,7 @@ export class Core {
       this.store.commit(sessionId, [{ type: "SessionUpdated", session }]);
     };
     const dialogs = new Dialogs(this.store, timeline, live.runtime, live.native, this.approvals,
-      waiting => this.links.waiting(sessionId, waiting));
+      waiting => this.links.waiting(sessionId, waiting), () => this.redirectQuestion(sessionId, turn.id));
     live.continued = undefined;
     const active: ActiveTurn = live.active = { turn, dialogs, timeline, skipReminder, delivery, opener };
     if (titleText !== undefined) {
@@ -1581,6 +1620,7 @@ export class Core {
     await Promise.resolve();
     let review: Review | undefined;
     let last: number | string | undefined;
+    let waiting = false;
     try {
       while (!this.shutdown.signal.aborted && !this.cancelling.has(id) && !this.opening.has(id)) {
         const live = this.runs.live.get(id);
@@ -1589,13 +1629,16 @@ export class Core {
           await this.continueTurn(live, live.continued);
           continue;
         }
-        const steerable = live?.runtime.capabilities.steer && live.native.capabilities?.steer !== false && !!live.native.steerTurn;
         review = this.approvals.next(id);
-        if (review && (!this.approvals.valid(review) || active && (active.hook || active.cancel || !steerable))) {
+        if (review && (!this.approvals.valid(review) || active?.cancel)) {
           this.approvals.dismiss(review);
           continue;
         }
-        if (active && (active.hook || !steerable)) return;
+        if (live && active && (active.hook || !this.steerable(live))) {
+          // 插不进去的审批等这一轮结束再交，期间用户也能先处理。
+          waiting = true;
+          return;
+        }
         const { work } = this.store;
         const delivery = review ?? this.links.notifications(id, !!active) ?? work.nextMessage(id);
         if (!delivery) return;
@@ -1618,7 +1661,8 @@ export class Core {
           const key = notice ? notice.id + ":" + notice.receipt.revision : message?.messageId;
           if (key !== undefined && key === last) return;
           last = key;
-          await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal, { delivery });
+          await this.send({ type: "SendTurn", sessionId: id, text }, this.shutdown.signal,
+            { delivery, ...(message?.sender && { sender: { sessionId: message.sender } }) });
         } else {
           // 插话确认可能晚于轮次结束，必须先记下接收轮次。
           if (review) review.turnId = active.turn.id;
@@ -1665,7 +1709,7 @@ export class Core {
       if (!this.shutdown.signal.aborted) this.logger.warn({ sessionId: id }, "Message delivery failed");
     } finally {
       this.notifying.delete(id);
-      if (this.approvals.next(id)) this.notify(id);
+      if (!waiting && this.approvals.next(id)) this.notify(id);
     }
   }
 

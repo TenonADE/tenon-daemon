@@ -1,4 +1,4 @@
-import { tenonEvent } from "./history.js";
+import { tenonEvent, type Relation, type Sender } from "./history.js";
 import { randomUUID } from "node:crypto";
 import {
   canTransitionDelegation, clipText, delegationItemStatus, higherPermission, remoteDelegationPathError, resolveDelegate, type Delegate,
@@ -206,6 +206,22 @@ export class Delegations {
   incoming(sessionId: string) {
     const link = this.store.session(sessionId).delegatedFrom;
     return link && !link.peerId ? this.store.work.get(link.sessionId, link.delegationId) : undefined;
+  }
+
+  relation(session: Session, { sessionId, remote }: Partial<Sender>): Relation {
+    // 其他电脑上只有派活的上级能发消息过来，没有来源的是最初的任务。
+    if (remote || !sessionId) return "parent";
+    if (session.topicOf === sessionId) return "main";
+    const path = this.store.delegationPath(session, true);
+    return path.includes(sessionId) || this.store.session(path[0]!).topicOf === sessionId ? "parent" : "peer";
+  }
+
+  /** 上级派活时选了不收结果。 */
+  silent(session: Session) {
+    if (!session.delegatedFrom) return false;
+    const notification = session.delegatedFrom.peerId ? this.store.remote.byChild(session.id)?.request.notification
+      : this.incoming(session.id)?.notification;
+    return notification === "none";
   }
 
   // 由 Super Agent 直接派出，回执只给它摘要。

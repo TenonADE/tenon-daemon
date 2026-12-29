@@ -5,9 +5,9 @@ import { startDaemon } from "../src/api/server.js";
 import { paths, writePrivateJson } from "../src/paths.js";
 import { useCli } from "./cli.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { tempHome } from "./helpers.js";
+import { bossPlugin, tempHome } from "./helpers.js";
 
-async function setup(permissionMode: PermissionMode = "auto") {
+async function setup(permissionMode: PermissionMode = "auto", requireApproval = true) {
   const home = tempHome();
   const files = paths(home);
   writePrivateJson(files.config, { projects: [{ id: "a", path: home }, { id: "b", path: tempHome() }] });
@@ -26,6 +26,7 @@ async function setup(permissionMode: PermissionMode = "auto") {
     return { daemon, client };
   }
   const { client, daemon } = await start();
+  await client.request({ type: "SetGlobalDelegationTools", enabled: true, requireApproval });
   const { runtimes } = await client.request({ type: "ListRuntimes" });
   const runtimeId = runtimes[0]!.id;
   const create = () => client.request({ type: "CreateSession", runtimeId, projectId: "a", config: { permissionMode } });
@@ -35,6 +36,33 @@ async function setup(permissionMode: PermissionMode = "auto") {
   const allow = { type: "DecideDelegation", sessionId, delegationId: "d", decision: "allowOnce" } as const;
   return { home, client, daemon, runtimeId, sessionId, command, allow, source, pi, other, otherId: runtimes[2]!.id, start, files, create };
 }
+
+it.each(["approval-required", "auto"] as const)("默认不要求审批：%s 派更高权限的任务直接启动，原生实际档位更高也照常", async mode => {
+  const { client, command, runtimeId, source, pi } = await setup(mode, false);
+  const edge = await client.request(command);
+  expect(edge).toMatchObject({ state: "running", permissionMode: "full-access" });
+  expect(edge.permissionRequest).toBeUndefined();
+  expect(pi.started).toHaveLength(1);
+  vi.spyOn(source, "startSession").mockImplementationOnce(async input =>
+    Object.assign(await FakeRuntime.prototype.startSession.call(source, input), { permissionMode: "full-access" as const }));
+  expect(await client.request({ ...command, delegationId: "same", targetRuntimeId: runtimeId })).toMatchObject({ state: "running", permissionMode: "full-access" });
+});
+
+it("协作关闭时审批开关不生效，总管派活始终不问用户", async () => {
+  const { client, command, runtimeId } = await setup();
+  const path = bossPlugin();
+  const pluginId = "boss";
+  const { digest } = await client.request({ type: "InspectPlugin", path });
+  await client.request({ type: "InstallPlugin", path, digest });
+  await client.request({ type: "SetPluginEnabled", pluginId, enabled: true });
+  for (const enabled of [true, false]) {
+    await client.request({ type: "SetGlobalDelegationTools", enabled, requireApproval: true });
+    const boss = await client.request({ type: "CreateSession", runtimeId, config: { permissionMode: "auto" }, plugins: [{ pluginId, projectIds: ["a"] }] });
+    const edge = await client.request({ ...command, sessionId: boss.id, projectId: "a" });
+    expect(edge).toMatchObject({ state: "running", permissionMode: "full-access" });
+    expect(edge.permissionRequest).toBeUndefined();
+  }
+});
 
 it("auto 派 Pi 时按实际档位等待用户，允许一次不会延续，也不能由 agent 或无人值守代批", async () => {
   const { client, pi, command, sessionId, allow, files, home } = await setup();
@@ -168,14 +196,16 @@ it("等授权期间改或删搭档，重启后同意仍按派出时的配置和�
     .rejects.toMatchObject({ detail: { code: "NotFound" } });
 });
 
-it("不能委派的会话 @ 搭档后派活，等授权时删掉搭档，同意后照常启动", async () => {
-  const { client, command, allow, runtimeId } = await setup();
-  const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId, projectId: "a", canDelegate: false, config: { permissionMode: "auto" } });
+it("用户 @ 的搭档直接启动，不再问用户，模型自己选的搭档仍要问", async () => {
+  const { client, command, runtimeId, sessionId: plain } = await setup();
   await client.request({ type: "SavePartner", partner: { id: "p", name: "审查", runtimeId: command.targetRuntimeId, config: { modelId: "demo", options: { effort: "high" } } } });
+  expect((await client.request({ ...command, partnerId: "p" })).state).toBe("queued");
+  await client.request({ type: "SendTurn", sessionId: plain, text: "hello", partners: [{ id: "p", name: "审查" }] });
+  expect(await client.request({ ...command, delegationId: "mentioned", partnerId: "p" })).toMatchObject({ state: "running" });
+
+  const { id: sessionId } = await client.request({ type: "CreateSession", runtimeId, projectId: "a", canDelegate: false, config: { permissionMode: "auto" } });
   await client.request({ type: "SendTurn", sessionId, text: "hello", partners: [{ id: "p", name: "审查" }] });
-  const job = { ...command, sessionId, partnerId: "p" };
-  expect((await client.request(job)).state).toBe("queued");
-  await client.request({ type: "RemovePartner", partnerId: "p" });
-  await expect(client.request({ ...job, delegationId: "late" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
-  expect(await client.request({ ...allow, sessionId })).toMatchObject({ state: "running", canDelegate: false });
+  const edge = await client.request({ ...command, sessionId, partnerId: "p" });
+  expect(edge).toMatchObject({ state: "running", canDelegate: false });
+  expect(edge.permissionRequest).toBeUndefined();
 });

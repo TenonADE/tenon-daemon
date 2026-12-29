@@ -448,13 +448,16 @@ export class RemoteStore {
             AND json_extract(d.payload, '$.type') IN ('approval','question')
             AND CAST(json_extract(d.payload, '$.parentItemId') AS TEXT) = i.id)))
       ORDER BY i.rowid`);
+    const plan = this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'plan'
+      AND json_extract(payload, '$.parentItemId') = ?`);
     for (const sessionId of sessions) {
       for (const row of items.all(sessionId)) {
         const itemId = String(row.id);
         // Dialogs 在提交请求后同步代批，不把这两次提交之间的短暂状态推给 A。
         if (row.kind === "approval" && this.owner(sessionId).unattended) {
           const item = this.store.item(sessionId, itemId);
-          if (item?.type === "approval" && unattendedDecision(item.options)) continue;
+          // 退出计划不代批，照常上报。
+          if (item?.type === "approval" && unattendedDecision(item.options) && !plan.get(sessionId, item.parentItemId)) continue;
         }
         pending.push({ deviceId, sessionId, itemId, turnId: String(row.turn_id),
           kind: row.kind === "tool" ? "blocked" : String(row.kind), status: "pending", delegationId, rootSessionId });

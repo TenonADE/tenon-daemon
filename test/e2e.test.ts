@@ -420,9 +420,12 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   const { home, create, runtime } = await launch(driver);
   const { id } = await create();
   const cli = useCli(home);
-  expect(await cli("delegation", "status")).toEqual({ type: "GlobalDelegationTools", enabled: true });
+  expect(await cli("delegation", "status")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: false });
+  expect(await cli("delegation", "approval", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: true });
+  await cli("delegation", "approval", "off");
   await cli("delegation", "tools", "off");
-  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+  const tools = async () => (await cli("injections", id)).items.filter((i: { kind: string }) => i.kind === "mcpTool");
+  expect(await tools()).toEqual([]);
   const args = ["delegate", "--can-delegate", "false", "--from", id, "--runtime", runtime.id, "--project", "work", "--id", "id",
     "--notify", "none", "--model", "demo", "--option", "effort=high", "--permission-mode", "approval-required"];
   const payload = "逐字保留\n  task 🦊 \n";
@@ -441,9 +444,9 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   expect(result.canDelegate).toBe(false);
   await expect(cli("delegate", "--from", result.childSessionId, "--runtime", runtime.id, "--can-delegate", "true",
     "--task", "blocked")).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
-  expect(await cli("delegation", "tools", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true });
+  expect(await cli("delegation", "tools", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: false });
   expect(await cli("delegation", "tools", "off", "--session", id)).toMatchObject({ delegationToolsEnabled: false });
-  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+  expect(await tools()).toEqual([]);
 });
 
 it("CLI 可创建无人值守会话，关闭后新审批等待人工回答", async () => {
