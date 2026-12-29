@@ -15,7 +15,7 @@ import { readFrames } from "./frames.js";
 export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
 
 export class Client extends EventEmitter<{
-  hostCall: [RemoteHostCall]; plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]];
+  hostCall: [RemoteHostCall]; plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]]; deleted: [string[]];
   device: [Device]; partners: [Partner[]]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; routes: []; close: [];
 }> {
@@ -94,6 +94,8 @@ export class Client extends EventEmitter<{
       this.emit("panel", message);
     } else if (message.type === "ListChanged") {
       this.emit("list", message.list);
+    } else if (message.type === "SessionsDeleted" && this.features.sessionDeletion) {
+      this.emit("deleted", message.sessionIds);
     } else if (message.type === "RuntimeUpdated") {
       this.emit("runtime", message.runtime);
     } else if (message.type === "DeviceUpdated" && this.features.displaySettings) {

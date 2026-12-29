@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ContextRefreshItem, Turn, UsageUpdated } from "@tenonade/protocol";
+import type { ContextRefreshItem, SessionPlugin, Turn, UsageUpdated } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "../src/api/client.js";
 import { startDaemon } from "../src/api/server.js";
@@ -71,7 +71,8 @@ class Boss extends FakeRuntime {
   }
 }
 
-async function setup(collect: object = {}, contributes = true, driver = new Boss(), hooks = false) {
+async function setup(collect: object = {}, contributes = true, driver = new Boss(), hooks = false,
+  plugins: SessionPlugin[] = [{ pluginId: "boss", projectIds: ["work"] }]) {
   const daemon = await launch(driver);
   const { client, runtime, home, files } = daemon;
   const path = bossPlugin();
@@ -87,7 +88,7 @@ async function setup(collect: object = {}, contributes = true, driver = new Boss
   config(collect);
   const calls = () => readFileSync(join(data, "calls.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line))
     .filter(c => c.method === "context.collect");
-  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, plugins: [{ pluginId: "boss", projectIds: ["work"] }] });
+  const { id: root } = await client.request({ type: "CreateSession", runtimeId: runtime.id, plugins });
   const api = (client: Client) => {
     const snap = (sessionId = root) => client.request({ type: "GetSnapshot", sessionId });
     const turns = async (id = root) => (await snap(id)).entities.filter(e => e.type === "Turn");
@@ -520,13 +521,14 @@ it("换过上下文并聊过之后重启，仍能回读更早的历史，整理�
 });
 
 it("归档时连同下级回收空闲的原生会话，忙碌时拒绝，恢复后沿用原生会话", async () => {
-  const s = await setup();
+  // Domo 不能归档，这里测普通会话。
+  const s = await setup({}, true, new Boss(), false, []);
   await s.send("one");
   const child = await s.delegate("wait");
   await wait(() => expect(s.driver.inputs.at(-1)!.text).toContain("wait"));
   const run = async (id: string) => (await s.snap(id)).entities.findLast(e => e.type === "Run")!;
   const archive = () => s.client.request({ type: "UpdateSession", sessionId: s.root, archived: true });
-  await expect(archive()).rejects.toThrow();
+  await expect(archive()).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
   expect((await run(s.root)).status).toBe("running");
   await s.finish(child, "child result");
   await wait(() => expect(wakes(s)).toHaveLength(1));

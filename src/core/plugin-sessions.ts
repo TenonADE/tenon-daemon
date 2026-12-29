@@ -25,8 +25,9 @@ export async function readSession(core: Core, pluginId: string, command: GetSnap
   signal: AbortSignal) {
   const { store, links } = core;
   const { sessionId } = command;
-  const session = store.session(sessionId);
   const check = () => {
+    const session = store.find(sessionId);
+    if (!session) fail("PermissionDenied", "Session outside plugin scope");
     let owner = session;
     while (owner.parentSessionId) owner = store.session(owner.parentSessionId);
     const path = links.path(owner);

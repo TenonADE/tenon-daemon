@@ -67,6 +67,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingPartners = partners;
     flushPeers();
   }
+  const pendingDeleted = new Set<string>();
+  function sessionsDeleted(sessionIds: string[]) {
+    for (const id of sessionIds) pendingDeleted.add(id);
+    if (pendingDeleted.size) flushPeers();
+  }
   let scheduled = false;
   function flushPeers() {
     scheduled = false;
@@ -82,6 +87,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         const partners = pendingPartners;
         pendingPartners = undefined;
         if (!send({ type: "PartnersUpdated", partners })) return;
+      }
+      if (pendingDeleted.size) {
+        const [first, ...rest] = pendingDeleted;
+        pendingDeleted.clear();
+        if (first && !send({ type: "SessionsDeleted", sessionIds: [first, ...rest] })) return;
       }
       for (const [id, peer] of pending) {
         if (output.writableNeedDrain) return;
@@ -135,6 +145,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     watchPeers(false);
     peers.off("device", deviceChanged);
     core.store.lists.off("partners", partnersChanged);
+    core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
     clearInterval(routesTimer);
     for (const controller of requests.values()) controller.abort();
@@ -390,7 +401,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin",
+        peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
@@ -411,6 +422,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
       if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
+      if (features.sessionDeletion && !mcp) core.store.lists.on("deleted", sessionsDeleted);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });
       ready = true;
       if (features.heartbeat) {

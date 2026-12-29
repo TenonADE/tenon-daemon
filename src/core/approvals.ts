@@ -125,6 +125,15 @@ export class Approvals {
       .catch(err => this.logger.warn({ err, key }, "Remote approval escalation failed"));
   }
 
+  /** 会话永久删除时清理待审队列；跨机任务的代批转交回用户处理。 */
+  dropSessions(ids: Set<string>) {
+    for (const review of this.pending.values()) {
+      if (!ids.has(review.parentId) && !ids.has(review.childId)) continue;
+      if (review.remote) this.dismiss(review);
+      else this.pending.delete(review.approvalId);
+    }
+  }
+
   finish(turnId: string) {
     for (const review of this.pending.values()) if (review.turnId === turnId) this.dismiss(review);
   }

@@ -1,10 +1,11 @@
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
 import { readSessionImage } from "./session-images.js";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
-  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionItem,
+  ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, DeleteSession, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionDeleted, SessionItem,
   DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
@@ -215,7 +216,7 @@ export class Core {
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "PreviewHandoff", "ReadHistory",
             "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "ReadSessionImage", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
-            "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
+            "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "DeleteSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
       throw error;
@@ -369,7 +370,11 @@ export class Core {
         return result;
       }
       case "UpdateSession": {
-        this.checkOrganize(this.store.session(command.sessionId), command);
+        const target = this.store.session(command.sessionId);
+        if (command.archived === true && this.isSuperAgent(target)) {
+          fail("Forbidden", "Domo sessions cannot be archived");
+        }
+        this.checkOrganize(target, command);
         let targets = command.archived && this.archiveTargets(command.sessionId, command.stopBackground);
         if (targets && command.stopBackground) {
           await Promise.all(targets.filter(id => this.runs.live.get(id)?.native.background).map(id =>
@@ -402,6 +407,7 @@ export class Core {
         }
         return result;
       }
+      case "DeleteSession": return this.deleteSession(request, command);
       case "UpdateGroup": {
         if (command.list === "sessions") return this.store.updateGroup(request, command);
         const result = { type: "Ok" } as const;
@@ -584,6 +590,118 @@ export class Core {
         return result;
       }
       default: fail("UnsupportedCommand", `Unsupported command: ${command.type}`);
+    }
+  }
+
+  private isSuperAgent(session: Session) {
+    if (session.topicOf || session.readOnly) return false;
+    if (this.plugins.coordinates(session.plugins)) return true;
+    try {
+      return this.runs.superAgent(session);
+    } catch {
+      return false;
+    }
+  }
+
+  /** 永久删除 Domo：停止本机进行中工作、原子删库并清理专属目录与内置插件数据。 */
+  private async deleteSession(request: Request, { sessionId }: DeleteSession): Promise<SessionDeleted> {
+    const target = this.store.session(sessionId);
+    if (!this.isSuperAgent(target)) fail("Forbidden", "Only Domo sessions can be deleted");
+    const home = dirname(this.runs.config);
+    const agentRoot = resolve(home, "agents");
+    const scratchPath = this.store.scratchProjects().find(project => project.id === "scratch:" + sessionId)?.path;
+    const held = new Set<string>();
+    const collectIds = () => this.store.sessionTree(sessionId).map(row => row.id);
+    try {
+      let ids: string[] = [];
+      // 反复停止直到本机待删集合不再新增子会话，确保无残留轮次或后台进程。
+      for (let round = 0; round < 4; round++) {
+        ids = collectIds();
+        const idSet = new Set(ids);
+        const newlyHeld = ids.filter(id => !held.has(id));
+        if (round > 0 && !newlyHeld.length) break;
+        for (const id of newlyHeld) {
+          this.opening.get(id)?.abort();
+          this.opening.set(id, new AbortController());
+          held.add(id);
+          this.cancelling.add(id);
+          this.store.work.mute(id);
+          this.titles.get(id)?.cancel();
+          const active = this.runs.live.get(id)?.active;
+          if (active) active.mute = true;
+        }
+        const launches = [...this.launching.values()].filter(({ command }) => {
+          const owner = this.store.work.find(command.sessionId, command.delegationId)?.takenOverBy ?? command.sessionId;
+          return idSet.has(owner) || idSet.has(command.sessionId);
+        });
+        for (const launch of launches) launch.controller.abort();
+        this.approvals.dropSessions(idSet);
+
+        // 自底向上取消运行中的轮次与对话框，并关闭全部原生进程（含后台命令）。
+        await Promise.allSettled([...ids].reverse().map(async id => {
+          const live = this.runs.live.get(id);
+          if (!live) return;
+          const active = live.active;
+          if (active) {
+            if (active.hook) active.hook.abort();
+            else {
+              active.cancel ??= live.native.cancelTurn(active.turn.id, this.shutdown.signal);
+              await active.cancel.catch(() => {});
+            }
+            active.dialogs.close();
+          }
+          if (live.backgroundDialogs) {
+            for (const dialogs of new Set(live.backgroundDialogs.values())) dialogs.close();
+          }
+        }));
+        await Promise.allSettled([
+          ...launches.map(launch => launch.result),
+          ...[...idSet].map(id => this.notifying.get(id)).filter((p): p is Promise<void> => !!p),
+        ]);
+        await Promise.allSettled(ids.map(async id => {
+          const live = this.runs.live.get(id);
+          if (!live) return;
+          this.runs.live.delete(id);
+          await live.native.close().catch(() => this.logger.warn({ sessionId: id }, "Close deleted session run failed"));
+        }));
+        // 停止后若本机集合无新增，则结束停止阶段。
+        if (collectIds().every(id => idSet.has(id))) break;
+      }
+
+      const finalIds = collectIds();
+      const { result, removedScratchIds } = this.store.deleteSessions(request, finalIds);
+
+      const safeRemove = (path: string, label: string, recursive: boolean) => {
+        try {
+          rmSync(path, { recursive, force: true });
+        } catch (err) {
+          this.logger.warn({ err, sessionId, path }, `Remove deleted Domo ${label} failed`);
+        }
+      };
+
+      // 先清理 Domo 的内置插件私有数据（私有记忆目录与任务账本文件），再按引用情况清理专属工作目录。
+      // 三处各自独立容错，确保事务提交后不互相阻断，也不向客户端返回假失败。
+      const memoryDir = join(home, "plugin-data", "memory", "agents", hash("sha256", JSON.stringify(sessionId)));
+      safeRemove(memoryDir, "memory directory", true);
+      const ledgerFile = join(home, "plugin-data", "super-agent", hash("sha256", sessionId) + ".json");
+      safeRemove(ledgerFile, "ledger file", false);
+
+      // 仅在确认不再被剩余会话（例如独立分叉对话）引用时删除 Domo 专属目录，绝不触碰任何 git 仓库或 worktree。
+      if (removedScratchIds.has("scratch:" + sessionId)) {
+        const agentDir = scratchPath && dirname(resolve(scratchPath)) === agentRoot
+          ? resolve(scratchPath)
+          : join(agentRoot, sessionId);
+        if (dirname(agentDir) === agentRoot) {
+          safeRemove(agentDir, "agent directory", true);
+        }
+      }
+
+      return result;
+    } finally {
+      for (const id of held) {
+        this.opening.delete(id);
+        this.cancelling.delete(id);
+      }
     }
   }
 

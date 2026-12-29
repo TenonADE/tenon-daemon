@@ -139,6 +139,14 @@ export class Attachments {
     for (const { id } of attachments) this.db.prepare("UPDATE attachments SET sent = 1 WHERE id = ?").run(id);
   }
 
+  /** 删除已经从数据库移除的附件磁盘文件与未完成分片，单个失败不影响其余清理。 */
+  remove(ids: string[]) {
+    for (const id of ids) {
+      try { rmSync(join(this.root, id), { recursive: true, force: true }); } catch {}
+      try { rmSync(join(this.root, id + ".part"), { force: true }); } catch {}
+    }
+  }
+
   clean(now = Date.now()) {
     if (!statSync(this.root, { throwIfNoEntry: false })) return;
     for (const entry of readdirSync(this.root)) {

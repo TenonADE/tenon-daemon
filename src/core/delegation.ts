@@ -105,9 +105,10 @@ export class Delegations {
     const local = this.path(session);
     const path: SessionRef[] = local.map(sessionId => ({ deviceId, sessionId }));
     let root = local.length === 1 ? session : this.store.session(local[0]!);
-    // 分叉是独立会话，继承来源限制，不新增委派层。
+    // 分叉是独立会话，继承来源限制，不新增委派层。来源会话已被永久删除时在此截断。
     while (root.forkedFrom) {
-      const source = this.store.session(root.forkedFrom.sessionId);
+      const source = this.store.find(root.forkedFrom.sessionId);
+      if (!source) break;
       const chain = this.path(source);
       path.unshift(...chain.slice(0, -1).map(sessionId => ({ deviceId, sessionId })));
       root = this.store.session(chain[0]!);

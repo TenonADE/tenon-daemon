@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -975,21 +976,27 @@ it("插话送达不明时不重发，保持未送达", async () => {
   expect(wakes(driver)).toEqual([]);
 });
 
-it("主对话归档时话题跟着隐藏，自身不变；话题在忙时主对话不能归档", async () => {
-  const { client, main, open, sessions, start, finish, handBack } = await setup();
+it("主对话禁止归档，话题各自归档与恢复不受影响；历史已归档主对话可随交回恢复", async () => {
+  const { client, files, main, open, sessions, start, finish, handBack } = await setup();
   const a = await open(), b = await open();
   const archive = (sessionId: string, archived = true) => client.request({ type: "UpdateSession", sessionId, archived });
   await archive(b.id);
   expect(await sessions()).toEqual(expect.arrayContaining([main.id, a.id]));
   expect(await sessions()).not.toContain(b.id);
   await start(a.id, "wait");
-  await expect(archive(main.id)).rejects.toMatchObject(error("SessionBusy"));
+  await expect(archive(main.id)).rejects.toMatchObject(error("Forbidden"));
   await finish(a.id);
-  await archive(main.id);
+  await expect(archive(main.id)).rejects.toMatchObject(error("Forbidden"));
+  // 历史旧数据里已归档的主对话，话题交回或恢复时仍可回到列表，单独归档的话题不受影响。
+  const db = new DatabaseSync(files.database);
+  try {
+    db.prepare("UPDATE sessions SET payload = json_set(payload, '$.archived', json('true')) WHERE id = ?").run(main.id);
+  } finally {
+    db.close();
+  }
   expect(await sessions()).toEqual([]);
   const all = (await client.request({ type: "ListSessions", includeArchived: true })).sessions;
   expect(all.find(s => s.id === a.id)).not.toHaveProperty("archived");
-  // 在隐藏的话题里继续聊，它和主对话一起回到列表，单独归档的不受影响。
   await handBack(a.id);
   expect((await sessions()).sort()).toEqual([main.id, a.id].sort());
 });
@@ -1113,7 +1120,7 @@ it("默认只给话题提问，参数错误说明全部限制，未处理时不�
 });
 
 it("待答卡跨轮次、归档和重启保留，接着开的新话题不带卡，CLI 可部分回答并附言", async () => {
-  const { open, driver, start, ask, sessions, client, idle, restart, home, main } = await setup();
+  const { open, driver, start, ask, sessions, client, idle, restart, home } = await setup();
   const { id: sessionId } = await open();
   const { id: turnId } = await start(sessionId, "wait");
   const card = await ask(sessionId);
@@ -1123,9 +1130,9 @@ it("待答卡跨轮次、归档和重启保留，接着开的新话题不带卡�
   Object.assign(driver.native, { readSuggestion: suggestion });
   expect(await client.request({ type: "SuggestInput", sessionId, turnId })).toEqual({ type: "InputSuggestion" });
   expect(suggestion).not.toHaveBeenCalled();
-  await client.request({ type: "UpdateSession", sessionId: main.id, archived: true });
+  await client.request({ type: "UpdateSession", sessionId, archived: true });
   expect(await sessions()).not.toContain(sessionId);
-  await client.request({ type: "UpdateSession", sessionId: main.id, archived: false });
+  await client.request({ type: "UpdateSession", sessionId, archived: false });
   const next = await open({ continueFrom: sessionId, archivePrevious: true });
   expect(await sessions()).not.toContain(sessionId);
   const after = await restart();

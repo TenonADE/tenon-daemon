@@ -13,7 +13,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
   topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
-  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false,
+  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false, sessionDeletion: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -22,7 +22,7 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
   displaySettings: true, logManagement: true, logExport: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
-  projectAvatars: true, partners: true, favoriteModels: true, projectPlugins: true, proxySettings: true };
+  projectAvatars: true, partners: true, favoriteModels: true, projectPlugins: true, proxySettings: true, sessionDeletion: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
   return command.type === "Delegate" && (command.targetPeerId !== undefined || command.base !== undefined ||
@@ -137,6 +137,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
       command.type === "ListSessions" && (command.includeArchived || command.subscribe) ||
       command.type === "ListProjects" && command.subscribe)) {
     fail("PeerUnsupported", "Upgrade the daemon to support session management");
+  }
+  if (command.type === "DeleteSession" && !features.sessionDeletion) {
+    fail("PeerUnsupported", "Upgrade the daemon to delete Domo sessions");
   }
   if (!features.sessionOrganization && (command.type === "UpdateGroup" ||
       command.type === "UpdateSession" && (command.pin !== undefined || command.snoozedUntil !== undefined || command.group !== undefined) ||
