@@ -131,6 +131,14 @@ it("Bash 在项目内保持目录，离开项目和子 agent 都复位，退出�
   expect((await call("Bash", { command: "true" })).text).toBe("(Bash completed with no output)");
 });
 
+it("Bash 退出后才到的输出不丢，也不影响所在的目录", async () => {
+  const { cwd, call } = tools();
+  mkdirSync(join(cwd, "sub"));
+  expect(await call("Bash", { command: "cd sub; echo out; echo bad >&2; (sleep 0.2; echo late; echo worse >&2) & exit 3" }))
+    .toMatchObject({ text: "Exit code 3\nout\nbad\nlate\nworse", detail: { exitCode: 3 } });
+  expect((await call("Bash", { command: "pwd" })).text).toBe(join(cwd, "sub"));
+});
+
 it("Grep 支持三种输出、上下文和分页，Glob 按项目路径匹配", async () => {
   const { cwd, call, root } = tools();
   put(join(cwd, "src/a.ts"), "one\ntwo\nthree\ntwo\n");
