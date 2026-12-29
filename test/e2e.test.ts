@@ -294,11 +294,11 @@ it("CLI 按整份配置创建、沿用、替换和清空，拒绝未声明的权
   expect((await cli("session", "list")).sessions[0].config).toEqual(session.config);
   expect((await cli("send", session.id, "two", "--permission-mode", "approval-required", "--no-plan")).config)
     .toEqual({ permissionMode: "approval-required", planMode: false });
-  expect((await cli("send", session.id, "three", "--reset-config")).config).toEqual({});
+  expect((await cli("send", session.id, "three", "--reset-config")).config).toEqual({ permissionMode: "auto" });
   const snapshot = await client.request({ type: "GetSnapshot", sessionId: session.id });
-  expect(snapshot.entities[0]).toMatchObject({ config: {} });
+  expect(snapshot.entities[0]).toMatchObject({ config: { permissionMode: "auto" } });
   expect(snapshot.entities.filter(entity => entity.type === "Turn").map(turn => turn.config))
-    .toEqual([session.config, { permissionMode: "approval-required", planMode: false }, {}]);
+    .toEqual([session.config, { permissionMode: "approval-required", planMode: false }, { permissionMode: "auto" }]);
 });
 
 it("CLI 支持多选加自由输入，校验选项和题目归属", async () => {
@@ -420,9 +420,12 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   const { home, create, runtime } = await launch(driver);
   const { id } = await create();
   const cli = useCli(home);
-  expect(await cli("delegation", "status")).toEqual({ type: "GlobalDelegationTools", enabled: true });
+  expect(await cli("delegation", "status")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: false });
+  expect(await cli("delegation", "approval", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: true });
+  await cli("delegation", "approval", "off");
   await cli("delegation", "tools", "off");
-  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+  const tools = async () => (await cli("injections", id)).items.filter((i: { kind: string }) => i.kind === "mcpTool");
+  expect(await tools()).toEqual([]);
   const args = ["delegate", "--can-delegate", "false", "--from", id, "--runtime", runtime.id, "--project", "work", "--id", "id",
     "--notify", "none", "--model", "demo", "--option", "effort=high", "--permission-mode", "approval-required"];
   const payload = "逐字保留\n  task 🦊 \n";
@@ -441,9 +444,9 @@ it("CLI 委派从标准输入保留原文，按 ID 重试、查树与取消，�
   expect(result.canDelegate).toBe(false);
   await expect(cli("delegate", "--from", result.childSessionId, "--runtime", runtime.id, "--can-delegate", "true",
     "--task", "blocked")).rejects.toMatchObject({ detail: { code: "DelegationNotAllowed" } });
-  expect(await cli("delegation", "tools", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true });
+  expect(await cli("delegation", "tools", "on")).toEqual({ type: "GlobalDelegationTools", enabled: true, requireApproval: false });
   expect(await cli("delegation", "tools", "off", "--session", id)).toMatchObject({ delegationToolsEnabled: false });
-  expect((await cli("injections", id)).totalEstimatedTokens).toBe(0);
+  expect(await tools()).toEqual([]);
 });
 
 it("CLI 可创建无人值守会话，关闭后新审批等待人工回答", async () => {
@@ -489,11 +492,7 @@ it("CLI 只从 stdin 配对，双向开关独立，跨机派发默认不拉取�
   const grant = (...args: string[]) => cli("peer", "grant", ...args, "--", source);
   expect(await grant()).toMatchObject({ enabled: true, access: "full" });
   await grant("--enabled", "false");
-  await grant("--project", "other", "--access", "read-only");
-  expect(await grant("--project", "match", "--access", "collaborate")).toMatchObject({ enabled: false });
-  expect(await grant("--access", "full")).toMatchObject({ enabled: false, projectOverrides: [
-    { projectId: "other", access: "read-only" }, { projectId: "match", access: "collaborate" },
-  ] });
+  expect(await grant()).toMatchObject({ enabled: false });
   await grant("--enabled", "true");
   vi.stubEnv("TENON_HOME", a.home);
   await cli("peer", "enable", "--", peerId);
@@ -501,8 +500,8 @@ it("CLI 只从 stdin 配对，双向开关独立，跨机派发默认不拉取�
   expect((await cli("peer", "list")).peers).toMatchObject([{ peerId, state: "online" }]);
   const requests = vi.spyOn(a.daemon.peers, "request");
   expect((await targets()).targets).toMatchObject([
-    { projectId: "match", access: "collaborate", runtime: { id: runtimeId } },
-    { projectId: "other", access: "read-only" },
+    { projectId: "match", access: "full", runtime: { id: runtimeId } },
+    { projectId: "other", access: "full" },
   ]);
   expect(requests.mock.calls[0]![1]).not.toHaveProperty("base");
   await expect(cli("delegate", "--from", sessionId, "--runtime", runtimeId, "--peer", peerId, "--branch", "missing",

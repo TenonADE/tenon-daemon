@@ -1,15 +1,13 @@
 import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
-import { higherPermission } from "@tenonade/protocol";
 import type {
   AskQuestions, OpenTopic, ProposeTopics, Request, SendTurn, Session, SubmitTopic, TopicProposalItem, TopicProposalRef, TopicResultItem,
 } from "@tenonade/protocol";
-import type { RuntimeSession } from "../runtime/driver.js";
 import { requireConfig } from "../runtime/registry.js";
 import type { NewEvent } from "../storage/store.js";
 import { collectContext, contextBudget } from "./context.js";
-import { delegatedTitle, permission } from "./delegation.js";
+import { delegatedTitle } from "./delegation.js";
 import { checkCancelled, fail, isNotLoggedIn, RequestError } from "./errors.js";
 import { capture, saveOpened, type Opened } from "./fork.js";
 import { tenonEvent } from "./history.js";
@@ -103,27 +101,20 @@ export class Topics {
     const { at, proposal, archivePrevious } = command;
     const runtimeId = command.runtimeId ?? main.runtimeId;
     const remote = command.runtimeId === undefined ? main.remote : undefined;
-    const { permissionMode } = main.config;
-    const config = command.config ??
-      (runtimeId === main.runtimeId && remote === main.remote ? main.config : { ...(permissionMode && { permissionMode }) });
     const title = proposal ? this.proposed(main.id, proposal).topic.title : command.title;
     const session: Session = {
-      type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: main.projectId, runtimeId, config, topicOf: main.id,
+      type: "Session", kind: "main", readOnly: false, id: randomUUID(), projectId: main.projectId, runtimeId, config: command.config ?? {}, topicOf: main.id,
       canDelegate: false, unattended: false, plugins: main.plugins!.filter(binding => !runs.plugins.coordinates([binding])),
       ...(remote && { remote }), ...(title && { title, titleSource: proposal ? "delegation" : "user" }),
     };
     const runtime = await runs.discover(session, signal);
-    requireConfig(runtime, config);
-    const mainRuntime = runs.live.get(main.id)?.runtime ?? await runs.discover(main, signal);
-    // 打开期间用户可能调整主对话的档位，每次都读当前的配置和实际档位。
-    const check = (native?: RuntimeSession) => {
-      const live = runs.live.get(main.id);
-      const mainMode = permission(live?.runtime ?? mainRuntime, store.session(main.id).config, live?.native);
-      if (proposal && higherPermission(mainMode, permission(runtime, config, native))) {
-        fail("PermissionDenied", "A proposed topic cannot exceed the permission mode of its Domo");
-      }
-    };
-    check();
+    if (!command.config) {
+      // 换了 Agent 只带权限，它没有这一档时用默认的。
+      const { permissionMode } = main.config;
+      if (runtimeId === main.runtimeId && remote === main.remote) session.config = main.config;
+      else if (permissionMode && runtime.capabilities.permissionModes.includes(permissionMode)) session.config = { permissionMode };
+    }
+    requireConfig(runtime, session.config);
     const drafts: NewEvent[] = [];
     let opened: Opened;
     // 记忆和任务清单以话题的身份收集，和它平时读取时一样只读。
@@ -147,8 +138,6 @@ export class Topics {
     } else opened = { live: await runs.open(session, signal, { runtime }) };
     try {
       checkCancelled(signal);
-      // 从这里到写库保持同步，档位不会在检查之后再变。
-      check(opened.live.native);
       const others: { sessionId: string; drafts: NewEvent[] }[] = [];
       if (previous && archivePrevious) {
         others.push({ sessionId: previous.id, drafts: [{ type: "SessionUpdated", session: { ...store.session(previous.id), archived: true } }] });

@@ -102,12 +102,12 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const { references, remoteReferences } = live.active?.turn ?? {};
   const elsewhere = (id: string) => remoteReferences?.some(ref => ref.sessionId === id);
   const mentioned = (id: string) => references?.includes(id) || elsewhere(id);
-  if (command.type === "ReadReference" || command.type === "ReplyToReference") {
+  if (command.type === "ReadReference") {
     const tools = runs.available(parent, live);
     if ((live.references || tools !== "off") && mentioned(command.sessionId)) {
-      return core.reference(live, command, signal);
+      return core.reference(live, command);
     }
-    if (command.type === "ReplyToReference" || tools !== "on") deny();
+    if (tools !== "on") deny();
     return readManaged(core, parent, command, signal);
   }
   if (command.type === "SubmitResult") {
@@ -120,7 +120,6 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.sessionId !== sessionId || !coordinator) deny();
     return;
   }
-  if ((command.type === "SendTurn" || command.type === "SteerTurn") && (command.answers || command.partners)) deny();
   if (command.type === "AskQuestions") {
     if (command.sessionId !== sessionId || !live.questionCards) deny();
     return;
@@ -144,9 +143,32 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
       computers: result.computers.map(computer => ({ ...computer,
         projects: computer.projects.filter(({ id }) => manages(computer.peerId, id)) })).filter(c => c.projects.length) }));
   }
+  const inside = (session: Session, explain = false) => {
+    // 总管自己的目录不算负责的项目，但它可以读自己。
+    if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
+    while (session.parentSessionId) session = store.session(session.parentSessionId);
+    const path = store.delegationPath(session, true, explain ? sessionId : undefined);
+    // 话题是独立委派树的根，主对话通过 topicOf 管理这棵树。
+    return path.includes(sessionId) || coordinator && store.session(path[0]!).topicOf === sessionId;
+  };
+  // 自己和派活给自己的各级会话，含换 Agent 前后的。
+  const above = (id: string) => store.delegationPath(parent, true).includes(id) || core.links.path(parent).includes(id);
+  if (command.type === "SendSessionMessage") {
+    const { sessionId: target } = command;
+    if (elsewhere(target)) fail("ReadOnlySession", "This session is on another computer and is read-only. Ask the user to reply there.");
+    if (above(target)) {
+      fail("DelegationCycle", "That is you or the session that gave you this work. Put your questions and results in your final reply");
+    }
+    if (tools !== "off" && inside(store.session(target), true)) return;
+    if (!runs.canMessage(parent, live)) deny();
+    const recipient = runs.recipient(parent, target) ??
+      fail("PermissionDenied", "You can only message sessions the user mentioned, that messaged you, or that you delegated to");
+    command.sessionId = recipient;
+    return;
+  }
   if (tools === "off") deny();
   if (command.type === "DecideAgentApproval") {
-    if (!live.approval || !runs.approvalEnabled(parent)) deny();
+    if (!live.approval || runs.asks(parent)) deny();
     return core.approvals.decide(parent, command);
   }
   const quotaRequestId = command.type === "ListDelegationTargets" ? quotaPrefix + randomUUID() : undefined;
@@ -155,14 +177,6 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     const result = await remoteTargets(core, { type: "ListDelegationTargets", sessionId, peerId, sourceProjectId }, signal, true, quotaRequestId);
     if (runs.live.get(sessionId) !== live || live.native.alive === false || !runs.enabled(parent)) deny();
     return result;
-  };
-  const inside = (session: Session, explain = false) => {
-    // 总管自己的目录不算负责的项目，但它可以读自己。
-    if (session.projectId !== parent.projectId && !allowed(session.projectId)) return false;
-    while (session.parentSessionId) session = store.session(session.parentSessionId);
-    const path = store.delegationPath(session, true, explain ? sessionId : undefined);
-    // 话题是独立委派树的根，主对话通过 topicOf 管理这棵树。
-    return path.includes(sessionId) || coordinator && store.session(path[0]!).topicOf === sessionId;
   };
   switch (command.type) {
     case "ListDelegationTargets": {
@@ -260,20 +274,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     case "Subscribe":
       if (!inside(store.session(command.sessionId), true)) deny();
       return;
-    case "SendTurn":
-    case "SteerTurn":
     case "CancelSession":
-      if (store.delegationPath(parent, true).includes(command.sessionId) || core.links.path(parent).includes(command.sessionId)) {
-        if (command.type === "CancelSession") deny();
-        fail("DelegationCycle", "Cannot send work back to yourself or an ancestor");
-      }
-      if (command.type === "SendTurn" && command.config || command.type !== "CancelSession" &&
-          (command.references || command.remoteReferences || command.attachments)) deny();
-      // 引导时加入的引用没有 session_reference 可用，回复改由 send_message 送出。
-      if (command.type === "SendTurn" && !live.references && mentioned(command.sessionId) &&
-          (elsewhere(command.sessionId) || !inside(store.session(command.sessionId)))) {
-        return core.reference(live, { type: "ReplyToReference", sessionId: command.sessionId, text: command.text }, signal);
-      }
+      if (above(command.sessionId)) deny();
       if (!inside(store.session(command.sessionId), true)) deny();
       return;
     default: deny();

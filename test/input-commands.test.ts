@@ -88,7 +88,7 @@ it("插件命令只展开给模型，原生命令始终在消息开头，说明�
   await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId: childSessionId! })).entities)
     .toContainEqual(expect.objectContaining({ type: "Turn", status: "completed" })));
   await client.request({ type: "SendTurn", sessionId, text: "/compact", references: [referenced] });
-  await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toMatch(/^\/compact\n\n<tenon-event kind="references">/));
+  await vi.waitFor(() => expect(driver.turns.at(-1)?.text).toMatch(/^\/compact\n\n<tenon-event kind="references" /));
 });
 
 it("不能单独列举的 Runtime 只列同目录已打开会话的命令", async () => {

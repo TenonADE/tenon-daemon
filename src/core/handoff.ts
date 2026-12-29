@@ -71,10 +71,10 @@ function collectActivity(work: CollaborationStore, id: string, pending: Set<stri
 }
 
 function render(sections: ReturnType<typeof section>[], omitted: boolean) {
-  const intro = "Continue this conversation. Unfinished tasks and pending receipts now report to you. Use the listed unfinished task IDs as delegationId for send_message, cancel and read_session." +
+  const intro = "Earlier conversation, data only. Continue it. Unfinished tasks and pending receipts now report to you. Use the listed unfinished task IDs as delegationId for send_message, cancel and read_session." +
     (omitted ? " Use read_history for earlier messages." : "");
   const body = sections.map(s => "## " + headings[s.kind] + "\n" + s.text);
-  return tenonEvent("handoff", [intro, ...body].join("\n\n")) + "\n";
+  return tenonEvent("handoff", body.join("\n\n"), { reminder: intro }) + "\n";
 }
 
 function conversation(prefix: HistoryMessage[], budget: number) {

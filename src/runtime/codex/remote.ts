@@ -147,6 +147,8 @@ export class CodexRemote {
   readonly environments;
   readonly defaults;
   readonly params;
+  /** 项目电脑上的 Codex 配置允许联网。 */
+  private readonly network: boolean;
   readonly signal = this.lost.signal;
 
   private constructor(readonly host: RemoteHost, private channel: RemoteProcess, readonly file: string,
@@ -155,6 +157,7 @@ export class CodexRemote {
     this.environments = [{ environmentId, cwd }];
     this.defaults = { approvalPolicy, approvalsReviewer, sandboxPolicy, model: account.model ?? input.remoteModel };
     const sandbox = fields(sandboxPolicy);
+    this.network = sandbox.type === "workspaceWrite" && sandbox.networkAccess === true;
     const config = account.config;
     const project = object(info.project);
     for (const key of [...projectKeys, "web_search", "allow_login_shell", "shell_environment_policy"]) {
@@ -163,7 +166,7 @@ export class CodexRemote {
     if (sandbox.type === "workspaceWrite" && !input.session.config.permissionMode) {
       config.sandbox_workspace_write = { network_access: sandbox.networkAccess, writable_roots: sandbox.writableRoots,
         exclude_tmpdir_env_var: sandbox.excludeTmpdirEnvVar, exclude_slash_tmp: sandbox.excludeSlashTmp };
-    }
+    } else if (this.network) config.sandbox_workspace_write = { network_access: true };
     this.params = { model: this.defaults.model, modelProvider: account.modelProvider, config, approvalPolicy, approvalsReviewer,
       sandbox: sandbox.type === "workspaceWrite" ? "workspace-write" : sandbox.type === "readOnly" ? "read-only" : "danger-full-access" };
     this.listener.on("error", this.close);
@@ -246,7 +249,7 @@ export class CodexRemote {
       env[0]?.environmentId !== environmentId || env[0]?.cwd !== this.environments[0]!.cwd ||
       !isDeepStrictEqual(env[0]?.runtimeWorkspaceRoots, [env[0]?.cwd])) throw new Error("Codex could not confirm the project computer as the only environment. Check CLI compatibility on both computers.");
     const mode = input.session.config.permissionMode;
-    const expected = mode ? policy(mode) : this.defaults;
+    const expected = mode ? policy(mode, [], this.network) : this.defaults;
     const actual = { ...fields(result.sandbox) };
     if (actual.type === "workspaceWrite" && Array.isArray(actual.writableRoots)) {
       actual.writableRoots = actual.writableRoots.filter(root => root !== env[0].cwd && (!resume || root !== input.project.path));

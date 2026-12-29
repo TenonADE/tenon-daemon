@@ -94,6 +94,15 @@ it("未信任层不传，工作区网络和可写目录按 A 生效，审批被�
     sandboxPolicy: { type: "workspaceWrite", networkAccess: true, writableRoots: ["/extra"] } });
 });
 
+it("选了自动档也沿用 A 的联网设置", async () => {
+  const f = fixture();
+  f.marker("workspace");
+  const { session } = await f.open({ permissionMode: "auto" });
+  expect(f.requests("thread/start")[0].config).toMatchObject({ sandbox_workspace_write: { network_access: true } });
+  await run(session, "deny");
+  expect(f.requests("turn/start")[0]).toMatchObject({ sandboxPolicy: { type: "workspaceWrite", networkAccess: true } });
+});
+
 it("额外技能目录只列 A 项目启用的技能，保留项目说明", async () => {
   const f = fixture();
   f.marker("skills");

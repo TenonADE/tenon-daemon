@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  decodeCommand, type Command, type CommandResult, type Device, type PeerAccess, type PeerStreamData, type PeerTarget,
+  decodeCommand, type Command, type CommandResult, type Device, type PeerStreamData, type PeerTarget,
   type RegisterPeerTarget, type Request, type StreamEnd,
 } from "@tenonade/protocol";
 import { parsePairingLink } from "@tenonade/protocol/connection";
@@ -33,7 +33,7 @@ type Link = {
 const upgradeDelays = [30_000, 60_000, 120_000, 300_000];
 
 export type PeerHandler = (
-  caller: { sourcePeerId: string; access: PeerAccess; agentApproval: boolean; backgroundTasks?: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
+  caller: { sourcePeerId: string; agentApproval: boolean; backgroundTasks?: boolean }, request: Request, signal: AbortSignal, sink: FrameSink,
   streams: Subscriptions,
 ) => Promise<CommandResult>;
 

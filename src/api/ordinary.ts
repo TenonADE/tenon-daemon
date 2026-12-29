@@ -77,23 +77,10 @@ export function ordinaryMessage(message: Message, store: Core["store"]): Message
   return { ...message, event: { ...event, delta: "", outputOmitted: true } };
 }
 
-// 可否同意只看本连接实际交付的审批材料，客户端不能通过绕开按钮同意不完整的操作。
+// 材料没给全的审批照实标明，由用户决定要不要同意。
 export function ordinaryChannel(store: Core["store"]) {
-  const complete = new Set<string>();
-  const approval = (session: string, id: string) => JSON.stringify(["approval", session, id]);
-  const delegation = (session: string, id: string) => JSON.stringify(["delegation", session, id]);
   function check(sessionId: string, item: SessionItem, truncated: string[] = []): SessionItem {
-    if (item.type !== "approval" && item.type !== "delegation") return item;
-    if (item.type === "delegation") {
-      const key = delegation(sessionId, item.delegation.id);
-      if (!item.delegation.permissionRequest || item.delegation.permissionRequest.decision || truncated.includes(item.id)) {
-        complete.delete(key);
-      } else complete.add(key);
-      return item;
-    }
-    const key = approval(sessionId, item.id);
-    complete.delete(key);
-    if (item.status !== "pending") return item;
+    if (item.type !== "approval" || item.status !== "pending") return item;
     const tool = store.item(sessionId, item.parentItemId);
     if (item.detailsOmitted || truncated.includes(item.id) || truncated.includes(item.parentItemId) ||
         tool?.type !== "tool" || tool.command !== tool.command?.replace(media, "[media]") ||
@@ -101,17 +88,12 @@ export function ordinaryChannel(store: Core["store"]) {
         tool.content.some(block => block.type === "diff" && !item.diffs?.length)) {
       return { ...item, detailsOmitted: true };
     }
-    complete.add(key);
     return item;
   }
   return {
     restrict(command: Command) {
       // 其余附件、插件、目录以及远程执行命令由 requireFeatures 统一限制。
-      // 开启自动放行会立即批准未决操作，包括普通中转未展示完整的材料。
-      if (command.type === "ReadAvatar" || (command.type === "SetSuperAgentSettings" && command.avatar !== undefined) ||
-          (command.type === "SetUnattended" && command.enabled) || (command.type === "CreateSession" && command.unattended) ||
-          (command.type === "DecideApproval" && command.decision.startsWith("allow") && !complete.has(approval(command.sessionId, command.approvalId))) ||
-          (command.type === "DecideDelegation" && command.decision !== "deny" && !complete.has(delegation(command.sessionId, command.delegationId)))) {
+      if (command.type === "ReadAvatar" || (command.type === "SetSuperAgentSettings" && command.avatar !== undefined)) {
         fail("RelayRestricted", "This operation requires a direct connection or full relay");
       }
     },

@@ -10,7 +10,7 @@ import type { LiveRun, Runs } from "./runs.js";
 // 原生端成功打开后才切换投影。旧会话在提交前一直可用。传 context 时开全新的原生会话，没有 item 就不留整理记录。
 export async function changeRun(
   runs: Runs, links: Delegations, origin: Session, command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins,
-  signal: AbortSignal, request?: Request, references = false, context?: Partial<NewContext>, partners?: string[],
+  signal: AbortSignal, request?: Request, references = false, context?: Partial<NewContext>, partners?: string[], addressed?: boolean,
 ) {
   const { store } = runs;
   const { id } = origin;
@@ -31,8 +31,7 @@ export async function changeRun(
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关或 @ 搭档才强制要求注入。
   const requireTools = command.type === "SetDelegationTools" && !!request && tools === "on" || !!partners;
-  const refresh = current ? (references && !current.references) || runs.toolsChanged(session, current) ||
-    ((requireTools || current.tools !== "unavailable") && current.tools !== tools) : requireTools;
+  const refresh = current ? runs.outdated(session, current, tools, { references, required: requireTools, addressed, preference }) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   const drafts: NewEvent[] = [];
   let live: LiveRun | undefined;
@@ -46,7 +45,7 @@ export async function changeRun(
       if (saved?.runId === previous.id) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references, partners });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references, partners, addressed });
     }
     checkCancelled(signal);
     if (store.session(id).unattended !== origin.unattended) fail("SessionBusy", "Unattended mode changed during Run setup");

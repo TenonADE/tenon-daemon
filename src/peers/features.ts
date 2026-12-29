@@ -116,7 +116,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to support " + command.type);
   }
   if (!features.sessionCollaboration && (
-    ["ReadReference", "ReplyToReference", "DecideDelegation"].includes(command.type) ||
+    ["ReadReference", "SendSessionMessage", "DecideDelegation"].includes(command.type) ||
     message?.references ||
     (command.type === "Delegate" || command.type === "ListDelegationTargets") && command.sourceProjectId ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.projectIds) ||

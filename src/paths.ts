@@ -9,7 +9,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
-  decodeCommand, decodeEntity, decodeMessage, type SetAgentApproval, type SetRelay, type AgentApproval, type AssistSettings,
+  decodeCommand, decodeEntity, decodeMessage, type SetRelay, type AssistSettings,
   type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetProxySettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
@@ -215,17 +215,6 @@ export function assistSettings(file: string, change?: SetAssistSettings): Assist
   return { type: "AssistSettings", title, suggestion };
 }
 
-export function agentApproval(file: string, change?: SetAgentApproval): AgentApproval {
-  const config = readConfig(file);
-  if (change) {
-    config.agentApproval = { sessions: change.sessions, superAgent: change.superAgent };
-    writePrivateJson(file, config);
-  }
-  const { sessions, superAgent } = config.agentApproval ?? { sessions: false, superAgent: true };
-  if (typeof sessions !== "boolean" || typeof superAgent !== "boolean") throw new Error("Invalid agentApproval configuration");
-  return { type: "AgentApproval", sessions, superAgent };
-}
-
 export function contextSettings(file: string, change?: SetContextSettings): ContextSettings {
   const config = readConfig(file);
   if (change) {
@@ -317,21 +306,27 @@ export function baseInstructions(file: string, enabled?: boolean) {
   return instructionSettings(file, enabled === undefined ? undefined : { base: enabled }).base;
 }
 
-function delegationConfig(value: { tools?: boolean } = {}) {
-  const { tools = true } = value;
-  if (typeof value !== "object" || Array.isArray(value) || typeof tools !== "boolean") {
+interface DelegationConfig {
+  tools: boolean;
+  requireApproval: boolean;
+}
+
+function delegationConfig(value: Partial<DelegationConfig> = {}): DelegationConfig {
+  const { tools = true, requireApproval = false } = value;
+  if (typeof value !== "object" || Array.isArray(value) || typeof tools !== "boolean" || typeof requireApproval !== "boolean") {
     throw new Error("Invalid delegation configuration");
   }
-  return { tools };
+  return { tools, requireApproval };
 }
 
 export function readDelegation(file: string) {
   return delegationConfig(readConfig(file).delegation);
 }
 
-export function setDelegation(file: string, change: { tools?: boolean }) {
+export function setDelegation(file: string, change: Partial<DelegationConfig>) {
   const config = readConfig(file);
-  config.delegation = delegationConfig({ ...config.delegation, ...change });
+  const { tools, requireApproval } = delegationConfig(config.delegation);
+  config.delegation = delegationConfig({ tools: change.tools ?? tools, requireApproval: change.requireApproval ?? requireApproval });
   writePrivateJson(file, config);
   return config.delegation;
 }

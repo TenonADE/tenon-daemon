@@ -737,7 +737,7 @@ it("Codex 只提供模型支持的速度，单轮覆盖后恢复本机设置", a
   }
 });
 
-it("原生模型分页、选项和模式更新在发送前完成，清空时恢复本机默认值", async () => {
+it("原生模型分页、选项和模式更新在发送前完成，清空时回到默认档位", async () => {
   const f = fixture();
   const { registry, runtime, create, call, store } = testCore(f.driver, f.input.project);
   await registry.discover(runtime.id);
@@ -753,14 +753,12 @@ it("原生模型分页、选项和模式更新在发送前完成，清空时恢�
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   await call({ type: "SendTurn", sessionId, text: "two", config: {} });
   await vi.waitFor(() => expect(f.requests("thread/settings/update")).toMatchObject([
-    { params: { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" },
-      collaborationMode: { mode: "plan", settings: { model: "first", reasoning_effort: "high", developer_instructions: null } } } },
-    { params: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" },
-      collaborationMode: { mode: "default" } } },
+    { params: { collaborationMode: { mode: "plan", settings: { model: "first", reasoning_effort: "high", developer_instructions: null } } } },
+    { params: { collaborationMode: { mode: "default" } } },
   ]));
   await vi.waitFor(() => expect(f.requests("turn/start")).toMatchObject([
     { params: { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" } } },
-    { params: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" } } },
+    { params: { approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: { type: "workspaceWrite" } } },
   ]));
 });
 
@@ -1044,6 +1042,19 @@ it.each([
   await run(session, "two").events;
   for (const { params } of f.requests("turn/start")) expect(params).toMatchObject({ sandboxPolicy });
   if (permissionMode !== "auto") expect(JSON.stringify(f.requests("turn/start"))).not.toContain("/repo");
+});
+
+it.each([[undefined, false], [{ network_access: true }, true]])("Codex 自动档能不能联网沿用用户的配置 %o，更新和发送都带上", async (sandbox_workspace_write, networkAccess) => {
+  vi.stubEnv("CODEX_TEST_CONFIG", JSON.stringify({ sandbox_workspace_write }));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  await session.configure!({ permissionMode: "auto" }, new AbortController().signal);
+  await run(session, "one").events;
+  for (const method of ["thread/settings/update", "turn/start"]) {
+    expect(f.requests(method)).toMatchObject([{ params: { sandboxPolicy: { type: "workspaceWrite", networkAccess } } }]);
+  }
 });
 
 it("一次请求包含选项、自填与密文，原生端收到原文，回显不写入日志", async () => {
