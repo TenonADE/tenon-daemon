@@ -109,17 +109,17 @@ it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量�
     for await (const event of usage.observe(frame as never, sdk, new AbortController().signal)) events.push(event);
     return events;
   };
-  const start = { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "a", model: "opus",
-    usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 1 } } } };
-  const end = (creation?: object) => ({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_delta",
-    usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 9, cache_creation: creation } } });
-  expect(await observe(start)).toEqual([]);
-  expect(await observe(end({ ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 5 }))).toEqual([{ type: "UsageUpdated", inputTokens: 34, outputTokens: 9,
-    cacheTtlSeconds: 300, request: { at, model: "opus", inputTokens: 4, cacheReadTokens: 10, cacheWriteTokens: 20, outputTokens: 9 } }]);
-  await observe(start);
-  expect(await observe(end({ ephemeral_1h_input_tokens: 20 }))).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 3600 }]);
-  await observe(start);
-  expect((await observe(end()))[0]).not.toHaveProperty("cacheTtlSeconds");
+  const start = (creation?: object) => ({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { id: "a", model: "opus",
+    usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 1, cache_creation: creation } } } });
+  const end = { type: "stream_event", parent_tool_use_id: null, event: { type: "message_delta",
+    usage: { input_tokens: 4, cache_read_input_tokens: 10, cache_creation_input_tokens: 20, output_tokens: 9 } } };
+  expect(await observe(start({ ephemeral_1h_input_tokens: 20 }))).toEqual([]);
+  expect(await observe(end)).toEqual([{ type: "UsageUpdated", inputTokens: 34, outputTokens: 9,
+    cacheTtlSeconds: 3600, request: { at, model: "opus", inputTokens: 4, cacheReadTokens: 10, cacheWriteTokens: 20, outputTokens: 9 } }]);
+  await observe(start({ ephemeral_5m_input_tokens: 15, ephemeral_1h_input_tokens: 5 }));
+  expect(await observe(end)).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 300 }]);
+  await observe(start());
+  expect((await observe(end))[0]).not.toHaveProperty("cacheTtlSeconds");
   const child = { type: "assistant", parent_tool_use_id: "tool", message: { id: "b", model: "haiku",
     usage: { input_tokens: 3, output_tokens: 1 } } };
   expect(await observe(child)).toMatchObject([{ inputTokens: 102, request: { model: "haiku", inputTokens: 3, subagent: true } }]);
@@ -132,12 +132,12 @@ it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量�
     inputTokens: 102, outputTokens: 27, contextUsedTokens: 50, contextLimitTokens: 200, costUsd: 0.5, context: [{ name: "Messages", tokens: 40 }] });
   // 一轮进行中，每次请求完成都带上当时的占用。
   context = { totalTokens: 80, rawMaxTokens: 200 };
-  await observe(start);
-  expect(await observe(end())).toMatchObject([{ inputTokens: 136, outputTokens: 36, contextUsedTokens: 80, contextLimitTokens: 200, costUsd: 0.5 }]);
+  await observe(start());
+  expect(await observe(end)).toMatchObject([{ inputTokens: 136, outputTokens: 36, contextUsedTokens: 80, contextLimitTokens: 200, costUsd: 0.5 }]);
   // 取不到时沿用上一次的。
   context = undefined;
-  await observe(start);
-  expect(await observe(end())).toMatchObject([{ contextUsedTokens: 80, contextLimitTokens: 200 }]);
+  await observe(start());
+  expect(await observe(end)).toMatchObject([{ contextUsedTokens: 80, contextLimitTokens: 200 }]);
 });
 
 it("Pi 给出缓存、模型和费用", () => {

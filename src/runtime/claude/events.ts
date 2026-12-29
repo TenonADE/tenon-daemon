@@ -28,7 +28,6 @@ interface TokenCounts {
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
   output_tokens?: number;
-  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number } | null;
 }
 
 function counts(usage?: TokenCounts) {
@@ -44,7 +43,7 @@ export class ClaudeUsage {
   private outputTokens = 0;
   // result 才给出整段合计，在此之前先计入已经完成的请求。
   private partial = { input: 0, output: 0 };
-  private request?: UsageRequest;
+  private request?: UsageRequest & Pick<UsageUpdated, "cacheTtlSeconds">;
   private timing?: RequestTiming;
   private window: Pick<UsageUpdated, "contextUsedTokens" | "contextLimitTokens" | "context" | "costUsd"> = {};
   private readonly seen = new Set<string>();
@@ -85,7 +84,11 @@ export class ClaudeUsage {
     if (frame.type !== "stream_event" || frame.parent_tool_use_id) return;
     const { event } = frame;
     if (event.type === "message_start") {
-      this.request = { at: Date.now(), model: event.message.model, ...counts(event.message.usage) };
+      const { model, usage } = event.message;
+      // message_delta 可能只有写入总量，分时长的明细在 message_start。
+      const { ephemeral_5m_input_tokens: short = 0, ephemeral_1h_input_tokens: long = 0 } = usage?.cache_creation ?? {};
+      this.request = { at: Date.now(), model, ...counts(usage),
+        ...(short + long > 0 && { cacheTtlSeconds: long >= short ? 3600 : 300 }) };
       // 每个 message_start 的 ttft_ms 从本次请求发出算起，result 上的时间覆盖整轮。
       const wait = frame.ttft_ms;
       this.timing = wait !== undefined && Number.isSafeInteger(wait) && wait > 0 && wait <= this.request.at
@@ -94,14 +97,14 @@ export class ClaudeUsage {
       this.timing?.output();
     } else if (event.type === "message_delta" && this.request && event.usage) {
       const usage: TokenCounts = event.usage;
-      const request = { ...this.request, ...this.timing?.finish(),
+      const { cacheTtlSeconds, ...start } = this.request;
+      const request = { ...start, ...this.timing?.finish(),
         ...(typeof usage.input_tokens === "number" && counts(usage)), outputTokens: usage.output_tokens ?? 0 };
       this.discardRequest();
       this.partial.input += size(request);
       this.partial.output += request.outputTokens;
       this.window = { ...this.window, ...await withSignal(signal, () => this.measure(sdk)) };
-      const { ephemeral_5m_input_tokens: short = 0, ephemeral_1h_input_tokens: long = 0 } = usage.cache_creation ?? {};
-      yield this.report({ request, ...(short + long > 0 && { cacheTtlSeconds: long >= short ? 3600 : 300 }) });
+      yield this.report({ request, ...(cacheTtlSeconds && { cacheTtlSeconds }) });
     }
   }
 
