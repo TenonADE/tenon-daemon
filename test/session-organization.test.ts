@@ -87,7 +87,7 @@ it("跑完或其他 agent 发消息不取消稍后提醒，用户发新消息或
 
   await change({ snoozedUntil: later });
   const { id: agent } = await create();
-  await core.request(request({ type: "SendTurn", sessionId: id, text: "hi" }), new AbortController().signal, agent);
+  await core.request(request({ type: "SendSessionMessage", sessionId: id, text: "hi" }), new AbortController().signal, agent);
   await completed();
   expect(snoozed()).toBe(later);
   await call({ type: "SendTurn", sessionId: id, text: "hi" });

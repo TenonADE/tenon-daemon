@@ -192,7 +192,7 @@ tenon session plugins "$SESSION_ID" --clear
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。目录外只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。旧记录没有文件版本时，只在用户请求时核对 Codex 线程、工具编号、路径与原始返回记录。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
-- 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，只有用户要求时才回复原会话。授权随该轮结束失效。回复保留 `replyFrom`，不会形成新的委派关系。已连接电脑上的会话用 `--remote-reference "$B_PEER:$SESSION_ID"` 引用，只能读取，不能回复。
+- 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，读取授权随该轮结束失效。协作开启时还可以用 `send_message` 给它发消息，之后一直有效，不会形成委派关系，规则见[会话间的消息](#会话间的消息)。已连接电脑上的会话用 `--remote-reference "$B_PEER:$SESSION_ID"` 引用，只能读取，不能回复。
 
 ### Runtime 与会话
 
@@ -214,10 +214,10 @@ tenon session create --project "$PROJECT_ID" --runtime "$RUNTIME_ID" \
 tenon send "$SESSION_ID" "继续原计划"
 tenon send "$SESSION_ID" "实施" --model "$MODEL_ID" --option effort=high \
   --permission-mode auto-accept-edits --no-plan
-tenon send "$SESSION_ID" "使用本机默认设置" --reset-config
+tenon send "$SESSION_ID" "使用默认设置" --reset-config
 ```
 
-- 新建时省略配置沿用原生设置。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
+- 新建时省略模型和选项沿用原生设置。权限没选过的定为 `auto`，不支持就用 `approval-required`，只有一档的用那一档，例如 Pi 是 `full-access`，并写回会话配置。旧会话在下次发送时补上。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`，权限回到默认档。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - `daemon stop --if-idle` 经本机连接发 `StopDaemon`。Windows 确认中断后也用这个请求，带上目标进程号，由后台完成清理。其他平台的 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
@@ -324,7 +324,7 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 | Harness | 传入方式 |
 | --- | --- |
-| Codex | 可写工作区档每轮的 `sandboxPolicy.writableRoots`，只读和完全放开两档不变 |
+| Codex | 可写工作区档每轮的 `sandboxPolicy.writableRoots`，能不能联网沿用用户配置的 `sandbox_workspace_write.network_access`，默认不能。只读和完全放开两档不变 |
 | Claude | SDK 的 `additionalDirectories` |
 | agy 和其他 ACP | 声明了 `sessionCapabilities.additionalDirectories` 时随 `session/new`、`session/resume` 传入 |
 | Grok、Pi | 不传。Grok 未声明这项能力，Pi 不限制目录 |
@@ -333,7 +333,7 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 ## 无人值守
 
-默认关闭。创建时可加 `--unattended`，或运行 `tenon session unattended "$SESSION_ID" on`，关闭用 `off`。开启后本会话及原生子任务已在等待和新到的审批均自动选择本次允许，其次选择本会话允许，不区分风险。只有持久许可或拒绝选项时仍等人处理。问答、表单和 URL 也等用户回答。审批记录中的 `decidedBy` 标明 `unattended` 或 `user`。不会切换原生权限或计划模式。
+默认关闭。创建时可加 `--unattended`，或运行 `tenon session unattended "$SESSION_ID" on`，关闭用 `off`。开启后本会话及原生子任务已在等待和新到的审批均自动选择本次允许，其次选择本会话允许，不区分风险。只有持久许可或拒绝选项时仍等人处理。问答、表单和 URL 也等用户回答。审批记录中的 `decidedBy` 标明 `unattended` 或 `user`。不会切换原生权限或计划模式，退出计划模式仍等用户同意。
 
 新委派在首次受理时继承父会话当时的设置，之后各自独立切换，普通交接新建的会话默认关闭无人值守。用 `session list` 查看当前值。
 
@@ -341,13 +341,12 @@ Super Agent 用同样的机制，目录在 `$TENON_HOME/agents/<会话 ID>`。�
 
 ```sh
 tenon session super-agent "$ROOT"
-tenon session super-agent "$ROOT" --agent-approval on --role "先核对项目范围。"
-tenon session super-agent "$ROOT" --agent-approval off
+tenon session super-agent "$ROOT" --role "先核对项目范围。"
 tenon session super-agent "$ROOT" --role-file ./role.txt
-tenon session super-agent "$ROOT" --agent-approval follow --clear-role
+tenon session super-agent "$ROOT" --clear-role
 ```
 
-不带选项时查看完整会话。只修改传入的项，`superAgentSettings` 只列出覆盖值，两项都恢复默认后省略。审批默认 `follow`，跟随全局 `agent-approval` 的 `superAgent` 开关。`on` 和 `off` 优先于全局设置。本机和跨机子任务都看直接上级的有效开关。关闭时正在判断的审批立即交给人。派出更高权限会话仍须用户授权。
+不带选项时查看完整会话。`superAgentSettings` 只列出覆盖值，恢复默认后省略。总管派活、发消息和判断子任务的审批不受两个协作开关影响，也不用用户授权。`agentApproval` 只为兼容旧客户端保留，不再生效。
 
 长期要求默认留空，不注入。`--role` 和 `--role-file` 二选一，按 UTF-8 读取文件，保留首尾空白和换行。最多 4000 个 Unicode 码点，空串和纯空白无效，用 `--clear-role` 清空。已送达的说明在当前上下文内保持原样，更换上下文后按新设置发送。
 
@@ -379,7 +378,7 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 - 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。发卡当轮立即回答或直接发消息跳过卡片时，daemon 等本轮结束后将消息作为下一轮首条输入。若卡片留到后台续写轮才作答，插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。启用提问卡的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
 - 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
-- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read、`task` 的 list 和不带 text 的 `session_reference`。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
+- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read 和 `task` 的 list。没有开启协作审批时，`delegate`、`send_message`、`cancel` 和 `approve` 也放行。Cursor 没有接入，仍按它自己的规则询问。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句、会话间消息和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算用户发言。
 - 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。主对话派出的本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。话题派出的任务标 `fromTopic: true`，建好会话后才有 `sessionId`，回执仍交给话题。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
@@ -392,9 +391,8 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 人的 CLI 入口始终可用。以下命令均输出 JSON，`--from` 指定发起会话，省略 `--project` 沿用其项目。`--task` 和标准输入二选一，管道保留原文。配置选项与 `session create` 相同。
 
 ```sh
-tenon agent-approval status
-tenon agent-approval set --sessions on --super-agent on
 tenon delegation status
+tenon delegation approval on    # 协作需要审批，默认 off
 tenon delegate --from "$ROOT" --id verify --can-delegate true --runtime "$CODEX" --project "$PROJECT" \
   --task "核对 README 里的命令" --notify after_turn
 printf '%s' "检查构建" | tenon delegate --from "$ROOT" --can-delegate false --runtime "$CLAUDE" --stdin --notify none
@@ -414,8 +412,8 @@ tenon session cancel "$ROOT"
 - 搭档存在 `config.json` 的 `partners`，`partner save` 按名字新建或整体替换，`--rename` 改名。`tenon delegate` 用 `--partner` 时不填 `--runtime`，另传的模型和权限只替换这一次的配置。规则见 [protocol 的搭档约定](../protocol/docs/v4.md#搭档)。
 - 用户消息的 `partners` 是 `@` 过的搭档。授权只从已保存的用户消息读取，在 `Runs` 里集中判断（`mentioned`、`delegation`、`available`、`requirePartner`）。原本没有委派工具的会话下一轮换上同一套工具，只能派给 `@` 过的搭档，`canDelegate` 必须为 false。话题只能派到主对话负责的本机项目。CLI 不提供 `@`。
 - `--id` 缺省生成 UUID。相同发起会话与 ID 的重试返回最新状态，参数改变报 `DelegationConflict`。委派总是新开带 `delegatedFrom` 的普通会话，委派工具要求任务首行简述要做的事。标题略过开头的项目和路径说明，取首个非空行的前 80 个 Unicode 码点，首轮输入保留任务原文。根深度 0，最多派到第五层。根可查看整树元数据。取消逐层传递，包含空闲节点下仍在工作的分支。
-- 缺省优先 `auto`，目标不支持时用原生默认。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
-- 本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。
+- 缺省优先 `auto`，目标不支持时用 `approval-required`，再没有就用它唯一的一档。委派记录和每轮回执在 `permissionMode` 中写实际档位，无法映射时显示 `runtime-default`。显式指定不支持的权限会失败。
+- 协作默认不需要审批，派更高权限的会话直接启动。开启“协作需要审批”后，本机和跨机委派中，只要新会话的实际权限更高且尚未获准，即使使用同一 harness，也先返回 `queued` 且 `permissionRequest` 尚无决定的委派。例如从 `auto` 派给同一 harness 的 `full-access` 会话，或派给只有 `full-access` 的 Pi。harness 自带的子 agent 不经过此授权。用户运行 `tenon delegation decide "$ROOT" "$DELEGATION_ID" allowOnce` 授权一次，也可选择 `allowSession` 或 `deny`。本会话许可按发起会话 ID 自动批准后续升档，跨项目、机器、harness 和重启保留，不改变父会话档位。拒绝或取消均不创建子会话。无人值守和上级 agent 不能代答。用户 `@` 过的搭档和总管派出的不经过此授权。`@` 搭档时 harness 自己对 `delegate` 工具的询问仍按 harness 的规则。跨机委派看发起方电脑的开关，目标电脑授予的范围始终有效。
 - 子轮次结束时在直接上级原位更新委派条目，逐轮递增 `revision`，保留最终答复原文。默认 `after_turn` 等上级当前轮结束再唤醒，`steer` 插入忙碌的上级并等原生确认，不支持时发起就报错。两者在上级空闲时启动通知轮，带“Tenon 委派回执”数据标识，不生成用户消息。`none` 只更新状态与版本。级联取消不会重新唤醒正在取消的上级。
 - Super Agent 直接派出的子会话另有 `submit_result` 工具和一句说明，唤醒 Super Agent 的消息只带提交的摘要，全文留在回执和子会话。漏交时在子会话追加一次提醒轮，仍未提交就截取最后回复的 1200 个字符并注明。用户直接发起、取消、出错或还有后台任务的轮次不提醒。跨机委派相同，对端版本旧时由本机截取。
 - 待送达的回执和插件提醒存在 SQLite，重启后补发，不重复送达。交给原生端时才算送出。轮前插件失败，或 Agent 没有任何回应就断开、拒绝这一轮时保留待送，等该会话下次有动静或重启后再送，不原地重试。daemon 退出时仍在运行的 Super Agent 子任务记为取消，重启后通知。
@@ -433,11 +431,9 @@ tenon peer identity
 tenon peer pair --stdin
 tenon peer list
 
-# B 核对 A 的固定公钥，按需要调低项目或整机授权
+# B 核对 A 的固定公钥，查看授权
 tenon peer list
 tenon peer grant -- "$A_PEER"
-tenon peer grant --project "$B_PROJECT" --access read-only -- "$A_PEER"
-tenon peer grant --access collaborate -- "$A_PEER"
 
 # A 等 B 状态变为 online，列出 B 授权的项目和 Runtime
 tenon peer list
@@ -452,8 +448,8 @@ tenon delegation cancel "$ROOT" verify
 ```
 
 - 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。自动授权只随新客户端配对生效一次。B 忘记来源或 A 更换 daemon 公钥后，重新关联保持关闭，需 B 本机用户手动启用。B 撤销客户端后，再接受新邀请会建立新授权。
-- `peer grant` 只带来源公钥时查看授权。`--access` 调整档位，`--enabled true|false` 单独改变开关。项目档只改指定项目，不能提高机器上限。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
-- `read-only` 只允许查询，`collaborate` 最高为 `auto`，不支持无人值守或 Pi。`full` 仍要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
+- `peer grant` 只带来源公钥时查看授权。`--enabled true|false` 改变开关。授权不分档位和项目，升级前调低过的来源会变为关闭，需要时重新打开。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
+- 开启协作审批时，还要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时不能委派。
 - 默认不允许子会话继续委派。显式传 `--can-delegate true` 也只允许它在 B 本机派发。离线不排队，派出后断线显示 `unknown`，重连后核对。从 relay 切到直连不算断线，见[电脑之间的连接](#电脑之间的连接)。重试沿用相同 ID 及参数。
 - A 的委派卡片汇总 B 上受托会话、本机再委派的各级后代和原生子任务的审批、提问与阻塞。双方协商 agentApproval 且 A 有作答权限时，B 仅为直接下级推送待批摘要。题面和命令或关键参数分别最多 600 个码点。上级可以批准一次或交人，其余待办只传定位引用，人直连 B 处理。各会话独立清除待办，受托轮次结束后仍可看到后代的待办。
@@ -474,7 +470,7 @@ tenon delegation cancel "$ROOT" verify
 
 ### 远程执行
 
-`tenon session create` 和 `tenon handoff` 传 `--peer <peerId>` 即选择远程执行，省略时用本机。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须授予 A 完全档，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。目前支持 Claude、Codex 和 Pi。使用 Codex 时，项目所在的 A 需要安装 Codex CLI，无需登录。运行模型的 B 需要使用文件凭据存储（`cli_auth_credentials_store = "file"`）。
+`tenon session create` 和 `tenon handoff` 传 `--peer <peerId>` 即选择远程执行，省略时用本机。`CreateSession` 和 `Handoff` 传 `remote: { peerId }` 时，B 使用自己的登录启动实现了 `RuntimeDriver.openRemote` 的驱动。A 保留会话、项目和审批。B 须开启对 A 的授权，A 须开启出站，并在本机通过 `SetRemoteExecution { peerId, runtimeId, enabled: true }` 单独启用该 Runtime。用 `GetRemoteExecution` 读取，`ListRemoteRuntimes` 同时列出支持情况和开关。默认关闭。目前支持 Claude、Codex 和 Pi。使用 Codex 时，项目所在的 A 需要安装 Codex CLI，无需登录。运行模型的 B 需要使用文件凭据存储（`cli_auth_credentials_store = "file"`）。
 
 - B 的 cwd 是 `$TENON_HOME/remote-runs/` 下的空目录。驱动在打开时调用 `host.project(rules, skillDirs)` 获取 A 的 cwd、平台和指定的规则文件及技能，打开后通过同一连接调用文件、搜索和命令工具。驱动负责替换原生工具、按会话档位审批，禁止降级成本地执行。
 - Pi 的工作目录固定为 B 的 `~/.pi/agent/sessions/--tenon-remote--/`，会话记录也在这里，以离线模式启动，不安装 B 设置里缺少的包，也不刷新模型目录，沿用已缓存的。技能只读项目的 `.pi/skills` 和 `.agents/skills`，A 的 `.pi/settings.json` 里 `skills` 声明的目录不加载。
@@ -501,9 +497,23 @@ tenon delegation tools off
 tenon mcp --session "$ROOT"
 ```
 
-本机 agent-approval 设置按直接上级选择。普通会话默认关闭，直接绑定已启用并声明 coordinator 的插件时优先用单会话设置，未设置时用全局 superAgent，默认开启。只有实际注入委派工具的会话才增加 approve、escalate 和一条风险说明，分别估算 67、62、30 tokens。关闭后工具立即收回。已打开的原生会话保留这条说明，新的原生会话增量为 0。上级只可附理由放行一次或交给用户，用户始终可以抢先处理。自动消息用 `<tenon-event>` 区分回执、审批、插件和交接，正文保持原语言。
+两个协作开关都按电脑保存：
 
-会话派给其他会话的任务第一句，以及之后的消息和插话，交给模型时包进 `<tenon-event kind="task">` 或 `kind="message"`，首行注明来自哪个会话、照做、不代表用户同意，约 40 tokens。本机和跨机委派相同。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
+- `delegation tools`（与其他 Agent 协作，默认开）关闭后，普通会话不再有派活和发消息的工具。`@` 的会话只能读，`@` 的搭档仍能派。总管不受影响。已派出的任务继续跑完，回执照常送回，子任务的审批改由用户处理。
+- `delegation approval`（协作需要审批，默认关）关闭时，派活和发消息都不问用户，子任务的审批先交给直接上级。有委派工具的会话增加 `approve`、`escalate` 和一条说明，分别估算 67、62、46 tokens。开启后工具立即收回，已打开的原生会话保留这条说明。`delegation tools` 关闭时这一项不生效。
+
+上级只可附理由放行一次或交给用户，用户始终可以抢先处理。上级正忙且不支持插话时，审批等它这一轮结束再交给它。退出计划模式的审批始终由用户处理，无人值守也不代批。
+
+交给模型的自动消息包在 `<tenon-event>` 里。`kind` 是类型，来源写在 `from`、`fromSessionId`、`fromTitle`、`fromComputer`，怎样处理写在 `reminder`，正文只放内容本身。会话的 `from` 有 `parent`（派活的上级）、`main`（话题的主对话）和 `peer`（互相认识的会话）三种。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
+
+子会话正在做上级派的活时，模型的原生提问不弹给用户，直接回一句话让它结束本轮，把问题和建议写给上级。上级选了 `--notify none` 时改为让它自己决定并写明假设。用户在这一轮说过话，或提问是密文、表单、网址确认时，仍交给用户。
+
+## 会话间的消息
+
+`send_message` 除了自己派出的任务，还能发给用户在这个会话里 `@` 过的本机会话，和给它来过信的本机会话。交接后关系跟着走，分叉不继承，其他电脑的会话只读。上级不收下级的来信，要写在最后的回复里。
+
+- 对方空闲就新开一轮，正在执行就插进当前轮。不支持插话、停在审批或提问上、当前没有回信工具时先排队，等这一轮结束再送达，不算替用户回答。排队的消息重启后保留。
+- 没有派活工具的会话收到来信后，下一轮起只多一个 `send_message`，约 100 tokens。
 
 会话配置、绑定、无人值守和总管原地切换 Runtime 改变属性时，订阅者用 SessionUpdated 的完整会话替换旧值，回本机同时清除远端位置。
 
@@ -515,13 +525,13 @@ tenon mcp --session "$ROOT"
 | --- | --- |
 | `list_runtimes`、`delegate` | 查看能力，指定 `targetRuntimeId`、`delegationId`、`canDelegate` 和 `task` 在当前项目发起委派，可选 `group` 按名字指定对话分组 |
 | `list_projects` | 仅协调会话和 `@` 过搭档的话题可用，列出授权项目 ID、名称和本机路径，其他电脑的项目另有 `computer`，不可用时有 `unavailable`。本机派发用 `projectId`，跨机匹配和取基线用 `sourceProjectId`（CLI 为 `--source-project`） |
-| `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页，`text` 向所选会话回复一次。引导消息引用的会话也算在内 |
+| `session_reference` | 仅限用户在活跃轮引用的会话，其他电脑的会话只读。默认读最近一页，`cursor` 向前翻页。引导消息引用的会话也算在内 |
 | `list_sessions`、`read_session` | 授权项目中的本人会话及后代。总管还可列出和读取自己的话题及其任务，只读查看所负责的远端项目里的会话，远端不支持 `query`。`read_session` 传 `sessionId` 时默认返回最近五轮的主线和子任务摘要，单页最多约 24,000 个字符。传 `delegationId` 时由本机 MCP 用 `ReadDelegation` 读取当前负责的委派最新回执的全文，加传通知里的 `revision` 返回那一版，跨机也可用。用 `cursor` 向前翻页，`query` 查找关键词 |
 | `submit_result` | 仅 Super Agent 直接派出的子会话可用，为当前轮提交结果摘要，独立于委派开关 |
 | `propose_topics` | 仅总管可用，一次提议 1 至 5 个话题，不等用户 |
 | `ask_questions` | 话题及开启提问卡的普通对话和 Super Agent 主对话，批量提问后立即结束本轮 |
 | `submit_topic`、`read_session` | 只有话题能交回结论。话题对主对话只有读取权限。话题有委派工具时只留一个 `read_session`，不传 ID 时读主对话 |
-| `send_message`、`cancel` | 给下级发消息或取消工作。总管也可用 `sessionId` 操作自己的话题和话题派出的任务。发消息时，对方正在执行就插进当前轮，空闲就新开一轮。对方的 Agent 不支持插话时报错，消息不送达。自己派出的本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递 |
+| `send_message`、`cancel` | 给下级发消息或取消工作。总管也可用 `sessionId` 操作自己的话题和话题派出的任务。`send_message` 还能发给互相认识的会话，见[会话间的消息](#会话间的消息)。发给其他电脑的任务时，对方的 Agent 不支持插话会报错，消息不送达。自己派出的本机任务可传 `sessionId` 或 `delegationId`，派到其他电脑的任务用 `delegationId` 指定，报错时返回 `messageId`，用它重试不会重复投递 |
 | `get_delegation_tree` | 仅根会话查树 |
 | `read_history` | 交接、分叉或更换上下文后有省略历史时提供，独立于委派开关 |
 
@@ -531,13 +541,13 @@ tenon mcp --session "$ROOT"
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
-七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 853 tokens，开启时 960 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
+七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 102 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 953 tokens，其中工具 848，说明 105。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通对话和 Super Agent 主对话默认增加 0，启用后约增加 260 tokens（工具 220，说明 40）。本机和跨机委派的子对话始终增加 0，有问题仍先交给上级。实际问答按消息另计。
 
-`SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取、`send_message` 回复，授权范围和每轮回复一次的限制不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。`partners` 要求 `partners`，当前 Run 没有委派工具时同样返回 `TurnBusy`，没有确认送达就不授权。
+`SteerTurn` 可带 `references` 和 `remoteReferences`，要求 `steerReferences`。运行中不能给模型增加工具，所以当前 Run 没有 `session_reference` 时，消息里会注明改用 `read_session` 读取，授权范围不变。委派工具也没有时返回 `TurnBusy`，消息不送达。明确没送达时撤回这次引用，送达不明时保留到本轮结束。`partners` 要求 `partners`，当前 Run 没有委派工具时同样返回 `TurnBusy`，没有确认送达就不授权。
 
 所有驱动都只为当前原生会话传入服务，不写全局或项目配置。
 
@@ -658,7 +668,7 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
 - daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。链接和推送的地址不含代理软件虚拟网卡的 `198.18.0.0/15`，其他 VPN 地址保留。
-- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起完全档委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
+- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
 - 同一受信设备使用新邀请重新配对时更新 `pairedAt`，本机邀请面板据此收起已使用的二维码和链接。免邀请重连不改配对时间。两者都不重置原有授权。
@@ -699,7 +709,7 @@ tenon relay disable
 - 裸域名默认用 `wss://` 和端口 443，可显式给出端口。本机回环地址允许 `ws://`。
 - 设置保存在 `config.json` 的 `relay`。完整密钥和路由密钥保存在 `$TENON_HOME/keys`，文件权限为 0600。初始域名由 `relay-origin` 标明，沿用 `relay-token` 和 `relay-route.key`，其他域名另加地址摘要后缀。更换域名不会把旧密钥带给新服务器。密钥不进邀请、配置、日志和命令输出。不要复制不同 daemon 的身份文件，否则同一路由会互相取代。
 - 控制连接断线后从约 1 秒开始重试，最长间隔 30 秒，限流时等 1 分钟。75 秒没收到 ping 视为断线。旧版单令牌验证失败会停下，新版完整密钥无效、停用或用尽额度时降为普通档，恢复资格后可重新使用完整中转。
-- 关闭入站中继会断开经它的连接，不影响局域网或本机主动连接其他电脑。普通中转只同步侧栏、文字对话和必要控制消息，不传附件、图片或插件面板。工具输入按可展示文本保留，输出超过 1,024 个 Unicode 码点时取前后各 512。普通中转不允许开启自动放行，审批材料不全时不能同意。
+- 关闭入站中继会断开经它的连接，不影响局域网或本机主动连接其他电脑。普通中转只同步侧栏、文字对话和必要控制消息，不传附件、图片或插件面板。工具输入按可展示文本保留，输出超过 1,024 个 Unicode 码点时取前后各 512。审批材料不全时带 `detailsOmitted` 标记，由用户决定要不要同意，也可以开启自动放行。
 - 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。
 - 日志记录 relay 的连接、断开、关闭码和被拒绝的 HTTP 状态。
 
@@ -848,7 +858,7 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 - 用户批准 `ExitPlanMode` 时，先请 SDK 恢复原来的权限，确认后关闭当前会话的计划开关。单独开计划时记住进入计划前的权限，重启续接也保留该选择。本轮 `TurnStarted` 保留提交时的配置，可用 `GetSnapshot` 查看退出后的 `Session.config`。拒绝退出则保持计划模式。计划正文来自 `input.plan`，单独显示在 `plan` 条目里。批准计划不附带额外编辑授权。
 - 模型探测结束时关闭输入，允许 CLI 完成凭据保存后自行退出。输入 token 数包含 `input_tokens`、`cache_read_input_tokens` 和 `cache_creation_input_tokens`。
 - `@anthropic-ai/claude-agent-sdk` 仅作开发依赖，公开安装包不含 SDK 和它附带的 Claude Code 平台包。首次探测或使用 Claude 时优先从开发环境的 `node_modules` 加载，再读 `$TENON_HOME/claude-agent-sdk/<版本>/sdk.mjs`。没有缓存且检测到 `claude` 时才从 npm registry 下载固定版本。并发请求共用一次下载，按锁文件对应的 SHA-512 校验后用系统 `/usr/bin/tar` 提取独立的 `sdk.mjs`，同目录原子改名，新版加载成功后清理旧版。下载或校验失败的原因见 Claude 的 `discoveryError`，手动刷新 Runtime 可重试。升级时同步修改 `src/runtime/claude/sdk.ts` 的版本和校验值，并复核入口是否新增外部运行依赖。
-- 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开或恢复原生默认时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
+- 基于 Agent SDK 0.3.353，使用项目目录、原生 `claude_code` 提示和 `user`、`project`、`local` 设置。已有规则和钩子会生效。重启按原 UUID 和项目查找历史。未发过消息的会话可能尚未留下记录。进入完全放开时，按需用同一个原生 ID 重新打开进程。进程内的临时授权由 Claude 管理。
 - 以消息和块索引关联流式正文与可展示思考。忽略签名和遮蔽块。`TodoWrite` 更新同一计划，`structuredPatch` 生成分段 diff，`compact_boundary` 提供压缩计数。`canUseTool` 只交付当前请求允许的授权范围。Write、Edit、MultiEdit 审批前读取会话工作目录里的现有文件算出 diff，只读不超过 1 MiB 的普通文本文件，符号链接按实际位置判断。目录外、读不到或内容对不上时不给 diff，题面照旧显示原始输入。`AskUserQuestion` 按题面汇总选择和补充文字，工具结果不再复制答案。
 - 引导等待原生用户消息 UUID 确认。成功的 `result` 即使报 `queued_turn_count: 0`，仍可能紧接着发来插话的 `started`。还有未确认的插话时最多等 5 秒，确认后在同一轮收完后续回复。超时报 `SteerUnconfirmed`，不重发，不复用可能迟到的输出流。中断同时请求撤回排队输入，依赖 CLI 支持 `interrupt_cancel_queued_v1`。升级 SDK 时复核 `interrupt({ cancelQueued: true })` 和 `command_lifecycle`。原生 `result.usage` 分段去重累计，上下文从 `getContextUsage({detail: "summary"})` 获取，窗口上限也可取自单模型 `modelUsage`。
 

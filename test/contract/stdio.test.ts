@@ -379,7 +379,6 @@ it("agy 仍请求批准时只放行本次注册的 Tenon 工具，不接受同�
   expect(await ask("task", { args: JSON.stringify({ op: "list" }) })).toBe(0);
   expect(await ask("task", { args: { op: "close" } })).toBe(1);
   expect(await ask("session_reference", { args: { sessionId: "s" } })).toBe(0);
-  expect(await ask("session_reference", { args: { sessionId: "s", text: "reply" } })).toBe(1);
   expect(await ask("ask_questions", { server: "third-party" })).toBe(1);
   expect(await ask("ask_questions", { name: "run_command" })).toBe(1);
   expect(await ask("ask_questions", { always: true })).toBe(1);
@@ -461,6 +460,7 @@ it.each(["agy", "pi"])("%s 委派卡片和回执使用轮末原生档位", async
   source.capabilities.defaultPermissionMode = "auto";
   const { registry, create, call, store } = testCore(source, f.input.project);
   const target = registry.register(f.driver);
+  await call({ type: "SetGlobalDelegationTools", enabled: true, requireApproval: true });
   const { id: sessionId } = await create();
   const task = harness === "agy" ? "mode-changed" : "reply";
   const result = await call({ type: "Delegate", canDelegate: false, sessionId, targetRuntimeId: target.id, task, delegationId: "test" });
@@ -665,12 +665,12 @@ it("模型切换后选项被拒绝，下一次沿用原配置时先恢复默认�
   await expect(call({ type: "SendTurn", sessionId, text: "not sent", config: {
     modelId: "pro", options: { effort: "high" },
   } })).rejects.toMatchObject({ detail: { code: "InvalidSessionConfig" } });
-  expect(store.session(sessionId).config).toEqual({});
+  expect(store.session(sessionId).config).toEqual({ permissionMode: "auto" });
   expect(f.sent("session/prompt")).toHaveLength(0);
   await call({ type: "SendTurn", sessionId, text: "next" });
   await vi.waitFor(() => expect(store.snapshot(sessionId).entities.at(-1)).toMatchObject({ status: "completed" }));
   expect(f.sent("session/set_config_option").map(r => r.params)).toMatchObject([
-    { value: "pro" }, { value: "high" }, { value: "basic" },
+    { value: "auto" }, { value: "pro" }, { value: "high" }, { value: "basic" },
   ]);
 });
 

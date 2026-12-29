@@ -4,7 +4,7 @@ import { removeWorkspace } from "../workspaces/remove.js";
 import type { WorkspaceRecord } from "../workspaces/index.js";
 import {
   checkDelegationTree, type DelegationTree, type CancelRemoteDelegation, type AckRemoteReceipt, type PeerEvent, type RemoteDelegationKey, type Delegation,
-  remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
+  defaultPermission, higherPermission, remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
   type CommandResult, type ListPeerProjects, type ListPeerSessions, type Ok, type ReadPeerSession, type SendRemoteMessage,
@@ -161,7 +161,7 @@ export class RemoteDelegations {
     const previous = link.item.delegation;
     if (previous.childSessionId === delegation.childSessionId && previous.state === delegation.state &&
         previous.runtimeId === delegation.runtimeId && previous.permissionMode === delegation.permissionMode &&
-        previous.effectiveAccess === delegation.effectiveAccess && previous.workspace?.path === delegation.workspace?.path && link.item.reason === reason) return;
+        previous.workspace?.path === delegation.workspace?.path && link.item.reason === reason) return;
     const patch = delegation.revision === link.revision ? { ...delegation, reason }
       : { childSessionId: delegation.childSessionId, runtimeId: delegation.runtimeId, workspace: delegation.workspace };
     this.runs.store.remote.updateOutbound(link.request.key, patch);
@@ -369,13 +369,14 @@ export class RemoteDelegations {
     return peer;
   }
 
-  private async context(parent: Session, path: SessionRef[], signal: AbortSignal): Promise<ParentContext> {
+  private async context(parent: Session, path: SessionRef[], signal: AbortSignal, gated: boolean): Promise<ParentContext> {
     const live = this.runs.live.get(parent.id);
     const runtime = parent.remote ? live?.runtime ?? await this.runs.discover(parent, signal)
       : this.runs.registry.get(parent.runtimeId).runtime;
     const permissionMode = permission(runtime, parent.config, live?.native);
     const unattended = parent.unattended ?? false;
-    requireMode("full", permissionMode, undefined, unattended);
+    // 要问用户时，先得知道上级是哪一档才能比较。
+    if (gated) requireMode(permissionMode);
     return {
       path: path as ParentContext["path"], rootDeviceId: path[0]!.deviceId, rootSessionId: path[0]!.sessionId,
       permissionMode, unattended, canSteer: runtime.capabilities.steer &&
@@ -424,24 +425,26 @@ export class RemoteDelegations {
         (base.resolvedCommit && resolved.base.resolvedCommit !== base.resolvedCommit))) {
       fail("PeerIdentityMismatch", "Resolved target does not match request");
     }
-    const { runtime, projectId, access } = target;
+    const { runtime, projectId } = target;
     const grouping = await this.groups.assign(command, parent, { peerId, projectId }, prior);
-    const parentContext = await this.context(store.session(parent.id), path, signal);
+    const gated = !!prior || this.runs.asks(parent);
+    const parentContext = await this.context(store.session(parent.id), path, signal, gated);
     // 预检期间用户可能收回了项目，登记授权或发往对端前再核对。
     const current = store.session(parent.id);
     if (managed && !manages(current)) fail("PermissionDenied", "Remote project outside coordinator scope");
     const { config, notification } = resolveDelegate({ ...command, projectId }, current, runtime);
     const permissionMode = permission(runtime, config);
-    requireMode(access, "full-access", permissionMode, parentContext.unattended, runtime);
     requireConfig(runtime, config);
     if (prior && (prior.delegation.targetPeerId !== peerId || prior.delegation.projectId !== projectId)) {
       fail("PermissionDenied", "Remote delegation target changed");
     }
     checkCancelled(signal);
-    const permissionRequest = this.links.permissionRequest(parent.id, parentContext.permissionMode,
-      runtime, permissionMode, prior);
+    const permissionRequest = gated ? this.links.permissionRequest(parent.id, parentContext.permissionMode,
+      runtime, permissionMode, prior) : undefined;
     if (permissionRequest?.decision) parentContext.authorizedMode = permissionRequest.requestedMode;
-    if (!permissionRequest) requireMode(access, parentContext.permissionMode, permissionMode, parentContext.unattended, runtime);
+    if (!gated && (parentContext.permissionMode === "runtime-default" || higherPermission(parentContext.permissionMode, permissionMode))) {
+      parentContext.authorizedMode = permissionMode === "runtime-default" ? "full-access" : permissionMode;
+    } else if (!permissionRequest) requireMode(parentContext.permissionMode, permissionMode);
     const key = { parentSessionId: parent.id, delegationId: command.delegationId };
     const request: AcceptRemoteDelegation = {
       type: "AcceptRemoteDelegation", key, targetRuntimeId, projectId, base: resolved.base, fetch,
@@ -455,7 +458,7 @@ export class RemoteDelegations {
         type: "Delegation", id: key.delegationId, parentSessionId: parent.id, parentDeviceId: parentContext.rootDeviceId,
         rootSessionId: parentContext.rootSessionId, rootDeviceId: parentContext.rootDeviceId, depth: path.length,
         deviceId, targetPeerId: peerId, projectId, base: resolved.base, runtimeId: targetRuntimeId, canDelegate,
-        effectiveAccess: access, permissionMode, state: "queued", revision: 0, ...(permissionRequest && { permissionRequest }), ...grouping,
+        permissionMode, state: "queued", revision: 0, ...(permissionRequest && { permissionRequest }), ...grouping,
       },
     };
     checkCard(item);
@@ -509,14 +512,14 @@ export class RemoteDelegations {
         link.delegationId !== key.delegationId || session.unattended) fail("PermissionDenied", "Not a direct child");
     const live = this.runs.live.get(childSessionId);
     if (!live?.active || live.active.cancel) fail("NotPending", "No active child request");
-    authorizeInbound(this.peers.lan, record, session.projectId, live.runtime, permission(live.runtime, session.config, live.native), false);
+    authorizeInbound(this.peers.lan, record, permission(live.runtime, session.config, live.native));
     return live.active.dialogs;
   }
 
   readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command, requestId }, signal, _sink, streams) => {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command, requestId.startsWith(quotaPrefix));
-      case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(sourcePeerId, command);
+      case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(command);
       case "ListPeerGroups": return localGroups(this.runs);
       case "AcceptRemoteDelegation": {
         const operation = this.accept(sourcePeerId, command, signal);
@@ -528,8 +531,7 @@ export class RemoteDelegations {
     if (!("key" in command)) fail("PeerUnsupported", "Unsupported remote command");
     const record = remote.inbound(sourcePeerId, command.key) ??
       fail(command.type === "DecideRemoteApproval" ? "PermissionDenied" : "NotFound", "Unknown remote delegation");
-    const { projectId } = record.request;
-    const authorize = () => this.peers.lan.authorize(sourcePeerId, command, projectId);
+    const authorize = () => this.peers.lan.authorize(sourcePeerId, command);
     authorize();
     switch (command.type) {
       case "DecideRemoteApproval":
@@ -539,16 +541,12 @@ export class RemoteDelegations {
       case "GetRemoteDelegationTree": {
         const anchor = record.delegation;
         const delegations = this.links.descendants(anchor.childSessionId);
-        for (const edge of delegations) this.peers.lan.authorize(sourcePeerId, command, edge.projectId);
         const tree = { type: "RemoteDelegationSubtree", key: command.key, anchor, delegations } as const;
         checkDelegationTree(tree);
         return tree;
       }
       case "CancelRemoteDelegation": {
         const d = record.delegation;
-        for (const edge of this.links.descendants(d.childSessionId)) {
-          if (edge.projectId !== projectId) this.peers.lan.authorize(sourcePeerId, command, edge.projectId);
-        }
         if (remote.cancel(sourcePeerId, command) && !superseded(command.cancelId, d)) {
           const starting = this.starting.get(d.childSessionId);
           if (starting) {
@@ -581,8 +579,7 @@ export class RemoteDelegations {
   };
 
   // 只读。已移除的项目和其中的会话都不可见。
-  private browse(source: string, command: ListPeerProjects | ListPeerSessions | ReadPeerSession): CommandResult {
-    const { lan } = this.peers;
+  private browse(command: ListPeerProjects | ListPeerSessions | ReadPeerSession): CommandResult {
     const { store } = this.runs;
     const projects = this.runs.projects().filter(p => p.kind !== "scratch");
     if (command.type === "ListPeerProjects") {
@@ -599,7 +596,6 @@ export class RemoteDelegations {
     const session = store.find(sessionId);
     if (!session || projectIds && !projectIds.includes(session.projectId) ||
         !projects.some(p => p.id === session.projectId)) fail("NotFound", "Unknown session");
-    lan.authorize(source, command, session.projectId);
     return readForPeer(store.work, sessionId, cursor);
   }
 
@@ -608,16 +604,7 @@ export class RemoteDelegations {
     const { targetRuntimeId, projectId, repositoryKey, head, fetch } = command;
     let { base } = command;
     const { peerId, deviceId } = lan.identity;
-    const projects = this.runs.projects().filter(project => {
-      if (project.kind === "scratch" || (projectId && project.id !== projectId)) return false;
-      try {
-        lan.authorize(source, { type: "ResolveDelegationTarget" }, project.id);
-        return true;
-      } catch (error) {
-        if (error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "PermissionDenied") return false;
-        throw error;
-      }
-    });
+    const projects = this.runs.projects().filter(project => project.kind !== "scratch" && (!projectId || project.id === projectId));
     const matches = await matchProjects(projects, command);
     if (base && !projectId && !repositoryKey) fail("RemoteProjectRequired", "Select a registered target project");
     if (head) {
@@ -633,16 +620,15 @@ export class RemoteDelegations {
       : refreshQuota && matches.length ? await registry.listForDelegation() : registry.list();
     const targets: DelegationTarget[] = [];
     for (const project of matches) {
-      const access = lan.authorize(source, command, project.id);
       for (const runtime of runtimes) {
-        targets.push({ peerId, deviceId, runtime, access, projectId: project.id, projectName: project.name,
+        targets.push({ peerId, deviceId, runtime, access: "full", projectId: project.id, projectName: project.name,
           match: projectId ? "explicit" : repositoryKey ? "repository" : undefined });
       }
     }
     if (!base) return { type: "ResolvedTarget", targets };
     if (targets.length !== 1) fail("NotFound", "Select a target runtime");
     const resolved = await resolveBase(matches[0]!.path, base, fetch);
-    targets[0]!.access = lan.authorize(source, command, matches[0]!.id);
+    lan.authorize(source, command);
     return { type: "ResolvedTarget", targets, base: resolved };
   }
 
@@ -661,19 +647,18 @@ export class RemoteDelegations {
     if (problem) throw new RequestError(problem);
     const project = this.runs.projects().find(p => p.id === projectId && p.kind !== "scratch") ?? missingProject();
     const runtime = await registry.discover(targetRuntimeId);
-    const config = { ...(runtime.capabilities.permissionModes.includes("auto") && { permissionMode: "auto" as const }),
-      ...request.config };
+    const mode = defaultPermission(runtime.capabilities.permissionModes);
+    const config = { ...(mode && { permissionMode: mode }), ...request.config };
     const permissionMode = permission(runtime, config);
-    const access = lan.authorize(source, request, project.id);
-    requireMode(access, parentMode, permissionMode, unattended, runtime);
+    requireMode(parentMode, permissionMode);
     requireConfig(runtime, config);
     const { resolvedCommit } = await resolveBase(project.path, base, fetch);
     checkCancelled(signal);
     checkCancelled(this.shutdown);
-    const effectiveAccess = lan.authorize(source, request, project.id);
-    requireMode(effectiveAccess, parentMode, permissionMode, unattended, runtime);
+    // 探测和取基线期间用户可能关了授权。
+    lan.authorize(source, request);
     const { created, record } = store.remote.accept(source, request, {
-      childSessionId: id, deviceId: runtime.deviceId, config, permissionMode, effectiveAccess,
+      childSessionId: id, deviceId: runtime.deviceId, config, permissionMode,
     });
     if (!created) return status(record);
 
@@ -699,8 +684,7 @@ export class RemoteDelegations {
       live = await openDelegated(this.runs, child, runtime, request, operation);
       checkCancelled(operation);
       const actual = permission(runtime, child.config, live.native);
-      const granted = authorizeInbound(lan, record, projectId, runtime, actual, unattended);
-      if (granted !== effectiveAccess) store.remote.change(id, { effectiveAccess: granted });
+      authorizeInbound(lan, record, actual);
       this.start(child, live, task);
       return status(store.remote.byChild(id)!);
     } catch (error) {

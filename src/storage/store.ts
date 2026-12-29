@@ -521,26 +521,6 @@ export class Store {
     return path;
   }
 
-  permissionBeforePlan(run: Run) {
-    const { sessionId, nativeSessionId } = run;
-    const { config } = this.session(sessionId);
-    if (!config.planMode || config.permissionMode) return config.permissionMode;
-    // 仅跨过没有重选权限的计划轮次。普通轮次的空配置表示已恢复本机默认，不能再向前找。
-    const row = this.db.prepare(`SELECT t.payload FROM turns t JOIN runs r ON r.id = t.run_id
-      WHERE r.session_id = ? AND json_extract(r.payload, '$.nativeSessionId') = ?
-        AND (json_extract(t.payload, '$.config.planMode') IS NOT 1 OR json_extract(t.payload, '$.config.permissionMode') IS NOT NULL)
-      ORDER BY t.rowid DESC LIMIT 1`).get(sessionId, nativeSessionId);
-    if (row) {
-      const turn = entity(row);
-      if (turn.type === "Turn") return turn.config.permissionMode;
-    }
-    const [created, opened] = this.events(sessionId, 0, 2);
-    if (created?.type === "SessionCreated" && opened?.type === "RunStarted" &&
-        opened.run.nativeSessionId === nativeSessionId && opened.run.runtimeId === run.runtimeId) {
-      return created.session.config.permissionMode;
-    }
-  }
-
   exitPlanMode(sessionId: string, permissionMode?: PermissionMode) {
     const session = this.session(sessionId);
     session.config.planMode = false;

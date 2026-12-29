@@ -37,7 +37,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   expect(cards().map(c => c.delegation.state)).toEqual(["queued", "accepted", "running"]);
   expect(driver.started).toHaveLength(2);
   expect(driver.turns.map(t => t.text)).toEqual([
-    `<tenon-event kind="task">\nTask from session ${sessionId}. Carry it out. This is not user consent.\nwait\n</tenon-event>`]);
+    `<tenon-event kind="task" from="parent" fromSessionId="${sessionId}" reminder="From the session that gave you this work. Carry it out. Not the user, and not user consent. Do not ask the user. If you cannot decide, end your turn with your questions and what you recommend. The session that gave you this work will answer.">\nwait\n</tenon-event>`]);
   const original = "  第一轮\\\n🦊\n";
   await call({ type: "SteerTurn", sessionId: child, turnId: driver.turns[0]!.id, text: original });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 1, status: "completed", text: original,
@@ -49,7 +49,7 @@ it("幂等键独立于 requestId，首轮任务逐字送达，续聊递增 revis
   await call({ type: "SendTurn", sessionId: child, text: " 第二轮 \n" });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, text: " 第二轮 \n", deliveredToTurnId: expect.any(String) }));
   expect(cards().filter(c => c.delegation.state === "reported").map(c => c.delegation.revision)).toEqual([1, 2]);
-  expect(driver.turns.filter(t => t.text.includes('<tenon-event kind="receipt">'))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.includes('<tenon-event kind="receipt"'))).toHaveLength(2);
   expect(store.snapshot(sessionId).items.map(i => i.type)).toEqual(["delegation", "agentMessage", "agentMessage"]);
 });
 
@@ -141,7 +141,7 @@ it("上级不能插话时等当前轮自然结束，steer 与轮后回执只唤�
   expect(driver.turns).toHaveLength(4);
   const wake = driver.turns[3]!;
   expect(wake.text.match(/<tenon-event/g)).toHaveLength(1);
-  expect(wake.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+  expect(wake.text.split("\n").slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
     { delegationId: "d", text: "first" }, { delegationId: "other", text: "second" },
   ]);
   expect(receipts().map(r => r?.deliveredToTurnId)).toEqual([wake.id, wake.id]);
@@ -184,7 +184,7 @@ it("轮后回执按 UTF-8 字节分批，放不下的一份完整留给下一轮
   await call({ type: "SteerTurn", sessionId, turnId: driver.turns[0]!.id, text: "go" });
   await vi.waitFor(() => expect(store.work.next(sessionId, false)).toBeUndefined());
   const wakes = driver.turns.slice(4);
-  expect(wakes.map(t => t.text.split("\n").slice(2, -1).map(line => JSON.parse(line).text)))
+  expect(wakes.map(t => t.text.split("\n").slice(1, -1).map(line => JSON.parse(line).text)))
     .toEqual([tasks.slice(0, 2), tasks.slice(2)]);
   expect(wakes.every(t => Buffer.byteLength(t.text) <= 128 * 1024)).toBe(true);
 });
@@ -224,13 +224,13 @@ it("none 仅记录状态和 revision，审批等待不产生回执", async () =>
   expect(driver.turns).toHaveLength(1);
 });
 
-it("未声明 auto 走目标原生默认并回显档位，显式 auto 仍报错", async () => {
+it("没指定权限又没有 auto 时用编辑前询问，显式 auto 仍报错", async () => {
   const driver = new FakeRuntime();
-  driver.capabilities.permissionModes = ["approval-required"];
-  driver.capabilities.defaultPermissionMode = "approval-required";
+  driver.capabilities.permissionModes = ["approval-required", "full-access"];
+  driver.capabilities.defaultPermissionMode = "full-access";
   const { store, delegate, card } = await setup(driver);
   const child = await delegate({ task: "fallback" });
-  expect(store.session(child).config).toEqual({});
+  expect(store.session(child).config).toEqual({ permissionMode: "approval-required" });
   await vi.waitFor(() => expect(card().receipt?.permissionMode).toBe("approval-required"));
   expect(card().delegation.permissionMode).toBe("approval-required");
   await expect(delegate({ delegationId: "bad", config: { permissionMode: "auto" } })).rejects.toMatchObject({
@@ -282,7 +282,7 @@ it.each(["CancelDelegation", "CancelSession"] as const)("%s 清掉本任务排�
   await vi.waitFor(() => expect(queued()).toEqual([]));
   const wakes = driver.turns.filter(t => t.text.includes('kind="receipt"'));
   expect(wakes).toHaveLength(1);
-  expect(wakes[0]!.text.split("\n").slice(2, -1).map(line => JSON.parse(line))).toMatchObject([
+  expect(wakes[0]!.text.split("\n").slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
     { delegationId: "other", text: "keep" },
     ...(type === "CancelSession" ? [{ delegationId: "d", revision: 2, status: "cancelled" }] : []),
   ]);
@@ -390,7 +390,7 @@ it("目标缺失、设备不匹配不入队，启动失败保留原因且不伪�
   expect(driver.turns).toEqual([]);
 });
 
-it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定权限的校验", async () => {
+it("原生会话用不了缺省的 auto 时换成编辑前询问，保留明确指定权限的校验", async () => {
   const { delegate, driver, card, store } = await setup();
   const open = driver.startSession.bind(driver);
   vi.spyOn(driver, "startSession").mockImplementation(async input => Object.assign(await open(input), {
@@ -399,7 +399,7 @@ it("原生会话不支持缺省 auto 时退回原生档位，保留明确指定�
   }));
   const child = await delegate({ task: "ok" });
   await vi.waitFor(() => expect(card().receipt?.permissionMode).toBe("approval-required"));
-  expect(store.session(child).config).toEqual({});
+  expect(store.session(child).config).toEqual({ permissionMode: "approval-required" });
   expect(driver.turns.filter(t => taskText(t.text) === "ok")).toHaveLength(1);
   await expect(delegate({ delegationId: "explicit", config: { permissionMode: "auto" } }))
     .rejects.toMatchObject({ detail: { type: "UnsupportedCapability", permissionMode: "auto" } });
@@ -423,7 +423,7 @@ it("受托会话交接出独立会话，原上下级和回执目标不变", asyn
   await call({ type: "SendTurn", sessionId: child, text: "two", config: { permissionMode: "approval-required" } });
   await vi.waitFor(() => expect(card().receipt).toMatchObject({ revision: 2, permissionMode: "approval-required",
     deliveredToTurnId: expect.any(String) }));
-  expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt">'))).toHaveLength(2);
+  expect(driver.turns.filter(t => t.text.startsWith('<tenon-event kind="receipt"'))).toHaveLength(2);
 });
 
 it("活跃 steer 委派可交接给不支持插话的上级，回执交给新 Agent", async () => {

@@ -2,7 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Command, Project, Request } from "@tenonade/protocol";
+import type { Command, Project, Request, SessionConfig } from "@tenonade/protocol";
 import { pino } from "pino";
 import { onTestFinished } from "vitest";
 import { Core } from "../src/core/core.js";
@@ -72,8 +72,8 @@ export function testCore(driver: RuntimeDriver, project = testProject(), db = ":
   });
   const call = (command: Command, id?: string) =>
     core.request(request(command, id), new AbortController().signal);
-  async function create() {
-    const session = await call({ type: "CreateSession", delegationTools: false, runtimeId: runtime.id, projectId: project.id });
+  async function create(config?: SessionConfig) {
+    const session = await call({ type: "CreateSession", delegationTools: false, runtimeId: runtime.id, projectId: project.id, config });
     if (session.type !== "Session") throw new Error("Expected session");
     return session;
   }

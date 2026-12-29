@@ -23,6 +23,8 @@ type Pending = {
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
+  /** 退出计划模式。开着自动批准时不代批，也不交给上级，等用户看过计划。 */
+  plan?: boolean;
   resolve: (value: QuestionAnswer | ApprovalDecision) => void;
   reject: (reason: unknown) => void;
   dispose: () => void;
@@ -46,6 +48,8 @@ export class Dialogs {
     native: RuntimeSession,
     private readonly approvals: Approvals,
     private readonly waiting?: (value: boolean) => void,
+    /** 本轮是上级派来的活时，不把提问交给用户，直接回这句话。 */
+    private readonly redirect?: () => string | undefined,
   ) {
     const { sessionId, turnId } = timeline.target();
     if (store.session(sessionId).delegatedFrom?.peerId) this.filter = new ReceiptFilter(store, turnId);
@@ -78,6 +82,10 @@ export class Dialogs {
     this.controller.signal.throwIfAborted();
     signal?.throwIfAborted();
     if (this.finished && !route) fail("NotPending", "Parent turn ended");
+    if ("secret" in input && !input.secret && !input.elicitation && input.allowFreeText) {
+      const text = this.redirect?.();
+      if (text) return Promise.resolve({ selected: [], text });
+    }
     const { sessionId, turnId } = this.timeline.target(route);
     const parentItemId = this.timeline.itemId(route, tool.id);
     const secret = "secret" in input && input.secret;
@@ -107,15 +115,16 @@ export class Dialogs {
     const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
-    this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic,
+    this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic, plan: "plan" in input && !!input.plan,
       answerDelivery: "secret" in input ? input.answerDelivery : undefined,
       validate: "secret" in input ? input.validate : undefined, decodeContent: "secret" in input ? input.decodeContent : undefined,
       dispose: () => signal?.removeEventListener("abort", expire) });
     // 原生子任务与本轮共享所属可写会话的开关。提问（含 MCP 表单和 URL）始终交给用户。
     if (item.type === "approval") {
       const owner = this.store.session(this.timeline.target().sessionId);
-      if (owner.unattended) this.approve(sessionId, item);
-      else if (owner.id === sessionId && owner.delegatedFrom && item.options.includes("allowOnce")) {
+      if (owner.unattended) {
+        if (!this.pending.get(id)!.plan) this.approve(sessionId, item);
+      } else if (owner.id === sessionId && owner.delegatedFrom && item.options.includes("allowOnce")) {
         const parent = this.store.item(sessionId, parentItemId);
         if (parent?.type === "tool") {
           const secret = this.timeline.sensitive(item, tool) || !!this.filter?.sensitive([item.prompt, tool, parent.rawInput]);
@@ -135,6 +144,11 @@ export class Dialogs {
     return pending.promise;
   }
 
+  /** 正停在审批或提问上。 */
+  get blocked() {
+    return this.pending.size > 0;
+  }
+
   private changed(added = false) {
     if (this.pending.size === (added ? 1 : 0)) this.waiting?.(added);
   }
@@ -151,8 +165,10 @@ export class Dialogs {
   }
 
   approvePending() {
-    for (const { sessionId, item } of this.pending.values()) {
-      if (item.type === "approval") this.approve(sessionId, item);
+    for (const { sessionId, item, plan } of this.pending.values()) {
+      if (item.type !== "approval") continue;
+      if (plan) this.escalate(item.id);
+      else this.approve(sessionId, item);
     }
   }
 

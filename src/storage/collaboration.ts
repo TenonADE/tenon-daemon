@@ -20,6 +20,8 @@ export interface SessionMessage {
   pluginId?: string;
   /** 话题交回时，主对话里对应的条目。 */
   topicItem?: string;
+  /** 另一个会话写来、排队等这边空闲的消息。 */
+  sender?: string;
   text: string;
 }
 
@@ -237,6 +239,11 @@ export class CollaborationStore {
       .run(sessionId, pluginId ?? null, text, delegation?.id ?? null, delegation?.revision ?? null);
   }
 
+  /** 会话间的消息和来信方一起存，送达时再包标签。 */
+  addLetter(sessionId: string, sender: string, text: string) {
+    this.addMessage(sessionId, JSON.stringify({ sender, text }));
+  }
+
   trackQuestions(turnId: string, itemId: string) {
     this.db.prepare("INSERT INTO turn_questions VALUES (?, ?)").run(turnId, itemId);
   }
@@ -278,6 +285,45 @@ export class CollaborationStore {
       WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
   }
 
+  /** 用户在这里 @ 过的和给这里来过信的本机会话，含换 Agent 之前的。值是最近一次的位置。 */
+  correspondents(sessionId: string) {
+    const rows = this.db.prepare(`SELECT id, max(seq) AS seq FROM (
+      SELECT r.value AS id, items.rowid AS seq FROM items, json_each(payload, '$.references') r WHERE ${byUser}
+      UNION ALL SELECT coalesce(json_extract(payload, '$.replyFrom'), json_extract(payload, '$.origin.sessionId')), rowid FROM items
+        WHERE session_id = ? AND json_extract(payload, '$.type') = 'userMessage' AND json_extract(payload, '$.origin.remote') IS NULL)
+      WHERE id IS NOT NULL AND seq < ? GROUP BY id`);
+    const found = new Map<string, number>();
+    let before = Number.MAX_SAFE_INTEGER;
+    for (let id: string | undefined = sessionId; id;) {
+      for (const row of rows.all(id, id, before)) if (!found.has(String(row.id))) found.set(String(row.id), Number(row.seq));
+      const from: unknown = this.db.prepare(`SELECT json_extract(payload, '$.fromSessionId') AS id FROM items
+        WHERE session_id = ? AND json_extract(payload, '$.type') = 'handoff'`).get(id)?.id;
+      if (!from) break;
+      before = Number(this.db.prepare(`SELECT rowid FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'handoffTo'
+        AND json_extract(payload, '$.toSessionId') = ?`).get(String(from), id)?.rowid);
+      id = String(from);
+    }
+    return found;
+  }
+
+  /** 认识之后对方换过 Agent 的，跟到最新的会话。 */
+  successor(sessionId: string, after: number): string {
+    const row = this.db.prepare(`SELECT rowid, json_extract(payload, '$.toSessionId') AS id FROM items WHERE session_id = ? AND rowid > ?
+      AND json_extract(payload, '$.type') = 'handoffTo' ORDER BY rowid DESC LIMIT 1`).get(sessionId, after);
+    return row ? this.successor(String(row.id), Number(row.rowid)) : sessionId;
+  }
+
+  /** 本轮的事该问谁。用户在本轮说过话就是用户，返回空；否则是最近来信的会话，最初的任务不带来源。 */
+  speaker(sessionId: string, turnId: string): { sessionId?: string; remote?: boolean } | undefined {
+    if (this.db.prepare(`SELECT 1 FROM items WHERE ${byUser} AND turn_id = ? LIMIT 1`).get(sessionId, turnId)) return;
+    const row = this.db.prepare(`SELECT payload FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'userMessage'
+      AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %' ORDER BY rowid DESC LIMIT 1`).get(sessionId);
+    if (!row) return;
+    const item = JSON.parse(String(row.payload)) as UserMessageItem;
+    if (!this.byAgent(sessionId, item)) return;
+    return item.origin?.kind === "session" ? item.origin : { sessionId: item.replyFrom };
+  }
+
   /** 用户在这个会话里亲自输入的原文。 */
   quotes(sessionId: string) {
     return this.db.prepare(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.startedAt') AS time FROM items
@@ -296,6 +342,10 @@ export class CollaborationStore {
         AND json_extract(i.payload, '$.delegation.state') = 'unknown')`).run(sessionId);
     const row = this.db.prepare(`SELECT id, plugin_id, text, item_id FROM session_messages LEFT JOIN topic_messages ON message_id = id
       WHERE session_id = ? AND state = 'pending' ORDER BY id LIMIT 1`).get(sessionId);
+    // 其余没有插件和话题的消息都是渲染好的标签。
+    if (row && row.plugin_id === null && row.item_id === null && String(row.text).startsWith("{")) {
+      return { messageId: Number(row.id), ...JSON.parse(String(row.text)) as { sender: string; text: string } };
+    }
     return row && { messageId: Number(row.id), text: String(row.text), ...(row.plugin_id !== null && { pluginId: String(row.plugin_id) }),
       ...(row.item_id !== null && { topicItem: String(row.item_id) }) };
   }

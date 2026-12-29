@@ -16,11 +16,11 @@ const modes = {
 
 export const permissionModes = Object.keys(modes) as PermissionMode[];
 
-export function policy(mode: PermissionMode, writableRoots: string[] = []) {
+export function policy(mode: PermissionMode, writableRoots: string[] = [], networkAccess = false) {
   const { approvalPolicy, approvalsReviewer, sandbox } = modes[mode];
   const sandboxPolicy = sandbox === "danger-full-access" ? { type: "dangerFullAccess" } :
     sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : {
-      type: "workspaceWrite", writableRoots, networkAccess: false,
+      type: "workspaceWrite", writableRoots, networkAccess,
       excludeTmpdirEnvVar: false, excludeSlashTmp: false,
     };
   return { approvalPolicy, approvalsReviewer, sandboxPolicy };
@@ -153,7 +153,7 @@ export class ThreadConfig {
 
   constructor(
     private server: AppServer, private runtimeId: string, private threadId: string,
-    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[], defaults?: Fields,
+    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[], defaults?: Fields, private network?: boolean,
   ) {
     this.current = { modelId: config.modelId, permissionMode: config.permissionMode };
     if (defaults) this.defaults = defaults;
@@ -174,7 +174,7 @@ export class ThreadConfig {
 
   get turnOptions() {
     const mode = this.current.permissionMode;
-    const permissions = mode ? policy(mode, this.writableRoots) : nativePolicy(this.defaults ?? this.original, this.writableRoots);
+    const permissions = mode ? policy(mode, this.writableRoots, this.network) : nativePolicy(this.defaults ?? this.original, this.writableRoots);
     // 只覆盖本轮。省略速度时继续沿用本机配置，包括用户自己的付费档。
     const tier = this.current.options?.serviceTier;
     return { ...permissions, ...(tier ? { serviceTierForTurn: tier } : {}) };
@@ -196,7 +196,7 @@ export class ThreadConfig {
     const previous = this.current;
     const change: Fields = {};
     if (config.permissionMode !== previous.permissionMode) {
-      Object.assign(change, config.permissionMode ? policy(config.permissionMode, this.writableRoots)
+      Object.assign(change, config.permissionMode ? policy(config.permissionMode, this.writableRoots, this.network)
         : nativePolicy(await this.readDefaults(), this.writableRoots));
     }
     if (config.modelId !== previous.modelId || config.planMode !== previous.planMode ||

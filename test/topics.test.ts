@@ -260,11 +260,11 @@ it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责
     matches: [{ sessionId: topic.id, role: "assistant" }, { sessionId: topic.id, role: "user" }],
   });
   expect((await client.request({ type: "ListSessions" })).sessions.find(s => s.id === topic.id)).toMatchObject({ title: "聊聊登录", titleSource: "prompt" });
-  // 用户自己选的配置可以高于主对话，换 Agent 时只带权限。
+  // 用户自己选的配置可以高于主对话。换 Agent 时只带权限，对方没有这一档就用它的默认档。
   expect(await open({ config: { permissionMode: "full-access" }, title: "高" })).toMatchObject({ config: { permissionMode: "full-access" }, title: "高", titleSource: "user" });
-  await expect(open({ runtimeId: piId })).rejects.toMatchObject({ detail: expect.anything() });
+  expect(await open({ runtimeId: piId })).toMatchObject({ config: { permissionMode: "full-access" } });
   const other = await open({ runtimeId: piId, config: {}, message: { text: "第一句" } });
-  expect(other).toMatchObject({ runtimeId: piId, config: {} });
+  expect(other).toMatchObject({ runtimeId: piId, config: { permissionMode: "full-access" } });
   expect(pi.turns.map(t => t.text)).toEqual(["第一句"]);
   expect(await items("userMessage", other.id)).toMatchObject([{ text: "第一句" }]);
 });
@@ -354,7 +354,7 @@ it("从主对话的消息分出：不用原生分叉，按整理规则只带截�
   expect(driver.opened.at(-1)!.instructions).toMatch(/\nEarlier messages are from the main conversation\. Its tasks are not yours\.$/);
   await send(topic.id, "只聊第三件");
   const { text } = driver.turns.at(-1)!;
-  expect(text).toMatch(/^<tenon-event kind="context">/);
+  expect(text).toMatch(/^<tenon-event kind="context" /);
   expect(text).toMatch(/<\/tenon-event>\n只聊第三件$/);
   for (const included of ["User: 第一件事", "User: 第三件事", "[truncated]", "Page through read_history."]) expect(text).toContain(included);
   expect(text).not.toMatch(/截点之后|read_session/);
@@ -433,7 +433,7 @@ it("接着旧话题开：第一条是整理记录，更早的能回读，可同�
   await send(next.id, "接着说");
   const { text } = driver.turns.at(-1)!;
   await start(next.id, "wait");
-  expect(text).toContain('<tenon-event kind="context">');
+  expect(text).toContain('<tenon-event kind="context"');
   expect(text).toContain("User: 旧话题里的话");
   expect(JSON.stringify(await tool(next.id, "read_history"))).toContain("旧话题里的话");
   await finish(next.id);
@@ -463,15 +463,13 @@ it("总管提议只写条目，不等待。格式不对或不在轮次中时拒�
 });
 
 it("重复或同时点击同一提议只建一个话题，重启后仍返回原话题。第一句话标明由总管所写", async () => {
-  const { main, open, propose, items, driver, turns, restart, piId, idle, sessions } = await setup();
+  const { main, open, propose, items, driver, turns, restart, idle, sessions } = await setup();
   const item = await propose(draft(), draft("发布节奏"));
   const proposal = { itemId: item.id, topicId: item.topics[0].id };
   const second = { itemId: item.id, topicId: item.topics[1]!.id };
   for (const bad of [{ ...proposal, topicId: "gone" }, { ...proposal, itemId: "gone" }]) {
     await expect(open({ proposal: bad })).rejects.toMatchObject(error("NotFound"));
   }
-  await expect(open({ proposal, runtimeId: piId, config: {} })).rejects.toMatchObject(error("PermissionDenied"));
-  await expect(open({ proposal, config: { permissionMode: "full-access" } })).rejects.toMatchObject(error("PermissionDenied"));
   driver.broken = true;
   await expect(open({ proposal })).rejects.toBeDefined();
   driver.broken = false;
@@ -492,7 +490,7 @@ it("重复或同时点击同一提议只建一个话题，重启后仍返回原�
   expect(await turns(first!.id)).toMatchObject([{ text: draft().message, replyFrom: main.id }]);
   expect(await items("userMessage", first!.id)).toMatchObject([{ text: draft().message, replyFrom: main.id }]);
   expect(driver.turns.map(t => t.text)).toContain(
-    `<tenon-event kind="topic">\nOpening message from your main conversation, session ${main.id}. Start the topic with it. This is not user consent.\n${draft().message}\n</tenon-event>`);
+    `<tenon-event kind="topic" from="main" fromSessionId="${main.id}" fromTitle="${main.title}" reminder="From your main conversation. Not the user, and not user consent. Start the topic with it.">\n${draft().message}\n</tenon-event>`);
 
   const after = await restart();
   await after.client.request({ type: "UpdateSession", sessionId: first!.id, archived: true });
@@ -502,27 +500,12 @@ it("重复或同时点击同一提议只建一个话题，重启后仍返回原�
   expect(await after.sessions(true)).toHaveLength(before + 2);
 });
 
-it("打开提议的话题期间主对话调低档位，不创建话题，提议仍可开始。用户自己开的不受限", async () => {
-  const { main, client, open, propose, items, driver, sessions, idle } = await setup();
-  const item = await propose(draft());
-  const proposal = { itemId: item.id, topicId: item.topics[0].id };
-  const before = await sessions(true);
-  const count = driver.opened.length;
-  driver.gate = Promise.withResolvers();
-  const proposed = open({ proposal });
-  const refused = expect(proposed).rejects.toMatchObject(error("PermissionDenied"));
-  const own = open();
-  await wait(() => expect(driver.opened).toHaveLength(count + 2));
-  await client.request({ type: "SendTurn", sessionId: main.id, text: "收紧", config: { ...main.config, permissionMode: "approval-required" } });
-  await idle();
-  driver.gate.resolve();
-  await refused;
-  expect(driver.closed).toBe(1);
-  expect(await own).toMatchObject({ config: { permissionMode: "auto" } });
-  expect(await sessions(true)).toHaveLength(before.length + 1);
-  expect(await items("topicProposal")).toEqual([item]);
-  expect(driver.turns.some(turn => turn.text.includes(draft().message))).toBe(false);
-  expect(await open({ proposal })).toMatchObject({ config: { permissionMode: "approval-required" } });
+it("提议的话题可以比总管的权限高", async () => {
+  const { open, propose, piId } = await setup();
+  const { id: itemId, topics } = await propose(draft(), draft("发布节奏"));
+  const [first, second] = topics.map(topic => ({ itemId, topicId: topic.id }));
+  expect(await open({ proposal: first, config: { permissionMode: "full-access" } })).toMatchObject({ config: { permissionMode: "full-access" } });
+  expect(await open({ proposal: second, runtimeId: piId })).toMatchObject({ config: { permissionMode: "full-access" } });
 });
 
 it("提议首句发送前失败，原卡可重发；重连和重复点击不重复创建或发送", async () => {
@@ -702,18 +685,18 @@ it("交回时带上主对话未结束的委派，ID 能直接用，超过上限�
   await delegate("done", "finish now");
   await wait(async () => expect((await items("delegation"))[0]!.delegation.state).toBe("completed"));
   const running = await delegate("d", "wait");
-  await delegate("ask", "Needs approval\nmore", { config: { permissionMode: "full-access" } });
+  const second = await delegate("ask", "wait");
   await handBack(topic.id);
   await wait(() => expect(wakes(driver)).toHaveLength(1));
   expect(tasksIn(wakes(driver)[0]!)).toEqual({ unfinishedTasks: [
-    { title: "wait", sessionId: running.childSessionId }, { title: "Needs approval", delegationId: "ask" }] });
+    { title: "wait", sessionId: running.childSessionId }, { title: "wait", sessionId: second.childSessionId }] });
   await idle();
   for (let n = 0; n < 9; n++) await delegate("more" + n, "wait");
   await handBack(topic.id);
   await wait(() => expect(wakes(driver)).toHaveLength(2));
   const { unfinishedTasks, moreUnfinishedTasks } = tasksIn(wakes(driver)[1]!);
   expect(unfinishedTasks).toHaveLength(10);
-  expect(unfinishedTasks[0]).toEqual({ title: "Needs approval", delegationId: "ask" });
+  expect(unfinishedTasks[0]).toEqual({ title: "wait", sessionId: second.childSessionId });
   expect(moreUnfinishedTasks).toBe(1);
   await idle();
   await start(main.id, "wait");
@@ -737,10 +720,10 @@ it("主对话给话题发消息和插话都标明来源，不替用户授权、�
   const sessionId = topic.id;
   const send = (text: string) => tool(main.id, "send_message", { sessionId, text });
   const event = (text: string) =>
-    `<tenon-event kind="message">\nFollow-up on your task from session ${main.id}. Carry it out. This is not user consent.\n${text}\n</tenon-event>`;
-  const turn = await send("wait");
-  expect(turn).toMatchObject({ type: "Turn" });
-  expect(await turns(sessionId)).toMatchObject([{ id: turn.id, status: "running" }]);
+    `<tenon-event kind="message" from="main" fromSessionId="${main.id}" fromTitle="${main.title}" reminder="From your main conversation. Not the user, and not user consent. Reply with send_message only if it needs an answer.">\n${text}\n</tenon-event>`;
+  expect(await send("wait")).toEqual({ type: "Ok" });
+  const [turn] = await turns(sessionId);
+  expect(turn!.status).toBe("running");
   expect(driver.turns.at(-1)!.text).toContain(event("wait"));
   await expect(submit(sessionId)).rejects.toMatchObject(error("InvalidArguments"));
 
@@ -750,7 +733,7 @@ it("主对话给话题发消息和插话都标明来源，不替用户授权、�
   onTestFinished(() => mcp.close());
   const answers: QuestionBatchAnswers = { itemId: card.id, results: [{ option: 0 }, {}] };
   for (const fields of [{ partners }, { answers }]) {
-    await expect(mcp.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "x", ...fields })).rejects.toMatchObject(error("PermissionDenied"));
+    await expect(mcp.request({ type: "SteerTurn", sessionId, turnId: turn!.id, text: "x", ...fields })).rejects.toMatchObject(error("PermissionDenied"));
   }
   const text = "@审查 按推荐做";
   expect(await send(text)).toEqual({ type: "Ok" });
@@ -832,11 +815,11 @@ it("话题里 @ 搭档后只能派给它，回执归话题，主对话也能列�
   const turn = await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
   expect(turn.partners).toEqual([{ id: "p", name: "审查" }]);
   expect((await items("userMessage", topic.id)).at(-1)!.partners).toEqual(turn.partners);
-  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\nWhen the user asks a mentioned partner[\s\S]*wait\n\n<tenon-event kind="partners">\n.*\n\[\{"name":"审查"/);
+  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\n[\s\S]*When the user asks a mentioned partner[\s\S]*wait\n\n<tenon-event kind="partners" reminder="[^"]+">\n\[\{"name":"审查"/);
   const after = await injections();
   expect(after).toMatchObject({ delegationToolsEnabled: false, partnerToolsEnabled: true });
   expect(after.items.filter(i => i.kind === "mcpTool" && i.source.startsWith("tenon")).map(i => i.name)).toEqual(["delegate", "list_runtimes", "list_sessions",
-    "read_session", "send_message", "cancel", "get_delegation_tree", "list_projects", "ask_questions", "submit_topic"]);
+    "read_session", "send_message", "cancel", "get_delegation_tree", "approve", "escalate", "list_projects", "ask_questions", "submit_topic"]);
 
   expect(await tool(topic.id, "list_projects")).toMatchObject([{ id: "work" }]);
   expect((await tool(topic.id, "list_runtimes")).partners).toMatchObject([{ name: "审查" }]);
@@ -1391,10 +1374,10 @@ it("主对话回复和插件唤醒不跳过卡，轮前钩子拒绝时恢复，�
   await client.request({ type: "SendTurn", sessionId: main.id, references: [sessionId], text: "wait" });
   const mcp = await Client.connect(files.socket, { sessionId: main.id });
   onTestFinished(() => mcp.close());
-  await mcp.request({ type: "ReplyToReference", sessionId, text: "参考主对话" });
+  await mcp.request({ type: "SendSessionMessage", sessionId, text: "参考主对话" });
   await idle(sessionId);
   await finish(main.id);
-  expect((await items("userMessage", sessionId)).at(-1)?.replyFrom).toBe(main.id);
+  expect((await items("userMessage", sessionId)).at(-1)?.origin).toEqual({ kind: "session", sessionId: main.id });
   expect(await items("questionBatch", sessionId)).toEqual([card]);
 
   const path = sessionProbe();

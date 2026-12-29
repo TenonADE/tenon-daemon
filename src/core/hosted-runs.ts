@@ -68,8 +68,8 @@ export class HostedRuns {
   }
 
   recheck(source: string) {
-    // 降权可能发生在驱动还在等待项目规则时，此时尚无 live 记录。
-    if (this.lan.grant(source).access !== "full") {
+    // 关闭授权可能发生在驱动还在等待项目规则时，此时尚无 live 记录。
+    if (!this.lan.grant(source).enabled) {
       for (const entry of this.hosts.values()) if (entry.source === source) entry.host.close();
     }
     for (const run of this.live.values()) {
@@ -165,7 +165,7 @@ export class HostedRuns {
       } else placeholder = mkdtempSync(join(root, "session-"));
       const cwd = placeholder;
       checkCancelled(signal);
-      // 探测 Runtime 期间可能降权。
+      // 探测 Runtime 期间可能关闭授权。
       this.lan.authorize(source, command);
       const project = { type: "Project" as const, id: token, name: "Remote", path: cwd, deviceId: runtime.deviceId };
       const session: Session = { type: "Session", kind: "main", id: sessionId, projectId: token, runtimeId,
@@ -242,14 +242,14 @@ export class HostedRuns {
     turn.emit({ type: "Continued", text });
   }
 
-  readonly handle: PeerHandler = async ({ sourcePeerId: source, access, backgroundTasks }, { command }, signal, sink, streams) => {
+  readonly handle: PeerHandler = async ({ sourcePeerId: source, backgroundTasks }, { command }, signal, sink, streams) => {
     switch (command.type) {
       case "ListRemoteRuntimes": {
         const { registry } = this.runs;
         const { peerId, name } = this.lan.identity;
         const runtimes = registry.list().map(runtime => {
           const effective = this.remoteRuntime(runtime, registry.get(runtime.id).driver);
-          return { runtime: effective ?? runtime, access, peerId, name, remoteExecution: !!effective };
+          return { runtime: effective ?? runtime, access: "full" as const, peerId, name, remoteExecution: !!effective };
         });
         return { type: "RemoteRuntimes", runtimes };
       }

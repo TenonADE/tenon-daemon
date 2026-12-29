@@ -142,7 +142,7 @@ it.each([["不能继续委派", { canDelegate: false }, true], ["按会话关闭
     expect(c.driver.turns.at(-1)!.text).toBe("你好");
 
     await c.send({ partners });
-    expect(await c.names()).toEqual(["delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree", "partnerMentions"]);
+    expect(await c.names()).toEqual(["delegate", "list_runtimes", "list_sessions", "read_session", "send_message", "cancel", "get_delegation_tree", "approve", "escalate", "agentApproval", "partnerMentions"]);
     expect(await c.injections()).toMatchObject({ delegationToolsEnabled: false, partnerToolsEnabled: true });
     await expect(c.tool("delegate", { ...c.job, partner: "测试" })).rejects.toMatchObject(denied("NotFound"));
     for (const change of [{ canDelegate: true }, { partner: undefined, targetRuntimeId: c.runtime.id }]) {
@@ -231,7 +231,7 @@ it("正在回复且没有委派工具时引导返回 TurnBusy，已有工具时�
   await expect(c.tool("delegate", { ...c.job, partner: "测试" })).rejects.toMatchObject(denied("NotFound"));
   lost.mockResolvedValueOnce(undefined);
   await steer(id, { partners: q });
-  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners">\n.*\n\[\{"name":"测试","description":"跑测试","instructions":"[^\n]+"\}\]\nWhen the user asks a mentioned partner/);
+  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners" reminder="[^"]*When the user asks a mentioned partner[^"]*">\n\[\{"name":"测试","description":"跑测试","instructions":"[^\n]+"\}\]\n<\/tenon-event>$/);
   expect(await c.tool("delegate", { ...c.job, partner: "测试" })).toMatchObject({ partner: { name: "测试" } });
   const { items } = await c.client.request({ type: "GetSnapshot", sessionId: c.sessionId });
   expect(items.filter(i => i.type === "userMessage").at(-1)).toMatchObject({ text: "x", partners: q });

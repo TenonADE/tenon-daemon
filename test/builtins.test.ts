@@ -216,7 +216,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await one.data("task", { op: "upsert", title: "Build", delegationIds: ["d"] });
     expect((await one.data("task", { op: "list" })).tasks).toMatchObject([{ title: "Build", delegations: [{ delegationId: "d" }] }]);
     expect((await two.data("task", { op: "list" })).tasks).toEqual([]);
-    expect(await one.invoke("send_message", { ...child, text: "continue" })).toMatchObject({ type: "Turn" });
+    expect(await one.invoke("send_message", { ...child, text: "continue" })).toEqual({ type: "Ok" });
     await expect(client.request({ type: "SetSessionPlugins", ...child, plugins: managed }))
       .rejects.toMatchObject({ detail: { code: "Forbidden" } });
     await expect(create(undefined, [{ pluginId: "super-agent", projectIds: ["missing"] }]))
@@ -224,11 +224,10 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     const { projectId: _project, ...unnamed } = { ...job, projectId: "b", delegationId: "unnamed" };
     await expect(one.invoke("delegate", unnamed)).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
     const pi = (await client.request({ type: "ListRuntimes" })).runtimes[1]!;
+    // 总管派权限更高的任务也不用用户授权。
     expect(await one.invoke("delegate", { ...job, targetRuntimeId: pi.id, delegationId: "pi", projectId: "b" }))
-      .toMatchObject({ state: "queued", permissionRequest: { harness: "pi" } });
+      .not.toHaveProperty("permissionRequest");
     await client.request({ type: "SetSessionPlugins", sessionId: one.id, plugins: [{ pluginId: "super-agent", projectIds: ["a"] }, memory] });
-    await expect(client.request({ type: "DecideDelegation", sessionId: one.id, delegationId: "pi", decision: "allowOnce" }))
-      .rejects.toMatchObject({ detail: { code: "NotPending" } });
     await expect(one.invoke("read_session", child)).rejects.toMatchObject(denied);
     await expect(one.data("memory_list", { projectId: "b" })).rejects.toMatchObject({ detail: { code: "PluginError" } });
     await expect(enable("super-agent", false)).rejects.toMatchObject({ detail: { code: "Forbidden" } });

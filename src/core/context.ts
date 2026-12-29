@@ -138,7 +138,8 @@ export async function collectContext(runs: Runs, session: Session, trigger: Cont
     { title: "Latest messages, oldest first", section: latest }];
   const body = parts.flatMap(({ title, section: { text, error } }) =>
     text || error ? [`## ${title}\n${error ? `(${error}. Use its tools if you need it.)` : text}`] : []).join("\n\n");
-  const prompt = tenonEvent("context", body, !!session.topicOf) + "\n";
+  const prompt = tenonEvent("context", body, session.topicOf
+    ? { reminder: "These messages are discussion background. The main conversation remains responsible for its tasks." } : undefined) + "\n";
   return {
     item: { type: "contextRefresh", id: randomUUID(), status: "completed", trigger, sections: parts.map(p => p.section),
       estimatedTokens: contextTokens(prompt) },

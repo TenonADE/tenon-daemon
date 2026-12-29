@@ -82,7 +82,7 @@ class FakeSession implements RuntimeSession {
       yield { type: "TurnEnded", status: "failed", reason: "Process exited" };
       return;
     }
-    if (driver.holdApprovals && text.includes('<tenon-event kind="approval">')) text = "wait";
+    if (driver.holdApprovals && text.includes('<tenon-event kind="approval"')) text = "wait";
     if (text === "wait" || ((turn.references || turn.remoteReferences || turn.partners) && text.startsWith("wait\n"))) {
       this.waiting = Promise.withResolvers<string | null>();
       driver.ready.resolve();
@@ -127,7 +127,7 @@ class FakeSession implements RuntimeSession {
   }
 
   async steerTurn(_turnId: string, text: string) {
-    if (this.driver.holdApprovals && text.startsWith('<tenon-event kind="approval">')) return;
+    if (this.driver.holdApprovals && text.startsWith('<tenon-event kind="approval"')) return;
     this.waiting?.resolve(taskText(text));
   }
 

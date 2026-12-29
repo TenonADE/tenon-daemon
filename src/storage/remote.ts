@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   appendRemoteReceipt, checkRemoteReceipt, decodeCommand, delegationItemStatus, receiptSummary, remoteReceiptOrder, unattendedDecision,
   type AcceptRemoteDelegation, type AckRemoteReceipt, type AttentionRef, type CancelRemoteDelegation,
-  type Delegate, type Delegation, type DelegationItem, type DelegationPermissionMode, type PeerAccess,
+  type Delegate, type Delegation, type DelegationItem, type DelegationPermissionMode,
   type PeerEvent, type PeerId, type RemoteDelegationChanged, type RemoteDelegationKey, type RemoteReceipt,
   type SessionConfig, type TurnEnded, type WatchRemoteDelegation,
 } from "@tenonade/protocol";
@@ -22,7 +22,6 @@ export type RemoteBinding = {
   deviceId: string;
   config: SessionConfig;
   permissionMode: DelegationPermissionMode;
-  effectiveAccess: PeerAccess;
 };
 export type Inbound = {
   sourcePeerId: PeerId;
@@ -46,16 +45,15 @@ export type Outbound = {
   pendingCancels: string[];
 };
 export type RemoteUpdate = Partial<Pick<RemoteDelegationChanged, "state" | "permissionMode" | "reason" | "pending">
-  & Pick<Delegation, "runtimeId" | "effectiveAccess" | "workspace">>;
+  & Pick<Delegation, "runtimeId" | "workspace">>;
 
 function applyUpdate(record: Inbound | DelegationItem, patch: RemoteUpdate) {
-  const { state, permissionMode, runtimeId, effectiveAccess, pending, reason } = patch;
+  const { state, permissionMode, runtimeId, pending, reason } = patch;
   const d = record.delegation;
   if (state) d.state = state;
   if (patch.workspace) d.workspace = patch.workspace;
   if (permissionMode) d.permissionMode = permissionMode;
   if (runtimeId) d.runtimeId = runtimeId;
-  if (effectiveAccess) d.effectiveAccess = effectiveAccess;
   if (pending) record.pending = pending;
   if ("reason" in patch || state) record.reason = reason;
 }
@@ -323,7 +321,7 @@ export class RemoteStore {
       const previous = this.inbound(sourcePeerId, key, request);
       if (previous) return { created: false, record: previous };
       if (!decodeCommand(request)) fail("InvalidCommand", "Unknown remote request");
-      const { workspaceId, config, childSessionId, deviceId, effectiveAccess, permissionMode } = binding;
+      const { workspaceId, config, childSessionId, deviceId, permissionMode } = binding;
       if (this.db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(childSessionId)) {
         fail("DelegationConflict", "Cannot delegate to an existing session");
       }
@@ -333,7 +331,7 @@ export class RemoteStore {
         delegation: {
           type: "Delegation", id: key.delegationId, parentSessionId: key.parentSessionId, parentDeviceId: rootDeviceId,
           rootDeviceId, rootSessionId, childSessionId, deviceId, depth: path.length, canDelegate, projectId,
-          runtimeId: targetRuntimeId, permissionMode, effectiveAccess, base, state: "accepted", revision: 0,
+          runtimeId: targetRuntimeId, permissionMode, base, state: "accepted", revision: 0,
         },
       };
       this.db.prepare(`INSERT INTO remote_delegations(source_peer_id,parent_id,id,child_id,payload)
@@ -448,13 +446,16 @@ export class RemoteStore {
             AND json_extract(d.payload, '$.type') IN ('approval','question')
             AND CAST(json_extract(d.payload, '$.parentItemId') AS TEXT) = i.id)))
       ORDER BY i.rowid`);
+    const plan = this.db.prepare(`SELECT 1 FROM items WHERE session_id = ? AND json_extract(payload, '$.type') = 'plan'
+      AND json_extract(payload, '$.parentItemId') = ?`);
     for (const sessionId of sessions) {
       for (const row of items.all(sessionId)) {
         const itemId = String(row.id);
         // Dialogs 在提交请求后同步代批，不把这两次提交之间的短暂状态推给 A。
         if (row.kind === "approval" && this.owner(sessionId).unattended) {
           const item = this.store.item(sessionId, itemId);
-          if (item?.type === "approval" && unattendedDecision(item.options)) continue;
+          // 退出计划不代批，照常上报。
+          if (item?.type === "approval" && unattendedDecision(item.options) && !plan.get(sessionId, item.parentItemId)) continue;
         }
         pending.push({ deviceId, sessionId, itemId, turnId: String(row.turn_id),
           kind: row.kind === "tool" ? "blocked" : String(row.kind), status: "pending", delegationId, rootSessionId });
