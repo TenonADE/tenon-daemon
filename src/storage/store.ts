@@ -725,18 +725,19 @@ export class Store {
     return run?.type === "Run" ? run : undefined;
   }
 
-  /** 按回复位置倒查，避免分页漏掉读图，也不把之后复用同一路径的图片给旧回复。 */
-  imageReadForReply(sessionId: string, replyId: string, path: string) {
+  /** 只看回复之前的记录。目录外可以跨轮，但最近一次读取失败时，不能拿更早的同名图片替代。 */
+  imageReadForReply(sessionId: string, replyId: string, path: string, external: boolean) {
     const row = this.db.prepare(`
-      SELECT t.payload FROM items m JOIN items t
-        ON t.session_id = m.session_id AND t.turn_id = m.turn_id AND t.rowid < m.rowid
+      SELECT t.status, t.payload FROM items m JOIN items t
+        ON t.session_id = m.session_id AND t.rowid < m.rowid
       WHERE m.session_id = ? AND m.id = ? AND json_extract(m.payload, '$.type') = 'agentMessage'
-        AND t.status = 'completed' AND json_extract(t.payload, '$.type') = 'tool'
+        AND (? OR (t.turn_id = m.turn_id AND t.status = 'completed'))
+        AND json_extract(t.payload, '$.type') = 'tool'
         AND json_extract(t.payload, '$.kind') = 'read' AND json_array_length(t.payload, '$.locations') = 1
         AND json_extract(t.payload, '$.locations[0].path') = ?
       ORDER BY t.rowid DESC LIMIT 1
-    `).get(sessionId, replyId, path);
-    return row && decodeItem(JSON.parse(String(row.payload)));
+    `).get(sessionId, replyId, Number(external), path);
+    return row?.status === "completed" ? decodeItem(JSON.parse(String(row.payload))) : undefined;
   }
 
   item(sessionId: string, id: string) {
