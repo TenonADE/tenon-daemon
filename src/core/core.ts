@@ -237,7 +237,6 @@ export class Core {
       case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
         command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
-      case "CreateDirectory": return createDirectory(command.parent, command.name);
       case "PreviewProject": {
         const { project, save } = this.prepareDirectory(command.path);
         const candidates = await this.projectIcons.candidates(project.path, this.shutdown.signal, project.avatarSource);
@@ -351,6 +350,12 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "CreateDirectory": {
+        // 换连接重试同一个请求时，复用首次创建的结果。另一次同名创建仍然报错。
+        const result = await createDirectory(command.parent, command.name);
+        this.store.commitBatch([], { request, result });
+        return result;
+      }
       case "CheckRuntimeUpdate":
       case "UpdateRuntime": {
         const result = await this.registry.maintain(command.runtimeId, command.type === "UpdateRuntime", signal);

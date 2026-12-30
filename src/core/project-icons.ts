@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { homedir } from "node:os";
 import { constants } from "node:fs";
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { lstat, open, opendir, readlink, realpath } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { AvatarData, Project, ProjectAvatarCandidate } from "@tenonade/protocol";
 import { mimeType } from "../storage/attachments.js";
@@ -18,17 +18,24 @@ const frameworksByDependency = [
   ["vue", "vuejs"], ["svelte", "svelte"], ["react", "react"], ["vite", "vitejs"],
 ] as const;
 
+// Darwin 的 O_NOFOLLOW_ANY 拒绝整条路径上的软链，Node 没有导出这个常量。
+const noFollow = process.platform === "darwin" ? 0x20000000 : constants.O_NOFOLLOW;
+
 // 所有来源都相对于已选目录。清单中的 URL、绝对路径和越界软链不能成为文件读取入口。
 async function read(root: string, file: string, limit = 256 * 1024) {
   const path = resolve(root, file);
   const rel = relative(root, path);
   if (!rel || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return;
   try {
-    if (!(await lstat(path)).isFile() || await realpath(path) !== path) return;
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const before = await lstat(path);
+    if (!before.isFile() || await realpath(path) !== path) return;
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | noFollow);
     try {
       const stat = await handle.stat();
-      if (!stat.isFile() || !stat.size || stat.size > limit) return;
+      if (!stat.isFile() || !stat.size || stat.size > limit || stat.dev !== before.dev || stat.ino !== before.ino) return;
+      // 不能让打开前被换掉的父目录把读操作引到项目外。Linux 直接核对已打开的文件。
+      if (process.platform === "linux" && await readlink("/proc/self/fd/" + handle.fd) !== path) return;
+      if (process.platform === "win32" && await realpath(path) !== path) return;
       const bytes = Buffer.alloc(stat.size);
       const { bytesRead } = await handle.read(bytes);
       if (bytesRead === stat.size) return bytes;
@@ -39,15 +46,20 @@ async function read(root: string, file: string, limit = 256 * 1024) {
 async function entries(path: string) {
   const files = new Set<string>(), dirs = new Set<string>();
   try {
-    if (await realpath(path) !== path) return { files, dirs };
+    const before = await lstat(path);
+    if (!before.isDirectory() || await realpath(path) !== path) return { files, dirs };
     for await (const entry of await opendir(path)) {
       if (entry.name.startsWith(".")) continue;
       if (entry.isDirectory()) dirs.add(entry.name);
       else if (entry.isFile()) files.add(entry.name);
       if (files.size + dirs.size >= 512) break;
     }
+    const after = await lstat(path);
+    if (after.isDirectory() && before.dev === after.dev && before.ino === after.ino && await realpath(path) === path) {
+      return { files, dirs };
+    }
   } catch { /* 目录已移动或不可读。 */ }
-  return { files, dirs };
+  return { files: new Set<string>(), dirs: new Set<string>() };
 }
 
 function parse(data?: Buffer) {

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { PhotonImage } from "@silvia-odwyer/photon-node";
 import { expect, it, vi } from "vitest";
@@ -6,6 +7,11 @@ import { ProjectIcons } from "../src/core/project-icons.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../src/peers/features.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const failure = (code: string) => ({ detail: { code } });
 const picture = (color: string) => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="' + color + '"/></svg>';
@@ -23,6 +29,17 @@ it("只在现有父目录下建一层，目录不自动登记，重名不覆盖"
   expect(readFileSync(join(folder.path, "keep"), "utf8")).toBe("ok");
   expect(existsSync(join(home, "child"))).toBe(false);
   expect((await client.request({ type: "ListProjects" })).projects).toHaveLength(1);
+});
+
+it("新建目录的响应丢失时换连接重放结果，新请求仍拒绝重名", async () => {
+  const { client, connect, home } = await launch();
+  const command = { type: "CreateDirectory", parent: home, name: "new" } as const;
+  const result = await client.request(command, "mkdir-1");
+  const other = await connect();
+  expect(await other.request(command, "mkdir-1")).toEqual(result);
+  await expect(other.request({ ...command, name: "another" }, "mkdir-1")).rejects.toMatchObject(failure("RequestConflict"));
+  await expect(other.request(command, "mkdir-2")).rejects.toMatchObject(failure("AlreadyExists"));
+  expect(existsSync(join(home, "another"))).toBe(false);
 });
 
 it("预览不落盘，根目录仍是项目路径，子应用图标排在技术栈前。选定来源只跟随这一份文件", async () => {
@@ -91,6 +108,23 @@ it("拒绝链接逃逸、外部清单、损坏图片和伪造来源，仍能识�
   await vi.waitFor(async () => expect((await listed())?.avatar?.type).toBe("image"), { timeout: 4000 });
   await client.request({ type: "RemoveProject", projectId: project.id });
   await expect(client.request({ type: "ReadProjectAvatar", projectId: project.id })).rejects.toMatchObject(failure("NotFound"));
+});
+
+it("校验之后、打开之前把资源目录换成软链时不读取外部图片", async () => {
+  const path = tempHome(), outside = tempHome();
+  const dir = join(path, "public");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "icon.svg"), picture("green"));
+  writeFileSync(join(outside, "icon.svg"), picture("red"));
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(open).mockImplementationOnce(async (file, flags, mode) => {
+    renameSync(dir, dir + "-old");
+    symlinkSync(outside, dir, "dir");
+    return actual.open(file, flags, mode);
+  });
+  const candidates = await new ProjectIcons().candidates(path, new AbortController().signal);
+  expect(existsSync(dir + "-old")).toBe(true);
+  expect(candidates).toEqual([]);
 });
 
 it("读取 Web 清单、Flutter 图标和手动上传的图片，图片元数据不会覆盖手动设置", async () => {

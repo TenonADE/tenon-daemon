@@ -62,7 +62,7 @@ daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取�
 
 本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览、添加或移除项目。
 
-- 直连或完整中继的已配对用户及本机用户在协商 `projectSetup` 后可用 `CreateDirectory` 新建单层目录、`PreviewProject` 获取未保存的项目和头像候选。新建文件夹立即生效。同名目录不覆盖，`AddProject.settings` 与首次登记一起写入。已登记的路径沿用原设置。
+- 直连或完整中继的已配对用户及本机用户在协商 `projectSetup` 后可用 `CreateDirectory` 新建单层目录、`PreviewProject` 获取未保存的项目和头像候选。新建文件夹立即生效。同一个请求按回执重放，另一次创建同名目录不覆盖，`AddProject.settings` 与首次登记一起写入。已登记的路径沿用原设置。
 - `src/core/project-icons.ts` 只读静态清单和常用图标入口，查项目本身及有标记的直接子目录、`apps/*`、`packages/*`。最多检查 32 个子目录，跳过依赖和软链。不执行项目脚本，不从网络取图。PNG、JPEG、WebP、ICO、带 PNG 的 ICNS 和 SVG 在工作线程中转成小 PNG，每张不超过 64 KB，最多返回六张图片和共 16 个候选。
 - 未手动设置时默认跟随产品图标、技术栈和首字母。配置只保存用户固定的 `avatarSource`（相对来源、技术栈或 `initials`），识别结果存在内存。读列表后异步识别，有客户端订阅时每分钟复查一次，结果变化沿用 `ListChanged` 和 `ReadProjectAvatar`。手动设置优先，旧表情继续保留。
 - 同一仓库内分别添加的不同目录独立分组。不同工作树中相对路径相同的项目归为一个，导入对话只查对应目录。
