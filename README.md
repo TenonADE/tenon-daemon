@@ -254,7 +254,7 @@ tenon send "$SESSION_ID" "使用默认设置" --reset-config
 
 - 下载地址由发布仓库、目标版本和固定文件名拼出。下载用 `curl`，代理取自登录 shell 的环境变量。摘要不对、签名不对或包内版本与清单不同都记 `verificationFailed`。
 - 记录存于 `$TENON_HOME/update-records.json`，保留最近 20 次。进行中占用 `$TENON_HOME/.updating`，与 SSH 更新脚本互斥。SSH 更新进行时两个组件的 `blockedReason` 为 `updating`。
-- 更新后台服务：单独安装的用 `daemon-arm64.tgz`，随 App 安装的从 `Tenon-arm64.zip` 取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
+- 更新后台服务：单独安装的 Mac 用 `daemon-arm64.tgz`，Linux x64 只用 `daemon-linux-x64.tgz`，缺少对应包时保留原版，随 App 安装的从 `Tenon-arm64.zip` 取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
 - 更换期间，其他地方执行的 `daemon start --detach`（如已打开的 App 重连）会等更换结束，不会抢先启动旧版。
 - 更新 App：只处理 `/Applications/Tenon.app`。App 开着时发 SIGTERM，等它退出后替换，再在后台打开，30 秒内没有写入 `TENON_UPDATE_DIR/ready` 就还原。30 秒内没退出则不替换，记 `failed`。App 没开时只换文件。
 - 系统不允许修改 App 时记 `confirmationRequired`。用户需要在“系统设置 → 隐私与安全性 → App 管理”中允许后重试。
@@ -650,7 +650,15 @@ tenon send "$NEXT_ID" "继续检查"
 
 ## 当前用户常驻服务
 
-仅在普通用户主动执行安装命令后注册。不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
+Apple Silicon Mac 或 Linux x64（glibc）上的普通用户可从带有 `install.sh` 的 Release 安装独立后台。以下命令使用最新正式版，内测版将 `latest/download` 换成 `download/v<具体版本>`。Linux 需要该版同时提供 `daemon-linux-x64.tgz`。
+
+```sh
+curl -q -fsSL --proto '=https' https://github.com/TenonADE/tenon-releases/releases/latest/download/install.sh | sh
+```
+
+安装脚本核对私有 Node 24 和对应平台的压缩包，启动服务，显示电脑名、Agent 状态和邀请命令。无需预装 Node 或 npm。默认入口在 `~/.tenon/bin/tenon`，可用时链接到 `~/.local/bin/tenon`。重跑会保留配置、身份、配对与对话，阻止降级。若该目录由桌面版管理，请在桌面版内更新。安装不生成邀请，准备好接入设备后运行 `tenon pair`。
+
+macOS 在用户登录后启动。Linux 使用 systemd 用户服务，需要开机自启且退出 SSH 后继续运行时按提示启用 linger。缺少用户级 systemd 时仅临时启动，仍可在下次登录后用 `tenon daemon start --detach` 启动。服务管理不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
 
 ```sh
 tenon service install

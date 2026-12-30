@@ -22,7 +22,7 @@ import * as app from "../src/update/app.js";
 import { Updates } from "../src/update/index.js";
 import { alive, launch } from "../src/update/job.js";
 import { newerThan, readEntries, saveEntry } from "../src/update/state.js";
-import { runUpdate } from "../src/update/worker.js";
+import { daemonPackage, runUpdate } from "../src/update/worker.js";
 import { version } from "../src/version.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { logRecords, tempHome } from "./helpers.js";
@@ -253,6 +253,13 @@ it("本机和已配对的用户可以查询，委派连接、MCP 和插件不能
 });
 
 /** 直接运行更新程序。安装目录里的命令行工具由脚本代替，按 broken 列出的版本启动失败。 */
+it("独立版按系统区分原生模块，不支持的架构不换包", () => {
+  expect(daemonPackage("linux", "x64")).toEqual({ name: "daemon-linux-x64.tgz", field: "linuxDaemon" });
+  expect(daemonPackage("darwin", "arm64")).toEqual({ name: "daemon-arm64.tgz", field: "daemon" });
+  expect(() => daemonPackage("linux", "arm64")).toThrow("Unsupported");
+});
+
+const daemonFile = mac ? "daemon-arm64.tgz" : "daemon-linux-x64.tgz";
 async function worker(component: "daemon" | "app", interruptTasks = false) {
   const home = tempHome();
   vi.stubEnv("TENON_HOME", home);
@@ -277,7 +284,7 @@ console.log(JSON.stringify(args === "service status" ? { installed: false }
   install(join(home, "runtime", version), version);
   symlinkSync(version, join(home, "runtime/current"));
   install(files, next);
-  execFileSync("tar", ["-czf", join(files, "daemon-arm64.tgz"), "-C", files, "daemon"]);
+  execFileSync("tar", ["-czf", join(files, daemonFile), "-C", files, "daemon"]);
   if (component === "app") {
     fakeApp(source.installedApp, version);
     fakeApp(join(files, "Tenon.app"), next);
@@ -287,7 +294,8 @@ console.log(JSON.stringify(args === "service status" ? { installed: false }
     const content = existsSync(join(files, name)) ? readFileSync(join(files, name)) : Buffer.alloc(1);
     return { name, size: content.length, sha256: createHash("sha256").update(content).digest("hex") };
   };
-  const manifest = { version: target, app: asset("Tenon-arm64.zip"), daemon: { ...asset("daemon-arm64.tgz"), version: next } };
+  const runtime = { ...asset(daemonFile), version: next };
+  const manifest = { version: target, app: asset("Tenon-arm64.zip"), daemon: runtime, ...(!mac && { linuxDaemon: runtime }) };
   const requested: string[] = [];
   const server = createServer((request, response) => {
     requested.push(request.url!);
@@ -317,7 +325,7 @@ it("更新后台服务：从固定位置下载，换好后保留上一版，日�
   const { home, run, requested, current } = await worker("daemon");
   mkdirSync(join(home, "runtime/0.0.9+0123456789ab"));
   expect(await run()).toMatchObject({ result: "succeeded" });
-  expect(requested).toEqual([`/releases/download/v${target}/manifest.json`, `/releases/download/v${target}/daemon-arm64.tgz`]);
+  expect(requested).toEqual([`/releases/download/v${target}/manifest.json`, `/releases/download/v${target}/${daemonFile}`]);
   expect(current()).toBe(next);
   expect(readdirSync(join(home, "runtime")).sort()).toEqual([version, next, "current"]);
   expect(stop).toHaveBeenCalledWith({ idle: true });
@@ -355,7 +363,7 @@ it("新版起不来时换回旧版，旧版也起不来时记 failed", async () 
 
 it("找不到版本记 downloadFailed，清单、摘要或包内版本不对记 verificationFailed，都不停止旧版", async () => {
   const missing = await worker("daemon");
-  renameSync(join(missing.files, "daemon-arm64.tgz"), join(missing.files, "gone"));
+  renameSync(join(missing.files, daemonFile), join(missing.files, "gone"));
   expect(await missing.run()).toMatchObject({ result: "downloadFailed" });
   for (const change of [{ version: "0.2.0-alpha.6" }, { name: "../other" }, { sha256: "0".repeat(64) }, { package: "0.2.0-alpha.5+ba9876543210" }]) {
     const { manifest, run } = await worker("daemon");
@@ -401,6 +409,7 @@ it.runIf(mac)("App 没开着时只换文件，签名不对或系统不允许修�
   writeFileSync(join(tampered.files, "Tenon.app/Contents/Resources/daemon/extra"), "");
   execFileSync("ditto", ["-c", "-k", "--keepParent", join(tampered.files, "Tenon.app"), join(tampered.files, "Tenon-arm64.zip")]);
   tampered.manifest.app.sha256 = createHash("sha256").update(readFileSync(join(tampered.files, "Tenon-arm64.zip"))).digest("hex");
+  tampered.manifest.app.size = readFileSync(join(tampered.files, "Tenon-arm64.zip")).length;
   expect(await tampered.run()).toMatchObject({ result: "verificationFailed", message: "Invalid code signature" });
   expect(tampered.appVersion()).toBe(version);
 });
