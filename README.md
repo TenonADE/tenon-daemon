@@ -183,11 +183,11 @@ tenon plugin remove probe
 
 ### 内置插件
 
-内置插件不能移除。内置 Super Agent（Domo）始终开启，启动时忽略以前保存的关闭状态，本机和远端都不能关闭。启动失败可用 `tenon plugin enable super-agent` 重试。普通对话不增加注入。记忆和产物默认关闭，“请求”和“用量”默认启用且不注入内容，打开时才启动。本机和已配对的远端用户都能启停这些可选插件。已有独立安装的同名插件继续使用原安装。
+内置插件不能移除。内置 Super Agent（Domo）始终开启，启动时忽略以前保存的关闭状态，本机和远端都不能关闭。启动失败可用 `tenon plugin enable super-agent` 重试。普通对话不增加注入。记忆和工作台默认关闭，“请求”和“用量”默认启用且不注入内容，打开时才启动。本机和已配对的远端用户都能启停这些可选插件。已有独立安装的同名插件继续使用原安装。
 
 ```sh
 tenon plugin enable memory
-tenon plugin enable artifacts
+tenon plugin enable workbench
 tenon session create --runtime "$RUNTIME_ID" --title "发布检查" \
   --managed-project "$APP" --managed-project "$API"
 tenon session plugins "$SESSION_ID" --managed-project "$API" --managed-project "$DOCS"
@@ -197,7 +197,12 @@ tenon session plugins "$SESSION_ID" --clear
 ```
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
-- 内置会话工具插件（记忆、产物）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。产物开启后注入三个免审批英文工具（`publish_artifact`、`list_artifacts`、`read_artifact`），快照按内容 hash 去重保存在 `$TENON_HOME/artifacts/`，支持在任意对话通过 `resourceReferences` 跨项目引用。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆或产物正文。
+- 内置会话工具插件（记忆、工作台）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。不会在开场或后续提示中自动注入记忆或工作台正文。
+- 工作台（`workbench`）把产物、待办和笔记放在同一个开关下。每台电脑独立保存，关闭后拒绝工作台命令、引用和工具调用，保留数据。产物仍按 `artifacts` 协商，待办和笔记按 `workbench` 协商，两者都只向本机和已配对的用户客户端提供，基础中继、MCP 和 daemon 间连接不开放这些命令。会话里的 Agent 通过以下免审批工具操作。
+  - `publish_artifact`、`list_artifacts`、`read_artifact` 管理版本快照，按内容 hash 去重保存在 `$TENON_HOME/artifacts/`。
+  - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，支持按项目和状态筛选，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。批量新建和勾选各在对话中留一张卡片。
+  - 客户端用 `ListTodos` 分页读取，`CreateTodo` 按 ID 去重，`UpdateTodo` 用 `null` 清空可选字段，`DeleteTodo` 删除。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
+  - 跨项目引用用 `resourceReferences` 的 `pluginId: "workbench"` 和 `kind` 区分资源。普通提及只带元信息。`SendTurn` 和 `OpenTopic.message` 给一条待办加 `start: true` 时允许空正文，保存轮次时一起改为正在做、记下对话，并把全局待办归到所选项目。模型收到标题、说明和关联笔记信息。旧端回放省略未协商的引用，空正文补待办标题。
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。回复预览带 `replyId` 时，优先匹配本会话同轮、回复之前最近一次成功的单路径读图。目录外的绝对路径只作查找键。可预览工具唯一的内嵌图，读取目录外的文件只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。临时文件已清理或覆盖、工作区已归档或旧记录没有文件版本时，按需核对 Codex 线程、工具编号、路径与原始返回记录。原生图片以内容摘要作为传输版本，来源切换时仍须逐字节一致。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。

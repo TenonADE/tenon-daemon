@@ -10,7 +10,7 @@ import type { KeepAlive, PanelClose, ViewChanged, ViewGetResult } from "@tenonad
 import type { Logger } from "pino";
 import { fail } from "../core/errors.js";
 import { privateDirectory, writePrivateJson } from "../paths.js";
-import { artifacts } from "./artifacts.js";
+import { workbench } from "./workbench.js";
 import { install, pluginEntry } from "./install.js";
 import { checkTools, estimatedTokens } from "./tools.js";
 import { PluginRpc, type CoreCall, type HostHandler } from "./rpc.js";
@@ -61,7 +61,7 @@ export class PluginHost extends EventEmitter<{
     this.file = join(home, "data", "plugins.json");
     const saved: PluginInfo[] = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
     for (const info of saved) {
-      if (info.builtin || info.manifest.id === artifacts.id) continue;
+      if (info.builtin || info.manifest.id === workbench.id) continue;
       try {
         decodePluginManifest(info.manifest);
       } catch (err) {
@@ -75,7 +75,7 @@ export class PluginHost extends EventEmitter<{
     // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
     if (builtins && existsSync(builtins)) for (const id of readdirSync(builtins)) {
       const path = join(builtins, id, "tenon-plugin.json");
-      if (id === artifacts.id || this.plugins.has(id) || !existsSync(path)) continue;
+      if (id === workbench.id || this.plugins.has(id) || !existsSync(path)) continue;
       const manifest = decodePluginManifest(JSON.parse(readFileSync(path, "utf8")));
       if (manifest.id !== id) fail("InvalidPlugin", "Invalid builtin plugin ID");
       checkManifest(manifest);
@@ -93,8 +93,8 @@ export class PluginHost extends EventEmitter<{
         ...(session && !coordinator && { autoBind: enabled }) };
       this.plugins.set(id, create(info));
     }
-    const enabled = saved.some(info => info.builtin && info.manifest.id === artifacts.id && info.enabled);
-    this.plugins.set(artifacts.id, create({ type: "PluginInfo", manifest: artifacts, builtin: true,
+    const enabled = saved.some(info => info.builtin && info.manifest.id === workbench.id && info.enabled);
+    this.plugins.set(workbench.id, create({ type: "PluginInfo", manifest: workbench, builtin: true,
       enabled, autoBind: enabled, status: enabled ? "running" : "disabled" }));
   }
 
@@ -106,10 +106,14 @@ export class PluginHost extends EventEmitter<{
   start() {
     for (const plugin of this.plugins.values()) {
       const { enabled, status, manifest } = plugin.info;
-      if (!enabled || manifest === artifacts) continue;
+      if (!enabled || manifest === workbench) continue;
       if (manifest.activation) plugin.info = { ...plugin.info, status: "idle", error: undefined };
       else if (status !== "failed") void this.launch(plugin);
     }
+  }
+
+  requireWorkbench() {
+    if (!this.get(workbench.id).info.enabled) fail("PluginUnavailable", "Workbench is disabled");
   }
 
   list() {
@@ -202,10 +206,10 @@ export class PluginHost extends EventEmitter<{
     const { info: old } = plugin;
     if (!enabled && old.builtin && old.manifest.contributes.coordinator) fail("Forbidden", "Domo is always enabled");
     if (autoBind && old.autoBind === undefined) fail("Forbidden", "Plugin cannot apply to all sessions");
-    const start = enabled && !plugin.rpc && old.manifest !== artifacts;
+    const start = enabled && !plugin.rpc && old.manifest !== workbench;
     const info = { ...old, enabled,
       ...(old.autoBind !== undefined && { autoBind: enabled }) };
-    if (enabled && info.manifest === artifacts) info.status = "running";
+    if (enabled && info.manifest === workbench) info.status = "running";
     else if (!enabled || start) {
       info.status = !enabled ? "disabled" : info.manifest.activation ? "idle" : "starting";
       delete info.error;
@@ -405,7 +409,7 @@ export class PluginHost extends EventEmitter<{
   asset(command: GetPluginAsset) {
     const plugin = this.get(command.pluginId);
     if (!plugin.info.enabled) fail("PluginUnavailable", "Plugin is disabled");
-    if (plugin.info.manifest === artifacts) fail("NotFound", "Plugin has no assets");
+    if (plugin.info.manifest === workbench) fail("NotFound", "Plugin has no assets");
     return readAsset(this.path(plugin), plugin.info.manifest, command);
   }
 

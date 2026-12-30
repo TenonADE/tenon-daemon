@@ -3,7 +3,7 @@ const direct = new Set(["ask_questions", "submit_topic", "submit_result", "propo
   "list_projects", "list_runtimes", "get_delegation_tree", "read_history", "list_sessions", "read_session", "session_reference"]);
 /** 用户没有要求协作先审批时才放行。 */
 export const collaborationTools = ["delegate", "send_message", "cancel", "approve"];
-const trustedPlugins = new Set(["memory_list", "memory_search", "task", "publish_artifact", "list_artifacts", "read_artifact"]);
+const trustedPlugins = new Set(["memory_list", "memory_search", "task", "publish_artifact", "list_artifacts", "read_artifact", "create_todos", "list_todos", "update_todo"]);
 const plugins = new Set([...trustedPlugins, "memory_item"]);
 
 /** granted 是持有会话的电脑确认可以放行的内置插件工具和协作工具。 */

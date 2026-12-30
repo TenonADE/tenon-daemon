@@ -102,7 +102,8 @@ export class HostedTurn {
       this.emit({ ...data, watch: !!data.watch }, route);
       if (data.watch) void this.observe(data.id, data.watch);
     } else if ("item" in data) {
-      if (data.item.type === "artifact" || data.item.type === "delegation" || data.item.type === "handoff" || data.item.type === "handoffTo") throw new Error("Invalid driver output");
+      if (data.item.type === "artifact" || data.item.type === "todosCreated" || data.item.type === "todoCompleted" || data.item.type === "noteSaved" ||
+          data.item.type === "delegation" || data.item.type === "handoff" || data.item.type === "handoffTo") throw new Error("Invalid driver output");
       this.emit({ ...data, item: { ...data.item, turnId: this.turn.id } }, route);
     } else this.emit(data, route);
   }

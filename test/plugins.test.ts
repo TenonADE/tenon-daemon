@@ -110,7 +110,7 @@ it("目录与视图可重复订阅、取消，动作完成推送刷新，移除�
   onTestFinished(() => { vi.unstubAllEnvs(); });
   expect(client.features.plugins).toBe(true);
   const list = { type: "ListPlugins", subscribe: true } as const;
-  expect(await client.request(list)).toMatchObject({ type: "PluginList", plugins: [{ manifest: { id: "artifacts" } }] });
+  expect(await client.request(list)).toMatchObject({ type: "PluginList", plugins: [{ manifest: { id: "workbench" } }] });
   await client.request(list);
   const added = once(client, "plugin");
   const info = await install();

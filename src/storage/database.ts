@@ -36,6 +36,18 @@ const schema = `
   ) STRICT;
 `;
 
+const workbench = `
+  CREATE TABLE IF NOT EXISTS todos (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, project_id TEXT, quadrant TEXT,
+    due_date TEXT, note_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL, completed_at INTEGER
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS workbench_sessions (
+    kind TEXT NOT NULL, resource_id TEXT NOT NULL, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    title TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (kind, resource_id, device_id, session_id)
+  ) STRICT;
+`;
+
 const artifacts = `
   CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, latest_version INTEGER NOT NULL,
@@ -227,6 +239,7 @@ export function openDatabase(path: string): DatabaseSync {
       } else if (version !== 4) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
       db.exec(collaboration);
       db.exec(artifacts);
+      db.exec(workbench);
     });
     return db;
   } catch (error) {

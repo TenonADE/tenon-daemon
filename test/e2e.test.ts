@@ -183,11 +183,11 @@ it("CLI 预览、链接安装、启停、查看、运行动作和移除插件", 
   expect(JSON.parse(err.mock.calls[0]![0])).toEqual(preview);
   expect(lstatSync(join(home, "plugins/probe")).isSymbolicLink()).toBe(true);
   expect(await cli("plugin", "enable", "probe")).toMatchObject({ status: "running" });
-  expect(await cli("plugin", "list")).toMatchObject({ plugins: [{ manifest: { id: "artifacts" } }, { status: "running" }] });
+  expect(await cli("plugin", "list")).toMatchObject({ plugins: [{ manifest: { id: "workbench" } }, { status: "running" }] });
   expect(await cli("plugin", "run", "probe", "echo", "--values", '{"text":"你好"}')).toMatchObject({ text: "你好" });
   expect(await cli("plugin", "disable", "probe")).toMatchObject({ status: "disabled" });
   expect(await cli("plugin", "remove", "probe")).toEqual({ type: "Ok" });
-  expect(await cli("plugin", "list")).toMatchObject({ type: "PluginList", plugins: [{ manifest: { id: "artifacts" } }] });
+  expect(await cli("plugin", "list")).toMatchObject({ type: "PluginList", plugins: [{ manifest: { id: "workbench" } }] });
 });
 
 it("CLI 可离线登记项目，重复路径只登记一次，无效目录不改配置", async () => {

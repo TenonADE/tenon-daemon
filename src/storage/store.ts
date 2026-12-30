@@ -11,10 +11,11 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
+  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type TodoUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
+import { WorkbenchStore } from "./workbench.js";
 import { ArtifactStore } from "./artifacts.js";
 import { Attachments } from "./attachments.js";
 import { Avatars } from "./avatars.js";
@@ -94,6 +95,7 @@ export class Store {
   private readonly db;
   private readonly lastTurnEnded;
   readonly artifacts: ArtifactStore;
+  readonly workbench: WorkbenchStore;
   readonly attachments: Attachments;
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
@@ -101,7 +103,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; todos: [TodoUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -111,6 +113,7 @@ export class Store {
     this.lastTurnEnded = this.db.prepare(`SELECT seq FROM events WHERE session_id = ? AND json_extract(payload, '$.type') = 'TurnEnded'
       ORDER BY seq DESC LIMIT 1`);
     this.artifacts = new ArtifactStore(this.db);
+    this.workbench = new WorkbenchStore(this.db);
     this.attachments = new Attachments(this.db, join(dirname(path), "attachments"));
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
@@ -994,7 +997,8 @@ export class Store {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (status === "completed" && item.type === "tool" && this.backgroundTools.has(item.id)) continue;
       if (item.type === "delegation" || item.type === "handoff" || item.type === "handoffTo" || item.type === "contextRefresh" ||
-          item.type === "artifact" || item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
+          item.type === "artifact" || item.type === "todosCreated" || item.type === "todoCompleted" || item.type === "noteSaved" ||
+          item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });
       } else if (item.type === "subagent") {

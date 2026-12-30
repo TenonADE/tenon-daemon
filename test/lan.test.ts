@@ -370,7 +370,7 @@ it("已配对用户能订阅插件列表和变更，不能远端预览、安装�
   const { local, dial, pair } = await launchLan();
   const remote = await dial((await pair()).link);
   await remote.hello({ plugins: true });
-  const builtin = { manifest: { id: "artifacts" }, builtin: true };
+  const builtin = { manifest: { id: "workbench" }, builtin: true };
   expect(await remote.call({ type: "ListPlugins", subscribe: true })).toMatchObject({
     type: "Response", result: { type: "PluginList", plugins: [builtin] },
   });
@@ -962,7 +962,7 @@ it("按需启动的内置插件默认启用，停用后重启仍停用；远程�
   const { daemon, start, local, dial, pair } = await launchLan(builtins);
   const pluginId = "panels";
   expect((await local.request({ type: "ListPlugins", subscribe: true })).plugins).toMatchObject([
-    { builtin: true, enabled: true, status: "idle" }, { builtin: true, enabled: false, status: "disabled" }, { manifest: { id: "artifacts" } },
+    { builtin: true, enabled: true, status: "idle" }, { builtin: true, enabled: false, status: "disabled" }, { manifest: { id: "workbench" } },
   ]);
   const seen: unknown[] = [];
   local.on("plugin", ({ plugin }) => seen.push(plugin?.enabled));
@@ -1003,7 +1003,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   const { dial, pair } = await launchLan();
   const { link } = await pair();
   const user = await dial(link);
-  await user.hello(clientFeatures);
+  expect(await user.hello(clientFeatures)).toMatchObject({ features: { workbench: true } });
   const peerId = Buffer.from(parsePairingLink(link).publicKey).toString("base64url");
   const local: Command[] = [
     { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "GetLanStatus" }, { type: "SetLanEnabled", enabled: false },
@@ -1036,7 +1036,9 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "CreateDirectory", "PreviewProject", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListWorktreeBranches", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
-      "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "ReadArtifactFile", "ListArtifacts", "GetArtifact", "DeleteArtifact", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion", "SkipQuestion",
+      "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "ReadArtifactFile", "ListArtifacts", "GetArtifact", "DeleteArtifact",
+      "ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListNotes", "FetchNote", "SaveNote", "GetNote", "UpdateNote", "DeleteNote",
+      "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion", "SkipQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
       "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",
       "SetAssistSettings", "ListUsageRequests", "SummarizeUsage", "RefreshContext", "GetContextStatus", "GetContextSettings",

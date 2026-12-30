@@ -144,8 +144,8 @@ it("基础中继、MCP、其他 daemon 和未协商的客户端不能读取", as
   const { id: sessionId } = await create();
   const command = { type: "ReadArtifactFile", sessionId, source: "file", path: "config.json" } as const;
   for (const features of [peerFeatures, {}]) expect(() => requireFeatures(command, features)).toThrow("Artifact files unavailable");
-  const mcp = await phone(files.socket, { artifactFiles: true, artifacts: true }, { sessionId });
-  expect(mcp.features).toMatchObject({ artifactFiles: false, artifacts: false });
+  const mcp = await phone(files.socket, { artifactFiles: true, artifacts: true, workbench: true }, { sessionId });
+  expect(mcp.features).toMatchObject({ artifactFiles: false, artifacts: false, workbench: false });
   await expect(mcp.call(command)).rejects.toThrow("PeerUnsupported");
   await client.request({ type: "SetRelay", enabled: true, full: false, url: relay.url });
   await vi.waitFor(async () => expect(await client.request({ type: "GetRelayStatus" })).toMatchObject({ state: "online" }));
@@ -155,11 +155,11 @@ it("基础中继、MCP、其他 daemon 和未协商的客户端不能读取", as
   control!.send(JSON.stringify({ type: "incoming", channel: "ordinary", connectionId: "a".repeat(43) }));
   const [socket] = await connected;
   const remote = await secureClient(socket, daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey);
-  expect(await remote.hello(clientFeatures)).toMatchObject({ relayTier: "ordinary", features: { artifactFiles: false, artifacts: false } });
+  expect(await remote.hello(clientFeatures)).toMatchObject({ relayTier: "ordinary", features: { artifactFiles: false, artifacts: false, workbench: false } });
   const artifactId = "art_example";
   const read = { type: "ReadArtifactFile", source: "artifact", artifactId, artifactVersion: 1, path: "index.html" } as const;
   for (const features of [{ artifacts: true }, { artifactFiles: true }]) expect(() => requireFeatures(read, features)).toThrow();
-  for (const request of [command, read, { type: "ListArtifacts" }, { type: "GetArtifact", artifactId },
+  for (const request of [command, read, { type: "ListTodos" }, { type: "ListArtifacts" }, { type: "GetArtifact", artifactId },
     { type: "DeleteArtifact", artifactId }] as const) {
     expect(await remote.call(request)).toMatchObject({ error: { code: "PeerUnsupported" } });
   }

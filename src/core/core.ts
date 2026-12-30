@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { changeTodo, notifyTodo, startTodo } from "./todos.js";
 import { deleteArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
@@ -9,7 +10,7 @@ import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, DeleteSession, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionDeleted, SessionItem,
   ProjectSettings, ProjectAvatarCandidate, ProjectAvatar, DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
-  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
+  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, TodoSummary, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { createDirectory, prepareProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
@@ -19,7 +20,7 @@ import type { PeerManager } from "../peers/manager.js";
 import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
-import { artifacts } from "../plugins/artifacts.js";
+import { workbench } from "../plugins/workbench.js";
 import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
@@ -197,7 +198,7 @@ export class Core {
 
   private sessionBound(session: Session, only?: string, topics: Session[] = []) {
     for (const { manifest, status } of this.plugins.enabled(session)) {
-      if (manifest === artifacts || status !== "running" || (only && manifest.id !== only)) continue;
+      if (manifest === workbench || status !== "running" || (only && manifest.id !== only)) continue;
       void this.notifyBound(manifest.id, session);
       if (manifest.contributes.coordinator) {
         for (const topic of topics) void this.notifyBound(manifest.id, topic, session.id);
@@ -235,6 +236,13 @@ export class Core {
   private async dispatch(request: Request, signal: AbortSignal, caller?: string, device?: AnswerDevice): Promise<CommandResult> {
     const { command, requestId } = request;
     checkCancelled(signal);
+    const input = command.type === "OpenTopic" ? command.message :
+      command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
+    if (input?.resourceReferences?.some(ref => ref.pluginId === workbench.id) ||
+        command.type === "ReadArtifactFile" && command.source !== "file" ||
+        ["ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
+      this.plugins.requireWorkbench();
+    }
     switch (command.type) {
       case "ListRemoteRuntimes": return this.runs.remotes?.list(signal) ?? { type: "RemoteRuntimes", runtimes: [] };
       case "ListDelegationTargets": return remoteTargets(this, command, signal);
@@ -320,6 +328,7 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
+      case "ListTodos": return this.store.workbench.list(requestId, command.cursor);
       case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
       case "GetArtifact": return { type: "ArtifactDetailResult", artifact: this.store.artifacts.detail(command.artifactId) };
       case "DeleteArtifact":
@@ -342,6 +351,9 @@ export class Core {
     }
     const previous = this.store.receipt(request);
     if (previous) {
+      if (command.type === "CreateTodo" && previous.type === "TodoResult") {
+        return { type: "TodoResult", todo: this.store.workbench.find(command.todoId) ?? previous.todo };
+      }
       if (command.type === "DecideDelegation") return this.store.work.get(command.sessionId, command.delegationId).delegation;
       return command.type === "OpenTopic" && command.proposal && previous.type === "Session" ? this.store.session(previous.id) : previous;
     }
@@ -372,6 +384,7 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "CreateTodo": case "UpdateTodo": case "DeleteTodo": return changeTodo(this, request, command);
       case "CreateDirectory": {
         // 换连接重试同一个请求时，复用首次创建的结果。另一次同名创建仍然报错。
         const result = await createDirectory(command.parent, command.name);
@@ -1410,13 +1423,26 @@ export class Core {
       relation: this.links.relation(session, sender), silent: this.links.silent(session), canReply: this.runs.canMessage(session, live) }, text);
   }
 
-  private resourcesEvent({ resourceReferences }: SendTurn | SteerTurn, live: LiveRun) {
+  private resourcesEvent({ resourceReferences }: SendTurn | SteerTurn, live: LiveRun, started?: TodoSummary) {
     if (!resourceReferences) return;
-    const resources = resourceReferences.map(({ pluginId, id, ...rest }) =>
-      pluginId === artifacts.id ? { pluginId, artifactId: id, ...rest } : { pluginId, id, ...rest });
-    const read = live.pluginTools.includes(artifacts) && resources.some(r => r.pluginId === artifacts.id);
+    const tools = live.pluginTools.includes(workbench);
+    const hints = new Set<string>();
+    const resources = resourceReferences.map(ref => {
+      if (ref.pluginId !== workbench.id) return ref;
+      const { pluginId, kind, id, title } = ref;
+      if (kind === "artifact") {
+        if (tools) hints.add("Use read_artifact as needed.");
+        return { pluginId, kind, artifactId: id, title };
+      }
+      if (kind === "todo" && ref.start && started) {
+        hints.add("Work on this todo now. When actually done, mark it completed with update_todo.");
+        return { pluginId, kind, todoId: id, title: started.title, description: started.description, note: started.note, start: true };
+      }
+      if (kind === "todo" && tools) hints.add("Use list_todos with todoId for details as needed.");
+      return { pluginId, kind, id, title };
+    });
     return tenonEvent("resources", JSON.stringify(resources), {
-      reminder: "The user mentioned these resources." + (read ? " Use read_artifact as needed." : ""),
+      reminder: ["The user mentioned these resources.", ...hints].join(" "),
     });
   }
 
@@ -1535,7 +1561,13 @@ export class Core {
         const turn = this.turn(live.run, text, config);
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
-        if (command.resourceReferences) turn.resourceReferences = command.resourceReferences;
+        if (command.resourceReferences?.some(ref => ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
+        const start = command.resourceReferences?.find(ref => ref.pluginId === workbench.id && ref.kind === "todo" && ref.start);
+        const todo = start && this.store.workbench.get(start.id);
+        if (command.resourceReferences) {
+          turn.resourceReferences = command.resourceReferences.map(ref =>
+            ref.start && todo ? { ...ref, title: todo.title } : ref) as Turn["resourceReferences"];
+        }
         if (partners) turn.partners = partners;
         if (opener) turn.replyFrom = opener.sessionId;
         if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
@@ -1550,7 +1582,7 @@ export class Core {
         // 分叉的默认标题保留到自动命名完成，首句只触发一次命名。
         const first = byUser && !latest.titleSource && (!latest.title || !!latest.forkedFrom) && !latest.delegatedFrom;
         if (first) {
-          latest.title ??= promptTitle(text) ?? attachments?.[0].name;
+          latest.title ??= todo?.title ?? promptTitle(text) ?? attachments?.[0].name;
           latest.titleSource = "prompt";
         }
         const snoozed = byUser && latest.snoozedUntil !== undefined;
@@ -1573,21 +1605,23 @@ export class Core {
         const result = request && request.command.type !== "SendTurn" ? { type: "Ok" as const } : turn;
         this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
+          if (todo) startTodo(this, todo, latest);
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
           if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
           if (sender) this.store.work.markAgent(sessionId, itemId);
           persist?.();
         });
+        if (todo) notifyTodo(this, todo);
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
           : sender ? this.incoming(session, live, sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
+        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live, todo),
           partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
-        this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
+        this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? todo?.title ?? text : undefined,
           peer || byUser, receipts ?? message, opener);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));

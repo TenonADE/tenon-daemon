@@ -13,13 +13,14 @@ import { FakeRuntime } from "./fake-runtime.js";
 import { bossPlugin, tempHome, testCore, testProject } from "./helpers.js";
 import { launch, phone } from "./socket.js";
 
-const toggle = { type: "SetPluginEnabled", pluginId: "artifacts", enabled: true } as const;
+const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
 const names = ["publish_artifact", "list_artifacts", "read_artifact"];
 const required = (code: string) => ({ detail: { code } });
 
 async function setup() {
   const project = testProject();
   const { core, call, create, store } = testCore(new FakeRuntime(), project);
+  await core.plugins.setEnabled(toggle);
   const sessionId = (await create()).id;
   const publish = (path: string, options: { title?: string; entry?: string; artifactId?: string; projectId?: string } = {}) =>
     publishArtifact(core, { sessionId, path, ...options });
@@ -132,7 +133,7 @@ it("全局开关控制免审批 MCP 工具，发布写入当前轮次，协商�
   const old = await phone(files.socket, { artifactFiles: true });
   expect(client.features.artifacts).toBe(true);
   expect((await client.request({ type: "ListPlugins" })).plugins).toMatchObject([
-    { builtin: true, manifest: { id: "artifacts" }, enabled: false, autoBind: false, status: "disabled" },
+    { builtin: true, manifest: { id: "workbench" }, enabled: false, autoBind: false, status: "disabled" },
   ]);
   expect(await client.request({ ...toggle, autoBind: false })).toMatchObject({ enabled: true, autoBind: true, status: "running" });
   const { id: sessionId } = await create();
@@ -177,6 +178,8 @@ it("全局开关控制免审批 MCP 工具，发布写入当前轮次，协商�
   expect(await read("read_artifact", { artifactId, path: "data.bin" })).toEqual({ path: "data.bin", mimeType: "application/octet-stream", size: 3 });
   expect(await client.request({ ...toggle, enabled: false, autoBind: true })).toMatchObject({ enabled: false, autoBind: false });
   await expect(read("list_artifacts", {})).rejects.toMatchObject(required("PermissionDenied"));
+  await expect(client.request({ type: "ListArtifacts" })).rejects.toMatchObject(required("PluginUnavailable"));
+  await client.request(toggle);
   expect((await client.request({ type: "ListArtifacts" })).artifacts).toMatchObject([{ id: artifactId }]);
   expect((await client.request({ type: "GetArtifact", artifactId })).artifact.versions).toHaveLength(2);
   await expect(old.call({ type: "ListArtifacts" })).rejects.toThrow("PeerUnsupported");
@@ -196,7 +199,7 @@ it("SendTurn 和 OpenTopic 首条消息保留通用资源引用，只把元信�
   await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
   const main = await client.request({ type: "CreateSession", runtimeId: runtime.id, plugins: [{ pluginId: "boss" }] });
   const resourceReferences: ResourceReferences = [
-    { pluginId: "artifacts", kind: "html", id: "art_demo", title: "Example" },
+    { pluginId: "workbench", kind: "artifact", id: "art_demo", title: "Example" },
     { pluginId: "notes", kind: "note", id: "note_1", title: "Notes" },
   ];
   const message = { text: "Look", resourceReferences };
@@ -251,7 +254,7 @@ it("重启后从全局开关恢复内置工具，快照与原项目和会话解�
   const after = await Client.connect(files.socket);
   onTestFinished(() => after.close());
   expect((await after.request({ type: "ListPlugins" })).plugins).toMatchObject([
-    { manifest: { id: "artifacts" }, enabled: true, autoBind: true, status: "running" },
+    { manifest: { id: "workbench" }, enabled: true, autoBind: true, status: "running" },
   ]);
   expect((await after.request({ type: "GetArtifact", artifactId })).artifact.title).toBe("Home");
   expect(await after.request({ type: "ReadArtifactFile", source: "artifact", artifactId, artifactVersion: 1, path: "page.html" }))

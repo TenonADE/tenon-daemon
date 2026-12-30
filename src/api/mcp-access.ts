@@ -6,8 +6,9 @@ import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { readPartners } from "../paths.js";
+import { todoTool } from "../core/todos.js";
 import { artifactTool } from "../core/artifacts.js";
-import { artifacts } from "../plugins/artifacts.js";
+import { workbench } from "../plugins/workbench.js";
 import { argumentError } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
@@ -35,8 +36,10 @@ async function callTool(core: Core, session: Session, tools: PluginManifest[], c
     if (!tool) continue;
     const wrong = argumentError(tool, command.arguments);
     if (wrong) fail("InvalidArguments", wrong);
-    if (manifest === artifacts) {
-      const result = await artifactTool(core, session.id, tool.name, command.arguments, signal);
+    if (manifest === workbench) {
+      const result = ["create_todos", "list_todos", "update_todo"].includes(tool.name)
+        ? todoTool(core, session, tool.name, command.arguments)
+        : await artifactTool(core, session.id, tool.name, command.arguments, signal);
       return { type: "PluginToolResult", text: JSON.stringify(result) } satisfies PluginToolResult;
     }
     const { rpc } = core.plugins.running(manifest.id);

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type ArtifactUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
+  type ArtifactUpdated, type TodoUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -14,6 +14,7 @@ import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
 import { ordinaryChannel, ordinaryItem } from "./ordinary.js";
 import { imageReferences } from "../core/session-images.js";
+import { resourceHistory } from "./resource-history.js";
 import { childHistory } from "../core/child-history.js";
 import { clientFeatures, peerCommand, peerFeatures, requireFeatures } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -42,6 +43,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const connectionId = logs.nextConnection();
   const { output } = transport;
   const send = (message: Message) => {
+    if (!features.workbench || !features.artifacts) message = resourceHistory(message, features);
     if (features.sessionImages) message = imageReferences(message);
     if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
     if (ordinary) message = ordinary.message(message);
@@ -64,9 +66,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
   }
-  const pendingArtifacts = new Map<string, ArtifactUpdated>();
+  const pendingResources = new Map<string, ArtifactUpdated | TodoUpdated>();
   function artifactChanged(update: ArtifactUpdated) {
-    pendingArtifacts.set(update.artifactId, update);
+    pendingResources.set("artifact:" + update.artifactId, update);
+    flushPeers();
+  }
+  function todoChanged(update: TodoUpdated) {
+    pendingResources.set("todo:" + update.todoId, update);
     flushPeers();
   }
   let pendingPartners: Partner[] | undefined;
@@ -90,8 +96,8 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         pendingDevice = undefined;
         if (!send({ type: "DeviceUpdated", device })) return;
       }
-      for (const [id, update] of pendingArtifacts) {
-        pendingArtifacts.delete(id);
+      for (const [id, update] of pendingResources) {
+        pendingResources.delete(id);
         if (!send(update)) return;
       }
       if (pendingPartners) {
@@ -158,6 +164,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     stopProjectIcons?.();
     peers.off("device", deviceChanged);
     core.store.lists.off("artifacts", artifactChanged);
+    core.store.lists.off("todos", todoChanged);
     core.store.lists.off("partners", partnersChanged);
     core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
@@ -452,13 +459,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary,
+        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary, workbench: !mcp && !ordinary,
         peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
-        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, projectAvatars: false,
+        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, projectAvatars: false,
           pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
@@ -474,6 +481,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
       if (features.artifacts) core.store.lists.on("artifacts", artifactChanged);
+      if (features.workbench) core.store.lists.on("todos", todoChanged);
       if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
       if (features.sessionDeletion && !mcp) core.store.lists.on("deleted", sessionsDeleted);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });

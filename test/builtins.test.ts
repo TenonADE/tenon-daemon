@@ -112,8 +112,8 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     const panel = (id: string) => ({ enabled: true, status: "idle", manifest: { id } });
     const off = (id: string) => ({ builtin: true, enabled: false, manifest: { id } });
     expect(await list()).toMatchObject([panel("files"), panel("git"), { ...off("memory"), autoBind: false },
-      panel("requests"), { builtin: true, enabled: true, manifest: { id: "super-agent" } }, panel("terminal"), panel("usage"), { ...off("artifacts"), autoBind: false }]);
-    expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory", "artifacts"]);
+      panel("requests"), { builtin: true, enabled: true, manifest: { id: "super-agent" } }, panel("terminal"), panel("usage"), { ...off("workbench"), autoBind: false }]);
+    expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory", "workbench"]);
     await expect(client.request({ type: "RemovePlugin", pluginId: "memory" })).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     const original = await create();
     expect(await enable("memory")).toMatchObject({ status: "running", autoBind: true });
