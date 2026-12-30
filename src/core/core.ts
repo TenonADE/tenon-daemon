@@ -23,6 +23,7 @@ import { removeWorkspace } from "../workspaces/remove.js";
 import { createWorkspace, workspaceInfo, workspaceResolver, type WorkspaceRecord } from "../workspaces/index.js";
 import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
+import { createSessionWorktree, listWorktreeBranches } from "../workspaces/session.js";
 import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
@@ -253,6 +254,7 @@ export class Core {
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
       case "ListImportableSessions": return listImportableSessions(this.runs, command.projectId, signal);
+      case "ListWorktreeBranches": return listWorktreeBranches(this.runs.projects(), command.projectId);
       case "ListSessions": return { type: "ListSessionsResult", sessions: this.sessions(command) };
       case "GetSnapshot": {
         const { sessionId, limit, before } = command;
@@ -327,7 +329,10 @@ export class Core {
     this.store.checkSteer(requestId, key);
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     // 开始提议时别的客户端可能也在等同一次创建，同样不随一个客户端断线而中止。
-    const operation = command.type === "SteerTurn" || command.type === "SendSessionMessage" || command.type === "OpenTopic" && command.proposal ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
+    // 创建工作树一旦开始，重连后用相同请求 ID 接续，避免重复建目录或分支。
+    const keep = command.type === "SteerTurn" || command.type === "SendSessionMessage" ||
+      command.type === "OpenTopic" && command.proposal || command.type === "CreateSession" && command.worktree;
+    const operation = keep ? this.shutdown.signal : AbortSignal.any([signal, this.shutdown.signal]);
     const result = this.execute(request, operation, caller, device).catch(error => {
       checkCancelled(operation);
       throw error;
@@ -857,6 +862,9 @@ export class Core {
   private async create(request: Request, command: CreateSession, signal: AbortSignal) {
     const { runtimeId, title, canDelegate = true, delegationTools = true } = command;
     const superAgent = this.plugins.coordinates(command.plugins);
+    if (command.worktree && (superAgent || !command.projectId)) {
+      fail("InvalidArguments", "A worktree requires a regular project session");
+    }
     if (superAgent && command.projectId !== undefined) {
       fail("InvalidArguments", "A Domo works in its own directory. Omit projectId and list its projects in projectIds");
     }
@@ -874,8 +882,12 @@ export class Core {
       remote: command.remote, ...(plugins && { plugins }),
       kind: "main", readOnly: false, canDelegate, unattended: command.unattended ?? false, config: command.config ?? {},
     };
-    const live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
+    const worktree = command.worktree && await createSessionWorktree(this.store, this.runs.projects(), projectId,
+      workspaceRoot(this.runs.config), command.worktree);
+    if (worktree) session.workspaceId = worktree.record.id;
+    let live: LiveRun | undefined;
     try {
+      live = await this.runs.open(session, signal, { project: scratch, preference: delegationTools });
       checkCancelled(signal);
       this.store.commitBatch([{ sessionId: session.id, drafts: [
         { type: "SessionCreated", session }, { type: "RunStarted", run: live.run },
@@ -883,13 +895,13 @@ export class Core {
         if (scratch) this.store.saveScratch(scratch);
         this.store.work.setTools(session.id, delegationTools);
       });
-      this.runs.live.set(session.id, live);
-      this.sessionBound(session);
-      return session;
     } catch (error) {
-      await live.native.close();
+      try { await live?.native.close(); } finally { await worktree?.rollback(); }
       throw error;
     }
+    this.runs.live.set(session.id, live);
+    this.sessionBound(session);
+    return session;
   }
 
   private async exclusive<T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>, code = "TurnBusy") {
