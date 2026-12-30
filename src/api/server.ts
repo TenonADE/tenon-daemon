@@ -126,11 +126,11 @@ async function listen(options: Options, logs: Logs) {
       unlinkSync(files.pid);
     }
     logs.phase = "lan";
-    const serve = (ws: MessageSocket) => accept(ws, peers, core, logs, updates, direct);
-    direct = startDirect(peers, (ws, user, key) => accept(ws, peers, core, logs, updates, direct, user, undefined, key), logs, options.assistUrl);
+    const serve = (ws: MessageSocket, privateNetwork: boolean) => accept(ws, peers, core, logs, updates, direct, { privateNetwork });
+    direct = startDirect(peers, (ws, user, key) => accept(ws, peers, core, logs, updates, direct, { user, pinnedKey: key }), logs, options.assistUrl);
     lan = await startLan(peers, serve, logs, options.lanBind);
     logs.phase = "relay";
-    relay = startRelay(peers, (ws, kind) => accept(ws, peers, core, logs, updates, direct, undefined, kind), logs);
+    relay = startRelay(peers, (ws, kind) => accept(ws, peers, core, logs, updates, direct, { path: kind }), logs);
     // 第二行是版本，桌面端据此判断要不要换成安装包里的 daemon。
     logs.phase = "pid";
     writeFileSync(files.pid, `${process.pid}\n${version}\n`, { mode: 0o600, flag: "wx" });

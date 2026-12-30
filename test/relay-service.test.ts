@@ -1,9 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { useCli } from "./cli.js";
 import { decodeMessage, type Command, type SessionItem, type ToolItem } from "@tenonade/protocol";
 import { generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import WebSocket from "ws";
 import { ordinaryChannel, ordinaryItem, ordinaryMessage } from "../src/api/ordinary.js";
 import { connectPeer } from "../src/peers/dial.js";
 import { clientFeatures } from "../src/peers/features.js";
@@ -11,7 +15,7 @@ import { Store } from "../src/storage/store.js";
 import { fakeRelay } from "./fake-relay.js";
 import { openClient, relayBuilt } from "./real-relay.js";
 import { secureClient } from "./secure-client.js";
-import { launch } from "./socket.js";
+import { launch, sparePort } from "./socket.js";
 
 const tool: ToolItem = {
   type: "tool", id: "tool", turnId: "t", kind: "execute", command: "echo hello",
@@ -146,7 +150,7 @@ async function environment() {
       headers: { Authorization: "Bearer " + adminToken, "Content-Type": "application/json" },
     });
     expect(r.ok).toBe(true);
-    return r.json() as Promise<{ id: number; token: string; keys: { used: number }[]; ordinary: { used: number } }>;
+    return r.json() as Promise<{ id: number; token: string; code: string; keys: { used: number }[]; ordinary: { used: number } }>;
   };
   const host = await launch();
   const set = async (accessToken?: string) => {
@@ -159,6 +163,96 @@ async function environment() {
 }
 
 describe.runIf(relayBuilt)("真实多密钥服务", () => {
+  it("仅局域网邀请在中继入口不可使用，已有中继仍保持在线", async () => {
+    const { host, set, status, url } = await environment();
+    const { relay } = parsePairingLink(await set());
+    const { port } = await host.client.request({ type: "SetLanEnabled", enabled: true, port: await sparePort() });
+    const { link } = await host.client.request({ type: "CreatePairingOffer", crossNetwork: false });
+    expect(parsePairingLink(link).relay).toBeUndefined();
+    const socket = await openClient(url, relay!.routeId);
+    await expect(secureClient(socket, host.daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey))
+      .rejects.toThrow("Disconnected");
+    expect((await host.client.request({ type: "ListTrustedClients" })).clients).toHaveLength(0);
+    expect((await status()).state).toBe("online");
+    const direct = new WebSocket("ws://127.0.0.1:" + port);
+    await once(direct, "open");
+    const client = await secureClient(direct, host.daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey);
+    client.close();
+    expect((await host.client.request({ type: "ListTrustedClients" })).clients).toHaveLength(1);
+  });
+
+  it("重新开放签发后，已在线的电脑可以主动再试，拿到密钥后不重复签发", async () => {
+    const { api, host, status, url } = await environment();
+    const retry = async () => {
+      await host.client.request({ type: "SetRelay", url, enabled: true, autoIssue: true });
+      await host.client.request({ type: "CreatePairingOffer", crossNetwork: true });
+      return (await status()).tier;
+    };
+    expect(await retry()).toBe("ordinary");
+    await api("/auto-issue", { enabled: true });
+    expect(await retry()).toBe("full");
+    expect(await retry()).toBe("full");
+    expect((await api()).keys).toHaveLength(1);
+  });
+
+  it("首次跨网邀请等登记完成，自动领取、停发、仅本机备份和换机导入", async () => {
+    const { api, host, status, url } = await environment();
+    await api("/auto-issue", { enabled: true, monthly: null });
+    await host.client.request({ type: "SetRelay", url, enabled: true, autoIssue: true });
+    const cli = useCli(host.home);
+    const offer = await cli("pair");
+    expect(offer.link).toMatch(/^https:\/\/app\.tenon\.fans\/pair#/);
+    expect(parsePairingLink(offer.link).relay?.url).toBe(url);
+    expect(await status()).toMatchObject({ state: "online", tier: "full", keyStatus: "valid" });
+    expect(Date.parse(offer.expiresAt) - Date.now()).toBeGreaterThan(295_000);
+    const file = join(host.home, "backup");
+    await cli("relay", "backup", file);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    await expect(cli("relay", "backup", file)).rejects.toMatchObject({ code: "EEXIST" });
+    const saved = readFileSync(file, "utf8").trim();
+    const { accessToken } = await host.client.request({ type: "ExportRelayKey" });
+    expect(saved).toBe("tenon-relay:backup:" + url + "#" + accessToken);
+    expect(JSON.stringify([offer, await status()]) + readFileSync(host.files.config, "utf8")).not.toContain(accessToken);
+    await api("/auto-issue", { enabled: false });
+    await host.client.request({ type: "SetRelay", enabled: false });
+    await cli("pair");
+    expect((await status()).tier).toBe("full");
+    const other = await launch();
+    vi.stubEnv("TENON_HOME", other.home);
+    const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([saved]) as typeof process.stdin);
+    try {
+      await cli("relay", "enable", "--stdin");
+    } finally { stdin.mockRestore(); }
+    await other.client.request({ type: "CreatePairingOffer", crossNetwork: true });
+    expect((await other.client.request({ type: "GetRelayStatus" })).tier).toBe("full");
+    expect((await api()).keys).toMatchObject([{ computers: 2 }]);
+    await other.client.request({ type: "SetLanEnabled", enabled: true, port: await sparePort() });
+    expect(parsePairingLink((await cli("pair", "--lan-only")).link).relay).toBeUndefined();
+    expect((await other.client.request({ type: "GetRelayStatus" })).tier).toBe("full");
+  });
+
+  it("未开自动签发时先用基础，粘贴一次领取完整，失败不破坏现有密钥", async () => {
+    const { api, host, status, url } = await environment();
+    const request = host.client.request.bind(host.client);
+    await request({ type: "SetRelay", url, enabled: true, autoIssue: true });
+    await request({ type: "CreatePairingOffer", crossNetwork: true });
+    expect((await status()).tier).toBe("ordinary");
+    await expect(request({ type: "ExportRelayKey" })).rejects.toMatchObject({ detail: { code: "RelayTokenRequired" } });
+    const { code: claimCode } = await api("/invite", {});
+    await request({ type: "SetRelay", enabled: true, url, claimCode });
+    await request({ type: "CreatePairingOffer", crossNetwork: true });
+    const key = await request({ type: "ExportRelayKey" });
+    expect((await status()).tier).toBe("full");
+    await expect(request({ type: "SetRelay", enabled: true, url, claimCode })).rejects.toThrow();
+    expect(await request({ type: "ExportRelayKey" })).toEqual(key);
+    expect((await status()).tier).toBe("full");
+    await api("/auto-issue", { enabled: true });
+    const other = await launch();
+    await other.client.request({ type: "SetRelay", url, enabled: true, full: false });
+    await other.client.request({ type: "CreatePairingOffer", crossNetwork: true });
+    expect((await other.client.request({ type: "GetRelayStatus" })).tier).toBe("ordinary");
+    expect((await api()).keys).toHaveLength(1);
+  });
   it("无同网地址时，首次配对和电脑重连都可先打洞，密文中转用量为零", async () => {
     const { api, set, host } = await environment();
     const key = await api("", { name: "Team", monthly: 1 });

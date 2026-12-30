@@ -676,7 +676,7 @@ daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`）
 tenon daemon start --detach   # 仅在 daemon 尚未运行时执行
 tenon lan enable              # 可加 --port 43127
 tenon lan status
-tenon pair
+tenon pair --lan-only
 tenon clients list
 tenon clients revoke <clientId>
 ```
@@ -684,13 +684,13 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
 - daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。链接和推送的地址不含代理软件虚拟网卡的 `198.18.0.0/15`，其他 VPN 地址保留。
-- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
+- `tenon pair --lan-only` 开启局域网接入，邀请只含私网地址。只有经本机私网监听、来源也为私网的连接能使用它。中继和公网连接不能消耗这份邀请。`tenon pair` 默认准备跨网接入，`tenon pair --configured` 只使用现有配置并返回原生链接。三者都输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
 - 同一受信设备使用新邀请重新配对时更新 `pairedAt`，本机邀请面板据此收起已使用的二维码和链接。免邀请重连不改配对时间。两者都不重置原有授权。
 - 局域网监听同时覆盖本机可达的私网。Linux 的 `tailscale0` 或 macOS 上经本机 Tailscale 客户端 `ip -4` 确认且仍属于 `utun` 的地址，才随 `LanStatus` 和 `HostRoutes` 标明为 `tailscaleAddress`。识别失败不阻止原来的地址连接，地址与网段不参与身份验证。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类连接时不检查。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
-- 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
+- 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`ExportRelayKey`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 远程接入与官方辅助直连
 
@@ -711,22 +711,29 @@ tenon direct-assist disable
 每台被连接电脑的 daemon 独立配置入站 [relay](../relay/README.md)。官方和自建共用同一套程序，默认域名为 `relay.tenon.fans`。用户主动开启后才登记，手机、平板、桌面和其他 daemon 都可以按邀请跨网接入。
 
 ```sh
-tenon relay enable --ordinary                    # 使用已保存的域名，首次默认官方
+tenon pair                                      # 首次准备官方中继，已有自建配置则沿用
+tenon relay enable --auto                        # 优先使用本机密钥，没有时向该中继申请
+tenon relay enable --ordinary                    # 仅基础中继，不申请完整密钥
 tenon relay enable --url relay.example.com      # 自建普通中转
 # 完整中继在运行后粘贴本实例签发的 32 字符密钥，终端不回显，也可以从管道输入。
 tenon relay enable --url wss://relay.example.com --stdin
+tenon relay enable --stdin                       # 也可粘贴自建中继一次性凭据或导出的备份
+tenon relay backup ./relay-key.txt              # 私密写入新文件，已有文件不覆盖
+tenon relay enable --stdin < ./relay-key.txt   # 换机导入，保留原来的共享额度
 tenon relay status
-tenon pair
 tenon relay disable
 ```
 
+- `tenon pair` 等待中继在线后签发 5 分钟单次邀请，HTTPS 链接可打开 App 或网页版。连接失败时可重试或用 `--lan-only`。仅本机使用不自动登记中继。旧版仅辅助直连开关不受影响。
+- `--auto` 优先读取对应域名的密钥。中继不开放自动签发时使用基础中继，重新开放后可再次执行 `--auto` 领取。已有密钥失效或用尽时不另领。自建接入凭据格式为 `tenon-relay:claim:<中继地址>#<领取码>`，仅由本机后台服务向同域兑换，失败保留原配置。自动领取和兑换均禁止跟随重定向。
+- 备份需通过本机运行中的 daemon 导出，不包含身份、路由密钥、配对或管理权限。导入备份可在后台未启动时保存，兑换一次性凭据需要后台在线。换机要单独进行设备配对。多人使用同一密钥会共享额度与停用状态。备份按密钥保管，不要发到聊天记录。
 - `status` 显示配置和连接状态。新实例还会显示可用档位 `tier`、密钥状态 `keyStatus` 及可选剩余额度和周期结束时间，见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成。
 - 不带参数的 `enable` 沿用已保存的配置。只给域名使用无密钥的普通中转，完整模式换域名须重新给密钥。daemon 未运行时保存到配置，下次启动生效。
 - 裸域名默认用 `wss://` 和端口 443，可显式给出端口。本机回环地址允许 `ws://`。
 - 设置保存在 `config.json` 的 `relay`。完整密钥和路由密钥保存在 `$TENON_HOME/keys`，文件权限为 0600。初始域名由 `relay-origin` 标明，沿用 `relay-token` 和 `relay-route.key`，其他域名另加地址摘要后缀。更换域名不会把旧密钥带给新服务器。密钥不进邀请、配置、日志和命令输出。不要复制不同 daemon 的身份文件，否则同一路由会互相取代。
 - 控制连接断线后从约 1 秒开始重试，最长间隔 30 秒，限流时等 1 分钟。75 秒没收到 ping 视为断线。旧版单令牌验证失败会停下，新版完整密钥无效、停用或用尽额度时降为普通档，恢复资格后可重新使用完整中转。
 - 关闭入站中继会断开经它的连接，不影响局域网或本机主动连接其他电脑。普通中转只同步侧栏、文字对话和必要控制消息，不传附件、图片或插件面板。工具输入按可展示文本保留，输出超过 1,024 个 Unicode 码点时取前后各 512。审批材料不全时带 `detailsOmitted` 标记，由用户决定要不要同意，也可以开启自动放行。
-- 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。
+- 跨网邀请包含中继和路由。未开启局域网监听时，邀请中没有局域网地址。旧版客户端无法解析 HTTPS 入口时可先升级，或通过 `tenon pair --configured` 生成原生邀请。
 - 日志记录 relay 的连接、断开、关闭码和被拒绝的 HTTP 状态。
 
 ### 电脑之间的连接

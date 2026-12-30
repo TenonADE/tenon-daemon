@@ -1,6 +1,5 @@
 import { logging } from "../logging/index.js";
 import { createHash, randomBytes } from "node:crypto";
-import { networkInterfaces } from "node:os";
 import {
   canUsePeerCommand, type AnswerDevice, type BindDelegationPeer, type Command, type CommandResult,
   type CreatePairingOffer, type Device, type HostRoutes, type UpdateDevice, type GetLanStatus, type ListTrustedClients, type PeerBinding, type PeerGrant,
@@ -9,10 +8,10 @@ import {
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
 import {
-  type paths, privateDirectory, readDirectAssist, readLan, readRelay, readRelayToken, relayFiles, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
+  type paths, privateDirectory, readDirectAssist, readLan, readRelay, readRelayToken, relayFiles, reserveRelayOrigin, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
-import { detectTailscale, isProxyAddress } from "./network.js";
+import { detectTailscale, lanAddresses } from "./network.js";
 
 type Binding = {
   identity: PeerIdentity;
@@ -40,7 +39,7 @@ export class LanAccess {
   private lastCheck = 0;
   private key?: Uint8Array;
   private host?: PeerIdentity;
-  private offer?: PairingOffer;
+  private offer?: { ticket: PairingOffer; lanOnly: boolean };
   private clients: ClientRecord[];
   private readonly connections = new Map<() => void, LanCaller>();
 
@@ -121,8 +120,12 @@ export class LanAccess {
 
   /** 只在开启 relay 时读取，第一次读取时生成密钥。 */
   get route() {
-    privateDirectory(this.files.keys);
-    const secret = loadKey(relayFiles(this.files, this.relay.url!).route, () => randomBytes(32));
+    return this.routeFor(this.relay.url!);
+  }
+
+  routeFor(url: string) {
+    reserveRelayOrigin(this.files, this.relay.url ?? url);
+    const secret = loadKey(relayFiles(this.files, url).route, () => randomBytes(32));
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
@@ -139,12 +142,14 @@ export class LanAccess {
 
   /** 其他设备可以用来连接的途径，邀请和推送共用。邀请不带 stunAddress。 */
   get routes(): HostRoutes {
-    const addresses = !this.config.enabled ? [] : Object.values(networkInterfaces()).flatMap(items => items ?? [])
-      .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address))
-      .map(item => `${item.address}:${this.config.port}`);
+    const addresses = this.addresses(false);
     const known = this.tailscaleIp && this.config.enabled ? this.tailscaleIp + ":" + this.config.port : undefined;
     const tailscaleAddress = known && addresses.includes(known) ? known : undefined;
     return { type: "HostRoutes", addresses, tailscaleAddress, relay: this.relayRoute };
+  }
+
+  private addresses(privateOnly: boolean) {
+    return this.config.enabled ? lanAddresses(privateOnly).map(ip => `${ip}:${this.config.port}`) : [];
   }
 
   private get relayRoute() {
@@ -160,15 +165,18 @@ export class LanAccess {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config, tailscaleAddress: this.routes.tailscaleAddress };
       case "CreatePairingOffer": {
-        const { addresses, relay } = this.routes;
+        const lanOnly = command.crossNetwork === false;
+        const addresses = this.addresses(lanOnly);
+        const relay = lanOnly ? undefined : this.relayRoute;
         if (!this.config.enabled && !relay) {
           fail("LanDisabled", "Run tenon lan enable to pair over the local network, or tenon relay enable to pair through a relay");
         }
         if (!addresses.length && !relay) fail("NoLanAddress", "No LAN IPv4 address available");
-        this.offer = new PairingOffer({
+        const ticket = new PairingOffer({
           deviceId: this.device.id, publicKey: publicKeyOf(this.secretKey), addresses, relay,
         });
-        return { type: "PairingOfferResult", link: this.offer.link, expiresAt: this.offer.expiresAt };
+        this.offer = { ticket, lanOnly };
+        return { type: "PairingOfferResult", link: ticket.link, expiresAt: ticket.expiresAt };
       }
       case "ListTrustedClients":
         return { type: "ListTrustedClientsResult", clients: this.clients.map(({ clientId, name, publicKey, pairedAt, binding }) =>
@@ -210,23 +218,27 @@ export class LanAccess {
     if (this.clients.some(item => item.clientId === clientId && item.publicKey === key)) return { clientId };
   }
 
-  readonly pairing = {
-    current: () => this.offer,
-    remember: (peer: ClientPeer) => {
-      const { clientId, name } = peer;
-      const publicKey = Buffer.from(peer.publicKey).toString("base64url");
-      if (this.bound(publicKey) || publicKey === this.identity.peerId) return false;
-      if (this.authenticate(peer)) {
-        // 本机邀请面板用配对时间判断这份邀请是否已用。只更新本次配对时间，不重置原授权。
-        this.save(this.clients.map(item => item.clientId === clientId ? { ...item, pairedAt: Date.now() } : item));
-        return true;
-      }
-      if (this.clients.some(item => item.clientId === clientId || item.publicKey === publicKey)) return false;
-      this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now(), initialGrant: true }]);
-      logging.getStore()?.logger.info("Client paired");
+  pairing(privateNetwork: boolean) {
+    return {
+      current: () => this.offer?.lanOnly && !privateNetwork ? undefined : this.offer?.ticket,
+      remember: (peer: ClientPeer) => this.remember(peer),
+    };
+  }
+
+  private remember(peer: ClientPeer) {
+    const { clientId, name } = peer;
+    const publicKey = Buffer.from(peer.publicKey).toString("base64url");
+    if (this.bound(publicKey) || publicKey === this.identity.peerId) return false;
+    if (this.authenticate(peer)) {
+      // 本机邀请面板用配对时间判断这份邀请是否已用。只更新本次配对时间，不重置原授权。
+      this.save(this.clients.map(item => item.clientId === clientId ? { ...item, pairedAt: Date.now() } : item));
       return true;
-    },
-  };
+    }
+    if (this.clients.some(item => item.clientId === clientId || item.publicKey === publicKey)) return false;
+    this.save([...this.clients, { clientId, name, publicKey, pairedAt: Date.now(), initialGrant: true }]);
+    logging.getStore()?.logger.info("Client paired");
+    return true;
+  }
 
   bind(clientId: string, { daemonPublicKey: peerId, deviceId, name }: BindDelegationPeer): PeerBinding {
     const client = this.clients.find(item => item.clientId === clientId);
