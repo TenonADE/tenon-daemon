@@ -166,7 +166,7 @@ it("目录创建、候选和初始设置仅限协商过的用户，不能绕过�
     { type: "AddProject", path: "/", settings: { name: "app" } },
     { type: "UpdateProject", projectId: "p", avatarSource: "auto" },
     { type: "UpdateProject", projectId: "p", expectedAvatarId: "b".repeat(64) },
-    { type: "UpdateProject", projectId: "p", avatarShape: "hexagon" },
+    { type: "UpdateProject", projectId: "p", avatarShape: "octagon" },
     { type: "UpdateProject", projectId: "p", letterColor: null },
     { type: "UpdateProject", projectId: "p", imageBackground: "dark" }] as const) {
     for (const features of [peerFeatures, { ...clientFeatures, projectSetup: false }, { ...clientFeatures, projectDirectories: false }]) {
@@ -197,9 +197,9 @@ it("背景形状按项目保存，单独换形状不固定推荐，切换头像�
   const { client, connect } = await launch();
   const path = tempHome();
   writeFileSync(join(path, "pyproject.toml"), "");
-  const project = await client.request({ type: "AddProject", path, settings: { avatarShape: "hexagon" } });
+  const project = await client.request({ type: "AddProject", path, settings: { avatarShape: "octagon" } });
   const look = { avatarSource: "auto", icon: { type: "builtin", name: "stack-python" } };
-  expect(project).toMatchObject({ ...look, avatarShape: "hexagon" });
+  expect(project).toMatchObject({ ...look, avatarShape: "octagon" });
   const other = await connect();
   const update = { type: "UpdateProject", projectId: project.id } as const;
   expect(await other.request({ ...update, avatarShape: "roundedSquare" })).toMatchObject({ ...look, avatarShape: "roundedSquare" });
