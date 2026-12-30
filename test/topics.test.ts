@@ -20,9 +20,13 @@ import { launch, subscribe } from "./socket.js";
 const error = (code: string, message?: string) => ({ detail: { type: "CommandError", code, ...(message && { message }) } });
 const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10, timeout: 4000 });
 
+const withoutNote = (text: string) => text.replace(/\n\n<tenon-event kind="ledger"[^]*?<\/tenon-event>/, "");
+
 class TopicRuntime extends FakeRuntime {
   readonly opened: OpenSession[] = [];
   readonly steered: string[] = [];
+  /** 交给原生端的完整输入。FakeRuntime 按整句触发行为，只收到去掉记账提醒的部分。 */
+  readonly sent: string[] = [];
   native!: Awaited<ReturnType<FakeRuntime["startSession"]>>;
   steerError?: Error;
   /** 每轮报告的用量，默认用 FakeRuntime 的。 */
@@ -59,11 +63,13 @@ class TopicRuntime extends FakeRuntime {
     session.steerTurn = async (id, text) => {
       if (this.steerError) throw this.steerError;
       this.steered.push(text);
-      await steer(id, text);
+      await steer(id, withoutNote(text));
     };
     const wake = () => this.wake;
     const usage = () => this.usage;
+    const { sent } = this;
     session.sendTurn = async function* (turn, callbacks) {
+      sent.push(turn.text);
       const gate = wake();
       if (gate && /kind="topic(_result)?"/.test(turn.text)) {
         yield { type: "ItemAdded", item: { type: "notice", id: "retry", status: "completed", text: "Native retry" } };
@@ -76,14 +82,14 @@ class TopicRuntime extends FakeRuntime {
         }
       }
       if (callbacks.forkPoint) callbacks.forkPoint("point:" + turn.id);
-      for await (const event of send(turn, callbacks)) yield event.type === "UsageUpdated" ? { ...event, ...usage() } : event;
+      for await (const event of send({ ...turn, text: withoutNote(turn.text) }, callbacks)) yield event.type === "UsageUpdated" ? { ...event, ...usage() } : event;
     };
     this.native = session;
     return session;
   }
 }
 
-async function setup(driver = new TopicRuntime()) {
+async function setup(driver = new TopicRuntime(), tools?: object[]) {
   driver.capabilities.permissionModes.push("full-access");
   const pi = Object.assign(new TopicRuntime(), { harness: "pi" as string });
   pi.capabilities.permissionModes = ["full-access"];
@@ -92,7 +98,7 @@ async function setup(driver = new TopicRuntime()) {
   const { client, runtime, files, home } = daemon;
   const path = bossPlugin();
   const manifest = JSON.parse(readFileSync(join(path, "tenon-plugin.json"), "utf8"));
-  writeFileSync(join(path, "tenon-plugin.json"), JSON.stringify({ ...manifest, contributes: { ...manifest.contributes, session: { instructions: "Boss rules." } } }));
+  writeFileSync(join(path, "tenon-plugin.json"), JSON.stringify({ ...manifest, contributes: { ...manifest.contributes, session: { instructions: "Boss rules.", ...(tools && { tools }) } } }));
   const { digest } = await client.request({ type: "InspectPlugin", path });
   await client.request({ type: "InstallPlugin", path, digest });
   await client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
@@ -129,7 +135,7 @@ async function setup(driver = new TopicRuntime()) {
       await finish(main.id);
       return (await items("topicProposal")).at(-1)!;
     };
-    const submit = (id: string, args: object = {}) => tool(id, "submit_topic", { conclusion: "采用甲", noEvidenceReason: "用户决定", ...args });
+    const submit = (id: string, args: object = {}) => tool(id, "submit_topic", { conclusion: "采用甲", noEvidenceReason: "用户决定", tasks: [], ...args });
     /** 在话题里开一轮并交回，然后结束这一轮。 */
     const handBack = async (id: string, args: object = {}) => {
       await start(id, "wait");
@@ -565,7 +571,7 @@ it("交回核对内容和文件，记录写进总管目录，再次交回更新�
   await expect(client.request({ type: "SubmitTopic", sessionId: topic.id, conclusion: "x", noEvidenceReason: "y" })).rejects.toMatchObject(error("PermissionDenied"));
   await send(topic.id, "我选甲\n因为快");
   await start(topic.id, "wait");
-  for (const args of [{ conclusion: " " }, { conclusion: "x".repeat(4001) }, { noEvidenceReason: undefined }, { evidence: [], noEvidenceReason: undefined }, { openIssues: Array(6).fill("x") }]) {
+  for (const args of [{ conclusion: " " }, { conclusion: "x".repeat(4001) }, { noEvidenceReason: undefined }, { evidence: [], noEvidenceReason: undefined }, { tasks: [{ title: "x" }] }, { tasks: Array(11).fill({ title: "x", request: "x" }) }]) {
     await expect(submit(topic.id, args)).rejects.toMatchObject(error("InvalidArguments"));
   }
   await expect(submit(topic.id, { files: ["notes/missing.md"] })).rejects.toMatchObject(error("InvalidArguments", "File not found: notes/missing.md"));
@@ -573,7 +579,8 @@ it("交回核对内容和文件，记录写进总管目录，再次交回更新�
   expect(existsSync(join(root, "topics"))).toBe(false);
   writeFileSync(join(root, "plan.md"), "plan");
   // 证据和理由都填时以证据为准。
-  await submit(topic.id, { evidence: ["a.ts:1\n第二行"], openIssues: ["重试？"], files: ["plan.md"] });
+  await expect(tool(topic.id, "submit_topic", { conclusion: "x", noEvidenceReason: "y" })).rejects.toThrow(/Missing: tasks/);
+  await submit(topic.id, { evidence: ["a.ts:1\n第二行"], tasks: [{ title: "重试", request: "失败后重试一次", decision: "要重试吗？" }], files: ["plan.md"] });
   await finish(topic.id);
   const [result] = await items("topicResult", topic.id);
   expect(result).not.toHaveProperty("noEvidenceReason");
@@ -581,7 +588,7 @@ it("交回核对内容和文件，记录写进总管目录，再次交回更新�
   expect(basename(recordPath)).toMatch(/^\d{4}-\d\d-\d\d-登录-方案-甲$/);
   expect(recordPath).toBe(join(root, "topics", basename(recordPath)));
   const read = (name: string) => readFileSync(join(recordPath, name), "utf8");
-  expect(read("conclusion.md")).toBe("# ../登录/方案: 甲?\n\n采用甲\n\n## Open issues\n\n- 重试？\n\n## Files\n\n- plan.md\n");
+  expect(read("conclusion.md")).toBe("# ../登录/方案: 甲?\n\n采用甲\n\n## Next steps\n\n- 重试: 失败后重试一次\n  To decide: 要重试吗？\n\n## Files\n\n- plan.md\n");
   expect(read("evidence.md")).toContain("- a.ts:1\n  第二行\n");
   // 只有用户的原话，不含总管写的第一句。
   expect(read("quotes.md")).toContain("\n\n我选甲\n因为快\n");
@@ -660,13 +667,13 @@ it.each(["accepted", "rejected", "lost"] as const)("话题唤醒主对话要等�
 it("主对话空闲时交回开新一轮，只带结论、遗留问题和位置，不写成用户消息", async () => {
   const { open, handBack, items, turns, driver, idle, restart } = await setup();
   const topic = await open();
-  const { recordPath } = await handBack(topic.id, { openIssues: ["重试？"] });
+  const { recordPath } = await handBack(topic.id, { tasks: [{ title: "重试", request: "失败后重试一次" }] });
   await wait(async () => expect(delivered(await items("topicResult"))).toEqual([true]));
   await idle();
   const [turn] = await turns();
   expect((await items("topicResult"))[0]!.deliveredToTurnId).toBe(turn!.id);
   expect(await items("userMessage")).toEqual([]);
-  expect(wakes(driver)).toEqual([expect.stringContaining(JSON.stringify({ conclusion: "采用甲", openIssues: ["重试？"], recordPath }))]);
+  expect(wakes(driver)).toEqual([expect.stringContaining(JSON.stringify({ conclusion: "采用甲", tasks: [{ title: "重试", request: "失败后重试一次" }], recordPath }))]);
   const after = await restart();
   await after.send((await after.snap()).sessionId, "hi");
   expect(wakes(driver)).toHaveLength(1);
@@ -1434,4 +1441,24 @@ it("回答已送到，带着下一张待答卡重启，只能答新卡", async (
   await expect(after.client.request(command)).rejects.toMatchObject(error("NotPending"));
   await after.client.request({ ...command, answers: { ...command.answers, itemId: next.id } });
   await after.idle(sessionId);
+});
+
+it("Domo 主对话的每条用户消息都附记账提醒，插话也一样；命令、话题和没有账本的协调插件不附", async () => {
+  const ledger = [{ name: "task", description: "Ledger.", inputSchema: { type: "object", properties: {} } }];
+  const note = '<tenon-event kind="ledger"';
+  const { driver, client, main, send, start, idle, turns, snap, open } = await setup(new TopicRuntime(), ledger);
+  await send(main.id, "/compact now");
+  await start(main.id, "wait");
+  await client.request({ type: "SteerTurn", sessionId: main.id, turnId: (await turns()).at(-1)!.id, text: "done" });
+  await idle();
+  expect(driver.sent[0]).not.toContain(note);
+  expect(driver.sent[1]).toContain("wait\n\n" + note);
+  expect(driver.steered).toEqual([expect.stringContaining("done\n\n" + note)]);
+  expect(JSON.stringify((await snap()).items)).not.toContain(note);
+  const topic = await open({ message: { text: "聊聊" } });
+  await idle(topic.id);
+  expect(driver.sent.at(-1)).not.toContain(note);
+  const plain = await setup();
+  await plain.send(plain.main.id, "第一件事");
+  expect(plain.driver.sent[0]).not.toContain(note);
 });

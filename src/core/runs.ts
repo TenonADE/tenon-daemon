@@ -98,6 +98,9 @@ export function redacted(store: Store, { turn, timeline }: ActiveTurn) {
 /** 话题向主对话借用的插件：内置记忆和总管的任务清单。 */
 const shared = ({ builtin, manifest }: PluginInfo) => builtin && (manifest.id === "memory" || manifest.contributes.coordinator);
 
+/** 交给原生端的斜杠命令。附加内容会变成它的参数。 */
+export const isCommand = (text: string) => /^\/[\w:.-]+(?:\s|$)/.test(text);
+
 export class Runs {
   readonly live = new Map<string, LiveRun>();
   // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
@@ -356,7 +359,7 @@ export class Runs {
     const pending = missing(this.currentInstructions(session, live.tools,
       live.approval && !this.asks(session), live.submits, live.questionCards, live.partners), instructions.known);
     // 斜杠命令必须位于开头，有的不经过模型，附加内容留到下一条消息。
-    const command = /^\/[\w:.-]+(?:\s|$)/.test(text);
+    const command = isCommand(text);
     if (!command) instructions.known.push(...pending);
     this.store.work.saveInstructions(sessionId, nativeSessionId, instructions);
     if (command) return text;

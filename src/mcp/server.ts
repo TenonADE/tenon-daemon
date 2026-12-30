@@ -214,7 +214,7 @@ export async function call(client: Client, sessionId: string, name: string, args
       // 两项都填时以证据为准，空数组不算证据。
       const empty = evidence === undefined || Array.isArray(evidence) && !evidence.length;
       return limited({ type: "SubmitTopic", sessionId, ...fields, ...(empty ? { noEvidenceReason } : { evidence }) },
-        "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: openIssues 5 items of 200, files 50 unique paths of 1024");
+        "Give a conclusion (4000 characters) and either evidence (1 to 20 items of 1000) or noEvidenceReason (300). Limits: tasks 10 items (title 80, request 1000, decision 300), files 50 unique paths of 1024");
     }
     case "send_message": {
       const { delegationId, messageId = randomUUID(), text } = args;

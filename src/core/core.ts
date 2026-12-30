@@ -52,7 +52,7 @@ import { forkSession } from "./fork.js";
 import { agentEvent, askParent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { partnerPrompt, resultReminder, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
-import { redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
+import { isCommand, redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
 import { Topics } from "./topics.js";
 import { checkRequest, type Replay, type SessionMessage } from "../storage/collaboration.js";
@@ -825,7 +825,7 @@ export class Core {
     const attachments = this.attached(sessionId, command.attachments);
     const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
-    const text = [input,
+    const text = [input, sender ? undefined : this.ledgerNote(session, input),
       mentions && this.referencesEvent(session, live, mentions),
       partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
@@ -1393,6 +1393,13 @@ export class Core {
   }
 
   /** 给模型看的来信，写明是谁发的、该怎么处理。 */
+  /** 用户给 Domo 的每条消息都附上，插话也一样。插话直接交给模型，不经过轮次开头。 */
+  private ledgerNote(session: Session, text: string) {
+    if (session.topicOf || isCommand(text) || !this.runs.toolPlugins(session).some(({ manifest: { contributes } }) =>
+      contributes.coordinator && contributes.session?.tools?.some(tool => tool.name === "task"))) return;
+    return tenonEvent("ledger", "If this message adds, changes or drops a request, update the task ledger first.");
+  }
+
   private incoming(session: Session, live: LiveRun, sender: Sender, text: string,
     kind: Parameters<typeof agentEvent>[0] = "message", workspace?: DelegationWorkspace) {
     return agentEvent(kind, { ...sender, title: sender.remote ? undefined : this.store.session(sender.sessionId).title, workspace,
@@ -1562,7 +1569,7 @@ export class Core {
           : sender ? this.incoming(session, live, sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, mentions && this.referencesEvent(session, live, mentions),
+        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions),
           partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
