@@ -34,6 +34,7 @@ import { requireCapability, requireConfig, requirePartnerConfig, type RuntimeReg
 import type { NewEvent, Store } from "../storage/store.js";
 import { startTurn, Timeline } from "./timeline.js";
 import { promptTitle, startTitle } from "./titles.js";
+import { LedgerCheck } from "./ledger-check.js";
 import { Suggestions } from "./suggestions.js";
 import { InputCommands } from "./commands.js";
 import { Approvals, type Review } from "./approvals.js";
@@ -103,6 +104,7 @@ export class Core {
   private iconRefresh?: NodeJS.Timeout;
   private iconSubscribers = 0;
   private readonly suggestions: Suggestions;
+  private readonly ledgerCheck: LedgerCheck;
   private readonly commands: InputCommands;
   private readonly cancelling = new Set<string>();
   private readonly shutdown = new AbortController();
@@ -153,6 +155,10 @@ export class Core {
     this.runs = new Runs(store, getProjects, registry, config, this.plugins, workspaceResolver(store),
       peers && new PeerRuntimes(peers, store));
     this.suggestions = new Suggestions(this.runs, logger);
+    this.ledgerCheck = new LedgerCheck(this.runs, this.shutdown.signal, logger, (id, pluginId, text) => {
+      store.work.addMessage(id, tenonEvent("ledger", text), pluginId);
+      this.notify(id);
+    });
     this.commands = new InputCommands(this.runs, this.shutdown.signal, logger);
     this.links = new Delegations(store);
     this.approvals = new Approvals(this.runs, id => this.notify(id), session => this.checkExecution(session), logger);
@@ -1392,10 +1398,16 @@ export class Core {
     return result;
   }
 
-  /** 用户给 Domo 的每条消息都附上，插话也一样。插话直接交给模型，不经过轮次开头。 */
+  /** 给 Domo 主对话记账的插件。 */
+  private ledger(session: Session) {
+    return session.topicOf ? undefined : this.runs.toolPlugins(session).find(({ manifest: { contributes } }) =>
+      contributes.coordinator && contributes.session?.tools?.some(tool => tool.name === "task"))?.manifest.id;
+  }
+
+  /** 用户给 Domo 的每条消息都附上，插话也一样，结束后再核对有没有漏记。插话直接交给模型，不经过轮次开头。 */
   private ledgerNote(session: Session, text: string) {
-    if (session.topicOf || isCommand(text) || !this.runs.toolPlugins(session).some(({ manifest: { contributes } }) =>
-      contributes.coordinator && contributes.session?.tools?.some(tool => tool.name === "task"))) return;
+    if (isCommand(text) || !this.ledger(session)) return;
+    this.ledgerCheck.said(session.id, text);
     return tenonEvent("ledger", "If this message adds, changes or drops a request, update the task ledger first.");
   }
 
@@ -1680,6 +1692,9 @@ export class Core {
     else active.title?.cancel();
     // 记录里已经开了提醒轮，中间不能有异步间隙。
     if (reminder && end.status === "completed") return this.begin(live, reminder, plugins, undefined, true);
+    const session = this.store.session(run.sessionId);
+    const ledger = this.ledger(session);
+    if (ledger && end.status === "completed" && !native.background) void this.ledgerCheck.check(session, ledger, turnId);
     if (parent) this.notify(parent);
     if (end.status === "failed" || native.alive === false) {
       this.runs.live.delete(run.sessionId);
