@@ -262,6 +262,43 @@ it("Codex 用量晚于并行工具和审批，前后两次请求都不计入等�
   expect(usage()[0]).not.toHaveProperty("request.durationMs");
 });
 
+it("Codex 连续用量之间没有工具结束，下一次从上一条用量起算，不拿工具结束后的尾差当耗时", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  const emit = (method: string, type: string) => timer.observe({ method: "item/" + method, params: { item: { id: type, type } } });
+  timer.start();
+  time(2000);
+  usage();
+  time(7406);
+  emit("started", "reasoning");
+  time(9889);
+  emit("started", "commandExecution");
+  time(12947);
+  emit("completed", "commandExecution");
+  time(12961);
+  expect(usage()).toEqual({ durationMs: 7889, firstTokenMs: 5406 });
+  time(14000);
+  emit("started", "agentMessage");
+  time(17000);
+  expect(usage()).toEqual({ durationMs: 4053, firstTokenMs: 1053 });
+});
+
+it("Codex 未知起点时，迟到的用量不取走下一次的计时", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  timer.pause("cmd");
+  time(3000);
+  timer.resume("cmd");
+  time(3010);
+  expect(usage()?.durationMs).toBeUndefined();
+  time(4000);
+  timer.observe({ method: "item/agentMessage/delta", params: { delta: "ok" } });
+  time(5000);
+  expect(usage()).toEqual({ durationMs: 2000, firstTokenMs: 1000 });
+});
+
 it("ACP 逐次用量按末个工具结束重新计时，整轮合计只在明确单次时计时", () => {
   const time = clock();
   const agy = new AcpUsage(agyTurnUsage);
