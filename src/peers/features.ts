@@ -11,7 +11,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
-  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
+  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionOverview: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
   directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, readSync: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false, sessionDeletion: false,
 };

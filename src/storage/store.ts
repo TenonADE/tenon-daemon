@@ -11,7 +11,7 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
+  type ActivityNotice, type ActivitySummary, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -98,7 +98,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string]; progress: [sessionId: string]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -216,18 +216,34 @@ export class Store {
     return result;
   }
 
-  activities(sessionIds: string[]): ActivitySummary[] {
+  activities(sessionIds: string[], overview = false): ActivitySummary[] {
     // 先用索引找出最近一轮，再读这一行。运行中的轮次 status 为空，导入的历史不算有轮次。
     const latest = this.db.prepare(`SELECT json_extract(s.payload, '$.updatedAt') AS updated,
       iif(t.run_id = json_extract(s.payload, '$.importedRunId'), NULL, t.id) AS turn, t.status FROM sessions s
       LEFT JOIN turns t ON t.rowid = (SELECT max(t.rowid) FROM runs r JOIN turns t ON t.run_id = r.id WHERE r.session_id = s.id)
       WHERE s.id = ?`);
     const pending = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending'");
+    // 只看当前原生会话的用量和仍未关闭的条目，不为侧栏回放正文。
+    const details = overview && this.db.prepare(`SELECT
+      (SELECT u.payload FROM usage u JOIN runs r ON r.id = json_extract(u.payload, '$.runId')
+        WHERE u.session_id = ?1 AND json_extract(r.payload, '$.nativeSessionId') =
+          (SELECT json_extract(payload, '$.nativeSessionId') FROM runs WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1)) AS usage,
+      EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND status IN ('pending','running')
+        AND json_extract(payload, '$.type') = 'delegation'
+        AND json_extract(payload, '$.delegation.state') IN ('queued','accepted','running','awaiting_input','reported')) AS delegating`);
     return sessionIds.map(sessionId => {
       const { updated, turn, status } = latest.get(sessionId)!;
       const last = turn !== null && status !== null ? this.lastTurnEnded.get(sessionId) : undefined;
+      const extra = details ? details.get(sessionId) : undefined;
+      const usage: UsageUpdated | undefined = extra?.usage ? JSON.parse(String(extra.usage)) : undefined;
       return {
         sessionId,
+        ...(extra?.delegating && { delegating: true }),
+        ...(usage?.lastRequestAt !== undefined && {
+          lastRequestAt: usage.lastRequestAt,
+          ...(usage.cacheTtlSeconds && { cacheTtlSeconds: usage.cacheTtlSeconds }),
+          ...(usage.request?.model && !usage.request.subagent && { requestModel: usage.request.model }),
+        }),
         ...(turn !== null && { status: (status ?? "running") as ActivitySummary["status"] }),
         ...(last && { endedSeq: Number(last.seq) }),
         waitingCount: pending.all(sessionId).filter(item => awaitsUser(JSON.parse(String(item.payload)))).length,
@@ -236,8 +252,8 @@ export class Store {
     });
   }
 
-  activity(sessionId: string) {
-    return this.activities([sessionId])[0]!;
+  activity(sessionId: string, overview = false) {
+    return this.activities([sessionId], overview)[0]!;
   }
 
   /** 正在等用户处理的条目里最早的一条。 */
@@ -788,7 +804,8 @@ export class Store {
     const committed = new Map<string, number>();
     const logs = this.logs;
     const changes: NonNullable<ReturnType<typeof stateChange>>[] = [];
-    const active = new Set<string>();
+    const active = new Map<string, ActivityNotice[]>();
+    const overview = new Set<string>();
     const progress = new Set<string>();
     const needsUser = new Set<string>();
     let listed = false;
@@ -821,10 +838,17 @@ export class Store {
               if (change) changes.push(change);
             }
             if (!history && this.changesActivity(sessionId, event)) {
-              active.add(sessionId);
+              const notices = active.get(sessionId) ?? [];
+              active.set(sessionId, notices);
+              if (event.type === "TurnEnded" && event.status !== "cancelled") notices.push({ seq });
               if (event.type === "TurnEnded" && event.status === "failed") needsUser.add(sessionId);
-              if ("item" in event && awaitsUser(event.item)) needsUser.add(this.owner(sessionId));
+              if ("item" in event && awaitsUser(event.item)) {
+                needsUser.add(this.owner(sessionId));
+                notices.push({ seq, itemId: event.item.id });
+              }
             }
+            if (!history && (event.type === "RunStarted" || event.type === "UsageUpdated" && event.lastRequestAt !== undefined ||
+                "item" in event && event.item.type === "delegation")) overview.add(sessionId);
             if (!history && (event.type === "ItemDelta" || "item" in event && ["tool", "agentMessage"].includes(event.item.type))) progress.add(sessionId);
             if (this.project(event)) attentionChanged = true;
             listed ||= event.type === "SessionCreated" || event.type === "SessionUpdated";
@@ -867,7 +891,8 @@ export class Store {
       logs.detail("State transition", { ...context, before, after });
     }
     if (listed) this.lists.emit("changed", "sessions");
-    for (const id of active) this.lists.emit("activity", id);
+    for (const [id, notices] of active) this.lists.emit("activity", id, notices);
+    for (const id of overview) if (!active.has(id)) this.lists.emit("overview", id);
     for (const id of progress) this.lists.emit("progress", id);
     for (const [id, seq] of committed) this.listeners.get(id)?.forEach(notify => notify(seq));
     return result;
