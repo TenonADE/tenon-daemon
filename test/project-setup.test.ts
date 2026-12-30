@@ -165,6 +165,7 @@ it("目录创建、候选和初始设置仅限协商过的用户，不能绕过�
   for (const cmd of [{ type: "PreviewProject", path: "/" }, { type: "CreateDirectory", parent: "/", name: "app" },
     { type: "AddProject", path: "/", settings: { name: "app" } },
     { type: "UpdateProject", projectId: "p", avatarSource: "auto" },
+    { type: "UpdateProject", projectId: "p", expectedAvatarId: "b".repeat(64) },
     { type: "UpdateProject", projectId: "p", letterColor: null },
     { type: "UpdateProject", projectId: "p", imageBackground: "dark" }] as const) {
     for (const features of [peerFeatures, { ...clientFeatures, projectSetup: false }, { ...clientFeatures, projectDirectories: false }]) {

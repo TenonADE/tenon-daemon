@@ -75,6 +75,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   const settings = command.type === "AddProject" ? command.settings : command.type === "UpdateProject" ? command : undefined;
   if ((command.type === "CreateDirectory" || command.type === "PreviewProject" || command.type === "AddProject" && settings ||
+      command.type === "UpdateProject" && command.expectedAvatarId ||
       settings?.avatarSource || settings?.letterColor !== undefined || settings?.imageBackground !== undefined) &&
       (!features.projectSetup || !features.projectDirectories || !features.projectAvatars || !features.displaySettings)) {
     fail("PeerUnsupported", "Upgrade the client and daemon to set up projects");

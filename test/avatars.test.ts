@@ -275,3 +275,25 @@ it("只改衬底保留图片内容，换图、切到首字母和移除项目时�
   await client.request({ type: "RemoveProject", projectId });
   expect((await client.request({ type: "AddProject", path })).imageBackground).toBeUndefined();
 });
+
+it("跨端换图后旧的裁剪和衬底都不能套到新图，已成功的裁剪请求仍能重发", async () => {
+  const { projectId, update, connect, listed, read } = await setupProject();
+  const other = await connect();
+  await update({ avatar: upload(png(32, 32, "original")), imageBackground: "light" });
+  const expectedAvatarId = (await read()).id;
+  const crop = { expectedAvatarId, avatar: upload(png(32, 32, "crop")), imageBackground: "dark" } as const;
+  await other.request({ type: "UpdateProject", projectId, avatar: upload(png(32, 32, "replacement")) });
+  const replacement = await read();
+  for (const change of [crop, { expectedAvatarId, imageBackground: "dark" }, { expectedAvatarId, imageBackground: null }] as const) {
+    await expect(update({ name: "草稿", ...change })).rejects.toMatchObject(code("ProjectAvatarChanged"));
+  }
+  expect(await read()).toEqual(replacement);
+  expect((await listed()).name).not.toBe("草稿");
+  expect((await listed()).imageBackground).toBeUndefined();
+  const valid = { ...crop, expectedAvatarId: replacement.id };
+  const saved = await update(valid);
+  expect((await update(valid)).avatar).toEqual(saved.avatar);
+  const current = (await read()).id;
+  await update({ avatarSource: "initials" });
+  await expect(update({ expectedAvatarId: current, imageBackground: "light" })).rejects.toMatchObject(code("ProjectAvatarChanged"));
+});

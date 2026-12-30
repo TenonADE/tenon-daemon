@@ -121,6 +121,13 @@ export function updateProject(file: string, deviceId: string, change: UpdateProj
   const config = readConfig(file);
   const index = projectsFrom(config.projects, deviceId).findIndex(item => item.id === change.projectId);
   if (index < 0) fail("NotFound", "Unknown project");
+  // 重新裁剪或只换衬底时，不能覆盖另一端刚换的图片。断线重发时成品可能已保存。
+  if (change.expectedAvatarId) {
+    const current = config.projects[index].avatar;
+    if (current?.type !== "image" || current.id !== change.expectedAvatarId && !(avatar?.type === "image" && avatar.id === current.id)) {
+      fail("ProjectAvatarChanged", "Project image has changed");
+    }
+  }
   config.projects[index] = applySettings(config.projects[index], change, avatar);
   if (change.color === null) delete config.projects[index].color;
   else if (change.color) config.projects[index].color = change.color;
