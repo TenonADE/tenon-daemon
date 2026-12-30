@@ -6,11 +6,11 @@ import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, DeleteSession, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionDeleted, SessionItem,
-  DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
+  ProjectSettings, ProjectAvatarCandidate, ProjectAvatar, DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
   SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
-import { addProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
+import { createDirectory, prepareProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
 import { authorizeInbound } from "../peers/authorization.js";
 import { remoteIntent } from "../peers/features.js";
 import type { PeerManager } from "../peers/manager.js";
@@ -42,6 +42,7 @@ import { clipTasks, stopBackgroundTask } from "../runtime/background.js";
 import { checkCancelled, fail, notDelivered, isNotLoggedIn, RequestError } from "./errors.js";
 import { activityText } from "./activity-text.js";
 import { TaskGroups } from "./task-groups.js";
+import { ProjectIcons } from "./project-icons.js";
 import { avatarText, decodeAvatar } from "../storage/avatars.js";
 import { Delegations, checkCard, concrete, delegatedTitle, openDelegated, permission, transition, update, partnerConfig, withoutAuto } from "./delegation.js";
 import { collectHandoff, handoffSession } from "./handoff.js";
@@ -95,6 +96,10 @@ export class Core {
   private readonly notifying = new Map<string, Promise<void>>();
   private readonly watching = new Set<Promise<void>>();
   private readonly titles = new Map<string, ReturnType<typeof startTitle>>();
+  private readonly projectIcons = new ProjectIcons();
+  private scanningIcons = false;
+  private iconRefresh?: NodeJS.Timeout;
+  private iconSubscribers = 0;
   private readonly suggestions: Suggestions;
   private readonly commands: InputCommands;
   private readonly cancelling = new Set<string>();
@@ -232,21 +237,27 @@ export class Core {
       case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
         command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
+      case "CreateDirectory": return createDirectory(command.parent, command.name);
+      case "PreviewProject": {
+        const { project, save } = this.prepareDirectory(command.path);
+        const candidates = await this.projectIcons.candidates(project.path, this.shutdown.signal, project.avatarSource);
+        checkCancelled(signal);
+        return { type: "ProjectPreview", project, existing: !save, candidates };
+      }
       case "UpdateProject": {
-        const { projectId, icon, avatar, pluginIds } = command;
-        if (icon && avatar) fail("InvalidArguments", "Choose either an icon or an avatar");
-        const plugins = pluginIds?.map(pluginId => ({ pluginId })) ?? [];
-        if (this.plugins.coordinates(plugins)) fail("InvalidPlugin", "Coordinators cannot apply to a project");
-        this.plugins.validate(plugins);
-        const image = avatar?.type === "image" ? decodeAvatar(avatar.data) : undefined;
-        const project = updateProject(this.runs.config, this.deviceId, command,
-          avatar?.type === "text" ? { type: "text", text: avatarText(avatar.text) } : image ? { type: "image", id: image.id } : undefined);
-        if (icon || avatar !== undefined) this.store.projectAvatars.save(projectId, image);
+        const { projectId, pluginIds } = command;
+        const before = this.runs.projects().find(item => item.id === projectId && item.kind !== "scratch") ?? fail("NotFound", "Unknown project");
+        const { avatar, image } = this.projectSettings(command);
+        const candidates = command.avatarSource ? await this.avatarOptions(before, command.avatarSource) : undefined;
+        checkCancelled(signal);
+        const project = updateProject(this.runs.config, this.deviceId, command, avatar);
+        if (command.icon || command.avatar !== undefined || command.avatarSource) this.store.projectAvatars.save(projectId, image);
+        const saved = this.projectIcons.apply(project, candidates);
         this.store.lists.emit("changed", "projects");
         if (pluginIds?.length) for (const session of this.store.listSessions(projectId, true)) {
           for (const id of pluginIds) this.sessionBound(session, id);
         }
-        return project;
+        return saved;
       }
       case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
@@ -296,7 +307,7 @@ export class Core {
       case "ReadAvatar":
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
-      case "ReadProjectAvatar": return this.store.projectAvatars.read(command.projectId);
+      case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
       case "ReadSessionImage": return readSessionImage(this, command, signal);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "SendRemoteMessage": return this.remote?.sendMessage(command) ?? fail("TargetOffline", "Peer is not connected");
@@ -970,17 +981,87 @@ export class Core {
     return sessionList(this.store.listSessions(projectId, includeArchived).filter(session => projects.has(session.projectId)));
   }
 
-  addProject(path: string) {
+  private prepareDirectory(path: string) {
     if (!isAbsolute(path)) fail("InvalidArguments", "Project path must be absolute");
-    let project: Project;
-    try {
-      project = addProject(this.runs.config, path, this.deviceId);
-    } catch (error) {
-      fail("InvalidArguments", (error as Error).message);
+    try { return prepareProject(this.runs.config, path, this.deviceId); }
+    catch (error) { fail("InvalidArguments", (error as Error).message); }
+  }
+
+  private projectSettings({ icon, avatar, avatarSource, pluginIds }: ProjectSettings) {
+    if (icon && avatar || avatarSource && (icon || avatar)) fail("InvalidArguments", "Choose only one avatar source");
+    const plugins = pluginIds?.map(pluginId => ({ pluginId })) ?? [];
+    if (this.plugins.coordinates(plugins)) fail("InvalidPlugin", "Coordinators cannot apply to a project");
+    this.plugins.validate(plugins);
+    const image = avatar?.type === "image" ? decodeAvatar(avatar.data) : undefined;
+    const value: ProjectAvatar | undefined = avatar?.type === "text" ? { type: "text", text: avatarText(avatar.text) }
+      : image ? { type: "image", id: image.id } : undefined;
+    return { avatar: value, image };
+  }
+
+  private async avatarOptions(project: Project, source: string) {
+    if (source === "initials") return [];
+    const candidates = await this.projectIcons.candidates(project.path, this.shutdown.signal, source);
+    if (source !== "auto" && !candidates.some(option => option.source === source)) fail("InvalidArguments", "Unknown avatar source");
+    return candidates;
+  }
+
+  async addProject(path: string, settings?: ProjectSettings, signal = this.shutdown.signal) {
+    const first = this.prepareDirectory(path);
+    if (!first.save) return this.projectIcons.apply({ ...first.project, repository: repository(first.project.path) });
+    const { avatar, image } = this.projectSettings(settings ?? {});
+    const candidates = settings && !settings.avatar && !settings.icon ?
+      await this.avatarOptions(first.project, settings.avatarSource ?? "auto") : undefined;
+    checkCancelled(signal);
+    // 识别期间可能有另一个客户端添加项目或改了配置。写入前按实际路径重新去重。
+    const pending = candidates ? this.prepareDirectory(first.project.path) : first;
+    const project = pending.save?.(settings, avatar) ?? pending.project;
+    if (pending.save) {
+      if (image) this.store.projectAvatars.save(project.id, image);
+      this.store.lists.emit("changed", "projects");
+      this.store.lists.emit("changed", "sessions");
     }
-    this.store.lists.emit("changed", "projects");
-    this.store.lists.emit("changed", "sessions");
-    return { ...project, repository: repository(project.path) };
+    return this.projectIcons.apply({ ...project, repository: repository(project.path) }, candidates);
+  }
+
+  // 先发列表，头像变化后再通知。只在有用户订阅项目时定期检查，断开后停止。
+  watchProjectIcons() {
+    this.iconSubscribers++;
+    this.iconRefresh ??= setInterval(() => this.refreshIcons(), 60_000).unref();
+    return () => {
+      if (--this.iconSubscribers) return;
+      clearInterval(this.iconRefresh);
+      this.iconRefresh = undefined;
+    };
+  }
+
+  listProjects() {
+    const projects = projectList(this.runs.projects());
+    this.refreshIcons(projects);
+    return { type: "ListProjectsResult" as const, projects: projects.map(p => this.projectIcons.apply(p)) };
+  }
+
+  private refreshIcons(projects?: Project[]) {
+    if (this.scanningIcons) return;
+    this.scanningIcons = true;
+    const scan = async () => {
+      const found = new Map<string, ProjectAvatarCandidate[]>();
+      for (const project of projects ?? this.runs.projects()) {
+        if (this.shutdown.signal.aborted) return;
+        if (project.kind === "scratch" || project.avatar || project.icon || project.avatarSource === "initials") continue;
+        found.set(project.id, await this.projectIcons.candidates(project.path, this.shutdown.signal, project.avatarSource));
+      }
+      if (this.shutdown.signal.aborted) return;
+      let changed = false;
+      for (const project of this.runs.projects()) {
+        const candidates = found.get(project.id);
+        if (!candidates) continue;
+        const before = this.projectIcons.version(project.id);
+        this.projectIcons.apply(project, candidates);
+        if (before !== this.projectIcons.version(project.id)) changed = true;
+      }
+      if (changed) this.store.lists.emit("changed", "projects");
+    };
+    void scan().catch(err => this.logger.warn({ err }, "Cannot refresh project icons")).finally(() => { this.scanningIcons = false; });
   }
 
   async removeProject(projectId: string): Promise<ProjectRemoved> {
@@ -991,6 +1072,7 @@ export class Core {
     if (active) fail("SessionBusy", "A task in this project is still active: " + (active.title ?? active.id), active.id);
     removeProject(this.runs.config, projectId, this.deviceId);
     this.store.projectAvatars.save(projectId);
+    this.projectIcons.forget(projectId);
     const superAgentIds = [];
     for (const session of sessions) {
       if (!session.plugins?.some(p => p.projectIds?.includes(projectId))) continue;
@@ -1924,6 +2006,7 @@ export class Core {
   }
 
   async close() {
+    clearInterval(this.iconRefresh);
     this.shutdown.abort();
     await Promise.allSettled([this.suggestions.close(), this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
       ...Array.from(this.pending.values(), item => item.result),

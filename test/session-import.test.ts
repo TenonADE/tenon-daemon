@@ -100,10 +100,27 @@ it("仅用户连接协商后可导入，按实际根目录列举，单个驱动�
   ] });
   expect(listSessions).toHaveBeenCalledWith({ dir: tree, includeProgrammatic: false, includeWorktrees: false });
   await expect(call({ ...command, nativeSessionId: "b" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
-  const project = core.addProject(sub);
+  const project = await core.addProject(sub);
   expect(await call({ ...list, projectId: project.id })).toMatchObject({ sessions: [{ nativeSessionId: "b" }] });
   store.saveScratch({ type: "Project", id: "scratch:s", deviceId: "test", name: "scratch", kind: "scratch", path: main });
   await expect(call({ ...list, projectId: "scratch:s" })).rejects.toMatchObject({ detail: { code: "NotFound" } });
+});
+
+it("添加的子目录只导入工作树中同一相对目录的对话，不跟随指到别处的软链", async () => {
+  const { call, core, sub, main, tree, list, entries } = fixture();
+  const linked = join(tree, "sub");
+  mkdirSync(linked);
+  entries.push({ ...entries[0]!, cwd: linked, sessionId: "linked" });
+  const projectId = (await core.addProject(sub)).id;
+  const rootId = (await core.addProject(main)).id;
+  expect(await call({ ...list, projectId })).toMatchObject({
+    sessions: [{ nativeSessionId: "b", cwd: sub }, { nativeSessionId: "linked", cwd: linked, worktree: true }],
+  });
+  expect(await call({ ...list, projectId: rootId })).toMatchObject({ sessions: [{ nativeSessionId: "c" }, { nativeSessionId: "a" }] });
+  const another = join(main, "admin");
+  mkdirSync(another);
+  symlinkSync(sub, join(tree, "admin"));
+  expect(await call({ ...list, projectId: (await core.addProject(another)).id })).toMatchObject({ sessions: [] });
 });
 
 it("同一原生 ID 并发导入一次，保留历史时间和工具终态，恢复后在原工作树续聊", async () => {

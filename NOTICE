@@ -181,3 +181,8 @@ SOFTWARE.
 node-addon-api 7.0.0 (https://github.com/nodejs/node-addon-api)
 Copyright (c) 2017 Node.js API collaborators
 The MIT License, with the same permission notice and disclaimer as plog above.
+
+@resvg/resvg-wasm 2.6.2 (https://github.com/yisibl/resvg-js)
+Mozilla Public License, Version 2.0. Distributed unmodified for rasterizing
+local SVG project icons. License: https://mozilla.org/MPL/2.0/
+Source: https://github.com/yisibl/resvg-js/tree/v2.6.2

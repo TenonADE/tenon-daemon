@@ -3,14 +3,14 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import { hostname, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fail } from "./core/errors.js";
 import { readPrivate } from "./peers/keys.js";
 import {
   decodeCommand, decodeEntity, decodeMessage, type SetRelay, type AssistSettings,
-  type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type SetAssistSettings, type SetInstructionSettings, type SetProxySettings, type SetContextSettings,
+  type ContextSettings, type Device, type ListDirectoryResult, type Partner, type PartnerList, type Project, type ProjectAvatar, type ProjectSettings, type SetAssistSettings, type SetInstructionSettings, type SetProxySettings, type SetContextSettings,
   type UpdateDevice, type UpdateGroup, type UpdateProject,
 } from "@tenonade/protocol";
 import { protectDirectory } from "./windows.js";
@@ -69,7 +69,7 @@ function deviceFrom(id: string, display?: Display): Device {
   return device;
 }
 
-function applyDisplay(item: Display, change: UpdateDevice | UpdateProject) {
+function applyDisplay(item: Display, change: ProjectSettings) {
   if (change.name === null) delete item.name;
   else if (change.name !== undefined) item.name = change.name;
   if (change.icon === null) delete item.icon;
@@ -84,19 +84,34 @@ export function updateDevice(file: string, id: string, change: UpdateDevice) {
   return device;
 }
 
+type ProjectEntry = Display & Pick<Project, "avatar" | "avatarSource" | "color" | "group" | "pluginIds" | "path"> & { id?: string };
+
+function applySettings(entry: ProjectEntry | string, change: ProjectSettings, avatar?: ProjectAvatar) {
+  const item: ProjectEntry = typeof entry === "string" ? { path: entry } : entry;
+  applyDisplay(item, change);
+  if (change.avatarSource) {
+    delete item.avatar;
+    delete item.icon;
+    if (change.avatarSource === "auto") delete item.avatarSource;
+    else item.avatarSource = change.avatarSource;
+  } else {
+    if (change.icon || change.avatar === null) delete item.avatar;
+    if (avatar) {
+      delete item.icon;
+      item.avatar = avatar;
+    }
+    if (avatar || change.icon || change.icon === null && change.avatar === null) delete item.avatarSource;
+  }
+  if (change.pluginIds?.length) item.pluginIds = change.pluginIds;
+  else if (change.pluginIds) delete item.pluginIds;
+  return item;
+}
+
 export function updateProject(file: string, deviceId: string, change: UpdateProject, avatar?: ProjectAvatar) {
   const config = readConfig(file);
   const index = projectsFrom(config.projects, deviceId).findIndex(item => item.id === change.projectId);
   if (index < 0) fail("NotFound", "Unknown project");
-  const entry = config.projects[index];
-  if (typeof entry === "string") config.projects[index] = { path: entry };
-  applyDisplay(config.projects[index], change);
-  // 图标和头像只留一个。
-  if (change.icon || change.avatar === null) delete config.projects[index].avatar;
-  if (avatar) {
-    delete config.projects[index].icon;
-    config.projects[index].avatar = avatar;
-  }
+  config.projects[index] = applySettings(config.projects[index], change, avatar);
   if (change.color === null) delete config.projects[index].color;
   else if (change.color) config.projects[index].color = change.color;
   if (change.group === null) delete config.projects[index].group;
@@ -104,8 +119,6 @@ export function updateProject(file: string, deviceId: string, change: UpdateProj
     const { id, name } = change.group;
     config.projects[index].group = groupMembers(config, id)[0]?.group ?? { id, name: name.trim(), updatedAt: Date.now() };
   }
-  if (change.pluginIds?.length) config.projects[index].pluginIds = change.pluginIds;
-  else if (change.pluginIds) delete config.projects[index].pluginIds;
   const project = projectsFrom(config.projects, deviceId)[index]!;
   writePrivateJson(file, config);
   return { ...project, repository: repository(project.path) };
@@ -177,7 +190,7 @@ function readConfig(file: string) {
   return config;
 }
 
-function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "color" | "group" | "pluginIds"> & { id?: string; path: string })[], deviceId: string): Project[] {
+function projectsFrom(entries: (string | ProjectEntry)[], deviceId: string): Project[] {
   const ids = new Set<string>();
   return entries.map(entry => {
     const item = typeof entry === "string" ? { path: entry } : entry;
@@ -186,6 +199,7 @@ function projectsFrom(entries: (string | Display & Pick<Project, "avatar" | "col
     const project = decodeEntity({
       type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
+      ...(item.avatarSource && { avatarSource: item.avatarSource }),
       ...(item.avatar && { avatar: item.avatar }), ...(item.color && { color: item.color }), ...(item.group && { group: item.group }),
       ...(item.pluginIds && { pluginIds: item.pluginIds }),
     });
@@ -429,6 +443,35 @@ function readableDirectory(directory: string) {
   return path;
 }
 
+async function mountedVolumes() {
+  if (platform() === "win32") {
+    const drives = await Promise.all([..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map(async letter => {
+      const root = letter + ":\\";
+      return (await stat(root).catch(() => undefined))?.isDirectory() ? root : undefined;
+    }));
+    return drives.filter((path): path is string => !!path);
+  }
+  const parent = platform() === "darwin" ? "/Volumes" : "/mnt";
+  const dirs = await readdir(parent, { withFileTypes: true }).catch(() => []);
+  return dirs.filter(entry => entry.isDirectory()).map(entry => join(parent, entry.name)).sort();
+}
+
+function directoryError(error: unknown): never {
+  const code = (error as NodeJS.ErrnoException).code;
+  fail(code === "EACCES" || code === "EPERM" ? "PermissionDenied" : code === "EEXIST" ? "AlreadyExists" : "InvalidArguments", (error as Error).message);
+}
+
+// 只允许在选定的现有目录下新建一层；取消添加不回收用户已创建的文件夹。
+export async function createDirectory(parent: string, name: string) {
+  if (!isAbsolute(parent) || !name.trim() || name === "." || name === ".." || /[\\/\0]/.test(name) ||
+      platform() === "win32" && /[. ]$|:/.test(name)) fail("InvalidArguments", "Expected one directory name");
+  try {
+    const path = join(readableDirectory(parent), name);
+    await mkdir(path);
+    return listDirectory(path);
+  } catch (error) { directoryError(error); }
+}
+
 export async function listDirectory(directory = homedir()): Promise<ListDirectoryResult> {
   if (!isAbsolute(directory)) fail("InvalidArguments", "Directory path must be absolute");
   try {
@@ -446,11 +489,8 @@ export async function listDirectory(directory = homedir()): Promise<ListDirector
       }
     }
     directories.sort((a, b) => a.name.localeCompare(b.name));
-    return { type: "ListDirectoryResult", path, ...(parent !== path && { parent }), directories };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    fail(code === "EACCES" || code === "EPERM" ? "PermissionDenied" : "InvalidArguments", (error as Error).message);
-  }
+    return { type: "ListDirectoryResult", path, ...(parent !== path && { parent }), directories, home: homedir(), volumes: await mountedVolumes() };
+  } catch (error) { directoryError(error); }
 }
 
 export function addProject(file: string, directory: string, deviceId = loadDevice(dirname(file)).id) {
@@ -474,7 +514,13 @@ export function prepareProject(file: string, directory: string, deviceId: string
   const index = projectsFrom(removed, deviceId).findIndex(same);
   config.projects.push(index < 0 ? path : removed.splice(index, 1)[0]);
   const project = projectsFrom(config.projects, deviceId).at(-1)!;
-  return { project, save: () => writePrivateJson(file, config) };
+  return { project, save: (settings?: ProjectSettings, avatar?: ProjectAvatar) => {
+    const last = config.projects.length - 1;
+    if (settings) config.projects[last] = applySettings(config.projects[last], settings, avatar);
+    const saved = projectsFrom(config.projects, deviceId)[last]!;
+    writePrivateJson(file, config);
+    return saved;
+  } };
 }
 
 export function removeProject(file: string, projectId: string, deviceId: string) {
