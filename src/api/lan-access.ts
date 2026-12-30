@@ -271,6 +271,10 @@ export class LanAccess {
       access: grant.enabled ? "full" : undefined };
   }
 
+  sourceDeviceId(peerId: string) {
+    return this.bound(peerId)?.binding?.identity.deviceId ?? fail("PeerNotLinked", "Unknown daemon identity");
+  }
+
   sources() {
     return this.clients.flatMap(client => client.binding ? [this.summary(client.binding)] : []);
   }

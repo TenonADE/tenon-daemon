@@ -7,7 +7,7 @@ export const quotaPrefix = "list_runtimes:";
 export const peerFeatures: Required<PeerFeatures> = {
   sessionWorktree: false,
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false,
+  backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, resourceAccess: true,
   sessionManagement: false, lanControl: false, projectDirectories: false, projectSetup: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
@@ -33,6 +33,7 @@ export function remoteIntent(command: Command, deviceId?: string) {
 
 export function peerCommand(command: Command) {
   switch (command.type) {
+    case "UseResource": case "ResourceReply":
     case "ListRemoteCommands": case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
@@ -147,13 +148,16 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
   const resources = command.type === "RemoteRunInput" && command.input.type === "send"
     ? command.input.turn.resourceReferences : message?.resourceReferences;
+  if (!features.resourceAccess && (["GrantResource", "UseResource", "ResourceReply", "GetTodo", "ImportTodo"].includes(command.type) ||
+      resources?.some(ref => ref.source))) fail("PeerUnsupported", "Resource access unavailable");
+  if (command.type === "UseResource" || command.type === "ResourceReply") return;
   if (!features.artifacts && (["ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type) ||
       command.type === "ReadArtifactFile" && command.source === "artifact" ||
-      resources?.some(ref => ref.pluginId === "workbench" && ref.kind === "artifact"))) fail("PeerUnsupported", "Artifacts unavailable");
-  if (!features.workbench && (["ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo",
+      resources?.some(ref => !ref.source && ref.pluginId === "workbench" && ref.kind === "artifact"))) fail("PeerUnsupported", "Artifacts unavailable");
+  if (!features.workbench && (["ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo",
       "ListNotes", "FetchNote", "SaveNote", "GetNote", "UpdateNote", "DeleteNote"].includes(command.type) ||
       command.type === "ReadArtifactFile" && command.source === "note" ||
-      resources?.some(ref => ref.pluginId === "workbench" && ref.kind !== "artifact"))) {
+      resources?.some(ref => !ref.source && ref.pluginId === "workbench" && ref.kind !== "artifact"))) {
     fail("PeerUnsupported", "Workbench unavailable");
   }
   if (!features.artifactFiles && command.type === "ReadArtifactFile") fail("PeerUnsupported", "Artifact files unavailable");

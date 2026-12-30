@@ -86,7 +86,7 @@ agy、Grok 和 Cursor 通过 ACP 的 `session/list` 按工作目录分页列出�
 
 全局搜索用 `moreSessionIds` 列出本次已显示且还有更多命中的对话，没有时省略。传入 `sessionId` 只查该对话，最多返回最新的 `limit` 条，超出时只带 `hasMore: true`。
 
-`Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
+`Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。仓库根项目另带可选的 `repositoryKey`，取 `projectRepositoryKey` 规范化后的远端标识，用于跨电脑识别同一仓库。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
 
 普通新对话可用 `tenon session create --runtime <id> --project <id> --worktree [--base-branch main] [--branch feat/login]`。需选择已登记的 Git 仓库根目录。协商 `sessionWorktree` 后，`ListWorktreeBranches` 只读本地分支，`CreateSession.worktree` 才建目录。省略起始分支从当前提交开始，省略新分支名时保留游离 HEAD。不会切换原目录、覆盖分支或复制未提交内容。多仓项目只有根仓应用分支选项。续聊与面板跟随新工作区，归档沿用委派工作区的清理规则，保留命名分支。 其他未归档对话即使单独登记了该目录或它的子目录，也会按正在共用工作区处理。
 
@@ -198,10 +198,13 @@ tenon session plugins "$SESSION_ID" --clear
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 内置会话工具插件（记忆、工作台）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。不会在开场或后续提示中自动注入记忆或工作台正文。
-- 工作台（`workbench`）把产物、待办和笔记放在同一个开关下。每台电脑独立保存，关闭后拒绝工作台命令、引用和工具调用，保留数据。产物仍按 `artifacts` 协商，待办和笔记按 `workbench` 协商，两者都只向本机和已配对的用户客户端提供，基础中继、MCP 和 daemon 间连接不开放这些命令。会话里的 Agent 通过以下免审批工具操作。
+- 工作台（`workbench`）把产物、待办和笔记放在同一个开关下。每台电脑独立保存，关闭后保留数据，拒绝访问本机工作台的条目。产物仍按 `artifacts` 协商，待办和笔记按 `workbench` 协商，两者都只向本机和已配对的用户客户端提供，基础中继、MCP 和 daemon 间连接不开放这些命令。会话里的 Agent 通过以下免审批工具操作。
   - `publish_artifact`、`list_artifacts`、`read_artifact` 管理版本快照，按内容 hash 去重保存在 `$TENON_HOME/artifacts/`。
   - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，支持按项目和状态筛选，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。批量新建和勾选各在对话中留一张卡片。
   - 客户端用 `ListTodos` 分页读取，`CreateTodo` 按 ID 去重，`UpdateTodo` 用 `null` 清空可选字段，`DeleteTodo` 删除。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
+  - 搬待办需要两端同时协商 `workbench` 和 `resourceAccess`。客户端先 `GetTodo`，换成目标项目后向目标电脑发 `ImportTodo`，核对返回的摘要再删除原件。已有 ID 不覆盖。笔记留在原电脑时带上 `note.deviceId`。
+  - 跨电脑访问单独协商 [`resourceAccess`](../protocol/docs/v4.md#跨电脑使用工作台)，MCP 和基础中继关闭。用户客户端向原件所在电脑申请 `GrantResource`，授权绑定条目种类、ID 和对方 daemon 的公钥。每次 `UseResource` 都验签、检查本机工作台开关和条目。跨机开始待办保留项目归属，发布产物沿用原件的版本序列，不向原件所在电脑的对话写卡片。
+  - 两台 daemon 优先使用调用方的出站连接，只有入站连接时通过 `ResourceCall` 和 `ResourceReply` 传递同一请求与结果。每帧上限 1 MiB。已发送后断线或超时，结果不明，先查看再重试。旧客户端的回放和推送省略异机引用、卡片和笔记关联。
   - 笔记通过 `ListNotes` 分页、`GetNote` 读详情。`FetchNote` 生成 30 分钟有效的本机草稿，重启清理。默认用通用桌面浏览器标识请求网页、跳转和正文图片，遵守代理设置，不执行脚本或携带 Cookie。按响应头、网页开头的编码声明、UTF-8 的顺序解码。defuddle 和 linkedom 在本机独立线程提取 Markdown，取消或超过 10 秒即停止解析。X、Twitter 默认用 Firecrawl，其他网址仅在显式选择时交给它。需用户自行安装并登录 `firecrawl`，daemon 先检查登录状态，不读取密钥。Firecrawl CLI 1.32.0 会在自己的最近抓取记录中保留网址和抓取 ID。本机抓取失败不会自动切换服务。
   - `SaveNote` 按笔记 ID 去重，可保存草稿、正文（可附网址）或纯链接。`UpdateNote` 替换标题、正文或关联项目，`DeleteNote` 连同文件删除，关联待办保留。变更推送 `NoteUpdated`，改标题或删除时还推送关联的 `TodoUpdated`。列表优先显示网页描述，没有描述时从正文提取最多 300 字的纯文本摘要，修改正文只会重算自动摘要。正文和图片存放在 `$TENON_HOME/notes/`。正文最多 131072 字符，图片最多 256 张，合计不超过 64 MiB。读取图片或草稿封面另需 `artifactFiles`，用 `ReadArtifactFile` 的 `source: "note"` 分段读。
   - `save_note` 仅按用户要求保存，传 `markdown` 直接存，只传 `url` 始终本机抓取。`projectId` 与待办一致，成功后留下 `noteSaved` 卡片。`list_notes` 按标题和项目查找，`read_note` 用 `noteId` 读取外部资料，长文用返回的 `nextOffset` 继续。引用笔记只向模型提供标题和 ID，发言或插话时记录对话，首句还会关联当前项目。聊笔记不改变内容更新时间。

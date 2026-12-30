@@ -54,7 +54,11 @@ export class WorkbenchStore {
   private todo(row: Record<string, unknown>): TodoSummary {
     const { noteId, ...fields } = row;
     const todo = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null)) as unknown as TodoSummary;
-    if (typeof noteId === "string") todo.note = this.note(noteId);
+    if (typeof noteId === "string") {
+      // 本机只存 ID，标题随笔记变化。异机笔记保留搬家时的摘要，不能按同名本机 ID 关联。
+      const note: string | TodoNote = JSON.parse(noteId);
+      todo.note = typeof note === "string" ? this.note(note) : note;
+    }
     todo.sessions = this.sessions("todo", todo.id);
     return todo;
   }
@@ -85,7 +89,8 @@ export class WorkbenchStore {
       quadrant=excluded.quadrant, due_date=excluded.due_date, note_id=excluded.note_id, status=excluded.status,
       updated_at=excluded.updated_at, completed_at=excluded.completed_at`)
       .run(todo.id, todo.title, todo.description ?? null, todo.projectId ?? null, todo.quadrant ?? null,
-        todo.dueDate ?? null, todo.note?.id ?? null, todo.status, todo.createdAt, todo.updatedAt, todo.completedAt ?? null);
+        todo.dueDate ?? null, todo.note ? JSON.stringify(todo.note.deviceId ? todo.note : todo.note.id) : null,
+        todo.status, todo.createdAt, todo.updatedAt, todo.completedAt ?? null);
   }
 
   delete(id: string) {
@@ -146,11 +151,11 @@ export class WorkbenchStore {
   }
 
   relatedTodos(id: string) {
-    return this.db.prepare("SELECT id FROM todos WHERE note_id = ?").all(id).map(row => String(row.id));
+    return this.db.prepare("SELECT id FROM todos WHERE note_id = ?").all(JSON.stringify(id)).map(row => String(row.id));
   }
 
   deleteNote(id: string) {
-    this.db.prepare("UPDATE todos SET note_id = NULL WHERE note_id = ?").run(id);
+    this.db.prepare("UPDATE todos SET note_id = NULL WHERE note_id = ?").run(JSON.stringify(id));
     this.db.prepare("DELETE FROM notes WHERE id = ?").run(id);
     this.forget("note", id);
   }

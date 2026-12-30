@@ -9,7 +9,7 @@ import { versionOf } from "../storage/image-version.js";
 import type { Core } from "./core.js";
 import { fail } from "./errors.js";
 
-const maxBytes = 20 * 1024 * 1024;
+export const maxBytes = 20 * 1024 * 1024;
 
 export function artifactMimeType(path: string) {
   switch (extname(path).toLowerCase()) {

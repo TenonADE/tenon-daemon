@@ -175,6 +175,12 @@ it("只返回授权范围内同仓的全部项目，显式 ID 优先，无 remot
   expect(await projectRepositoryKey(first.project)).toBeUndefined();
   first.git("remote", "add", "origin", "https://user:secret@github.com/TenonADE/Repo.git?token=secret");
   second.git("remote", "add", "origin", "ssh://git@github.com/tenonade/repo");
+  const { call } = testCore(new FakeRuntime(), first.project);
+  const list = () => call({ type: "ListProjects" });
+  expect(await list()).toMatchObject({ projects: [{ repository: { repositoryKey: key } }] });
+  first.git("remote", "set-url", "origin", "git@host.test:team/new.git");
+  expect(await list()).toMatchObject({ projects: [{ repository: { repositoryKey: "host.test/team/new" } }] });
+  first.git("remote", "set-url", "origin", "git@github.com:TenonADE/Repo.git");
   const projects = [first.project, other, { ...other, id: "tmp", kind: "scratch" as const }];
   expect(await matchProjects(projects, { repositoryKey: key })).toEqual([first.project, other]);
   expect(await matchProjects([other], { projectId: first.project.id })).toEqual([]);

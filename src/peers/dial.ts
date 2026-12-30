@@ -56,7 +56,7 @@ function rejected(cause: ConnectionRejected) {
 }
 
 /** 在已打开的连接上完成加密握手和能力协商。 */
-async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Array, name: string, target: Target, pairing: boolean) {
+async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Array, name: string, target: Target, pairing: boolean, attach?: (client: Client) => void) {
   const logs = logging.getStore();
   const connectionId = logs?.nextConnection();
   const ready = Promise.withResolvers<{ host: HostPeer; client: Client }>();
@@ -86,6 +86,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
         channel.sendFrame(Buffer.from(encodeFrame(message)));
       }, terminate);
       client = link;
+      attach?.(link);
       link.hello().then(() => ready.resolve({ host, client: link }), ready.reject);
     },
     onFrame(frame) {
@@ -117,7 +118,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
     const result = await ready.promise;
     if (ws.readyState !== WebSocket.OPEN) throw new DialError("TargetOffline");
     const { features } = result.client;
-    if (pairing ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun) {
+    if (pairing ? !features.peerBinding : !supportsRemoteDelegation(features) && !features.remoteRun && !features.resourceAccess) {
       fail("PeerUnsupported", "Upgrade the peer daemon to support remote delegation");
     }
     if (features.heartbeat) {
@@ -144,7 +145,7 @@ async function handshake({ ws, address, closed }: Candidate, secretKey: Uint8Arr
 
 /** 已知地址可并发打开，邀请握手必须串行。信令和数据连接都等前一条路径失败。 */
 export async function connectPeer({ addresses, relay }: Routes, secretKey: Uint8Array, name: string, target: Target,
-  signal: AbortSignal): Promise<Connection> {
+  signal: AbortSignal, attach?: (client: Client) => void): Promise<Connection> {
   checkCancelled(signal);
   const pairing = "pairingLink" in target;
   const candidates = [...new Set(addresses)].map(address => open("ws://" + address, 3000, address));
@@ -164,7 +165,7 @@ export async function connectPeer({ addresses, relay }: Routes, secretKey: Uint8
       waiting.delete(c);
       if (!ok) continue;
       try {
-        const connected = await handshake(c, secretKey, name, target, pairing);
+        const connected = await handshake(c, secretKey, name, target, pairing, attach);
         winner = c.ws;
         return { ...connected, address: c.address };
       } catch (error) {
@@ -184,7 +185,7 @@ export async function connectPeer({ addresses, relay }: Routes, secretKey: Uint8
       current = rtc;
       checkCancelled(signal);
       try {
-        const connected = await handshake({ ws: rtc, closed: rtc.closed }, secretKey, name, target, pairing);
+        const connected = await handshake({ ws: rtc, closed: rtc.closed }, secretKey, name, target, pairing, attach);
         winner = rtc;
         return { ...connected, webrtc: true };
       } catch (error) {
@@ -198,7 +199,7 @@ export async function connectPeer({ addresses, relay }: Routes, secretKey: Uint8
       current = c.ws;
       try {
         if (!await c.opened) throw new DialError(code);
-        const connected = await handshake(c, secretKey, name, identity, pairing);
+        const connected = await handshake(c, secretKey, name, identity, pairing, attach);
         winner = c.ws;
         return connected;
       } catch (error) {

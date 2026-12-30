@@ -12,36 +12,41 @@ import {
 import type { Core } from "./core.js";
 import { checkCancelled, fail } from "./errors.js";
 
+export const maxArtifactFiles = 256;
+export const maxArtifactBytes = 64 * 1024 * 1024;
+
 type Publish = {
   sessionId: string; turnId?: string; path: string; title?: string; entry?: string; artifactId?: string; projectId?: string;
 };
+
+type Upload = { directory: string; artifactId: string; title?: string; entry: string; paths: string[] };
 
 function kindOf({ files }: Manifest): ArtifactKind {
   return files.some(f => f.path === "canvas.json") ? "canvas" : "html";
 }
 
-async function snapshot(directory: string, input: Publish, stage: string, signal?: AbortSignal): Promise<Manifest> {
+async function snapshot(input: Publish | Upload, directory: string, stage: string, signal?: AbortSignal): Promise<Manifest> {
   const root = await realpath(directory);
-  const target = await realpath(resolve(directory, input.path));
+  const target = "path" in input ? await realpath(resolve(directory, input.path)) : root;
   if (!inside(root, target)) fail("PermissionDenied", "Path outside session directory");
   const info = await stat(target);
   const single = info.isFile();
   if (!single && !info.isDirectory()) fail("InvalidArguments", "Expected a regular file or directory");
-  const entry = single ? basename(input.path) : input.entry ?? "index.html";
+  const entry = single && "path" in input ? basename(input.path) : input.entry ?? "index.html";
   checkArtifactPath(entry);
   if (single && !/\.html?$/i.test(entry)) fail("InvalidArguments", "Expected an HTML file or a directory");
   const files: Manifest["files"] = [];
   const staged = new Set<string>();
   let totalBytes = 0;
 
-  async function add(path: string) {
+  async function add(path: string, file = path) {
     if (signal) checkCancelled(signal);
     checkArtifactPath(path);
     if (path.length > 4096) fail("InvalidArguments", "Artifact path too long");
-    if (files.length >= 256) fail("FileTooLarge", "At most 256 files per artifact");
-    const { bytes, size } = await readLocalFile(single ? root : target, single ? target : path, { fixedRoot: true });
+    if (files.length >= maxArtifactFiles) fail("FileTooLarge", "At most 256 files per artifact");
+    const { bytes, size } = await readLocalFile(single ? root : target, single ? target : file, { fixedRoot: true });
     totalBytes += size;
-    if (totalBytes > 64 * 1024 * 1024) fail("FileTooLarge", "Artifact must be at most 64 MiB");
+    if (totalBytes > maxArtifactBytes) fail("FileTooLarge", "Artifact must be at most 64 MiB");
     const sha256 = hash("sha256", bytes);
     if (!staged.has(sha256)) {
       await writeFile(join(stage, sha256), bytes, { mode: 0o600, flag: "wx" });
@@ -69,26 +74,38 @@ async function snapshot(directory: string, input: Publish, stage: string, signal
     }
   }
 
-  if (single) await add(entry);
+  if ("paths" in input) {
+    for (const [i, path] of input.paths.entries()) await add(path, String(i));
+  } else if (single) await add(entry);
   else await walk("");
   if (!files.some(file => file.path === entry)) fail("InvalidArguments", "Missing artifact entry");
   return { entry, files, totalBytes };
 }
 
 export async function publishArtifact(core: Core, input: Publish, signal?: AbortSignal) {
-  const { sessionId, artifactId } = input;
-  const turnId = input.turnId ?? core.runs.live.get(sessionId)?.active?.turn.id;
+  return (await publish(core, input, signal)).result;
+}
+
+export async function publishUpload(core: Core, input: Upload, signal: AbortSignal) {
+  return (await publish(core, input, signal)).summary;
+}
+
+async function publish(core: Core, input: Publish | Upload, signal?: AbortSignal) {
+  const { artifactId } = input;
+  const local = "sessionId" in input ? input : undefined;
+  const turnId = local && (local.turnId ?? core.runs.live.get(local.sessionId)?.active?.turn.id);
   const title = input.title?.trim();
   if ((!artifactId && !title) || title === "" || (title && Array.from(title).length > 200)) {
     fail("InvalidArguments", "Provide a title of 1 to 200 characters");
   }
-  const directory = artifactDirectory(core, input);
+  const directory = "directory" in input ? input.directory : artifactDirectory(core, input);
   const root = artifactRoot(core);
   privateDirectory(root);
   const stage = await mkdtemp(join(root, ".publish-"));
   try {
-    const manifest = await snapshot(directory, input, stage, signal).catch(fileError);
+    const manifest = await snapshot(input, directory, stage, signal).catch(fileError);
     if (signal) checkCancelled(signal);
+    if (!local) core.plugins.requireWorkbench();
     // 从分配版本号到提交不让出事件循环，避免并发发布覆盖同一版或与回收交错。
     const { store } = core;
     const previous = artifactId === undefined ? undefined : store.artifacts.get(artifactId);
@@ -98,8 +115,8 @@ export async function publishArtifact(core: Core, input: Publish, signal?: Abort
     const now = Date.now();
     const kind = kindOf(manifest);
     const summary: ArtifactSummary = { id, latestVersion: version, title: title ?? previous!.title, kind, entry,
-      fileCount: files.length, totalBytes, sourceSessionId: previous?.sourceSessionId ?? sessionId,
-      projectId: previous?.projectId ?? input.projectId ?? store.session(sessionId).projectId,
+      fileCount: files.length, totalBytes, sourceSessionId: previous?.sourceSessionId ?? local?.sessionId,
+      projectId: previous?.projectId ?? (local && (local.projectId ?? store.session(local.sessionId).projectId)),
       createdAt: previous?.createdAt ?? now, updatedAt: now };
     const result = { artifactId: id, version, title: summary.title, kind, entry, fileCount: files.length, totalBytes } as const;
     const item: ArtifactItem = { type: "artifact", id: randomUUID(), status: "completed", ...result,
@@ -120,14 +137,15 @@ export async function publishArtifact(core: Core, input: Publish, signal?: Abort
         added.push(blob);
       }
       writePrivateJson(file, manifest);
-      store.commitBatch([{ sessionId, drafts: [{ type: "ItemAdded", item }] }], undefined, () => store.artifacts.save(summary));
+      store.commitBatch(local ? [{ sessionId: local.sessionId, drafts: [{ type: "ItemAdded", item }] }] : [],
+        undefined, () => store.artifacts.save(summary));
     } catch (error) {
       for (const blob of added) rmSync(blob, { force: true });
       rmSync(previous ? file : dir, { recursive: true, force: true });
       throw error;
     }
     store.lists.emit("artifacts", { type: "ArtifactUpdated", artifactId: id, artifact: summary });
-    return result;
+    return { result, summary };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

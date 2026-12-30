@@ -14,6 +14,7 @@ import { logging } from "../logging/index.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { type paths, writePrivateJson } from "../paths.js";
 import { connectPeer, DialError, type Connection, type Routes } from "./dial.js";
+import type { ResourceChannel } from "./resources.js";
 import { loadKey, readPrivate } from "./keys.js";
 
 type Target = RegisterPeerTarget & { outboundEnabled: boolean };
@@ -50,6 +51,7 @@ export class PeerManager extends EventEmitter<{
 }> {
   readonly lan: LanAccess;
   handleRequest?: PeerHandler;
+  resources?: ResourceChannel;
   private targets: Target[] = [];
   private readonly links = new Map<string, Link>();
   private readonly shutdown = new AbortController();
@@ -86,6 +88,12 @@ export class PeerManager extends EventEmitter<{
     const peers = new Map(this.lan.sources().map(peer => [peer.peerId, peer]));
     for (const [id, link] of this.links) peers.set(id, link.status);
     return [...peers.values()];
+  }
+
+  resourcePeer(deviceId: string) {
+    const ids = new Set([...this.targets, ...this.lan.sources()].filter(p => p.deviceId === deviceId).map(p => p.peerId));
+    if (ids.size > 1) fail("PeerIdentityMismatch", "Conflicting daemon identities for this computer");
+    return ids.values().next().value;
   }
 
   status(peerId: string) {
@@ -252,9 +260,10 @@ export class PeerManager extends EventEmitter<{
     }
   }
 
-  private dial({ peerId }: Target, routes: Routes, signal: AbortSignal) {
+  private dial({ peerId, deviceId }: Target, routes: Routes, signal: AbortSignal) {
     const trustedHost = { publicKey: Buffer.from(peerId, "base64url") };
-    return connectPeer(routes, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal);
+    return connectPeer(routes, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal,
+      client => this.resources?.attach(peerId, deviceId, client));
   }
 
   /** 经 relay 连着时继续试直连，成功后返回新连接，原连接断开后返回 undefined。 */

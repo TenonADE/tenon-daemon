@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  CreateTodo, DeleteTodo, Request, Session, TodoCard, TodoCompletedItem, TodosCreatedItem, TodoStatus, TodoSummary, UpdateTodo,
+  CreateTodo, DeleteTodo, ImportTodo, Request, WorkbenchSession, Session, TodoCard, TodoCompletedItem, TodosCreatedItem, TodoStatus, TodoSummary, UpdateTodo,
 } from "@tenonade/protocol";
 import type { Core } from "./core.js";
 import { fail } from "./errors.js";
@@ -42,6 +42,26 @@ export function notifyTodo(core: Core, todo: TodoSummary) {
   core.store.lists.emit("todos", { type: "TodoUpdated", todoId: todo.id, todo });
 }
 
+export function importTodo(core: Core, request: Request, input: ImportTodo["todo"]) {
+  const { store } = core;
+  const db = store.workbench;
+  const before = db.find(input.id);
+  if (before) return { type: "TodoResult" as const, todo: before };
+  if (input.projectId && !project(core, input.projectId)) fail("NotFound", "Unknown project");
+  const todo = { ...input };
+  if (todo.note && (!todo.note.deviceId || todo.note.deviceId === core.deviceId)) {
+    todo.note = db.note(todo.note.id) ?? fail("NotFound", "Unknown note");
+  }
+  const result = { type: "TodoResult" as const, todo };
+  store.commitBatch([], { request, result }, () => {
+    db.save(todo);
+    for (const session of input.sessions.toReversed()) db.used("todo", todo.id, session);
+    todo.sessions = db.sessions("todo", todo.id);
+  });
+  notifyTodo(core, todo);
+  return result;
+}
+
 export function changeTodo(core: Core, request: Request, command: CreateTodo | UpdateTodo | DeleteTodo) {
   const { store } = core;
   const { todoId } = command;
@@ -51,25 +71,39 @@ export function changeTodo(core: Core, request: Request, command: CreateTodo | U
     store.lists.emit("todos", { type: "TodoUpdated", todoId });
     return result;
   }
+  if (command.type === "UpdateTodo") return updateTodo(core, command, request);
   const before = store.workbench.find(todoId);
-  if (command.type === "CreateTodo" && before) return { type: "TodoResult" as const, todo: before };
-  if (command.type === "UpdateTodo" && !before) fail("NotFound", "Unknown todo");
-  const todo = edit(core, command, before);
+  if (before) return { type: "TodoResult" as const, todo: before };
+  const todo = edit(core, command);
   const result = { type: "TodoResult" as const, todo };
   store.commitBatch([], { request, result }, () => store.workbench.save(todo));
   notifyTodo(core, todo);
   return result;
 }
 
-// 仅从新轮次的 commitBatch 调用，回放和普通提及不会经过这里。
+export function updateTodo(core: Core, command: UpdateTodo, request?: Request) {
+  const { store } = core;
+  const before = store.workbench.get(command.todoId);
+  const todo = edit(core, command, before);
+  const result = { type: "TodoResult" as const, todo, ...(!request && { previousStatus: before.status }) };
+  store.commitBatch([], request && { request, result }, () => store.workbench.save(todo));
+  notifyTodo(core, todo);
+  return result;
+}
+
 export function startTodo(core: Core, todo: TodoSummary, session: Session) {
+  todo.projectId ??= current(session);
+  recordStart(core, todo, { deviceId: core.deviceId, sessionId: session.id,
+    title: Array.from(session.title || todo.title).slice(0, 200).join(""), usedAt: Date.now() });
+}
+
+// 在调用方的 commitBatch 内记录。跨机开始不改变待办的项目。
+export function recordStart(core: Core, todo: TodoSummary, session: WorkbenchSession) {
   const store = core.store.workbench;
   todo.status = "inProgress";
   delete todo.completedAt;
-  todo.projectId ??= current(session);
   todo.updatedAt = Date.now();
-  store.used("todo", todo.id, { deviceId: core.deviceId, sessionId: session.id,
-    title: Array.from(session.title || todo.title).slice(0, 200).join(""), usedAt: todo.updatedAt });
+  store.used("todo", todo.id, session);
   todo.sessions = store.sessions("todo", todo.id);
   store.save(todo);
 }

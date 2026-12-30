@@ -43,7 +43,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const connectionId = logs.nextConnection();
   const { output } = transport;
   const send = (message: Message) => {
-    if (!features.workbench || !features.artifacts) message = resourceHistory(message, features);
+    if (!features.workbench || !features.artifacts || !features.resourceAccess) message = resourceHistory(message, features, core.deviceId);
     if (features.sessionImages) message = imageReferences(message);
     if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
     if (ordinary) message = ordinary.message(message);
@@ -246,6 +246,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "DecideAgentApproval":
       case "SubmitResult":
       case "CallPluginTool": fail("PermissionDenied", "Requires an MCP connection");
+      case "GrantResource": return core.resources!.access.grant(command);
       case "BindDelegationPeer":
         if (local) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
@@ -464,19 +465,20 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary, workbench: !mcp && !ordinary,
+        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary, workbench: !mcp && !ordinary, resourceAccess: !mcp && !ordinary,
         peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
-        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, projectAvatars: false,
+        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, resourceAccess: false, projectAvatars: false,
           pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
       if ("sourcePeerId" in caller) {
-        if (!supportsRemoteDelegation(features) && !features.remoteRun) return reject("PeerUnsupported");
+        if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.resourceAccess) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
+        if (features.resourceAccess) core.resources!.accept(caller.sourcePeerId, lan.sourceDeviceId(caller.sourcePeerId), sink);
         // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
         try {
           lan.renameSource(caller.sourcePeerId, caller.name);

@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { projectRepositoryKey } from "./git.js";
 import type { Project, ProjectRepository, Session, SessionWorkspace } from "@tenonade/protocol";
 
 // 只读 Git 的短文本元数据。目录可能来自未受信任的项目，不打开管道或设备。
@@ -66,6 +67,29 @@ export function projectRoots(path: string) {
     }
   }
   return roots;
+}
+
+// 列表会被多条连接反复请求。共享在途查询，Git 配置变化立即重读，外部 include 最多缓存一分钟。
+const keys = new Map<string, { mtime?: number; expires: number; value: Promise<string | undefined> }>();
+
+export async function withRepositoryKey(project: Project): Promise<Project> {
+  const repo = project.repository;
+  if (!repo || project.kind === "scratch") return project;
+  let mtime: number | undefined;
+  try {
+    if (repo.root !== project.path && repo.root !== realpathSync.native(project.path)) return project;
+    mtime = statSync(join(repo.id, "config"), { throwIfNoEntry: false })?.mtimeMs;
+  } catch {
+    return project;
+  }
+  let entry = keys.get(repo.root);
+  if (!entry || entry.mtime !== mtime || entry.expires <= Date.now()) {
+    entry = { mtime, expires: Date.now() + 60_000, value: projectRepositoryKey(project) };
+    keys.set(repo.root, entry);
+  }
+  const key = await entry.value;
+  if (key) repo.repositoryKey = key;
+  return project;
 }
 
 export function projectList(projects: Project[]) {

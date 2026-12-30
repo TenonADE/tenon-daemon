@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Logger } from "pino";
 import type {
   DeleteNote, FetchNote, NotePreview, NoteSavedItem, NoteSummary, Request, ResourceReferences,
-  SaveNote, Session, UpdateNote, WorkbenchProject,
+  SaveNote, Session, UpdateNote, WorkbenchProject, WorkbenchSession,
 } from "@tenonade/protocol";
 import { privateDirectory } from "../paths.js";
 import type { Core } from "./core.js";
@@ -191,23 +191,29 @@ export class Notes {
     this.core.store.lists.emit("notes", { type: "NoteUpdated", noteId: note.id, note });
   }
 
+  recordUse(note: NoteSummary, session: WorkbenchSession, project?: WorkbenchProject) {
+    const db = this.core.store.workbench;
+    if (project && note.projects.length < 64 &&
+        !note.projects.some(p => p.deviceId === project.deviceId && p.projectId === project.projectId)) {
+      db.addNoteProject(note.id, project);
+      note.projects.push(project);
+    }
+    db.used("note", note.id, session);
+    note.sessions = db.sessions("note", note.id);
+  }
+
   // 只在用户消息的 commitBatch 内调用。插话不传 turnId，不会给笔记加项目。
   used(session: Session, refs?: ResourceReferences, turnId?: string) {
     const db = this.core.store.workbench;
     const notes: NoteSummary[] = [];
-    const ids = new Set(refs?.filter(r => r.pluginId === "workbench" && r.kind === "note").map(r => r.id));
+    const ids = new Set(refs?.filter(r => !r.source && r.pluginId === "workbench" && r.kind === "note").map(r => r.id));
     if (!ids.size) return notes;
     const project = turnId && db.firstTurn(session.id, turnId) && localProject(this.core, session.projectId);
     for (const id of ids) {
       const note = db.findNote(id);
       if (!note) continue;
-      if (project && note.projects.length < 64 &&
-          !note.projects.some(p => p.deviceId === project.deviceId && p.projectId === project.projectId)) {
-        db.addNoteProject(id, project);
-        note.projects.push(project);
-      }
-      db.used("note", id, { deviceId: this.core.deviceId, sessionId: session.id, title: shorten(session.title || note.title), usedAt: Date.now() });
-      note.sessions = db.sessions("note", id);
+      this.recordUse(note, { deviceId: this.core.deviceId, sessionId: session.id,
+        title: shorten(session.title || note.title), usedAt: Date.now() }, project || undefined);
       notes.push(note);
     }
     return notes;

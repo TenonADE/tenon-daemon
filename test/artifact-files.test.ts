@@ -145,7 +145,7 @@ it("基础中继、MCP、其他 daemon 和未协商的客户端不能读取", as
   const command = { type: "ReadArtifactFile", sessionId, source: "file", path: "config.json" } as const;
   for (const features of [peerFeatures, {}]) expect(() => requireFeatures(command, features)).toThrow("Artifact files unavailable");
   const mcp = await phone(files.socket, { artifactFiles: true, artifacts: true, workbench: true }, { sessionId });
-  expect(mcp.features).toMatchObject({ artifactFiles: false, artifacts: false, workbench: false });
+  expect(mcp.features).toMatchObject({ artifactFiles: false, artifacts: false, workbench: false, resourceAccess: false });
   await expect(mcp.call(command)).rejects.toThrow("PeerUnsupported");
   await client.request({ type: "SetRelay", enabled: true, full: false, url: relay.url });
   await vi.waitFor(async () => expect(await client.request({ type: "GetRelayStatus" })).toMatchObject({ state: "online" }));
@@ -155,7 +155,7 @@ it("基础中继、MCP、其他 daemon 和未协商的客户端不能读取", as
   control!.send(JSON.stringify({ type: "incoming", channel: "ordinary", connectionId: "a".repeat(43) }));
   const [socket] = await connected;
   const remote = await secureClient(socket, daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey);
-  expect(await remote.hello(clientFeatures)).toMatchObject({ relayTier: "ordinary", features: { artifactFiles: false, artifacts: false, workbench: false } });
+  expect(await remote.hello(clientFeatures)).toMatchObject({ relayTier: "ordinary", features: { artifactFiles: false, artifacts: false, workbench: false, resourceAccess: false } });
   const artifactId = "art_example";
   const read = { type: "ReadArtifactFile", source: "artifact", artifactId, artifactVersion: 1, path: "index.html" } as const;
   for (const features of [{ artifacts: true }, { artifactFiles: true }]) expect(() => requireFeatures(read, features)).toThrow();

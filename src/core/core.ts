@@ -1,8 +1,10 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { ResourceChannel } from "../peers/resources.js";
+import { ResourceAccess } from "./resource-access.js";
 import { Notes } from "./notes.js";
-import { changeTodo, notifyTodo, startTodo } from "./todos.js";
+import { changeTodo, importTodo, notifyTodo, startTodo } from "./todos.js";
 import { deleteArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
@@ -26,7 +28,7 @@ import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
 import { createWorkspace, workspaceInfo, workspaceResolver, type WorkspaceRecord } from "../workspaces/index.js";
-import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
+import { projectList, repository, sessionList, withRepositoryKey, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
 import { createSessionWorktree, listWorktreeBranches } from "../workspaces/session.js";
 import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
@@ -96,6 +98,7 @@ export class Core {
   private readonly questions: QuestionReplies;
   private readonly groups: TaskGroups;
   readonly remote?: RemoteDelegations;
+  readonly resources?: ResourceChannel;
   readonly hosted?: HostedRuns;
   get deviceId() { return this.registry.deviceId; }
   private readonly opening = new Map<string, AbortController>();
@@ -177,13 +180,16 @@ export class Core {
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
     if (peers) {
+      this.resources = peers.resources = new ResourceChannel(peers, new ResourceAccess(this, peers));
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
         this.startChild(child, live, task), id => this.notify(id), this.links, this.approvals, (id, newer) => this.cancel(undefined, id, undefined, newer),
         (command, signal, options) => command.type === "SendTurn" ? this.send(command, signal, options) : this.steer(command, signal, options), this.groups);
       const hosted = this.hosted = new HostedRuns(this.runs, peers.lan);
       const remote = this.remote;
       peers.handleRequest = (...args) => {
-        switch (args[1].command.type) {
+        const [caller, { command }, signal, sink] = args;
+        switch (command.type) {
+          case "UseResource": case "ResourceReply": return this.resources!.receive(caller.sourcePeerId, sink, command, signal);
           case "ListRemoteRuntimes": case "ListRemoteCommands": case "WatchRemoteRun":
           case "RemoteHostReply": case "OpenRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": return hosted.handle(...args);
           default: return remote.handleRequest(...args);
@@ -244,7 +250,7 @@ export class Core {
     if (input?.resourceReferences?.some(ref => ref.pluginId === workbench.id) ||
         command.type === "ReadArtifactFile" && command.source !== "file" ||
         ["ListNotes", "GetNote", "FetchNote", "SaveNote", "UpdateNote", "DeleteNote",
-          "ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
+          "ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
       this.plugins.requireWorkbench();
     }
     switch (command.type) {
@@ -272,9 +278,9 @@ export class Core {
         if (pluginIds?.length) for (const session of this.store.listSessions(projectId, true)) {
           for (const id of pluginIds) this.sessionBound(session, id);
         }
-        return saved;
+        return withRepositoryKey(saved);
       }
-      case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
+      case "ListProjects": return this.listProjects(false);
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
@@ -334,6 +340,7 @@ export class Core {
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
       case "ListNotes": return this.store.workbench.listNotes(requestId, command.cursor);
       case "GetNote": return { type: "NoteDetailResult", note: this.notes.detail(command.noteId) };
+      case "GetTodo": return { type: "TodoResult", todo: this.store.workbench.get(command.todoId) };
       case "ListTodos": return this.store.workbench.list(requestId, command.cursor);
       case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
       case "GetArtifact": return { type: "ArtifactDetailResult", artifact: this.store.artifacts.detail(command.artifactId) };
@@ -359,6 +366,9 @@ export class Core {
     if (previous) {
       if (command.type === "SaveNote" && previous.type === "NoteResult") {
         return { type: "NoteResult", note: this.store.workbench.findNote(command.noteId) ?? previous.note };
+      }
+      if (command.type === "ImportTodo" && previous.type === "TodoResult") {
+        return { type: "TodoResult", todo: this.store.workbench.get(command.todo.id) };
       }
       if (command.type === "CreateTodo" && previous.type === "TodoResult") {
         return { type: "TodoResult", todo: this.store.workbench.find(command.todoId) ?? previous.todo };
@@ -395,6 +405,7 @@ export class Core {
     switch (command.type) {
       case "FetchNote": return this.notes.fetch(command, signal);
       case "SaveNote": case "UpdateNote": case "DeleteNote": return this.notes.change(command, request);
+      case "ImportTodo": return importTodo(this, request, command.todo);
       case "CreateTodo": case "UpdateTodo": case "DeleteTodo": return changeTodo(this, request, command);
       case "CreateDirectory": {
         // 换连接重试同一个请求时，复用首次创建的结果。另一次同名创建仍然报错。
@@ -1083,7 +1094,7 @@ export class Core {
 
   async addProject(path: string, settings?: ProjectSettings, signal = this.shutdown.signal) {
     const first = this.prepareDirectory(path);
-    if (!first.save) return this.projectIcons.apply({ ...first.project, repository: repository(first.project.path) });
+    if (!first.save) return withRepositoryKey(this.projectIcons.apply({ ...first.project, repository: repository(first.project.path) }));
     const { avatar, image } = this.projectSettings(settings ?? {});
     const candidates = settings && !settings.avatar && !settings.icon ?
       await this.avatarOptions(first.project, settings.avatarSource ?? "auto") : undefined;
@@ -1096,7 +1107,7 @@ export class Core {
       this.store.lists.emit("changed", "projects");
       this.store.lists.emit("changed", "sessions");
     }
-    return this.projectIcons.apply({ ...project, repository: repository(project.path) }, candidates);
+    return withRepositoryKey(this.projectIcons.apply({ ...project, repository: repository(project.path) }, candidates));
   }
 
   // 先发列表，头像变化后再通知。只在有用户订阅项目时定期检查，断开后停止。
@@ -1110,10 +1121,11 @@ export class Core {
     };
   }
 
-  listProjects() {
+  async listProjects(icons = true) {
     const projects = projectList(this.runs.projects());
-    this.refreshIcons(projects);
-    return { type: "ListProjectsResult" as const, projects: projects.map(p => this.projectIcons.apply(p)) };
+    if (icons) this.refreshIcons(projects);
+    await Promise.all(projects.map(withRepositoryKey));
+    return { type: "ListProjectsResult" as const, projects: icons ? projects.map(p => this.projectIcons.apply(p)) : projects };
   }
 
   private refreshIcons(projects?: Project[]) {
@@ -1580,7 +1592,7 @@ export class Core {
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
         if (command.resourceReferences?.some(ref => ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
-        const start = command.resourceReferences?.find(ref => ref.pluginId === workbench.id && ref.kind === "todo" && ref.start);
+        const start = command.resourceReferences?.find(ref => !ref.source && ref.pluginId === workbench.id && ref.kind === "todo" && ref.start);
         const todo = start && this.store.workbench.get(start.id);
         if (command.resourceReferences) {
           turn.resourceReferences = command.resourceReferences.map(ref =>
