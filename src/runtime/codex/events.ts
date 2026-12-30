@@ -120,6 +120,11 @@ export class CodexTiming {
     this.current = new RequestTiming();
   }
 
+  // 异步提问可能等用户很久；输出中收到的插话不打断计时。
+  inputDelivered() {
+    this.current?.restartBeforeOutput();
+  }
+
   pause(id: string) {
     this.pending.add(id);
     // 起点未知也占住这次用量，免得它在工具结束后取走下一次的表。

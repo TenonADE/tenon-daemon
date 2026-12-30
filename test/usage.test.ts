@@ -284,6 +284,23 @@ it("Codex 连续用量之间没有工具结束，下一次从上一条用量起�
   expect(usage()).toEqual({ durationMs: 4053, firstTokenMs: 1053 });
 });
 
+it("Codex 异步回答在下一次输出前回显，等用户的时间不计入首字延迟", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  timer.start();
+  time(1500);
+  usage();
+  time(61_500);
+  timer.inputDelivered();
+  time(62_500);
+  timer.observe({ method: "item/agentMessage/delta", params: { delta: "ok" } });
+  time(63_000);
+  timer.inputDelivered();
+  time(64_500);
+  expect(usage()).toEqual({ durationMs: 3000, firstTokenMs: 1000 });
+});
+
 it("Codex 未知起点时，迟到的用量不取走下一次的计时", () => {
   const time = clock();
   const timer = new CodexTiming();

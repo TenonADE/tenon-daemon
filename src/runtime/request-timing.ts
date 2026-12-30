@@ -5,6 +5,10 @@ export class RequestTiming {
 
   constructor(private start = Date.now()) {}
 
+  restartBeforeOutput() {
+    if (this.first === undefined) this.start = Date.now();
+  }
+
   output() {
     this.first ??= Date.now();
   }
