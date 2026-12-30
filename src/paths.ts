@@ -397,15 +397,16 @@ export function setDirectAssist(file: string, enabled: boolean) {
   return enabled;
 }
 
-export function readRelay(file: string): { enabled: boolean; url?: string; full?: boolean } {
+export function readRelay(file: string): { enabled: boolean; url?: string; full?: boolean; autoIssue?: boolean } {
   const value = readConfig(file).relay ?? {};
-  const { enabled = false, url, full } = value;
+  const { enabled = false, url, full, autoIssue } = value;
+  if (autoIssue !== undefined && typeof autoIssue !== "boolean") throw new Error("Invalid relay enrollment");
   if (full !== undefined && typeof full !== "boolean") throw new Error("Invalid relay tier");
   if (typeof value !== "object" || Array.isArray(value) || typeof enabled !== "boolean" || (enabled && url === undefined)) {
     throw new Error("Invalid relay configuration");
   }
   if (url !== undefined) checkRelayUrl(url);
-  return { enabled, ...(url !== undefined && { url }), ...(full !== undefined && { full }) };
+  return { enabled, ...(url !== undefined && { url }), ...(full !== undefined && { full }), ...(autoIssue && { autoIssue: true }) };
 }
 
 // 与 relay 对令牌的要求一致，也保证能原样放进请求头。
@@ -424,10 +425,19 @@ export function readRelayToken(files: ReturnType<typeof paths>, url: string) {
   return token && tokenFormat.test(token) ? token : undefined;
 }
 
-export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input, accessToken, full: requested }: Omit<SetRelay, "type">) {
+export function reserveRelayOrigin(files: ReturnType<typeof paths>, url: string) {
+  privateDirectory(files.keys);
+  if (!readPrivate(files.relayOrigin)) writePrivate(files.relayOrigin, normalizeRelayUrl(url) + "\n");
+}
+
+export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input, accessToken, full: requested, autoIssue, claimCode }: Omit<SetRelay, "type">) {
   const current = readRelay(files.config);
-  const full = requested ?? (accessToken !== undefined && (current.full === false || (!current.url && !input)) ? true : current.full);
-  let url = input?.replace(/\/$/, "") ?? current.url ?? (full !== undefined ? DEFAULT_RELAY_URL : undefined);
+  if (claimCode || (autoIssue !== undefined && (requested !== undefined || accessToken !== undefined))) {
+    fail("InvalidArguments", "Choose one relay enrollment method");
+  }
+  const automatic = autoIssue ?? (requested === undefined && accessToken === undefined && current.autoIssue);
+  let full = requested ?? (accessToken !== undefined && (current.full === false || (!current.url && !input)) ? true : current.full);
+  let url = input?.replace(/\/$/, "") ?? current.url ?? (full !== undefined || automatic ? DEFAULT_RELAY_URL : undefined);
   if (url === undefined) {
     if (!enabled) return current;
     fail("RelayNotConfigured", "Set the relay first: tenon relay enable --url wss://relay.example.com --stdin");
@@ -437,7 +447,11 @@ export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input,
   } catch {
     fail("InvalidArguments", "Expected a relay address like wss://relay.example.com. ws:// is only allowed for this computer");
   }
-  if (full === false) {
+  if (automatic) {
+    // 密钥按中继域名分开使用。已领取、停用或用完额度的密钥都不重新申请。
+    reserveRelayOrigin(files, current.url ?? url);
+    full = !!readRelayToken(files, url);
+  } else if (full === false) {
     if (accessToken !== undefined) fail("InvalidArguments", "Ordinary relay access does not use a token");
   } else if (accessToken === undefined) {
     // 普通模式下不读取旧令牌，改换域名或重新启用完整中继必须显式提供。
@@ -448,11 +462,10 @@ export function setRelay(files: ReturnType<typeof paths>, { enabled, url: input,
     if (full === true && !/^[A-Za-z0-9_-]{32}$/.test(accessToken)) fail("InvalidArguments", "Expected a 32-character relay key");
     if (!tokenFormat.test(accessToken)) fail("InvalidArguments", "Invalid relay access token");
   }
-  privateDirectory(files.keys);
-  if (!readPrivate(files.relayOrigin)) writePrivate(files.relayOrigin, normalizeRelayUrl(current.url ?? url) + "\n");
+  if (!automatic) reserveRelayOrigin(files, current.url ?? url);
   if (accessToken) writePrivate(relayFiles(files, url).token, accessToken + "\n");
   const config = readConfig(files.config);
-  config.relay = { enabled, url, full };
+  config.relay = { enabled, url, full, ...(automatic && !full && { autoIssue: true }) };
   writePrivateJson(files.config, config);
   return readRelay(files.config);
 }

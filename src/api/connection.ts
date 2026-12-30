@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
   type ArtifactUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
@@ -7,6 +8,7 @@ import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import type { DirectChannels } from "./direct.js";
 import type { FrameSink } from "./frames.js";
+import { lanAddresses } from "./network.js";
 import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
@@ -27,7 +29,7 @@ const routesInterval = 30_000;
 type Caller = Extract<LanCaller, { sourcePeerId: string }> | { clientId: string; direct: DirectChannels } | {
   direct: DirectChannels;
   setLan(command: SetLanEnabled): Promise<LanStatus>;
-  relay: { status(): RelayStatus; set(command: SetRelay): RelayStatus };
+  relay: { status(): RelayStatus; set(command: SetRelay): Promise<RelayStatus> };
   stop(): void;
 };
 
@@ -285,6 +287,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "SetDirectAssist":
       case "GetRelayStatus":
       case "SetRelay":
+      case "ExportRelayKey":
       case "CreatePairingOffer":
       case "ListTrustedClients":
       case "RevokeTrustedClient":
@@ -307,7 +310,35 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         if (command.type === "GetDirectAssist") return caller.direct.assist.status();
         if (command.type === "SetDirectAssist") return caller.direct.assist.set(command.enabled);
         if (command.type === "GetRelayStatus") return caller.relay.status();
+        if (command.type === "ExportRelayKey") {
+          const { url } = lan.relay;
+          const accessToken = lan.relayToken;
+          if (!url || !accessToken || !/^[A-Za-z0-9_-]{32}$/.test(accessToken)) fail("RelayTokenRequired", "No relay key to export");
+          return { type: "RelayKeyBackup", url, accessToken };
+        }
         if (command.type === "SetRelay") return caller.relay.set(command);
+        if (command.type === "CreatePairingOffer" && command.crossNetwork !== undefined) {
+          if (command.crossNetwork) {
+            let relay = caller.relay.status();
+            if (!relay.enabled || relay.state === "stopped") {
+              relay = await caller.relay.set({ type: "SetRelay", enabled: true, ...(!relay.url && { autoIssue: true }) });
+            }
+            // 只在用户明确发起跨网邀请时等待。尚未准备好时不占用 5 分钟有效期。
+            const url = relay.url;
+            const end = Date.now() + 12_000;
+            while (relay.state === "connecting" && Date.now() < end) {
+              await delay(100, undefined, { signal });
+              relay = caller.relay.status();
+            }
+            if (relay.state !== "online" || relay.url !== url || !lan.routes.relay) {
+              fail("RelayUnavailable", "Relay not online. Retry or choose local network only.");
+            }
+          } else {
+            if (!lanAddresses(true).length) fail("NoLanAddress", "No private LAN IPv4 address available");
+            await caller.setLan({ type: "SetLanEnabled", enabled: true });
+          }
+          checkCancelled(signal);
+        }
         if (command.type === "RevokeTrustedClient") {
           const result = lan.request(command);
           caller.direct.assist.remove(command.clientId);

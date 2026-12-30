@@ -87,7 +87,7 @@ export async function tokenInput(): Promise<string> {
 
 export async function pairingInput(): Promise<string> {
   const input = (await privateInput()).trim();
-  if (input.startsWith("tenon://pair?")) return input;
+  if (input.startsWith("tenon://pair?") || input.startsWith("https://app.tenon.fans/pair#")) return input;
   try {
     const { link } = JSON.parse(input);
     if (typeof link === "string") return link;

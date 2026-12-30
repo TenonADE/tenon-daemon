@@ -253,7 +253,7 @@ tenon send "$SESSION_ID" "使用默认设置" --reset-config
 
 - 下载地址由发布仓库、目标版本和固定文件名拼出。下载用 `curl`，代理取自登录 shell 的环境变量。摘要不对、签名不对或包内版本与清单不同都记 `verificationFailed`。
 - 记录存于 `$TENON_HOME/update-records.json`，保留最近 20 次。进行中占用 `$TENON_HOME/.updating`，与 SSH 更新脚本互斥。SSH 更新进行时两个组件的 `blockedReason` 为 `updating`。
-- 更新后台服务：单独安装的用 `daemon-arm64.tgz`，随 App 安装的从 `Tenon-arm64.zip` 取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
+- 更新后台服务：单独安装的 Mac 用 `daemon-arm64.tgz`，Linux x64 只用 `daemon-linux-x64.tgz`，缺少对应包时保留原版，随 App 安装的从 `Tenon-arm64.zip` 取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
 - 更换期间，其他地方执行的 `daemon start --detach`（如已打开的 App 重连）会等更换结束，不会抢先启动旧版。
 - 更新 App：只处理 `/Applications/Tenon.app`。App 开着时发 SIGTERM，等它退出后替换，再在后台打开，30 秒内没有写入 `TENON_UPDATE_DIR/ready` 就还原。30 秒内没退出则不替换，记 `failed`。App 没开时只换文件。
 - 系统不允许修改 App 时记 `confirmationRequired`。用户需要在“系统设置 → 隐私与安全性 → App 管理”中允许后重试。
@@ -388,11 +388,12 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 - `questions` 列出待答卡。用卡片的 `id` 调用 `answer`，按题目顺序给出 JSON 数组。选项从 0 起算，自己输入用 `{"text":"…"}`，留空用 `{}`。至少答一题，最后可附一段话。只点选也算发言，问答全文会写入 `quotes.md`。直接用 `tenon send` 发消息会跳过卡片，总管回复、插件唤醒不影响它。
 - 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。发卡当轮立即回答或直接发消息跳过卡片时，daemon 等本轮结束后将消息作为下一轮首条输入。若卡片留到后台续写轮才作答，插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。启用提问卡的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
-- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
-- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read 和 `task` 的 list。没有开启协作审批时，`delegate`、`send_message`、`cancel` 和 `approve` 也放行。Cursor 没有接入，仍按它自己的规则询问。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
+- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具，以及内置插件的 `task`，在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
+- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read。没有开启协作审批时，`delegate`、`send_message`、`cancel` 和 `approve` 也放行。Cursor 没有接入，仍按它自己的规则询问。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句、会话间消息和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算用户发言。
-- 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。主对话派出的本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。话题派出的任务标 `fromTopic: true`，建好会话后才有 `sessionId`，回执仍交给话题。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
+- `submit_topic` 的 `tasks` 必填，没有就传 `[]`，由协调插件直接记进主对话的账本。
+- 交回把结论、后续任务和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。主对话派出的本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。话题派出的任务标 `fromTopic: true`，建好会话后才有 `sessionId`，回执仍交给话题。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
 - 送达时机：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
 - 话题里可以读主对话、它的私有记忆、负责项目的记忆和任务清单，不能写。
 - Runtime 须支持会话级 MCP，否则不能开话题。
@@ -515,7 +516,7 @@ tenon mcp --session "$ROOT"
 
 上级只可附理由放行一次或交给用户，用户始终可以抢先处理。上级正忙且不支持插话时，审批等它这一轮结束再交给它。退出计划模式的审批始终由用户处理，无人值守也不代批。
 
-交给模型的自动消息包在 `<tenon-event>` 里。`kind` 是类型，来源写在 `from`、`fromSessionId`、`fromTitle`、`fromComputer`，怎样处理写在 `reminder`，正文只放内容本身。会话的 `from` 有 `parent`（派活的上级）、`main`（话题的主对话）和 `peer`（互相认识的会话）三种。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
+交给模型的自动消息包在 `<tenon-event>` 里。`kind` 是类型，来源写在 `from`、`fromSessionId`、`fromTitle`、`fromComputer`，怎样处理写在 `reminder`，正文只放内容本身。会话的 `from` 有 `parent`（派活的上级）、`main`（话题的主对话）和 `peer`（互相认识的会话）三种。用户自己输入的不包。Super Agent 主对话里，协调插件提供 `task` 时，用户消息和插话后面另附一段 `kind="ledger"` 的提醒，斜杠命令除外。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
 
 子会话正在做上级派的活时，模型的原生提问不弹给用户，直接回一句话让它结束本轮，把问题和建议写给上级。上级选了 `--notify none` 时改为让它自己决定并写明假设。用户在这一轮说过话，或提问是密文、表单、网址确认时，仍交给用户。
 
@@ -554,7 +555,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 319 和说明 645 tokens，每条用户消息另附约 40 tokens 的记账提醒。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 293、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通对话和 Super Agent 主对话默认增加 0，启用后约增加 260 tokens（工具 220，说明 40）。本机和跨机委派的子对话始终增加 0，有问题仍先交给上级。实际问答按消息另计。
 
@@ -649,7 +650,15 @@ tenon send "$NEXT_ID" "继续检查"
 
 ## 当前用户常驻服务
 
-仅在普通用户主动执行安装命令后注册。不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
+Apple Silicon Mac 或 Linux x64（glibc）上的普通用户可从带有 `install.sh` 的 Release 安装独立后台。以下命令使用最新正式版，内测版将 `latest/download` 换成 `download/v<具体版本>`。Linux 需要该版同时提供 `daemon-linux-x64.tgz`。
+
+```sh
+curl -q -fsSL --proto '=https' https://github.com/TenonADE/tenon-releases/releases/latest/download/install.sh | sh
+```
+
+安装脚本核对私有 Node 24 和对应平台的压缩包，启动服务，显示电脑名、Agent 状态和邀请命令。无需预装 Node 或 npm。默认入口在 `~/.tenon/bin/tenon`，可用时链接到 `~/.local/bin/tenon`。重跑会保留配置、身份、配对与对话，阻止降级。若该目录由桌面版管理，请在桌面版内更新。安装不生成邀请，准备好接入设备后运行 `tenon pair`。
+
+macOS 在用户登录后启动。Linux 使用 systemd 用户服务，需要开机自启且退出 SSH 后继续运行时按提示启用 linger。缺少用户级 systemd 时仅临时启动，仍可在下次登录后用 `tenon daemon start --detach` 启动。服务管理不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
 
 ```sh
 tenon service install
@@ -675,7 +684,7 @@ daemon 也可以用 Electron 自带的 Node 运行（`ELECTRON_RUN_AS_NODE=1`）
 tenon daemon start --detach   # 仅在 daemon 尚未运行时执行
 tenon lan enable              # 可加 --port 43127
 tenon lan status
-tenon pair
+tenon pair --lan-only
 tenon clients list
 tenon clients revoke <clientId>
 ```
@@ -683,13 +692,13 @@ tenon clients revoke <clientId>
 - `config.json` 默认值为 `"lan": { "enabled": false, "port": 43127 }`。运行时 `lan enable`、`lan disable` 和 `lan status` 经 socket 即时生效并返回实际状态。换端口先绑定再替换，端口占用或配置写失败保留原监听和配置。关闭会断开所有内网入站、使未使用的邀请失效，保留信任列表、本机 socket 和出站连接。
 - daemon 未运行时，CLI 读写保存的配置。启动时若端口已被占用，daemon 记录错误并将监听设为关闭。可以用 `tenon lan enable --port <N>` 换端口重试。
 - 启用后 WebSocket 监听所有网卡，只接受 Noise 加密通道，使用 `_tenon._tcp` 广播设备 ID、名称和公钥。仅在可信网络启用，允许客户端访问所选 TCP 端口。组播不可用时仍能用链接中的非内部 IPv4 地址连接。链接和推送的地址不含代理软件虚拟网卡的 `198.18.0.0/15`，其他 VPN 地址保留。
-- `tenon pair` 输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
+- `tenon pair --lan-only` 开启局域网接入，邀请只含私网地址。只有经本机私网监听、来源也为私网的连接能使用它。中继和公网连接不能消耗这份邀请。`tenon pair` 默认准备跨网接入，`tenon pair --configured` 只使用现有配置并返回原生链接。三者都输出含电脑显示名 `name`、`link` 和 UTC 到期时间的 JSON。只把链接通过可信途径交给配对人。链接有效期 5 分钟，限用一次，重新生成或重启会使旧链接失效。持有者配对后可以浏览目录、添加项目、聊天、运行工具、审批和修改命名设置。关联后还可发起委派，并能通过本机 Super Agent 间接使用它能连接的电脑。
 - 首次启用监听、查询身份或发起配对时按需生成 X25519 私钥，保存在 `$TENON_HOME/keys/host.key`。目录权限 0700，密钥和 `$TENON_HOME/trusted-clients.json` 权限 0600。重连校验客户端 ID 和已保存的公钥，撤销立即断开该客户端所有连接。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `heartbeat` 后，daemon 用 `Pong` 回应 `Ping`，发送积压时不回。连续 60 秒没收到任何消息就关闭连接并释放订阅，日志记 `Heartbeat timed out`。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/compatibility.md#心跳)。
 - 同一受信设备使用新邀请重新配对时更新 `pairedAt`，本机邀请面板据此收起已使用的二维码和链接。免邀请重连不改配对时间。两者都不重置原有授权。
 - 局域网监听同时覆盖本机可达的私网。Linux 的 `tailscale0` 或 macOS 上经本机 Tailscale 客户端 `ip -4` 确认且仍属于 `utun` 的地址，才随 `LanStatus` 和 `HostRoutes` 标明为 `tailscaleAddress`。识别失败不阻止原来的地址连接，地址与网段不参与身份验证。
 - 已配对的用户客户端和其他电脑的 daemon 协商 `hostRoutes` 后，daemon 在连上时用 `HostRoutes` 发送当前的地址和 relay（含它的公网 IPv4），局域网或 relay 的设置、relay 的公网 IPv4 变化时立即再发，网卡地址每 30 秒检查一次，内容没变不发。没有这类连接时不检查。本机 socket 和 MCP 不使用。规则见[协议说明](../protocol/docs/connection.md#更新主机地址)。
-- 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
+- 仅本机用户通过 Unix socket 执行 `GetLanStatus`、`SetLanEnabled`、`GetRelayStatus`、`SetRelay`、`ExportRelayKey`、`CreatePairingOffer`、`ListTrustedClients` 和 `RevokeTrustedClient`。热开关要求 `lanControl`，relay 的两条命令要求 `relayControl`。协议内的到期和配对时间为 Unix 毫秒数。
 
 ## 远程接入与官方辅助直连
 
@@ -710,22 +719,29 @@ tenon direct-assist disable
 每台被连接电脑的 daemon 独立配置入站 [relay](../relay/README.md)。官方和自建共用同一套程序，默认域名为 `relay.tenon.fans`。用户主动开启后才登记，手机、平板、桌面和其他 daemon 都可以按邀请跨网接入。
 
 ```sh
-tenon relay enable --ordinary                    # 使用已保存的域名，首次默认官方
+tenon pair                                      # 首次准备官方中继，已有自建配置则沿用
+tenon relay enable --auto                        # 优先使用本机密钥，没有时向该中继申请
+tenon relay enable --ordinary                    # 仅基础中继，不申请完整密钥
 tenon relay enable --url relay.example.com      # 自建普通中转
 # 完整中继在运行后粘贴本实例签发的 32 字符密钥，终端不回显，也可以从管道输入。
 tenon relay enable --url wss://relay.example.com --stdin
+tenon relay enable --stdin                       # 也可粘贴自建中继一次性凭据或导出的备份
+tenon relay backup ./relay-key.txt              # 私密写入新文件，已有文件不覆盖
+tenon relay enable --stdin < ./relay-key.txt   # 换机导入，保留原来的共享额度
 tenon relay status
-tenon pair
 tenon relay disable
 ```
 
+- `tenon pair` 等待中继在线后签发 5 分钟单次邀请，HTTPS 链接可打开 App 或网页版。连接失败时可重试或用 `--lan-only`。仅本机使用不自动登记中继。旧版仅辅助直连开关不受影响。
+- `--auto` 优先读取对应域名的密钥。中继不开放自动签发时使用基础中继，重新开放后可再次执行 `--auto` 领取。已有密钥失效或用尽时不另领。自建接入凭据格式为 `tenon-relay:claim:<中继地址>#<领取码>`，仅由本机后台服务向同域兑换，失败保留原配置。自动领取和兑换均禁止跟随重定向。
+- 备份需通过本机运行中的 daemon 导出，不包含身份、路由密钥、配对或管理权限。导入备份可在后台未启动时保存，兑换一次性凭据需要后台在线。换机要单独进行设备配对。多人使用同一密钥会共享额度与停用状态。备份按密钥保管，不要发到聊天记录。
 - `status` 显示配置和连接状态。新实例还会显示可用档位 `tier`、密钥状态 `keyStatus` 及可选剩余额度和周期结束时间，见[协议说明](../protocol/docs/v4.md#relay)。`enable` 不等连接完成。
 - 不带参数的 `enable` 沿用已保存的配置。只给域名使用无密钥的普通中转，完整模式换域名须重新给密钥。daemon 未运行时保存到配置，下次启动生效。
 - 裸域名默认用 `wss://` 和端口 443，可显式给出端口。本机回环地址允许 `ws://`。
 - 设置保存在 `config.json` 的 `relay`。完整密钥和路由密钥保存在 `$TENON_HOME/keys`，文件权限为 0600。初始域名由 `relay-origin` 标明，沿用 `relay-token` 和 `relay-route.key`，其他域名另加地址摘要后缀。更换域名不会把旧密钥带给新服务器。密钥不进邀请、配置、日志和命令输出。不要复制不同 daemon 的身份文件，否则同一路由会互相取代。
 - 控制连接断线后从约 1 秒开始重试，最长间隔 30 秒，限流时等 1 分钟。75 秒没收到 ping 视为断线。旧版单令牌验证失败会停下，新版完整密钥无效、停用或用尽额度时降为普通档，恢复资格后可重新使用完整中转。
 - 关闭入站中继会断开经它的连接，不影响局域网或本机主动连接其他电脑。普通中转只同步侧栏、文字对话和必要控制消息，不传附件、图片或插件面板。工具输入按可展示文本保留，输出超过 1,024 个 Unicode 码点时取前后各 512。审批材料不全时带 `detailsOmitted` 标记，由用户决定要不要同意，也可以开启自动放行。
-- 开启后 `tenon pair` 的链接多带 relay 和路由，没开局域网监听时也能生成，此时链接里没有地址。旧版手机端和桌面端不认识这种链接，要先升级。
+- 跨网邀请包含中继和路由。未开启局域网监听时，邀请中没有局域网地址。旧版客户端无法解析 HTTPS 入口时可先升级，或通过 `tenon pair --configured` 生成原生邀请。
 - 日志记录 relay 的连接、断开、关闭码和被拒绝的 HTTP 状态。
 
 ### 电脑之间的连接

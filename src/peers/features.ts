@@ -13,13 +13,13 @@ export const peerFeatures: Required<PeerFeatures> = {
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
   topics: false, questionBatches: false, questionSkipping: false, remoteMessages: true, sessionActivity: false, sessionOverview: false, sessionImport: false,
-  snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
+  snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, relayEnrollment: false, hostRoutes: true,
   directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, readSync: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false, sessionDeletion: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true, sessionImport: true,
-  sessionWorktree: true, artifactFiles: true, artifacts: true,
+  sessionWorktree: true, artifactFiles: true, artifacts: true, relayEnrollment: true,
   lanControl: true, projectDirectories: true, projectSetup: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
@@ -62,6 +62,11 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "SetLanEnabled" && !features.lanControl) fail("PeerUnsupported", "Upgrade the daemon to control LAN access");
   if ((command.type === "GetDirectAssist" || command.type === "SetDirectAssist") && !features.directAssist) {
     fail("PeerUnsupported", "Upgrade the daemon to manage direct assist");
+  }
+  if ((command.type === "ExportRelayKey" || command.type === "CreatePairingOffer" && command.crossNetwork !== undefined ||
+      command.type === "SetRelay" && (command.autoIssue !== undefined || command.claimCode !== undefined))
+    && (!features.relayEnrollment || !features.relayControl)) {
+    fail("PeerUnsupported", "Upgrade the local daemon to manage relay credentials");
   }
   if (command.type === "SetRelay" && command.full !== undefined && !features.relayService) {
     fail("PeerUnsupported", "Upgrade the daemon to select the relay tier");

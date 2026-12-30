@@ -212,7 +212,7 @@ export class Topics {
     const topic = store.session(sessionId);
     const mainSessionId = topic.topicOf!;
     const root = this.runs.projectRoot(topic);
-    const { files, openIssues } = submission;
+    const { files, tasks } = submission;
     for (const file of files ?? []) if (!existsSync(resolve(root, file))) fail("InvalidArguments", "File not found: " + file);
     const safe = redacted(store, active);
     const previous = store.work.topicResult(sessionId);
@@ -222,7 +222,8 @@ export class Topics {
       revision: (previous?.revision ?? 0) + 1, conclusion: safe(submission.conclusion, 4000), recordPath, ...(files && { files }),
       ...(submission.evidence && { evidence: submission.evidence.map(text => safe(text, 1000)) as TopicResultItem["evidence"] }),
       ...(submission.noEvidenceReason && { noEvidenceReason: safe(submission.noEvidenceReason, 300) }),
-      ...(openIssues && { openIssues: openIssues.map(text => safe(text, 200)) as TopicResultItem["openIssues"] }),
+      ...(tasks && { tasks: tasks.map(({ title, request, decision }) => ({ title: safe(title, 80), request: safe(request, 1000),
+        ...(decision && { decision: safe(decision, 300) }) })) as TopicResultItem["tasks"] }),
     };
     writeRecord(root, topic.title, item, store.work.quotes(sessionId));
     const result = { type: "Ok" } as const;
@@ -230,7 +231,7 @@ export class Topics {
       { sessionId, drafts: [{ type: "ItemAdded", item: { ...item, turnId: active.turn.id } }] },
       { sessionId: mainSessionId, drafts: [{ type: "ItemAdded", item }] },
     ], { request, result }, () => store.work.addTopicMessage(mainSessionId, sessionId, item.id,
-      JSON.stringify({ conclusion: item.conclusion, openIssues: item.openIssues, recordPath })));
+      JSON.stringify({ conclusion: item.conclusion, tasks: item.tasks, recordPath })));
     this.host.notify(mainSessionId);
     return result;
   }
@@ -274,7 +275,7 @@ function createRecord(root: string, title?: string) {
 }
 
 function writeRecord(root: string, title = "Topic", item: TopicResultItem, quotes: { text: string; time?: number }[]) {
-  const { recordPath, conclusion, evidence, noEvidenceReason, openIssues, files } = item;
+  const { recordPath, conclusion, evidence, noEvidenceReason, tasks, files } = item;
   mkdirSync(recordPath, { recursive: true, mode: 0o700 });
   // 模型可以写这个目录。目录被换成链接时不跟过去，文件用改名替换，不写进链接指向的位置。
   if (realpathSync(recordPath) !== join(realpathSync(root), recordPath.slice(root.length))) {
@@ -282,7 +283,7 @@ function writeRecord(root: string, title = "Topic", item: TopicResultItem, quote
   }
   const list = (heading: string, lines?: string[]) => lines?.length ? `\n## ${heading}\n\n${lines.map(line => `- ${line.replaceAll("\n", "\n  ")}`).join("\n")}\n` : "";
   const contents = {
-    "conclusion.md": `# ${title}\n\n${conclusion}\n${list("Open issues", openIssues)}${list("Files", files)}`,
+    "conclusion.md": `# ${title}\n\n${conclusion}\n${list("Next steps", tasks?.map(({ title, request, decision }) => `${title}: ${request}${decision ? `\nTo decide: ${decision}` : ""}`))}${list("Files", files)}`,
     "evidence.md": `# Evidence\n${evidence ? list("Sources", evidence) : `\nNone: ${noEvidenceReason}\n`}`,
     "quotes.md": "# What the user said\n" + quotes.map(({ text, time }) =>
       `\n## ${time === undefined ? "Message" : new Date(time).toISOString()}\n\n${text}\n`).join(""),

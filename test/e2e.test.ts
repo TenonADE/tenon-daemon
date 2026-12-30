@@ -229,7 +229,7 @@ it("局域网默认关闭，CLI 热切换端口和监听，离线配置也保留
   const cli = useCli(home);
   expect(await cli("lan", "status")).toEqual({ enabled: false, port: 43127 });
   expect(existsSync(files.hostKey)).toBe(false);
-  await expect(cli("pair")).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
+  await expect(cli("pair", "--configured")).rejects.toMatchObject({ detail: { code: "LanDisabled" } });
   expect((await cli("clients", "list")).clients).toEqual([]);
   await expect(cli("lan", "enable", "--port", "65536")).rejects.toThrow("port");
   const first = await sparePort();
