@@ -680,6 +680,20 @@ export class Store {
     return run?.type === "Run" ? run : undefined;
   }
 
+  /** 按回复位置倒查，避免分页漏掉读图，也不把之后复用同一路径的图片给旧回复。 */
+  imageReadForReply(sessionId: string, replyId: string, path: string) {
+    const row = this.db.prepare(`
+      SELECT t.payload FROM items m JOIN items t
+        ON t.session_id = m.session_id AND t.turn_id = m.turn_id AND t.rowid < m.rowid
+      WHERE m.session_id = ? AND m.id = ? AND json_extract(m.payload, '$.type') = 'agentMessage'
+        AND t.status = 'completed' AND json_extract(t.payload, '$.type') = 'tool'
+        AND json_extract(t.payload, '$.kind') = 'read' AND json_array_length(t.payload, '$.locations') = 1
+        AND json_extract(t.payload, '$.locations[0].path') = ?
+      ORDER BY t.rowid DESC LIMIT 1
+    `).get(sessionId, replyId, path);
+    return row && decodeItem(JSON.parse(String(row.payload)));
+  }
+
   item(sessionId: string, id: string) {
     const row = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND id = ?").get(sessionId, id);
     return row && decodeItem(JSON.parse(String(row.payload)));

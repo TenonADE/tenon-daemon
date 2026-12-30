@@ -94,19 +94,31 @@ function outsideRoot(root: string, target: string) {
 
 async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) {
   checkCancelled(signal);
-  const { sessionId, itemId, contentIndex, offset = 0 } = command;
+  const { sessionId, itemId, replyId, offset = 0 } = command;
   let owner = core.store.session(sessionId);
   while (owner.parentSessionId) owner = core.store.session(owner.parentSessionId);
+  const directory = itemId ? undefined : core.runs.projectRoot(owner);
   let path = command.path;
   let tool: ToolItem | undefined;
-  if (itemId) {
-    const item = core.store.item(sessionId, itemId);
-    if (item?.type !== "tool" || item.status !== "completed" || path !== undefined) fail("PermissionDenied", "No completed image read");
+  // 目录外的路径只作查找键。读盘时只用工具记录里的路径和版本。
+  const source = directory && replyId && path && isAbsolute(path) && outsideRoot(directory, path)
+    ? core.store.imageReadForReply(sessionId, replyId, path) : undefined;
+  if (itemId || source) {
+    const item = source ?? core.store.item(sessionId, itemId!);
+    if (item?.type !== "tool" || item.status !== "completed" || (itemId && path !== undefined)) {
+      fail("PermissionDenied", "No completed image read");
+    }
+    let { contentIndex } = command;
+    if (source) {
+      const images = item.content.flatMap((block, i) => block.type === "ref" && imageUri(block.uri) ? [i] : []);
+      if (images.length > 1) fail("PermissionDenied", "Ambiguous image result");
+      contentIndex = images[0];
+    }
     if (contentIndex !== undefined) {
       const block = item.content[contentIndex];
       if (block?.type !== "ref" || !imageUri(block.uri)) fail("NotFound", "No embedded image");
       const storedId = stored.exec(block.uri)?.[1];
-      const bytes = storedId ? core.store.attachments.storedImage(sessionId, itemId, contentIndex, storedId) :
+      const bytes = storedId ? core.store.attachments.storedImage(sessionId, item.id, contentIndex, storedId) :
         Buffer.from(block.uri.slice(block.uri.indexOf(",") + 1), "base64");
       return imageBytes(bytes, command, signal);
     }
@@ -115,16 +127,21 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     path = item.locations[0]!.path;
   }
   if (!path || path.includes("\0")) fail("InvalidArguments", "Missing path");
+  const cwd = directory ?? core.runs.projectRoot(owner);
+  const candidate = resolve(cwd, path);
   const native = tool && trustedView(core, sessionId, tool);
-  if (native && !tool!.imageVersion) {
-    const id = tool!.id.slice(tool!.turnId.length + 1);
-    const bytes = await historicalImage(native.nativeSessionId, id, path, signal).catch(() => undefined);
+  const original = async () => {
+    if (!native || !tool) return;
+    const id = tool.id.slice(tool.turnId.length + 1);
+    const bytes = await historicalImage(native.nativeSessionId, id, tool.locations[0]!.path, signal).catch(() => undefined);
     checkCancelled(signal);
     if (bytes) return imageBytes(bytes, command, signal);
+  };
+  if (native && !tool?.imageVersion) {
+    const saved = await original();
+    if (saved) return saved;
   }
-  const cwd = core.runs.projectRoot(owner);
-  const candidate = resolve(cwd, path);
-  if (!tool && outsideRoot(cwd, candidate)) {
+  if (outsideRoot(cwd, candidate) && (!native || !tool?.imageVersion)) {
     fail("PermissionDenied", "Image outside session directory");
   }
   try {
@@ -155,6 +172,12 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
       await file.close();
     }
   } catch (error) {
+    // 临时文件被清理或覆盖时，只能找回这次调用原本返回的图片。
+    const replaced = error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "ImageChanged";
+    if (source && native && tool?.imageVersion && (replaced || (error as NodeJS.ErrnoException).code === "ENOENT")) {
+      const saved = await original();
+      if (saved) return saved;
+    }
     if (error instanceof RequestError) throw error;
     fail("NotFound", "Image unavailable");
   }
