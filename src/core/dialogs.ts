@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   canRespondToItem, unattendedDecision, type AnswerDevice, type AnswerQuestion, type ApprovalDecision, type ApprovalItem,
-  type DecideAgentApproval, type DecideRemoteApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type Request, type Runtime,
+  type DecideAgentApproval, type DecideRemoteApproval, type DecideApproval, type QuestionAnswer, type QuestionItem, type RemoteQuestionSkip, type Request, type Runtime,
 } from "@tenonade/protocol";
 import type { Approval, Question, RuntimeEvent, RuntimeSession, TurnCallbacks } from "../runtime/driver.js";
+import { response } from "../runtime/items.js";
 import { toolDiffs } from "../runtime/diff.js";
 import { requireCapability } from "../runtime/registry.js";
 import type { NewEvent, Store } from "../storage/store.js";
@@ -20,12 +21,13 @@ type Pending = {
   review?: () => void;
   remote?: ReturnType<typeof approvalFields>;
   answerDelivery?: Question["answerDelivery"];
+  steering?: boolean;
   validate?: Question["validate"];
   decodeContent?: Question["decodeContent"];
   synthetic?: boolean;
   /** 退出计划模式。开着自动批准时不代批，也不交给上级，等用户看过计划。 */
   plan?: boolean;
-  resolve: (value: QuestionAnswer | ApprovalDecision) => void;
+  resolve: (value: QuestionAnswer | RemoteQuestionSkip | ApprovalDecision) => void;
   reject: (reason: unknown) => void;
   dispose: () => void;
 };
@@ -36,7 +38,7 @@ export class Dialogs {
   private readonly pending = new Map<string, Pending>();
   private readonly submitted = new Map<string, {
     sessionId: string; item: QuestionItem; answeredOn?: AnswerDevice; request?: Request;
-    receipt?: PromiseWithResolvers<void>;
+    receipt?: PromiseWithResolvers<void>; collected?: string; skipped?: boolean;
   }>();
   readonly callbacks: TurnCallbacks;
   private readonly filter?: ReceiptFilter;
@@ -73,7 +75,7 @@ export class Dialogs {
         this.store.commit(sessionId, [{ type: "ItemAdded", item: { type: "error", status: "failed", id: randomUUID(),
           turnId, message: "UnsupportedElicitation: Declined a native request that could not be represented safely.", retryable: false } }]);
       },
-      askQuestion: async input => this.ask(input) as Promise<QuestionAnswer>,
+      askQuestion: async input => this.ask(input) as Promise<QuestionAnswer | RemoteQuestionSkip>,
     };
   }
 
@@ -93,7 +95,8 @@ export class Dialogs {
     const base = { id, turnId, prompt, parentItemId, status: "pending" as const };
     const item: ApprovalItem | QuestionItem = "secret" in input
       ? { ...base, type: "question", options: input.options, secret, multiSelect: input.multiSelect,
-          allowFreeText: input.allowFreeText, elicitation: input.elicitation }
+          allowFreeText: input.allowFreeText, elicitation: input.elicitation,
+          canSkip: input.canSkip && !secret && !input.elicitation || undefined }
       : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName, grant: input.grant,
           diffs: input.diffs ?? toolDiffs(tool) };
     const drafts: NewEvent[] = [];
@@ -112,7 +115,7 @@ export class Dialogs {
     drafts.push({ type: "ItemAdded", item });
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)));
     if (!existing) this.timeline.toolAdded(route);
-    const pending = Promise.withResolvers<QuestionAnswer | ApprovalDecision>();
+    const pending = Promise.withResolvers<QuestionAnswer | RemoteQuestionSkip | ApprovalDecision>();
     const expire = () => this.expire(id);
     signal?.addEventListener("abort", expire, { once: true });
     this.pending.set(id, { ...pending, sessionId, route, item, synthetic: input.synthetic, plan: "plan" in input && !!input.plan,
@@ -219,6 +222,7 @@ export class Dialogs {
     const { sessionId } = command;
     if (!pending || pending.sessionId !== sessionId) fail("NotPending", "Request is not pending");
     const { item } = pending;
+    if (pending.steering) fail("SessionBusy", "A message is already handling this question");
     if (!canRespondToItem(item, command) || command.type === "AnswerQuestion" && pending.validate && !pending.validate(command.answer)) {
       fail("InvalidAnswer", "Answer is not offered by this request");
     }
@@ -245,7 +249,10 @@ export class Dialogs {
     }
     const receipt = pending.answerDelivery === "steer" ? Promise.withResolvers<void>() : undefined;
     this.store.commit(sessionId, drafts.map(draft => this.timeline.redact(draft)), !receipt && request ? { request, result } : undefined);
-    if (staged) this.submitted.set(id, { sessionId, item: staged, answeredOn, receipt, request: receipt ? request : undefined });
+    if (staged && command.type === "AnswerQuestion") {
+      const collected = pending.answerDelivery === "collect" ? response(staged.options, command.answer).join(", ") : undefined;
+      this.submitted.set(id, { sessionId, item: staged, answeredOn, receipt, request: receipt ? request : undefined, collected });
+    }
     if (item.type === "question" && item.secret && command.type === "AnswerQuestion") {
       const { mcpContent } = command.answer;
       const native = mcpContent && pending.decodeContent?.(mcpContent);
@@ -258,6 +265,53 @@ export class Dialogs {
     this.changed();
     pending.resolve(command.type === "DecideApproval" ? command.decision : command.answer);
     if (receipt) return receipt.promise.then(() => result, () => fail("SteerUnconfirmed", "Answer delivery not confirmed"));
+    return result;
+  }
+
+  /** 只占用发送时看到的本会话问题。阻塞式问题在输入入队后释放，异步的要等回显。 */
+  async steer(sessionId: string, ids: string[], text: string, deliver: (input: string, queued: () => void) => Promise<void>) {
+    const held = ids.flatMap(id => {
+      const p = this.pending.get(id);
+      return p?.sessionId === sessionId && !p.steering && p.item.type === "question" && p.item.canSkip ? [p] : [];
+    });
+    // Codex 的同批异步提问要一次交付。已经答过的内容仍只留在原题，不重复写进聊天消息。
+    const lines = [...this.submitted.values()].flatMap(({ item, collected }) =>
+      collected && held.some(p => p.item.parentItemId === item.parentItemId) ? [collected] : []);
+    const release = (queued: boolean) => {
+      for (const p of held) {
+        if (this.pending.has(p.item.id) && (!queued || !p.answerDelivery)) this.skip(sessionId, p.item.id);
+      }
+    };
+    for (const p of held) p.steering = true;
+    try {
+      await deliver([...lines, text].join("\n"), () => release(true));
+      release(false);
+    } finally {
+      for (const p of held) p.steering = false;
+    }
+  }
+
+  skip(sessionId: string, id: string, request?: Request) {
+    const pending = this.pending.get(id);
+    if (!pending || pending.sessionId !== sessionId) fail("NotPending", "Question is not pending");
+    const { item } = pending;
+    if (request && pending.steering) fail("SessionBusy", "A message is already handling this question");
+    if (item.type !== "question" || !item.canSkip) fail("InvalidAnswer", "Cannot skip this request");
+    const result = { type: "Ok" as const };
+    // 单点跳过异步问题时，和普通回答一样等通知送达后再确认。插话已经送达，不重复通知。
+    const receipt = request && pending.answerDelivery ? Promise.withResolvers<void>() : undefined;
+    if (pending.answerDelivery) {
+      this.submitted.set(id, { sessionId, item, request, receipt, skipped: true });
+      if (!request) this.finishAnswers(item.parentItemId, true);
+    } else {
+      this.store.commit(sessionId, [this.timeline.redact({ type: "ItemUpdated", item: { ...item, status: "expired", skipped: true } })],
+        request && { request, result });
+    }
+    pending.dispose();
+    this.pending.delete(id);
+    this.changed();
+    pending.resolve({ type: "questionSkipped", byMessage: !request });
+    if (receipt) return receipt.promise.then(() => result, () => fail("SteerUnconfirmed", "Skip delivery not confirmed"));
     return result;
   }
 
@@ -276,20 +330,25 @@ export class Dialogs {
   }
 
   closeTool(parentItemId: string, completed: boolean) {
+    this.finishAnswers(parentItemId, completed);
+    for (const [id, { item }] of this.pending) if (item.parentItemId === parentItemId) this.expire(id);
+  }
+
+  private finishAnswers(parentItemId: string, completed: boolean) {
     // 同批题目只发一次插话。断线或取消保留提交内容，不把它算作已回答。
     const batch = [...this.submitted.values()].filter(entry => entry.item.parentItemId === parentItemId);
     const last = batch.at(-1);
     if (last) {
-      const confirmed = completed && !!last.receipt;
-      const drafts = batch.map(({ item, answeredOn }): NewEvent => this.timeline.redact({ type: "ItemUpdated", item: confirmed
-        ? { ...item, submission: undefined, status: "answered", answeredOn, answer: item.submission?.answer }
-        : { ...item, status: "expired" } }));
+      const confirmed = completed && (!!last.receipt || last.skipped);
+      const drafts = batch.map(({ item, answeredOn, skipped }): NewEvent => this.timeline.redact({ type: "ItemUpdated", item:
+        !confirmed ? { ...item, status: "expired" } : skipped
+          ? { ...item, status: "expired", skipped: true }
+          : { ...item, submission: undefined, status: "answered", answeredOn, answer: item.submission?.answer } }));
       this.store.commit(last.sessionId, drafts, confirmed && last.request ? { request: last.request, result: { type: "Ok" } } : undefined);
       for (const { item } of batch) this.submitted.delete(item.id);
-      if (confirmed) last.receipt!.resolve();
+      if (confirmed) last.receipt?.resolve();
       else last.receipt?.reject();
     }
-    for (const [id, { item }] of this.pending) if (item.parentItemId === parentItemId) this.expire(id);
   }
 
   // 父轮完成后只保留仍在观察的原生子会话，回答不能误投到下一轮。

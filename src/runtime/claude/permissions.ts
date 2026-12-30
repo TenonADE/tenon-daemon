@@ -74,8 +74,12 @@ export async function requestTool(
       const reply = await withSignal(signal, () => callbacks.askQuestion({
         tool, route, signal, prompt: item.question, options, multiSelect: Boolean(item.multiSelect),
         allowFreeText: !options.length || (item.allowFreeText ?? item.isOther ?? true),
-        secret: Boolean(item.secret ?? item.isSecret),
+        secret: Boolean(item.secret ?? item.isSecret), canSkip: true,
       }));
+      if ("type" in reply) {
+        if (answers.size) break;
+        return { behavior: "deny", toolUseID, message: "The user skipped this question. No option was selected." };
+      }
       answers.set(item.question, response(options, reply).join(", "));
     }
     return { behavior: "allow", toolUseID, updatedInput: { ...input, answers: Object.fromEntries(answers) } };

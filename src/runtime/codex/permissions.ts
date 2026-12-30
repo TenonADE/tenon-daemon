@@ -112,9 +112,10 @@ export async function ask(
     const options = choices(q.options);
     const reply = await callbacks.askQuestion({
       answerDelivery: nonBlocking ? index === questions.length - 1 ? "steer" : "collect" : undefined,
-      route, signal, tool, prompt: idOf(nonBlocking ? q.title : q.question), options,
+      route, signal, tool, canSkip: true, prompt: idOf(nonBlocking ? q.title : q.question), options,
       multiSelect: q.multiSelect === true, allowFreeText: nonBlocking || q.isOther === true || !options.length, secret: q.isSecret === true,
     });
+    if ("type" in reply) return nonBlocking ? { answers, skip: reply } : { answers };
     answers[id] = { answers: response(options, reply) };
   }
   return { answers };

@@ -227,8 +227,10 @@ class RemoteSession implements RuntimeSession {
     this.command.config = config;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
-    await this.input({ type: "steer", turnId, text, images }, signal);
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
+    const delivery = this.input({ type: "steer", turnId, text, images }, signal);
+    queued?.();
+    await delivery;
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
@@ -254,7 +256,7 @@ class RemoteSession implements RuntimeSession {
     }
     if (request.type === "question") {
       const answer = await callbacks!.askQuestion({ ...request, route, signal, tool: tool!, synthetic, answerDelivery });
-      return { type: "question", answer };
+      return "type" in answer ? answer : { type: "question", answer };
     }
     const { sessionId, runId, tools } = this.command;
     try {

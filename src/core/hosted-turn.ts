@@ -80,7 +80,8 @@ export class HostedTurn {
       plan: "plan" in input && input.plan ? { ...input.plan, turnId } : undefined,
       request: "secret" in input
         ? { ...base, type: "question", secret: input.secret, options: input.options, allowFreeText: input.allowFreeText,
-          multiSelect: input.multiSelect, elicitation: input.elicitation }
+          multiSelect: input.multiSelect, elicitation: input.elicitation,
+          canSkip: input.canSkip && !input.secret && !input.elicitation || undefined }
         : { ...base, type: "approval", options: input.options, mcpServerName: input.mcpServerName,
           diffs: input.diffs, grant: input.grant } };
     // 回调不能分段。改动正文放不下时按条目的截断规则只留路径和计数，避免断开整个 Run。
@@ -153,6 +154,7 @@ export class HostedTurn {
       },
       askQuestion: async input => {
         const result = await this.dialog(input);
+        if (result.type === "questionSkipped") return result;
         if (result.type !== "question") fail("InvalidCallback", "Expected answer");
         return result.answer;
       },

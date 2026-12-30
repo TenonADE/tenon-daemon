@@ -311,10 +311,11 @@ class PiSession implements RuntimeSession {
       return;
     }
     const result = callbacks.askQuestion({
-      tool: parent, signal, prompt, options, multiSelect: false,
+      tool: parent, signal, prompt, options, multiSelect: false, canSkip: true,
       allowFreeText: method === "input" || method === "editor", secret: frame.secret === true,
     });
     void untilAbort(result, signal).then(answer => {
+      if ("type" in answer) return { cancelled: true };
       const selected = options.find(option => option.id === answer.selected[0]);
       return method === "confirm" ? { confirmed: selected === options[0] } : { value: selected?.label ?? answer.text };
     }, () => ({ cancelled: true })).then(reply => {
@@ -405,7 +406,7 @@ class PiSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
     signal.throwIfAborted();
     const encoded = await this.images(images, signal);
     if (this.current(turnId).cancelled) fail("TurnNotActive", "Pi turn is stopping");
@@ -414,6 +415,7 @@ class PiSession implements RuntimeSession {
     try {
       const result = await untilAbort(this.rpc.request("steer", { message: text, images: encoded }), signal);
       if (result.disposition === "handled") fail("SteerHandled", "Pi steer consumed by input handler");
+      queued?.();
       if (!await untilAbort(message.receipt.promise, signal)) throw new Error("Pi steer was not delivered");
     } catch (error) {
       // Pi 在调用输入处理器和入队之前拒绝扩展命令。其他扩展错误不能证明输入未被消费。

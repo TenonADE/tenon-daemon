@@ -219,6 +219,8 @@ tenon send "$SESSION_ID" "使用默认设置" --reset-config
 
 - 新建时省略模型和选项沿用原生设置。权限没选过的定为 `auto`，不支持就用 `approval-required`，只有一档的用那一档，例如 Pi 是 `full-access`，并写回会话配置。旧会话在下次发送时补上。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`，权限回到默认档。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
+- 协商 `questionSkipping` 后，用户可以发送 `SkipQuestion { sessionId, questionId }` 跳过带 `canSkip` 的原生问题和统一提问卡。`SendTurn` 和 `SteerTurn` 的 `skipQuestions` 只带提交时看到的本对话问题 ID。密文、审批、MCP 表单和网址不接受跳过。未协商时保留原来的回答方式。
+- Codex 同步提问只回传已答项，异步提问等插话回显。Claude 只结束这次提问工具，Pi 取消扩展提问。点“跳过”时用原生回调或 Tenon 事件告知没有选择，直接发送时不重复通知。处理完的原生条目标记 `expired` 和 `skipped: true`，旧版也能清除待办。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - `daemon stop --if-idle` 经本机连接发 `StopDaemon`。Windows 确认中断后也用这个请求，带上目标进程号，由后台完成清理。其他平台的 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
@@ -571,7 +573,7 @@ tenon instructions set --base off
 另协商 `questionCards` 后，以上命令可独立读写 `instructions.questionCards`，如 `SetInstructionSettings { questionCards: true }`。未传入的开关保持原值。提问卡的展示和作答仍需 `questionBatches`。
 
 - 普通对话和 Super Agent 主对话默认关闭提问卡。开启后独立于基础说明和委派工具，需 Runtime 支持会话级 MCP。改动在新建或下一轮载入时生效，不打断当前轮。关闭后恢复原生提问，已送入上下文的说明仍按下述规则计入，待答卡仍可回答或跳过。
-- 任务回执和话题交回照常排队、插话或唤醒主对话，不替用户回答或跳过卡片。回执照常记录送达。已有待答卡时再次提问报 `SessionBusy`，只有用户发消息或作答才结算卡片。
+- 任务回执和话题交回照常排队、插话或唤醒主对话，不替用户回答或跳过卡片。回执照常记录送达。已有待答卡时再次提问报 `SessionBusy`，只有用户发消息、作答或点“跳过”才结算卡片。
 
 每个 Tenon 会话按固定顺序取以下各层，`injections` 逐层列出：
 

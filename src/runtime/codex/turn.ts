@@ -2,6 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
+import { skippedQuestion } from "../../core/history.js";
 import { fail, notDelivered, RequestError } from "../../core/errors.js";
 import type { RemoteHost, RuntimeEvent, RuntimeImage, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { CancelDeadline } from "../cancel.js";
@@ -96,9 +97,9 @@ export class CodexTurn {
     else this.controller.enqueue(message);
   }
 
-  async steer(text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+  async steer(text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
     const expectedTurnId = await untilAbort(this.started, signal);
-    return this.steerInput(this.threadId, expectedTurnId, text, signal, images);
+    return this.steerInput(this.threadId, expectedTurnId, text, signal, images, queued);
   }
 
   // 父轮结束后，转入后台的子线程仍能接收回答。
@@ -106,7 +107,7 @@ export class CodexTurn {
     return !this.ended || this.keepsChildren && this.children.running(threadId);
   }
 
-  private async steerInput(threadId: string, expectedTurnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+  private async steerInput(threadId: string, expectedTurnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
     if (!this.open(threadId) || this.deadline.requested) fail("TurnNotActive", "Codex turn ended");
     // 用户消息可能比 RPC 响应先到。只认本次输入的 clientId。
     const clientUserMessageId = randomUUID();
@@ -119,6 +120,7 @@ export class CodexTurn {
         threadId, expectedTurnId, clientUserMessageId, input: await input(text, images, this.host),
       }).catch(steerError), signal);
       if (result.turnId !== expectedTurnId) throw new Error("Unexpected Codex steer turn ID");
+      queued?.();
       // RPC 只表示入队。原生轮次可能一直不再输出，单独限制回显等待，不中断轮次。
       timer = setTimeout(() => receipt.reject(new RequestError({
         type: "CommandError", code: "SteerUnconfirmed", message: "Codex steer echo timed out",
@@ -209,7 +211,11 @@ export class CodexTurn {
     void ask(item.questions, call, this.callbacks, signal, lane.route, true).then(result => {
       const thread = idOf(params.threadId);
       if (!this.open(thread) || signal.aborted) return;
-      const text = Object.values(result.answers).map(answer => answer.answers.join(", ")).join("\n");
+      // 普通插话已带上本批已答内容，只结算这张卡。单点跳过时通知仍在等输入的原生轮次。
+      if (result.skip?.byMessage) return this.answered({ ...params, itemId });
+      const lines = Object.values(result.answers).map(answer => answer.answers.join(", "));
+      if (result.skip) lines.push(skippedQuestion);
+      const text = lines.join("\n");
       const send = () => this.steerInput(thread, idOf(params.turnId), text, signal);
       // 明确拒绝才补发一次。主线程和子线程都要等对应的用户消息回显。
       const delivery = send().catch(error => {

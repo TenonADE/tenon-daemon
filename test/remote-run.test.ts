@@ -297,6 +297,23 @@ it.skipIf(!relayBuilt)("从 relay 切到直连时，进行中的 Run 留在原�
   await wait(async () => expect(closed).toHaveBeenCalledOnce());
 }, 10_000);
 
+it("远端普通问题可以跳过，远端 Run 仍能继续", async () => {
+  const { create, send, snap, done, driver, client } = await setup();
+  const { id: sessionId } = await create();
+  await send(sessionId, "ask");
+  const question = await vi.waitFor(async () => {
+    const item = (await snap(sessionId)).items.find(i => i.type === "question");
+    if (!item?.canSkip) throw new Error("Missing question");
+    return item;
+  });
+  await client.request({ type: "SkipQuestion", sessionId, questionId: question.id });
+  await done(sessionId);
+  await send(sessionId, "next");
+  await done(sessionId, 2);
+  expect(driver.replies).toEqual(["skipped"]);
+  expect(driver.started).toHaveLength(1);
+});
+
 it("A 处理远端审批、密文问答和无人值守，授权关闭后不能开启", async () => {
   const { create, send, snap, done, driver, client, grant } = await setup();
   const { id: sessionId } = await create();
@@ -313,6 +330,7 @@ it("A 处理远端审批、密文问答和无人值守，授权关闭后不能�
     expect(item?.status).toBe("pending");
     return item!;
   });
+  await expect(client.request({ type: "SkipQuestion", sessionId, questionId: question.id })).rejects.toThrow();
   const text = "secret-answer";
   await client.request({ type: "AnswerQuestion", sessionId, questionId: question.id, answer: { text, selected: [] } });
   await done(sessionId, 3);
