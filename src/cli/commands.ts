@@ -383,13 +383,20 @@ export function program() {
     });
   }
   const create = session.command("create").option("--project <id>", "Omit for a Domo or a private workspace").requiredOption("--runtime <id>")
+    .option("--worktree", "Start in a new Git worktree")
+    .option("--base-branch <name>", "Local starting branch for --worktree (default: current commit)")
+    .option("--branch <name>", "Create a branch in the new worktree (default: detached)")
     .addOption(new Option("--can-delegate <boolean>").choices(["true", "false"]))
     .option("--unattended", "Auto-approve one-time or session permissions, including in child sessions")
     .option("--no-delegation-tools", "Skip delegation tools");
   bindingOptions(configurable(create).addOption(remoteOption())).option("--title <text>").action(args => {
+    if (args.worktree && !args.project || !args.worktree && (args.baseBranch || args.branch)) {
+      throw new Error("Use --project and --worktree together for a new worktree");
+    }
     const remote = remoteTarget(args.peer);
     return withClient(client => client.request({
       type: "CreateSession", projectId: args.project, runtimeId: args.runtime, config: selection(args), remote, title: args.title,
+      ...(args.worktree && { worktree: { baseBranch: args.baseBranch, branchName: args.branch?.trim() || undefined } }),
       ...((args.plugin || args.managedProject || args.remoteProject) && { plugins: bindings(args) }),
       unattended: args.unattended, canDelegate: args.canDelegate !== "false", delegationTools: args.delegationTools,
     }));

@@ -49,13 +49,13 @@ async function repositories(path: string, relative = ".", found: string[] = []) 
 export function workspaceInfo(record: WorkspaceRecord): DelegationWorkspace {
   const repositories = (record.repositories ?? ["."]) as DelegationWorkspace["repositories"];
   return { path: record.path, repositories,
-    notice: "Detached worktrees. Uncommitted changes were not copied. Install dependencies as needed. Save commits on a branch."
+    notice: "Git worktrees. Uncommitted changes were not copied. Install dependencies as needed. Save commits on a branch."
       + (repositories.includes(".") ? "" : " Files outside repositories were not copied.") };
 }
 
 export async function createWorkspace(
   store: WorkspaceStore, project: Project, baseCommit?: string, root = join(paths().data, "workspaces"),
-  parent?: WorkspaceRecord,
+  parent?: WorkspaceRecord, commits = new Map<string, string>(),
 ): Promise<WorkspaceRecord> {
   if (baseCommit) await resolveBase(project.path, { type: "Commit", value: baseCommit });
   const id = randomUUID();
@@ -64,7 +64,9 @@ export async function createWorkspace(
     fail("WorkspaceUnavailable", "Workspaces must be outside the original project");
   }
   // 工作区内再次派活时沿用清单，从各仓当前 HEAD 检出，不能退回原项目的提交。
-  const repos = parent ? parent.repositories ?? ["."] : await repositories(project.path)
+  // 明确选中的起点已经校验过根仓，.git 文件也有效。扫描途中仍跳过其他工作树。
+  const gitFile = baseCommit && lstatSync(join(project.path, ".git"), { throwIfNoEntry: false })?.isFile();
+  const repos = parent ? parent.repositories ?? ["."] : gitFile ? ["."] : await repositories(project.path)
     .catch(() => fail("WorkspaceUnavailable", "Could not scan project repositories"));
   if (!repos.length) fail("WorkspaceUnavailable", "No independent Git repository found in the project");
   if (baseCommit && repos[0] !== ".") fail("WorkspaceUnavailable", "Git project root is unavailable");
@@ -80,7 +82,6 @@ export async function createWorkspace(
     fail("WorkspaceUnavailable", "Could not prepare the workspace directory");
   }
   const empty: string[] = [];
-  const commits = new Map<string, string>();
   try {
     for (const name of repos) {
       if (name.split(sep).includes("..") || name.startsWith(sep)) throw new Error("Invalid repository path");

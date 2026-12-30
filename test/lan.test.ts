@@ -1028,7 +1028,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "ListDelegationTargets", "ListRemoteProjects", "ListPlugins", "ListPartners"],
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
-      "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
+      "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListWorktreeBranches", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
       "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion", "SkipQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
       "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",
@@ -1039,6 +1039,8 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   } satisfies Record<string, Command["type"][]>;
   const schema = JSON.parse(readFileSync("../protocol/schema/v1/commands.schema.json", "utf8"));
   expect(Object.values(access).flat().sort()).toEqual(schema.oneOf.map(({ $ref }: { $ref: string }) => basename($ref)).sort());
+  expect(await user.call({ type: "ListWorktreeBranches", projectId: "unregistered" }))
+    .toMatchObject({ type: "Error", error: { code: "ProjectNotFound" } });
   const negotiated = ["GetDirectAssist", "SetDirectAssist", "GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay"];
   // 配对用户只能切换内置插件。
   for (const command of [...local, { type: "SetPluginEnabled", pluginId: "probe", enabled: true } as const]) {
