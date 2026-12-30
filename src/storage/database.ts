@@ -42,6 +42,15 @@ const workbench = `
     due_date TEXT, note_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL, completed_at INTEGER
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, site TEXT, author TEXT,
+    published_date TEXT, summary TEXT, cover_path TEXT, image_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+    file_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS note_projects (
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
+    project_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (note_id, device_id, project_id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS workbench_sessions (
     kind TEXT NOT NULL, resource_id TEXT NOT NULL, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
     title TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (kind, resource_id, device_id, session_id)

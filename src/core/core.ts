@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { Notes } from "./notes.js";
 import { changeTodo, notifyTodo, startTodo } from "./todos.js";
 import { deleteArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
@@ -10,7 +11,7 @@ import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, DeleteSession, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionDeleted, SessionItem,
   ProjectSettings, ProjectAvatarCandidate, ProjectAvatar, DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
-  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, TodoSummary, Turn, UpdateSession, UserMessageItem,
+  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, NoteSummary, TodoSummary, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { createDirectory, prepareProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
@@ -87,6 +88,7 @@ type Launch = { command: Delegate; controller: AbortController; result: Promise<
 
 export class Core {
   readonly runs: Runs;
+  readonly notes: Notes;
   readonly plugins: PluginHost;
   readonly links: Delegations;
   readonly approvals: Approvals;
@@ -120,6 +122,7 @@ export class Core {
     peers?: PeerManager,
     builtins?: string,
   ) {
+    this.notes = new Notes(this, dirname(config), logger);
     this.plugins = new PluginHost(dirname(config), logger, (source, id) => {
       switch (source) {
         case "project": return this.runs.projects().some(project => project.id === id && project.kind !== "scratch");
@@ -240,7 +243,8 @@ export class Core {
       command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
     if (input?.resourceReferences?.some(ref => ref.pluginId === workbench.id) ||
         command.type === "ReadArtifactFile" && command.source !== "file" ||
-        ["ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
+        ["ListNotes", "GetNote", "FetchNote", "SaveNote", "UpdateNote", "DeleteNote",
+          "ListTodos", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
       this.plugins.requireWorkbench();
     }
     switch (command.type) {
@@ -328,6 +332,8 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
+      case "ListNotes": return this.store.workbench.listNotes(requestId, command.cursor);
+      case "GetNote": return { type: "NoteDetailResult", note: this.notes.detail(command.noteId) };
       case "ListTodos": return this.store.workbench.list(requestId, command.cursor);
       case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
       case "GetArtifact": return { type: "ArtifactDetailResult", artifact: this.store.artifacts.detail(command.artifactId) };
@@ -351,6 +357,9 @@ export class Core {
     }
     const previous = this.store.receipt(request);
     if (previous) {
+      if (command.type === "SaveNote" && previous.type === "NoteResult") {
+        return { type: "NoteResult", note: this.store.workbench.findNote(command.noteId) ?? previous.note };
+      }
       if (command.type === "CreateTodo" && previous.type === "TodoResult") {
         return { type: "TodoResult", todo: this.store.workbench.find(command.todoId) ?? previous.todo };
       }
@@ -384,6 +393,8 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "FetchNote": return this.notes.fetch(command, signal);
+      case "SaveNote": case "UpdateNote": case "DeleteNote": return this.notes.change(command, request);
       case "CreateTodo": case "UpdateTodo": case "DeleteTodo": return changeTodo(this, request, command);
       case "CreateDirectory": {
         // 换连接重试同一个请求时，复用首次创建的结果。另一次同名创建仍然报错。
@@ -871,11 +882,14 @@ export class Core {
         ...(resourceReferences && { resourceReferences }), ...(partners && { partners }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
+      let notes: NoteSummary[] = [];
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
+        if (!sender && resourceReferences) notes = this.notes.used(session, resourceReferences);
         if (request) this.store.steering(request, false);
         if (sender) this.store.work.markAgent(sessionId, id);
         persist?.();
       });
+      for (const note of notes) this.notes.notify(note);
       return result;
     } catch (error) {
       const handled = error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "SteerHandled";
@@ -1434,6 +1448,10 @@ export class Core {
         if (tools) hints.add("Use read_artifact as needed.");
         return { pluginId, kind, artifactId: id, title };
       }
+      if (kind === "note") {
+        if (tools) hints.add("Use read_note as needed.");
+        return { pluginId, kind, noteId: id, title };
+      }
       if (kind === "todo" && ref.start && started) {
         hints.add("Work on this todo now. When actually done, mark it completed with update_todo.");
         return { pluginId, kind, todoId: id, title: started.title, description: started.description, note: started.note, start: true };
@@ -1603,9 +1621,11 @@ export class Core {
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
         // 从插话排到下一轮的回答和会话间的消息，重试时仍按原命令返回 Ok。
         const result = request && request.command.type !== "SendTurn" ? { type: "Ok" as const } : turn;
+        let notes: NoteSummary[] = [];
         this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
           if (todo) startTodo(this, todo, latest);
+          if (byUser && turn.resourceReferences) notes = this.notes.used(latest, turn.resourceReferences, turn.id);
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
           if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
@@ -1613,6 +1633,7 @@ export class Core {
           persist?.();
         });
         if (todo) notifyTodo(this, todo);
+        for (const note of notes) this.notes.notify(note);
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
           : sender ? this.incoming(session, live, sender, text)
@@ -2109,6 +2130,7 @@ export class Core {
   async close() {
     clearInterval(this.iconRefresh);
     this.shutdown.abort();
+    this.notes.close();
     await Promise.allSettled([this.suggestions.close(), this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
       ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);

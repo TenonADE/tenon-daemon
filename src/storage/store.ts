@@ -11,7 +11,7 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type TodoUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
+  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -103,7 +103,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; todos: [TodoUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; todos: [TodoUpdated]; notes: [NoteUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -808,6 +808,9 @@ export class Store {
   // 密文问题只能核对会话和题目 ID。回执不保存答案、摘要或可离线猜测的散列。
   // 头像只留内容标识，换掉的图片不会留在回执里。
   commandKey(command: Command) {
+    if ((command.type === "SaveNote" || command.type === "UpdateNote") && command.markdown !== undefined) {
+      return JSON.stringify({ ...command, markdown: hash("sha256", command.markdown) });
+    }
     if (command.type === "SetSuperAgentSettings" && command.avatar?.type === "image") {
       return JSON.stringify({ ...command, avatar: { type: "image", id: hash("sha256", command.avatar.data) } });
     }

@@ -45,9 +45,9 @@ export function systemProxy(env: NodeJS.ProcessEnv): Record<string, string> | un
 }
 
 /** 请求这个主机要用的 HTTP 代理，来源和 Agent CLI 相同。返回 undefined 时直连，包括只有 SOCKS 或地址写错。 */
-function proxyFor(host: string) {
+function proxyFor(host: string, secure: boolean) {
   const env = hasProxy(process.env) ? process.env : systemProxy(process.env) ?? {};
-  const value = env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY;
+  const value = (secure ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY) || env.all_proxy || env.ALL_PROXY;
   if (!value) return;
   const proxy = value.includes("://") ? value : "http://" + value;
   if (!/^https?:/i.test(proxy) || !URL.canParse(proxy)) return;
@@ -56,7 +56,7 @@ function proxyFor(host: string) {
   if (!direct) return new URL(proxy);
 }
 
-/** 让代理接通目标主机的 443 端口。不用 Node 的 proxyEnv：它等代理应答时不能中止，报错里还有代理地址。 */
+/** 让代理接通目标主机的端口。不用 Node 的 proxyEnv：它等代理应答时不能中止，报错里还有代理地址。 */
 function openTunnel(proxy: URL, host: string, signal: AbortSignal) {
   const { protocol, username, password } = proxy;
   const login = username || password ? Buffer.from(decodeURIComponent(`${username}:${password}`)).toString("base64") : undefined;
@@ -65,8 +65,8 @@ function openTunnel(proxy: URL, host: string, signal: AbortSignal) {
     // 不指定 servername 时，Node 会用 Host 头里的目标主机校验代理的证书。
     const servername = isIP(proxy.hostname) ? "" : proxy.hostname;
     (protocol === "https:" ? https : http).request(proxy, {
-      method: "CONNECT", path: host + ":443", agent: false, signal, servername,
-      headers: { Host: host + ":443", ...(login && { "Proxy-Authorization": "Basic " + login }) },
+      method: "CONNECT", path: host, agent: false, signal, servername,
+      headers: { Host: host, ...(login && { "Proxy-Authorization": "Basic " + login }) },
     }).on("connect", (response, socket) => {
       if (response.statusCode === 200) return resolve(socket);
       socket.destroy();
@@ -75,15 +75,17 @@ function openTunnel(proxy: URL, host: string, signal: AbortSignal) {
   });
 }
 
-type Init = { signal: AbortSignal; method?: string; headers?: Record<string, string>; body?: string; redirect?: "error" };
+type Init = { signal: AbortSignal; method?: string; headers?: Record<string, string>; body?: string; redirect?: "error" | "manual" };
 
 /**
- * 请求固定的 https 地址，有代理时经 CONNECT 隧道，代理只看得到主机名。没有代理时就是 fetch。
+ * 有代理时经 CONNECT 隧道访问指定端口。没有代理时就是 fetch。
  * 走代理时不跟随跳转，3xx 原样返回。出错时只留错误码，不带出代理的地址。
  */
 export async function proxyFetch(url: string, init: Init): Promise<Response> {
-  const { hostname } = new URL(url);
-  const proxy = proxyFor(hostname);
+  const { hostname, protocol, port } = new URL(url);
+  const secure = protocol === "https:";
+  const defaultPort = secure ? 443 : 80;
+  const proxy = proxyFor(hostname, secure);
   if (!proxy) return fetch(url, init);
   const { signal, method, headers, body } = init;
   const failure = (error: unknown) => {
@@ -94,11 +96,19 @@ export async function proxyFetch(url: string, init: Init): Promise<Response> {
     try { yield* response; } catch (error) { throw failure(error); }
   }
   try {
-    const socket = await openTunnel(proxy, hostname, signal);
+    const socket = await openTunnel(proxy, hostname + ":" + (port || defaultPort), signal);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const createConnection = () => connect({ socket, servername: hostname });
-      https.request(url, { createConnection, defaultPort: 443, method, headers, signal }, resolve).on("error", reject).end(body);
+      const createConnection = () => secure ? connect({ socket, servername: hostname }) : socket;
+      (secure ? https : http).request(url, { createConnection, defaultPort, method, headers, signal }, resolve).on("error", reject).end(body);
     });
-    return new Response(ReadableStream.from(read(response)) as BodyInit, { status: response.statusCode });
+    const status = response.statusCode!;
+    const stream = [204, 205, 304].includes(status) ? null : ReadableStream.from(read(response)) as BodyInit;
+    if (!stream) response.resume();
+    const responseHeaders = new Headers();
+    for (const name of ["location", "content-type"] as const) {
+      const value = response.headers[name];
+      if (value) responseHeaders.set(name, value);
+    }
+    return new Response(stream, { status, headers: responseHeaders });
   } catch (error) { throw failure(error); }
 }

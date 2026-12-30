@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type ArtifactUpdated, type TodoUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
+  type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -66,9 +66,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
   }
-  const pendingResources = new Map<string, ArtifactUpdated | TodoUpdated>();
+  const pendingResources = new Map<string, ArtifactUpdated | TodoUpdated | NoteUpdated>();
   function artifactChanged(update: ArtifactUpdated) {
     pendingResources.set("artifact:" + update.artifactId, update);
+    flushPeers();
+  }
+  function noteChanged(update: NoteUpdated) {
+    pendingResources.set("note:" + update.noteId, update);
     flushPeers();
   }
   function todoChanged(update: TodoUpdated) {
@@ -165,6 +169,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     peers.off("device", deviceChanged);
     core.store.lists.off("artifacts", artifactChanged);
     core.store.lists.off("todos", todoChanged);
+    core.store.lists.off("notes", noteChanged);
     core.store.lists.off("partners", partnersChanged);
     core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
@@ -481,7 +486,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
       if (features.artifacts) core.store.lists.on("artifacts", artifactChanged);
-      if (features.workbench) core.store.lists.on("todos", todoChanged);
+      if (features.workbench) {
+        core.store.lists.on("todos", todoChanged);
+        core.store.lists.on("notes", noteChanged);
+      }
       if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
       if (features.sessionDeletion && !mcp) core.store.lists.on("deleted", sessionsDeleted);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });

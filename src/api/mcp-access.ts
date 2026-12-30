@@ -6,6 +6,7 @@ import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { readPartners } from "../paths.js";
+import { noteTool } from "../core/notes.js";
 import { todoTool } from "../core/todos.js";
 import { artifactTool } from "../core/artifacts.js";
 import { workbench } from "../plugins/workbench.js";
@@ -39,6 +40,8 @@ async function callTool(core: Core, session: Session, tools: PluginManifest[], c
     if (manifest === workbench) {
       const result = ["create_todos", "list_todos", "update_todo"].includes(tool.name)
         ? todoTool(core, session, tool.name, command.arguments)
+        : ["save_note", "list_notes", "read_note"].includes(tool.name)
+        ? await noteTool(core, session, tool.name, command.arguments, signal)
         : await artifactTool(core, session.id, tool.name, command.arguments, signal);
       return { type: "PluginToolResult", text: JSON.stringify(result) } satisfies PluginToolResult;
     }

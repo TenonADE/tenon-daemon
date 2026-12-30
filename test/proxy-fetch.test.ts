@@ -121,6 +121,18 @@ function calls() {
   };
 }
 
+it("笔记抓取通过 HTTP 代理连接指定端口，并保留下一跳地址", async () => {
+  const server = createProxy((_request, response) => response.writeHead(302, { Location: "/article", "Content-Type": "text/html; charset=gbk" }).end());
+  const { port, connects } = await proxy(await listen(server));
+  vi.stubEnv("HTTP_PROXY", "http://127.0.0.1:" + port);
+  const response = await proxyFetch("http://example.org:8080/", { signal: signal(), redirect: "manual" });
+  expect(response.status).toBe(302);
+  expect(response.headers.get("location")).toBe("/article");
+  expect(response.headers.get("content-type")).toBe("text/html; charset=gbk");
+  await response.body?.cancel();
+  expect(connects).toEqual(["example.org:8080"]);
+});
+
 it("SDK 下载、版本查询和 Cursor 额度都经过系统代理的隧道，关掉开关后直连", async () => {
   const { port, seen } = await site();
   const { port: proxyPort, connects, bytes } = await proxy(port);

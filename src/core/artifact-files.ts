@@ -1,6 +1,6 @@
 import { constants, readFileSync } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { dirname, extname, join, resolve, win32 } from "node:path";
+import { basename, dirname, extname, join, resolve, win32 } from "node:path";
 import type { ArtifactFileData, ReadArtifactFile } from "@tenonade/protocol";
 import { paths } from "../paths.js";
 import { inside } from "../plugins/install.js";
@@ -136,8 +136,12 @@ export async function readArtifactFile(core: Core, command: ReadArtifactFile): P
     return { type: "ArtifactFileData", version: sha256, size, offset, mimeType, data: bytes.toString("base64") };
   }
   checkArtifactPath(path);
-  if (!command.sessionId) fail("InvalidArguments", "Expected session ID");
-  const root = artifactDirectory(core, { sessionId: command.sessionId, projectId: command.projectId });
-  const { bytes, size, version } = await readLocalFile(root, path, { offset, expected: command.version, limit: attachmentChunk });
+  const note = command.source === "note";
+  if (!note && !command.sessionId) fail("InvalidArguments", "Expected session ID");
+  const root = note ? core.notes.imageRoot(path, command.noteId, command.draftId)
+    : artifactDirectory(core, { sessionId: command.sessionId!, projectId: command.projectId });
+  const { bytes, size, version } = await readLocalFile(root, note ? basename(path) : path, {
+    offset, expected: command.version, limit: attachmentChunk, fixedRoot: note,
+  });
   return { type: "ArtifactFileData", version, size, offset, mimeType: artifactMimeType(path), data: bytes.toString("base64") };
 }

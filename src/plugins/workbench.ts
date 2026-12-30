@@ -60,5 +60,22 @@ export const workbench: PluginManifest = {
         properties: { todoId: id, title, status, description: nullable(description), projectId: nullable(id),
           quadrant: nullable(quadrant), dueDate: nullable(dueDate), noteId: nullable(id) } },
     },
+    {
+      name: "save_note",
+      description: "Only when asked to save. Supply markdown or a URL to fetch locally. projectId: current, an ID, or omit for global.",
+      inputSchema: { type: "object", additionalProperties: false,
+        properties: { title, markdown: { ...text, maxLength: 131072 }, url: path, projectId: id } },
+    },
+    {
+      name: "list_notes",
+      description: "Find notes by title or project.",
+      inputSchema: { type: "object", additionalProperties: false, properties: { query: text, projectId: id, cursor: id } },
+    },
+    {
+      name: "read_note",
+      description: "Read external reference material. Continue at nextOffset.",
+      inputSchema: { type: "object", additionalProperties: false, required: ["noteId"],
+        properties: { noteId: id, offset: { type: "integer", minimum: 0 } } },
+    },
   ] } },
 };

@@ -1,10 +1,30 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { TodoList, TodoNote, TodoStatus, TodoSummary, WorkbenchSession } from "@tenonade/protocol";
+import type { NoteList, NoteSummary, TodoList, TodoNote, TodoStatus, TodoSummary, WorkbenchProject, WorkbenchSession } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import { maxFrameBytes } from "../wire.js";
 
 const summary = `SELECT id, title, description, project_id AS projectId, quadrant, due_date AS dueDate,
   note_id AS noteId, status, created_at AS createdAt, updated_at AS updatedAt, completed_at AS completedAt FROM todos`;
+
+const noteSummary = `SELECT id, title, kind, url, site, author, published_date AS publishedDate, summary,
+  cover_path AS coverPath, image_count AS imageCount, total_bytes AS totalBytes,
+  created_at AS createdAt, updated_at AS updatedAt FROM notes`;
+
+// 计入实际请求 ID，预留下一页游标最坏的 JSON 转义长度。
+function page<T extends { id: string }>(requestId: string, result: TodoList | NoteList, items: T[],
+  rows: Iterable<Record<string, unknown>>, read: (row: Record<string, unknown>) => T) {
+  let bytes = Buffer.byteLength(JSON.stringify({ type: "Response", requestId, result: { ...result, nextCursor: "\0".repeat(128) } }));
+  for (const row of rows) {
+    const item = read(row);
+    bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (items.length === 200 || bytes > maxFrameBytes) {
+      if (!items.length) fail("FrameTooLarge", "Resource exceeds frame limit");
+      result.nextCursor = items.at(-1)!.id;
+      break;
+    }
+    items.push(item);
+  }
+}
 
 export class WorkbenchStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -27,9 +47,7 @@ export class WorkbenchStore {
     this.db.prepare("DELETE FROM workbench_sessions WHERE kind = ? AND resource_id = ?").run(kind, id);
   }
 
-  // 待办只保存外部 ID。笔记表建好后直接读最新标题。
   note(id: string) {
-    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='notes'").get()) return;
     return this.db.prepare("SELECT id, title FROM notes WHERE id = ?").get(id) as TodoNote | undefined;
   }
 
@@ -56,18 +74,7 @@ export class WorkbenchStore {
       .iterate({ cursor, allProjects: Number(filter?.projectId === undefined), project: filter?.projectId ?? null,
         allStatuses: Number(!filter), status: filter?.status ?? null });
     const result: TodoList = { type: "TodoList", todos: [] };
-    // 预留下一页游标最坏的 JSON 转义长度，并计入实际请求 ID。
-    let bytes = Buffer.byteLength(JSON.stringify({ type: "Response", requestId, result: { ...result, nextCursor: "\0".repeat(128) } }));
-    for (const row of rows) {
-      const todo = this.todo(row);
-      bytes += Buffer.byteLength(JSON.stringify(todo)) + 1;
-      if (result.todos.length === 200 || bytes > maxFrameBytes) {
-        if (!result.todos.length) fail("FrameTooLarge", "Todo exceeds frame limit");
-        result.nextCursor = result.todos.at(-1)!.id;
-        break;
-      }
-      result.todos.push(todo);
-    }
+    page(requestId, result, result.todos, rows, row => this.todo(row));
     return result;
   }
 
@@ -84,5 +91,72 @@ export class WorkbenchStore {
   delete(id: string) {
     if (!this.db.prepare("DELETE FROM todos WHERE id = ?").run(id).changes) fail("NotFound", "Unknown todo");
     this.forget("todo", id);
+  }
+
+  private summary(row: Record<string, unknown>) {
+    const note = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null)) as unknown as NoteSummary;
+    note.projects = this.db.prepare(`SELECT device_id AS deviceId, project_id AS projectId, name
+      FROM note_projects WHERE note_id = ? ORDER BY rowid`).all(note.id) as unknown as NoteSummary["projects"];
+    note.sessions = this.sessions("note", note.id);
+    return note;
+  }
+
+  findNote(id: string) {
+    const row = this.db.prepare(noteSummary + " WHERE id = ?").get(id);
+    return row && this.summary(row);
+  }
+
+  getNote(id: string) {
+    return this.findNote(id) ?? fail("NotFound", "Unknown note");
+  }
+
+  listNotes(requestId: string, cursor = "", query = "", project?: { deviceId: string; projectId: string } | null) {
+    const rows = this.db.prepare(`${noteSummary} WHERE id > $cursor AND instr(lower(title), lower($query)) > 0
+      AND ($all OR ($project IS NULL AND NOT EXISTS (SELECT 1 FROM note_projects WHERE note_id = notes.id))
+      OR EXISTS (SELECT 1 FROM note_projects WHERE note_id = notes.id AND device_id = $device AND project_id = $project))
+      ORDER BY id LIMIT 201`).iterate({ cursor, query: query.trim(), all: Number(project === undefined),
+        device: project?.deviceId ?? null, project: project?.projectId ?? null });
+    const result: NoteList = { type: "NoteList", notes: [] };
+    page(requestId, result, result.notes, rows, row => this.summary(row));
+    return result;
+  }
+
+  fileId(id: string) {
+    return this.db.prepare("SELECT file_id FROM notes WHERE id = ?").get(id)?.file_id as string | null | undefined;
+  }
+
+  fileIds() {
+    return new Set(this.db.prepare("SELECT file_id FROM notes WHERE file_id IS NOT NULL").all().map(row => row.file_id));
+  }
+
+  saveNote(n: NoteSummary, fileId?: string | null) {
+    this.db.prepare(`INSERT INTO notes (id, title, kind, url, site, author, published_date, summary, cover_path, image_count,
+      total_bytes, file_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, kind=excluded.kind, total_bytes=excluded.total_bytes,
+      summary=excluded.summary, file_id=excluded.file_id, updated_at=excluded.updated_at`)
+      .run(n.id, n.title, n.kind, n.url ?? null, n.site ?? null, n.author ?? null, n.publishedDate ?? null,
+        n.summary ?? null, n.coverPath ?? null, n.imageCount, n.totalBytes, fileId ?? null, n.createdAt, n.updatedAt);
+    this.db.prepare("DELETE FROM note_projects WHERE note_id = ?").run(n.id);
+    for (const p of n.projects) this.addNoteProject(n.id, p);
+  }
+
+  addNoteProject(id: string, p: WorkbenchProject) {
+    this.db.prepare("INSERT INTO note_projects (note_id, device_id, project_id, name) VALUES (?, ?, ?, ?)")
+      .run(id, p.deviceId, p.projectId, p.name);
+  }
+
+  relatedTodos(id: string) {
+    return this.db.prepare("SELECT id FROM todos WHERE note_id = ?").all(id).map(row => String(row.id));
+  }
+
+  deleteNote(id: string) {
+    this.db.prepare("UPDATE todos SET note_id = NULL WHERE note_id = ?").run(id);
+    this.db.prepare("DELETE FROM notes WHERE id = ?").run(id);
+    this.forget("note", id);
+  }
+
+  firstTurn(sessionId: string, turnId: string) {
+    return !this.db.prepare(`SELECT 1 FROM turns t JOIN runs r ON r.id = t.run_id
+      WHERE r.session_id = ? AND t.id != ? LIMIT 1`).get(sessionId, turnId);
   }
 }
