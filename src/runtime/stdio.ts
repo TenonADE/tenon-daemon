@@ -3,7 +3,8 @@
 import { logging } from "../logging/index.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, resolve } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, resolve, win32 } from "node:path";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import { CancelDeadline, killTree } from "./cancel.js";
 
@@ -12,7 +13,7 @@ type RequestId = number | string;
 export type Launch = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams;
 
 // Windows 直接运行原生程序。npm 包同时支持全局安装和提升到上级目录的依赖。
-function windowsBinaries(name: string) {
+export function windowsBinaries(name: string) {
   if (/\.exe$/i.test(name)) return [name];
   const choices = [name + ".exe"];
   if (name === "codex") {
@@ -21,9 +22,23 @@ function windowsBinaries(name: string) {
       choices.push(vendor + "bin/codex.exe", vendor + "codex/codex.exe");
     }
   }
-  if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
+  if (name === "claude") choices.push("node_modules/@anthropic-ai/claude-code/claude.exe",
+    "node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe",
     "node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe");
   return choices;
+}
+
+// 新安装的程序修改系统 PATH 后，已经运行的 App 和 daemon 收不到变化。每次重新探测都会再检查这些目录。
+export function windowsPath(env = process.env, home = homedir()) {
+  const { LOCALAPPDATA, APPDATA, ProgramFiles } = env;
+  const dirs = [
+    ...(env.PATH ?? env.Path ?? "").split(";"), env.CODEX_INSTALL_DIR, env.NPM_CONFIG_PREFIX ?? env.npm_config_prefix,
+    LOCALAPPDATA && win32.join(LOCALAPPDATA, "Programs/OpenAI/Codex/bin"),
+    win32.join(home, ".local/bin"), APPDATA && win32.join(APPDATA, "npm"),
+    LOCALAPPDATA && win32.join(LOCALAPPDATA, "Microsoft/WinGet/Links"),
+    ProgramFiles && win32.join(ProgramFiles, "nodejs"),
+  ];
+  return [...new Set(dirs.map(dir => dir?.replace(/^"(.*)"$/, "$1")).filter(dir => dir && win32.isAbsolute(dir)))].join(";");
 }
 
 // 按 PATH 顺序逐个查找，只取第一个时不会检查后面的目录。
@@ -31,7 +46,10 @@ export function* executables(name: string, path = process.env.PATH ?? ""): Gener
   const choices = process.platform === "win32" ? windowsBinaries(name) : [name];
   for (const directory of path.split(delimiter)) {
     if (!directory) continue;
+    // WSL 会继承 Windows 的 PATH。Windows npm 目录里的同名 shell 包装不能当成 Linux Agent。
+    if (process.platform === "linux" && process.env.WSL_DISTRO_NAME && /^\/mnt\/[a-z]\//i.test(directory)) continue;
     const dir = process.platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory;
+    if (process.platform === "win32" && /[\\/]WindowsApps[\\/]OpenAI\./i.test(dir)) continue;
     for (const candidate of choices) {
       const binary = resolve(dir, candidate);
       try {

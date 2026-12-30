@@ -153,7 +153,7 @@ export class ThreadConfig {
 
   constructor(
     private server: AppServer, private runtimeId: string, private threadId: string,
-    private cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[], defaults?: Fields, private network?: boolean,
+    readonly cwd: string, private original: Fields, config: SessionConfig, private writableRoots?: string[], defaults?: Fields, private network?: boolean,
   ) {
     this.current = { modelId: config.modelId, permissionMode: config.permissionMode };
     if (defaults) this.defaults = defaults;

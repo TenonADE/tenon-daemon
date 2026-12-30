@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. · MIT，见 NOTICE。
 import { randomUUID } from "node:crypto";
 import type {
-  ActivitySummary, AttentionRef, Credit, GetPluginView, JsonValue, ListChanged, OpenPluginPanel, PeerEvent, PluginContext, PluginPanelMessage, PluginPanelOpened, RemoteRunEvent,
+  ActivityNotice, ActivitySummary, AttentionRef, Credit, GetPluginView, JsonValue, ListChanged, OpenPluginPanel, PeerEvent, PluginContext, PluginPanelMessage, PluginPanelOpened, RemoteRunEvent,
   PluginUpdated, PluginViewChanged, Runtime, Subscribe, Subscribed, WatchRemoteDelegation,
 } from "@tenonade/protocol";
 import type { PanelClose, ViewChanged } from "@tenonade/protocol/plugin-rpc";
@@ -90,7 +90,8 @@ export class Subscriptions {
   private readonly stopViews = new Map<string, () => void>();
   private readonly stopLists = new Map<ListChanged["list"], () => void>();
   private readonly listUpdates = new Set<ListChanged["list"]>();
-  private readonly activityUpdates = new Set<string>();
+  private readonly activityUpdates = new Map<string, Map<string | undefined, ActivityNotice>>();
+  private overview = false;
   private readonly textTimers = new Map<string, NodeJS.Timeout>();
   private readonly sentTexts = new Map<string, string | undefined>();
   private describe?: (activity: ActivitySummary) => ActivitySummary;
@@ -246,7 +247,7 @@ export class Subscriptions {
   }
 
   /** describe 给摘要补上总管的短文字，不提供时也不因文字变化而推送。 */
-  watchList(list: ListChanged["list"], enabled: boolean, activities = false, describe?: (activity: ActivitySummary) => ActivitySummary) {
+  watchList(list: ListChanged["list"], enabled: boolean, activities = false, describe?: (activity: ActivitySummary) => ActivitySummary, overview = false) {
     if (!enabled) {
       this.stopLists.get(list)?.();
       this.stopLists.delete(list);
@@ -258,8 +259,11 @@ export class Subscriptions {
     const changed = (which: ListChanged["list"]) => {
       if (which === list) this.listChanged(list);
     };
-    const active = (sessionId: string) => {
-      this.activityUpdates.add(sessionId);
+    const active = (sessionId: string, notices?: ActivityNotice[]) => {
+      // 背压时合并同一条目和同一会话的轮次结果。列表重读不会重放通知。
+      const changes = this.activityUpdates.get(sessionId) ?? new Map<string | undefined, ActivityNotice>();
+      if (overview && notices) for (const notice of notices) changes.set(notice.itemId, notice);
+      this.activityUpdates.set(sessionId, changes);
       this.schedule();
     };
     // 到时间才取值，所以最后一次变化总会推出去。
@@ -274,12 +278,15 @@ export class Subscriptions {
     lists.on("changed", changed);
     if (list === "sessions" && activities) {
       lists.on("activity", active);
+      this.overview = overview;
+      if (overview) lists.on("overview", active);
       this.describe = describe;
       if (describe) lists.on("progress", progress);
     }
     this.stopLists.set(list, () => {
       lists.off("changed", changed);
       lists.off("activity", active);
+      lists.off("overview", active);
       lists.off("progress", progress);
       if (list !== "sessions") return;
       for (const timer of this.textTimers.values()) clearTimeout(timer);
@@ -469,17 +476,18 @@ export class Subscriptions {
       this.listUpdates.delete(list);
       if (!this.sink.send({ type: "ListChanged", list })) return;
     }
-    // 只记会话 ID，发送时才取值，背压期间自然只留最新的。
-    for (const sessionId of this.activityUpdates) {
+    // 发送时才取最新的状态。通知只带定位，已解决的请求不再提示。
+    for (const [sessionId, changes] of this.activityUpdates) {
       if (this.sink.output.writableNeedDrain) return;
       this.activityUpdates.delete(sessionId);
       if (!this.store.find(sessionId)) continue;
-      let activity = this.store.activity(sessionId);
+      let activity = this.store.activity(sessionId, this.overview);
       if (this.describe) {
         activity = this.describe(activity);
         this.sentTexts.set(sessionId, activity.text);
       }
-      if (!this.sink.send({ type: "ActivityUpdated", activity })) return;
+      const notices = [...changes.values()].filter(n => n.itemId ? activity.waitingCount > 0 : n.seq === activity.endedSeq);
+      if (!this.sink.send({ type: "ActivityUpdated", activity, ...(notices.length && { notices }) })) return;
     }
     for (const [streamId, stream] of this.streams) {
       if (this.sink.output.writableNeedDrain) return;

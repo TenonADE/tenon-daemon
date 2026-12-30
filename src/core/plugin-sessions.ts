@@ -45,7 +45,9 @@ export async function readSession(core: Core, pluginId: string, command: GetSnap
     return session;
   };
   const treeRoot = check();
-  if (command.type === "GetSnapshot") return store.snapshot(sessionId);
+  if (command.type === "GetSnapshot") {
+    return command.limit ? store.snapshotPage(sessionId, command.limit, command.before) : store.snapshot(sessionId);
+  }
   if (command.type === "GetDelegationTree") {
     const tree = links.tree(treeRoot, core.deviceId);
     return core.remote ? core.remote.merge(tree) : tree;

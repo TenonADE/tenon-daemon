@@ -354,7 +354,11 @@ export class HostedRuns {
       if (active?.turn.id !== input.turnId) fail("TurnNotActive", "Unknown active turn");
       if (input.type === "steer") {
         requireCapability(runtime, "steer", native);
-        await native.steerTurn!(input.turnId, input.text, signal, input.images);
+        const { steerId } = input;
+        // 原生端可能要等提问解除后才回显消息，先单独确认这条插话已入队。
+        await native.steerTurn!(input.turnId, input.text, signal, input.images, steerId ? () => {
+          if (run.active === active) active.emit({ type: "InputAccepted", accepted: true, steerId });
+        } : undefined);
       } else {
         await native.cancelTurn(input.turnId, signal);
         active.cancel();

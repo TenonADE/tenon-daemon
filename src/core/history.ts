@@ -31,6 +31,7 @@ const reminders = {
   instructions: undefined,
   context: "Tenon moved this conversation to a fresh context. Same user, same session, same permissions. Quoted user messages still apply.",
   topic_result: data,
+  question_skipped: data,
   background_task: data,
   partners: "The user mentioned these partners in this message.",
   task: undefined,
@@ -49,6 +50,8 @@ export function tenonEvent(kind: keyof typeof reminders, body: string,
     value === undefined ? [] : [` ${name}="${attribute(value)}"`]);
   return `<tenon-event${attributes.join("")}>\n${escapeEvent(body)}\n</tenon-event>`;
 }
+
+export const skippedQuestion = tenonEvent("question_skipped", "The user skipped the question. No option was selected.");
 
 /** 会话间传递的内容的作者。remote 表示它在另一台电脑上。 */
 export interface Sender {

@@ -8,6 +8,7 @@ import { Timeline } from "../src/core/timeline.js";
 import { agyTurnUsage } from "../src/runtime/acp/agy.js";
 import { AcpUsage } from "../src/runtime/acp/events.js";
 import { ClaudeUsage } from "../src/runtime/claude/events.js";
+import { definitions } from "../src/runtime/codex/context.js";
 import { CodexItems, CodexTiming } from "../src/runtime/codex/events.js";
 import { PiItems, PiUsage } from "../src/runtime/pi/events.js";
 import { tempHome } from "./helpers.js";
@@ -49,6 +50,28 @@ it("请求按会话保存，子 agent 单独标记，主线的缓存时间不受
     subagents: { requests: 2, inputTokens: 16, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 3 },
   }] });
   expect(store.requests.summary({ type: "SummarizeUsage", groupBy: "model" }).groups.map(g => g.key)).toEqual(["m", "small", undefined]);
+});
+
+it("同轮主线与并行子任务只统计一次，手机只取最近可测主线和合计", () => {
+  const { store, timeline, report } = open();
+  for (let i = 1; i <= 18; i++) report({ at: i, inputTokens: 3, outputTokens: 50, durationMs: 1200, firstTokenMs: 200 });
+  timeline.accept({ type: "ChildStarted", id: "a", task: "a" }, () => {});
+  report({ at: 19, inputTokens: 100, outputTokens: 200 }, {}, "a");
+  timeline.accept({ type: "ChildStarted", id: "b", route: "a", task: "b" }, () => {});
+  report({ at: 20, inputTokens: 500, outputTokens: 100 }, {}, "b");
+  report({ at: 21, inputTokens: 1, outputTokens: 1, durationMs: 2 });
+  const command = { type: "ListUsageRequests", sessionId: "s" } as const;
+  const page = store.usageRequests(command, new Map());
+  expect(page.requests.filter(r => r.childSessionId).map(r => r.parentTurnId)).toEqual(["turn-s", "turn-s"]);
+  expect(page.requests[1]?.turnId).not.toBe("turn-s");
+  const brief = store.usageRequests({ ...command, overview: true }, new Map());
+  expect(brief.requests.map(r => r.request.at)).toEqual(Array.from({ length: 12 }, (_, i) => 18 - i));
+  expect(brief.nextCursor).toBeUndefined();
+  expect(brief.overview?.turn).toEqual(brief.overview?.total);
+  expect(brief.overview).toMatchObject({ limited: false, turnId: "turn-s", total: {
+    requests: 21, subagentRequests: 2, input: 655, output: 1201, firstTokenMs: 200, speed: 50, timedRequests: 18,
+  } });
+  expect(() => store.usageRequests({ ...command, overview: true, since: 0 }, new Map())).toThrow("Usage overview");
 });
 
 it("分页、时间范围和跨会话汇总，重启后仍可查", () => {
@@ -100,7 +123,7 @@ it("单会话清理留下的 ID 空洞不占全库名额", () => {
   expect(times()).toEqual(["new20", "busy19", "busy18", "old1"]);
 });
 
-it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量，整段结果到达后以它为准", async () => {
+it("Claude 逐次报告主线请求和缓存时长，整段结果到达后以它为准", async () => {
   const usage = new ClaudeUsage();
   let context: object | undefined;
   const sdk = { getContextUsage: async () => context } as never;
@@ -120,10 +143,6 @@ it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量�
   expect(await observe(end)).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 300 }]);
   await observe(start());
   expect((await observe(end))[0]).not.toHaveProperty("cacheTtlSeconds");
-  const child = { type: "assistant", parent_tool_use_id: "tool", message: { id: "b", model: "haiku",
-    usage: { input_tokens: 3, output_tokens: 1 } } };
-  expect(await observe(child)).toMatchObject([{ inputTokens: 102, request: { model: "haiku", inputTokens: 3, subagent: true } }]);
-  expect(await observe(child)).toEqual([]);
   const result = { uuid: "r", total_cost_usd: 0.5, usage: { input_tokens: 12, cache_read_input_tokens: 30, cache_creation_input_tokens: 60, output_tokens: 27 } };
   context = { totalTokens: 50, rawMaxTokens: 200, categories: [
     { name: "Messages", tokens: 40, kind: "used" }, { name: "Free space", tokens: 150, kind: "free" },
@@ -138,6 +157,47 @@ it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量�
   context = undefined;
   await observe(start());
   expect(await observe(end)).toMatchObject([{ contextUsedTokens: 80, contextLimitTokens: 200 }]);
+});
+
+it("Claude 的分类和预留来自同一次摘要，具体文件和工具名只在按需查看时提供", async () => {
+  const usage = new ClaudeUsage();
+  let summary: object = { totalTokens: 210, rawMaxTokens: 1000, isAutoCompactEnabled: true, autoCompactThreshold: 840,
+    categories: [{ id: "memory_files", name: "Files", tokens: 80, kind: "used" }, { name: "MCP tools", tokens: 130, kind: "used" },
+      { name: "Reserved", tokens: 100, kind: "buffer" }, { name: "Other tools", tokens: 800, kind: "deferred" }],
+    memoryFiles: [{ path: "/work/CLAUDE.md", tokens: 80 }],
+    mcpTools: [{ name: "mcp__sample__read", tokens: 130 }, { name: "hidden", tokens: 300, isLoaded: false }] };
+  const sdk = { getContextUsage: vi.fn(async () => summary) };
+  const result = () => usage.read({ modelUsage: {}, usage: { input_tokens: 1, output_tokens: 1 } } as never, sdk as never);
+  const first = await result();
+  expect(sdk.getContextUsage).toHaveBeenCalledWith({ detail: "summary" });
+  expect(first).toMatchObject({ contextUsedTokens: 210, contextReserveTokens: 100, contextAutoCompactTokens: 840,
+    context: [{ name: "Memory files", tokens: 80 }, { name: "MCP tools", tokens: 130 }] });
+  expect(JSON.stringify(first)).not.toContain("CLAUDE.md");
+  expect(usage.details("/work")).toEqual({ usedTokens: 210, categories: [
+    { name: "Memory files", items: [{ name: "CLAUDE.md", tokens: 80 }] },
+    { name: "MCP tools", items: [{ name: "sample · read", tokens: 130 }] },
+  ] });
+  summary = { totalTokens: 320, rawMaxTokens: 1000 };
+  expect(await result()).not.toHaveProperty("context");
+  expect(usage.details("/work")?.categories).toEqual([]);
+});
+
+it("Codex 只估算已启用的技能目录和 MCP 定义，处理分页与单侧不可用", async () => {
+  const request = vi.fn(async (method: string, params: { cursor?: string }) => {
+    if (method === "skills/list") return { data: [{ skills: [{ name: "off" }, { enabled: true, name: "demo", description: "read", path: "/home/demo" }] }] };
+    if (params.cursor) return { data: [{ name: "disabled", runtimeStatus: "disabled" }, { name: "bad", toolsError: "offline" }] };
+    return { nextCursor: "next", data: [{ name: "sample", tools: { echo: { inputSchema: { type: "object" }, description: "Echo" } } }] };
+  });
+  const read = () => definitions({ request } as never, "t", "/project", new AbortController().signal);
+  const first = await read();
+  expect(first).toMatchObject({ definitions: [
+    { name: "skills", items: [{ name: "demo", tokens: 5 }] },
+    { name: "mcp", partial: true, items: [{ name: "sample", tokens: expect.any(Number) }] },
+  ] });
+  expect(JSON.stringify(first)).not.toMatch(/\/home|Echo/);
+  expect(request).toHaveBeenCalledWith("mcpServerStatus/list", expect.objectContaining({ threadId: "t", cursor: "next" }), 5000);
+  request.mockRejectedValueOnce(new Error("skills unavailable"));
+  expect((await read()).definitions?.map(g => g.name)).toEqual(["mcp"]);
 });
 
 it("Pi 给出缓存、模型和费用", () => {
@@ -260,6 +320,60 @@ it("Codex 用量晚于并行工具和审批，前后两次请求都不计入等�
   emit("error", { willRetry: true });
   time(14500);
   expect(usage()[0]).not.toHaveProperty("request.durationMs");
+});
+
+it("Codex 连续用量之间没有工具结束，下一次从上一条用量起算，不拿工具结束后的尾差当耗时", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  const emit = (method: string, type: string) => timer.observe({ method: "item/" + method, params: { item: { id: type, type } } });
+  timer.start();
+  time(2000);
+  usage();
+  time(7406);
+  emit("started", "reasoning");
+  time(9889);
+  emit("started", "commandExecution");
+  time(12947);
+  emit("completed", "commandExecution");
+  time(12961);
+  expect(usage()).toEqual({ durationMs: 7889, firstTokenMs: 5406 });
+  time(14000);
+  emit("started", "agentMessage");
+  time(17000);
+  expect(usage()).toEqual({ durationMs: 4053, firstTokenMs: 1053 });
+});
+
+it("Codex 异步回答在下一次输出前回显，等用户的时间不计入首字延迟", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  timer.start();
+  time(1500);
+  usage();
+  time(61_500);
+  timer.inputDelivered();
+  time(62_500);
+  timer.observe({ method: "item/agentMessage/delta", params: { delta: "ok" } });
+  time(63_000);
+  timer.inputDelivered();
+  time(64_500);
+  expect(usage()).toEqual({ durationMs: 3000, firstTokenMs: 1000 });
+});
+
+it("Codex 未知起点时，迟到的用量不取走下一次的计时", () => {
+  const time = clock();
+  const timer = new CodexTiming();
+  const usage = () => timer.observe({ method: "thread/tokenUsage/updated", params: { fresh: true } });
+  timer.pause("cmd");
+  time(3000);
+  timer.resume("cmd");
+  time(3010);
+  expect(usage()?.durationMs).toBeUndefined();
+  time(4000);
+  timer.observe({ method: "item/agentMessage/delta", params: { delta: "ok" } });
+  time(5000);
+  expect(usage()).toEqual({ durationMs: 2000, firstTokenMs: 1000 });
 });
 
 it("ACP 逐次用量按末个工具结束重新计时，整轮合计只在明确单次时计时", () => {

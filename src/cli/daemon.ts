@@ -15,6 +15,7 @@ import { loadShellEnv } from "./shell-env.js";
 
 async function bootstrap(shellEnv: boolean) {
   if (shellEnv) await loadShellEnv();
+  if (process.platform === "win32") process.env.PATH = (await import("../runtime/stdio.js")).windowsPath();
   if (process.platform === "darwin") useSystemProxy(() => proxySettings(paths().config).system);
   const { startDaemon } = await import("../api/server.js");
   const { localClaudeDrivers } = await import("../runtime/claude/index.js");

@@ -55,6 +55,7 @@ export function loadDevice(home: string): Device {
 type Display = Partial<Pick<Device, "name" | "icon">>;
 
 function computerName() {
+  if (platform() === "linux" && process.env.WSL_DISTRO_NAME) return "WSL · " + process.env.WSL_DISTRO_NAME;
   if (platform() === "darwin") {
     const { status, stdout } = spawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], { encoding: "utf8", timeout: 1000 });
     const name = status === 0 && stdout.trim();

@@ -9,6 +9,7 @@ import { fail, RequestError } from "../../core/errors.js";
 import type { NativeFork, OpenSession, RuntimeDriver, RuntimeImage, RuntimeSession, RuntimeTurn, TurnCallbacks } from "../driver.js";
 import { allowedNames } from "../tenon-tools.js";
 import { object, Stdio, string } from "../stdio.js";
+import { definitions } from "./context.js";
 import { generateAssist } from "./assist.js";
 import { AppServer, fields, idOf, untilAbort, type Fields, type Incoming } from "./rpc.js";
 import { checkSettings, contextLimit, discover, permissionModes, ThreadConfig, threadOptions } from "./config.js";
@@ -208,6 +209,8 @@ class CodexRuntime {
         // 续接和开轮时会重发旧的累计。累计变化才说明有新的请求。
         const usage = object(params.tokenUsage);
         usage.modelContextWindow = contextLimit(this.config, usage.modelContextWindow);
+        const compact = this.config.model_auto_compact_token_limit;
+        if (typeof compact === "number" && Number.isSafeInteger(compact) && compact > 0 && compact === usage.modelContextWindow) params.compactAt = compact;
         const total = JSON.stringify(usage.total);
         params.fresh = this.totals.get(id) !== total;
         if (id === session?.nativeSessionId) params.model = session.model;
@@ -391,6 +394,11 @@ class CodexSession implements RuntimeSession {
 
   get alive() { return !this.closing && !this.retired && this.server.alive && this.settings.valid; }
 
+  async contextDetails(signal: AbortSignal) {
+    if (this.remote) return;
+    return untilAbort(definitions(this.server, this.nativeSessionId, this.settings.cwd, signal), signal);
+  }
+
   async readTitle(signal: AbortSignal, duringTurn = false) {
     if (this.title) return this.title;
     if (duringTurn) return untilAbort(this.renamed.promise, signal);
@@ -463,8 +471,8 @@ class CodexSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
-    await this.current(turnId).steer(text, signal, images);
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
+    await this.current(turnId).steer(text, signal, images, queued);
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {

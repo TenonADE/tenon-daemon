@@ -87,6 +87,23 @@ it("只有协调会话的会话管理工具说明提到自己的话题和任务"
   }
 });
 
+it("上下文条目仅在客户端展开时取，普通注入清单和 MCP 都拿不到名称", async () => {
+  const { client, files, sessionId, start } = await fixture();
+  const details = { definitions: [{ name: "skills", items: [{ name: "demo", tokens: 12 }] }] };
+  const contextDetails = vi.fn(async () => details);
+  Object.assign(await start.mock.results[0]!.value, { contextDetails });
+  const command = { type: "GetSessionInjections", sessionId } as const;
+  expect(await client.request(command)).not.toHaveProperty("contextDetails");
+  expect(contextDetails).not.toHaveBeenCalled();
+  expect(await client.request({ ...command, includeContext: true })).toMatchObject({ contextDetails: details });
+  const runId = start.mock.calls[0]![0].mcpServers!.tenon!.args.at(-1)!;
+  const scoped = await Client.connect(files.socket, { sessionId, runId });
+  onTestFinished(() => scoped.close());
+  expect(await scoped.request(command)).not.toHaveProperty("contextDetails");
+  await expect(scoped.request({ ...command, includeContext: true })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  expect(contextDetails).toHaveBeenCalledTimes(1);
+});
+
 it("会话主动关闭工具，估算使用实际 tools/list JSON", async () => {
   const { client, files, sessionId, start, create } = await fixture(false);
   const get = () => client.request({ type: "GetSessionInjections", sessionId });

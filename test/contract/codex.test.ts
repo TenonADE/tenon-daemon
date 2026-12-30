@@ -462,6 +462,89 @@ it("中断等待审批的轮次无需等待回调，也不会自动作决定", a
   expect(f.replies()).toEqual([]);
 });
 
+it("普通插话只结算点名的 Codex 异步问题，拒收时保留问题，原话只发一次", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "async-question", sessionId });
+  if (turn.type !== "Turn") throw new Error("Missing turn");
+  const question = () => store.snapshot(sessionId).items.find(i => i.type === "question");
+  await vi.waitFor(() => expect(question()).toBeDefined());
+  const id = question()!.id;
+  const steer = { type: "SteerTurn" as const, sessionId, turnId: turn.id, skipQuestions: [id] };
+  await expect(call({ ...steer, text: "compact" })).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect(question()).toMatchObject({ status: "pending" });
+  const sent = call({ ...steer, text: "hold" });
+  await vi.waitFor(() => expect(f.requests("turn/steer")).toHaveLength(2));
+  expect(question()).toMatchObject({ status: "pending" });
+  await expect(call({ type: "AnswerQuestion", sessionId, questionId: id, answer: { selected: [], text: "late" } }))
+    .rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  f.children[0]!.send(true);
+  await sent;
+  await vi.waitFor(() => expect(question()).toMatchObject({ status: "expired", skipped: true }));
+  expect(f.requests("turn/steer")).toHaveLength(2);
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["async-question", "hold"]);
+  await expect(call({ type: "SkipQuestion", sessionId, questionId: id })).rejects.toMatchObject({ detail: { code: "NotPending" } });
+});
+
+it("Codex 只发图片也能跳过提问，附件失效时保留问题", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project, join(f.input.project.path, "test.db"));
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", text: "async-question", sessionId });
+  if (turn.type !== "Turn") throw new Error();
+  const question = () => store.snapshot(sessionId).items.find(i => i.type === "question");
+  await vi.waitFor(() => expect(question()).toBeDefined());
+  const attachmentId = randomUUID();
+  const command = { type: "SteerTurn" as const, sessionId, turnId: turn.id, skipQuestions: [question()!.id],
+    text: "", attachments: [attachmentId] as [string] };
+  await expect(call(command)).rejects.toMatchObject({ detail: { code: "AttachmentNotFound" } });
+  expect(question()?.status).toBe("pending");
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  await call({ type: "UploadAttachment", attachmentId, name: "example.png", size: png.length, offset: 0, data: png.toString("base64") });
+  await call(command);
+  expect(question()).toMatchObject({ status: "expired", skipped: true });
+  expect(f.requests("turn/steer").map(f => f.params)).toMatchObject([{ input: [{ type: "text" }, { type: "localImage" }] }]);
+  expect(store.snapshot(sessionId).items.findLast(i => i.type === "userMessage")).toMatchObject({
+    text: "", attachments: [{ id: attachmentId }],
+  });
+});
+
+it("Codex 同批异步问题先答一题再直接插话，已答内容和原话只交付一次", async () => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const questions = () => store.snapshot(sessionId).items.filter(i => i.type === "question");
+  const turn = await call({ type: "SendTurn", text: "async-batch", sessionId });
+  if (turn.type !== "Turn") throw new Error();
+  await vi.waitFor(() => expect(questions()).toHaveLength(1));
+  await call({ type: "AnswerQuestion", sessionId, questionId: questions()[0]!.id, answer: { selected: [], text: "first" } });
+  await vi.waitFor(() => expect(questions()).toHaveLength(2));
+  await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "继续", skipQuestions: [questions()[1]!.id] });
+  expect(f.requests("turn/steer").map(f => f.params)).toMatchObject([{ input: [{ text: "first\n继续" }] }]);
+  expect(questions()).toMatchObject([{ status: "answered", answer: { text: "first" } }, { status: "expired", skipped: true }]);
+  expect(store.snapshot(sessionId).items.filter(i => i.type === "userMessage").map(i => i.text)).toEqual(["async-batch", "继续"]);
+});
+
+it.each(["async-question", "question"])("点跳过原生提问不替用户选项，重复提交只发一次 %s", async text => {
+  const f = fixture();
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  const question = () => store.snapshot(sessionId).items.find(i => i.type === "question");
+  await call({ type: "SendTurn", text, sessionId });
+  await vi.waitFor(() => expect(question()).toBeDefined());
+  const skip = { type: "SkipQuestion", sessionId, questionId: question()!.id } as const;
+  await call(skip, "skip");
+  await call(skip, "skip");
+  expect(question()).toMatchObject({ status: "expired", skipped: true });
+  expect(question()).not.toHaveProperty("answer");
+  if (text === "question") await vi.waitFor(() => expect(f.replies()).toContainEqual({ answers: {} }));
+  else {
+    expect(f.requests("turn/steer")).toHaveLength(1);
+    expect(f.requests("turn/steer")[0]!.params).toMatchObject({ input: [{ text: expect.stringContaining("skipped") }] });
+  }
+});
+
 it("Codex 异步回答等待确认时关闭 daemon，保留未确认的回答", async () => {
   const f = fixture();
   const { create, call, store, core } = testCore(f.driver, f.input.project);

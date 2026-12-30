@@ -298,7 +298,15 @@ export class Core {
           join(dirname(this.runs.config), "run", "empty.git"), signal) };
       }
       case "GetGlobalDelegationTools": return this.runs.global();
-      case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
+      case "GetSessionInjections": {
+        const catalog = this.runs.injections(this.store.session(command.sessionId));
+        const live = this.runs.live.get(command.sessionId);
+        if (command.includeContext && live && live.native.alive !== false && live.native.contextDetails) {
+          const details = await live.native.contextDetails(signal);
+          if (details && this.runs.live.get(command.sessionId) === live) catalog.contextDetails = details;
+        }
+        return catalog;
+      }
       case "ReadHistory":
         this.store.session(command.sessionId);
         return readHistory(this.store.work, command.sessionId, this.runs.replay(command.sessionId), command.cursor);
@@ -345,7 +353,7 @@ export class Core {
   private async execute(request: Request, signal: AbortSignal, caller?: string, device?: AnswerDevice): Promise<CommandResult> {
     const { command } = request;
     checkCancelled(signal);
-    if ("sessionId" in command && command.sessionId && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" &&
+    if ("sessionId" in command && command.sessionId && command.type !== "ListCommands" && command.type !== "DecideApproval" && command.type !== "AnswerQuestion" && command.type !== "SkipQuestion" &&
         this.store.session(command.sessionId).readOnly) {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
@@ -527,7 +535,13 @@ export class Core {
           forkSession(this.runs, request, command, operation), "SessionBusy");
       }
       case "SendTurn":
-      case "SteerTurn": {
+      case "SteerTurn":
+      case "SkipQuestion": {
+        if (command.type === "SkipQuestion" && this.store.item(command.sessionId, command.questionId)?.type !== "questionBatch") {
+          const dialogs = this.dialogs(command.sessionId);
+          const reply = dialogs.skip(command.sessionId, command.questionId, request);
+          return reply instanceof Promise ? untilAbort(reply, this.shutdown.signal) : reply;
+        }
         const deliver = async (input: SendTurn | SteerTurn, batch?: BatchReply) => {
           const active = batch && this.runs.live.get(input.sessionId)?.active;
           if (active && batch.item.turnId === active.turn.id) {
@@ -541,9 +555,13 @@ export class Core {
             active.resumeReply = undefined;
             checkCancelled(signal);
             const turn = await this.send({ ...input, type: "SendTurn" }, signal, { request, batch });
-            return input.type === "SteerTurn" ? { type: "Ok" as const } : turn;
+            return command.type !== "SendTurn" ? { type: "Ok" as const } : turn;
           }
-          return input.type === "SendTurn" ? this.send(input, signal, { request, batch }) : this.steer(input, signal, { request, batch });
+          if (active && command.type === "SkipQuestion") {
+            return this.steer({ ...input, type: "SteerTurn", turnId: active.turn.id }, signal, { request, batch });
+          }
+          const result = input.type === "SendTurn" ? await this.send(input, signal, { request, batch }) : await this.steer(input, signal, { request, batch });
+          return command.type === "SkipQuestion" ? { type: "Ok" as const } : result;
         };
         return this.questions.send(command, deliver);
       }
@@ -577,13 +595,7 @@ export class Core {
           this.change(command, operation, request), "SessionBusy");
       case "DecideApproval":
       case "AnswerQuestion": {
-        let session = this.store.session(command.sessionId);
-        while (session.parentSessionId) session = this.store.session(session.parentSessionId);
-        const live = this.runs.live.get(session.id);
-        if (live && command.type === "DecideApproval") requireCapability(live.runtime, "permissionRequest", live.native);
-        const dialogs = live?.backgroundDialogs?.get(command.sessionId) ?? live?.active?.dialogs;
-        if (!dialogs) fail("NotPending", "No pending request");
-        this.checkExecution(session);
+        const dialogs = this.dialogs(command.sessionId, command.type === "DecideApproval");
         const reply = dialogs.answer(command, request, undefined, device);
         // 关闭 daemon 时不能先等异步回答的回执，再关闭负责结算它的轮次。
         return reply instanceof Promise ? untilAbort(reply, this.shutdown.signal) : reply;
@@ -607,6 +619,17 @@ export class Core {
       }
       default: fail("UnsupportedCommand", `Unsupported command: ${command.type}`);
     }
+  }
+
+  private dialogs(sessionId: string, approval = false) {
+    let session = this.store.session(sessionId);
+    while (session.parentSessionId) session = this.store.session(session.parentSessionId);
+    const live = this.runs.live.get(session.id);
+    if (live && approval) requireCapability(live.runtime, "permissionRequest", live.native);
+    const dialogs = live?.backgroundDialogs?.get(sessionId) ?? live?.active?.dialogs;
+    if (!dialogs) fail("NotPending", "No pending request");
+    this.checkExecution(session);
+    return dialogs;
   }
 
   private isSuperAgent(session: Session) {
@@ -807,7 +830,10 @@ export class Core {
     if (request) this.store.steering(request, true);
     handing?.();
     try {
-      await native.steerTurn!(turnId, text, signal, images);
+      if (!sender && !command.answers && command.skipQuestions?.length) {
+        await active.dialogs.steer(sessionId, command.skipQuestions, text,
+          (input, queued) => native.steerTurn!(turnId, input, signal, images, queued));
+      } else await native.steerTurn!(turnId, text, signal, images);
       // 原轮可能已经结束，迟到的确认仍属于提交时的那一轮。
       const id = randomUUID();
       const drafts: NewEvent[] = [];

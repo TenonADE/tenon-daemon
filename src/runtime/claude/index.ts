@@ -372,6 +372,10 @@ class ClaudeSession implements RuntimeSession {
     return !this.closed && !this.retired && (!this.child || this.child.exitCode === null && this.child.signalCode === null);
   }
 
+  async contextDetails() {
+    return this.usage.details(this.cwd);
+  }
+
   async readTitle() {
     const info = await this.api.getSessionInfo(this.nativeSessionId, { dir: this.cwd });
     if (info?.sessionId !== this.nativeSessionId) return;
@@ -780,7 +784,7 @@ class ClaudeSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
     const active = this.current(turnId);
     if (active.interrupt) fail("TurnNotActive", "Claude turn is stopping");
     const uuid = randomUUID();
@@ -790,6 +794,7 @@ class ClaudeSession implements RuntimeSession {
       const ack = Promise.withResolvers<void>();
       active.steers.set(uuid, ack);
       this.send(text, uuid, encoded, true);
+      queued?.();
       return ack.promise;
     });
   }

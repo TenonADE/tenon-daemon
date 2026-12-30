@@ -200,6 +200,33 @@ it("审批和提问记下作答设备：本机、已配对客户端，绑定过�
   expect(await answer("approve", command => user.call(command))).toMatchObject({ answeredOn: { deviceId: "source", name: "Source" } });
 });
 
+it("跳过提问仅供协商了该能力的用户，旧连接和会话工具不能代跳", async () => {
+  const { local, pair, dial, files } = await launchLan();
+  const { runtimes: [runtime] } = await local.request({ type: "ListRuntimes" });
+  const { id: sessionId } = await local.request({ type: "CreateSession", runtimeId: runtime!.id });
+  const { id: turnId } = await local.request({ type: "SendTurn", sessionId, text: "ask" });
+  const question = async () => (await local.request({ type: "GetSnapshot", sessionId })).items.find(i => i.type === "question");
+  await vi.waitFor(async () => expect(await question()).toMatchObject({ status: "pending", canSkip: true }));
+  const questionId = (await question())!.id;
+  const skip = { type: "SkipQuestion", sessionId, questionId } as const;
+  const steer: Command = { type: "SteerTurn", sessionId, turnId, text: "继续", skipQuestions: [questionId] };
+  const { link } = await pair();
+  const old = await dial(link);
+  await old.hello({ questionBatches: true });
+  const mcp = await Client.connect(files.socket, { sessionId });
+  onTestFinished(() => mcp.close());
+  expect(mcp.features.questionSkipping).toBe(false);
+  for (const command of [skip, steer]) {
+    expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
+    await expect(mcp.request(command)).rejects.toMatchObject({ detail: { code: "PeerUnsupported" } });
+  }
+  expect(await question()).toMatchObject({ status: "pending" });
+  const user = await dial(parsePairingLink(link).publicKey);
+  await user.hello({ questionSkipping: true });
+  expect(await user.call(skip)).toMatchObject({ result: { type: "Ok" } });
+  expect(await question()).toMatchObject({ skipped: true, status: "expired" });
+});
+
 it("新邀请替换旧邀请，过期时拒绝登记", async () => {
   const { pair, local, dial } = await launchLan();
   const old = await pair();
@@ -1008,7 +1035,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "CreateDirectory", "PreviewProject", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
-      "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion",
+      "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion", "SkipQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",
       "GetAgentApproval", "SetAgentApproval", "SetSuperAgentSettings", "ReadAvatar", "ReadProjectAvatar", "GetAssistSettings",
       "SetAssistSettings", "ListUsageRequests", "SummarizeUsage", "RefreshContext", "GetContextStatus", "GetContextSettings",

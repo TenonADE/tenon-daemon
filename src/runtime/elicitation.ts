@@ -189,6 +189,6 @@ export async function elicit(
   }
   const answer = await callbacks.askQuestion(question);
   signal.throwIfAborted();
-  if (answer.selected[0] === "accept") return { action: "accept", ...(parsed && { content: parsed.decode(answer.mcpContent!) }) };
+  if (!("type" in answer) && answer.selected[0] === "accept") return { action: "accept", ...(parsed && { content: parsed.decode(answer.mcpContent!) }) };
   return { action: "decline" };
 }
