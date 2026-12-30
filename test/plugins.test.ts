@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import {
-  cpSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync,
+  cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,7 @@ import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { startDaemon } from "../src/api/server.js";
 import { Client } from "../src/api/client.js";
+import { paths } from "../src/paths.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
 
@@ -272,4 +273,39 @@ it("登记的旧清单不兼容时只跳过这个插件，重新安装后沿用�
   await local.request({ type: "InstallPlugin", path, digest });
   expect((await local.request({ type: "ListPlugins" })).plugins.filter(p => !p.builtin)).toHaveLength(1);
   expect(existsSync(join(data, "starts"))).toBe(true);
+});
+
+it("旧版仅因 Domo 启用而未全局绑定的内置记忆插件，升级后保持关闭", async () => {
+  const home = tempHome();
+  const files = paths(home);
+  const builtinsDir = tempHome();
+  const memDir = join(builtinsDir, "memory");
+  mkdirSync(memDir, { recursive: true });
+  const manifest = {
+    id: "memory",
+    name: { zh: "记忆", en: "Memory" },
+    description: { zh: "测试记忆", en: "Test memory" },
+    version: "0.1.0",
+    api: 1,
+    entry: "main.mjs",
+    contributes: {
+      session: {
+        tools: [{ name: "memory_list", description: "List memory", inputSchema: { type: "object", properties: {} } }],
+      },
+    },
+  };
+  writeFileSync(join(memDir, "tenon-plugin.json"), JSON.stringify(manifest));
+  writeFileSync(join(memDir, "main.mjs"), "setInterval(() => {}, 10_000);\n");
+  mkdirSync(join(home, "data"), { recursive: true });
+  writeFileSync(join(home, "data", "plugins.json"), JSON.stringify([
+    { type: "PluginInfo", manifest, enabled: true, builtin: true, status: "running", autoBind: false },
+  ]));
+
+  const daemon = await startDaemon({ home, builtins: builtinsDir });
+  onTestFinished(() => daemon.close());
+  const client = await Client.connect(files.socket);
+  onTestFinished(() => client.close());
+  const mem = (await client.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === "memory");
+  expect(mem?.enabled).toBe(false);
+  expect(mem?.autoBind).toBe(false);
 });

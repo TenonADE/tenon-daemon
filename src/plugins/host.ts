@@ -82,8 +82,11 @@ export class PluginHost extends EventEmitter<{
       checkTools([manifest]);
       const previous = saved.find(info => info.builtin && info.manifest.id === id);
       const { session, coordinator } = manifest.contributes;
-      // 内置协调插件始终启用，按需启动的插件默认启用。
-      const enabled = !!coordinator || (previous?.enabled ?? !!manifest.activation);
+      // 内置协调插件始终启用；内置会话工具插件只继承旧版明确开启的全局开关；按需面板插件默认启用。
+      const enabled = !!coordinator
+        || (session && !coordinator
+          ? !!(previous?.enabled && previous.autoBind)
+          : (previous?.enabled ?? !!manifest.activation));
       const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true,
         status: enabled ? "starting" : "disabled",
         // 协调角色另有绑定方式，其余会话工具才能对所有会话生效。
