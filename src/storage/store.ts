@@ -23,6 +23,7 @@ import { openDatabase, transaction } from "./database.js";
 import { CollaborationStore } from "./collaboration.js";
 import { RemoteStore, type RemoteResult } from "./remote.js";
 import { UsageStore } from "./usage.js";
+import { recentSamples, totalOf, turnOf } from "@tenonade/protocol/usage";
 import type { WorkspaceRecord } from "../workspaces/index.js";
 import { workspace } from "../workspaces/metadata.js";
 
@@ -637,7 +638,31 @@ export class Store {
 
   /** 附上原生会话 ID 和项目目录，便于和 harness 自己的记录对应。paths 不含无项目会话的私有目录。 */
   usageRequests(command: ListUsageRequests, paths: Map<string, string>): UsageRequestPage {
-    const page = this.requests.list(command);
+    const { sessionId, overview, cursor, since, until } = command;
+    if (overview && (!sessionId || cursor !== undefined || since !== undefined || until !== undefined)) {
+      fail("InvalidUsageOverview", "Usage overview needs one session without a range or cursor");
+    }
+    const page = overview ? this.requests.sessionPage(sessionId!) : this.requests.list(command);
+    // 旧记录只保存了子会话 ID。沿原生子会话的父卡片查归属，不能按并发时间推断。
+    const owners = new Map<string, string | undefined>();
+    const parentTurn = (child: string, root: string): string | undefined => {
+      if (owners.has(child)) return owners.get(child);
+      const { parentSessionId: parent, parentItemId } = this.session(child);
+      const id = parent && parentItemId && (parent === root ? this.item(parent, parentItemId)?.turnId : parentTurn(parent, root));
+      owners.set(child, id);
+      return id;
+    };
+    for (const record of page.requests) {
+      if (record.childSessionId) record.parentTurnId = parentTurn(record.childSessionId, record.sessionId);
+    }
+    if (overview) {
+      const row = this.db.prepare(`SELECT t.id FROM turns t JOIN runs r ON r.id = t.run_id
+        WHERE r.session_id = ? ORDER BY t.rowid DESC LIMIT 1`).get(sessionId!);
+      const turnId = row ? String(row.id) : undefined;
+      const turn = turnId ? totalOf(page.requests.filter(record => turnOf(record) === turnId)) : undefined;
+      return { type: "UsageRequestPage", requests: recentSamples(page.requests).slice(0, command.limit ?? 12),
+        overview: { total: totalOf(page.requests), turnId, turn, limited: page.requests.length >= this.requests.capacity } };
+    }
     const run = this.db.prepare(`SELECT json_extract(r.payload, '$.nativeSessionId') AS native, s.project_id AS project
       FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`);
     return { ...page, requests: page.requests.map(record => {

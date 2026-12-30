@@ -75,7 +75,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
     if (command.type !== "CallPluginTool" || !core.hosted) deny();
     return core.hosted.call(runId, command, signal);
   }
-  const catalog = command.type === "GetSessionInjections" && command.sessionId === sessionId;
+  const catalog = command.type === "GetSessionInjections" && !command.includeContext && command.sessionId === sessionId;
   const list = command.type === "ListPlugins" && command.subscribe === undefined;
   const preparing = runs.preparing.get(runId);
   if (preparing) {

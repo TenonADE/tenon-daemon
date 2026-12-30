@@ -251,6 +251,7 @@ export class CodexItems extends Items {
             ...(typeof write === "number" && { cacheWriteTokens: write }),
             ...(typeof last.outputTokens === "number" && { outputTokens: last.outputTokens }) } } : {}),
           ...(typeof used === "number" && used >= 0 ? { contextUsedTokens: used } : {}),
+          ...(typeof p.compactAt === "number" && { contextAutoCompactTokens: p.compactAt }),
           ...(typeof limit === "number" && limit > 0 ? { contextLimitTokens: limit } : {}) };
         break;
       }
