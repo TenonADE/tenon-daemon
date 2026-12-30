@@ -72,14 +72,6 @@ export class ClaudeUsage {
   }
 
   async *observe(frame: SDKMessage, sdk: Query, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
-    if (frame.type === "assistant" && frame.parent_tool_use_id) {
-      const { id, model, usage } = frame.message;
-      const request = { at: Date.now(), model, ...counts(usage), subagent: true };
-      if (this.seen.has(id) || !size(request)) return;
-      this.seen.add(id);
-      // 子 agent 的帧只带生成途中的输出计数，不当作实际输出量。
-      yield this.report({ request });
-    }
     if (frame.type === "system" && (frame.subtype === "api_retry" || frame.subtype === "compact_boundary" ||
         frame.subtype === "status" && frame.status === "compacting")) this.timing = undefined;
     if (frame.type !== "stream_event" || frame.parent_tool_use_id) return;
@@ -139,6 +131,20 @@ class Lane extends Items {
   compacting?: string;
   hasReply = false;
   final?: string;
+  private readonly counted = new Set<string>();
+  private inputTokens = 0;
+
+  // 子帧可能早于任务声明到达，等父卡片和路由建立后再记入该子会话。
+  *usage({ id, model, usage }: Extract<SDKMessage, { type: "assistant" }>["message"]): Generator<RuntimeEvent> {
+    if (!this.route || !id || this.counted.has(id)) return;
+    const request = { at: Date.now(), model, ...counts(usage), subagent: true };
+    const input = size(request);
+    if (!input) return;
+    this.counted.add(id);
+    this.inputTokens += input;
+    // 分块的 assistant 帧只带生成途中的输出计数，不用它补全请求的输出量。
+    yield { type: "UsageUpdated", route: this.route, inputTokens: this.inputTokens, outputTokens: 0, request };
+  }
 
   *stream(frame: Extract<SDKMessage, { type: "stream_event" }>): Generator<RuntimeEvent> {
     const { event } = frame;
@@ -272,6 +278,7 @@ export class TurnOutput {
     if (frame.type === "system") yield* this.system(frame, lane);
     if (frame.type === "stream_event") yield* lane.stream(frame);
     if (frame.type === "assistant") {
+      if (!history && lane.route) yield* lane.usage(frame.message);
       const messageId = frame.message.id ?? lane.messageId;
       let index = lane.next.get(messageId) ?? 0;
       for (const block of frame.message.content) {

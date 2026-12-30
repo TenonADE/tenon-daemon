@@ -852,7 +852,7 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 
 上下文大类、已知压缩阈值和预留随用量上报。桌面展开后通过 `GetSessionInjections.includeContext` 读取运行中会话的条目。Claude 复用 SDK 的 `summary`，不发额外计数请求。Codex 从当前线程的技能目录和 MCP 工具定义估算，按 UTF-8 字节数除以 4 向上取整，不读取技能正文，不计入上下文总量。MCP 调用方无权请求这些条目。
 
-- Claude 用 `message_start` 的到达时间减去该帧的 `ttft_ms` 还原起点，首个内容块到达时记首段，`message_delta` 报用量时结束。`at` 仍取 `message_start`。
+- Claude 原生子任务在路由建立后按消息 ID 统计已知输入，分块帧上未完成的输出计数不参与合计。主线用 `message_start` 的到达时间减去该帧的 `ttft_ms` 还原起点，首个内容块到达时记首段，`message_delta` 报用量时结束。`at` 仍取 `message_start`。
 - Codex 从 `turn/start` 或所有工具和审批结束时开始，首个模型条目或输出增量记首段。首个工具或审批开始时结束，没有工具时用新的用量通知。
 - Pi 用助手消息的 `timestamp`，缺失时用本次 `turn_start`。首个 `message_update` 记首段，助手的 `message_end` 结束。
 - ACP 从 `session/prompt` 发出开始，逐次报告用量的宿主也从末个工具结束重新计时。首段取思考、正文或工具参数增量，结束取本次用量更新或明确只有一次调用的回复。合计多次不计时。

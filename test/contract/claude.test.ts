@@ -878,9 +878,11 @@ it("只收到子 Agent 回复时仍从原生历史回读任务原文", async () 
 
 it("异步子任务先于任务声明发帧，启动回执和通知摘要不充当结果，按子 ID 取原文", async () => {
   const sdk = mockSdk(async function* () {
-    yield { type: "assistant", parent_tool_use_id: "spawn", message: { id: "c", content: [
+    const child = { id: "c", model: "haiku", usage: { input_tokens: 3, cache_read_input_tokens: 7, cache_creation_input_tokens: 2, output_tokens: 1 } };
+    yield { type: "assistant", parent_tool_use_id: "spawn", message: { ...child, content: [
       { type: "tool_use", id: "read", name: "Read", input: file },
     ] } };
+    yield { type: "assistant", parent_tool_use_id: "spawn", message: { ...child, content: [] } };
     yield { type: "assistant", message: { id: "parent", content: [
       { type: "tool_use", id: "spawn", name: "Task", input: { prompt: "all\nlines", run_in_background: true } },
     ] } };
@@ -911,6 +913,12 @@ it("异步子任务先于任务声明发帧，启动回执和通知摘要不充�
   expect(store.session(sessionId).backgroundTasks).toBeUndefined();
   expect(items.some(item => item.type === "tool")).toBe(false);
   expect(store.snapshot(card.childSessionId).items.some(item => item.type === "tool")).toBe(true);
+  const page = store.usageRequests({ type: "ListUsageRequests", sessionId, overview: true }, new Map());
+  expect(page.overview?.turn).toMatchObject({ requests: 1, subagentRequests: 1, input: 12, partialOutput: true });
+  expect(page.requests).toEqual([]);
+  expect(store.usage(card.childSessionId)).toMatchObject({ inputTokens: 12, request: { subagent: true, model: "haiku" } });
+  expect(store.usage(card.childSessionId)?.request).not.toHaveProperty("outputTokens");
+  expect(store.usage(sessionId)).toMatchObject({ inputTokens: 7, outputTokens: 3 });
   expect(getSubagentMessages).toHaveBeenCalledOnce();
 });
 

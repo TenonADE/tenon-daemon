@@ -123,7 +123,7 @@ it("单会话清理留下的 ID 空洞不占全库名额", () => {
   expect(times()).toEqual(["new20", "busy19", "busy18", "old1"]);
 });
 
-it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量，整段结果到达后以它为准", async () => {
+it("Claude 逐次报告主线请求和缓存时长，整段结果到达后以它为准", async () => {
   const usage = new ClaudeUsage();
   let context: object | undefined;
   const sdk = { getContextUsage: async () => context } as never;
@@ -143,10 +143,6 @@ it("Claude 逐次报告主线请求和缓存时长，子 agent 不报输出量�
   expect(await observe(end)).toMatchObject([{ inputTokens: 68, cacheTtlSeconds: 300 }]);
   await observe(start());
   expect((await observe(end))[0]).not.toHaveProperty("cacheTtlSeconds");
-  const child = { type: "assistant", parent_tool_use_id: "tool", message: { id: "b", model: "haiku",
-    usage: { input_tokens: 3, output_tokens: 1 } } };
-  expect(await observe(child)).toMatchObject([{ inputTokens: 102, request: { model: "haiku", inputTokens: 3, subagent: true } }]);
-  expect(await observe(child)).toEqual([]);
   const result = { uuid: "r", total_cost_usd: 0.5, usage: { input_tokens: 12, cache_read_input_tokens: 30, cache_creation_input_tokens: 60, output_tokens: 27 } };
   context = { totalTokens: 50, rawMaxTokens: 200, categories: [
     { name: "Messages", tokens: 40, kind: "used" }, { name: "Free space", tokens: 150, kind: "free" },
