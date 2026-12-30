@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PhotonImage } from "@silvia-odwyer/photon-node";
 import { expect, it, vi } from "vitest";
 import { ProjectIcons } from "../src/core/project-icons.js";
+import { thumbnail } from "../src/core/thumbnail.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../src/peers/features.js";
 import { tempHome } from "./helpers.js";
 import { launch } from "./socket.js";
@@ -143,6 +144,34 @@ it("读取 Web 清单、Flutter 图标和手动上传的图片，图片元数据
   const added = await client.request({ type: "AddProject", path, settings: { avatar } });
   expect(added.avatarSource).toBeUndefined();
   expect(await client.request({ type: "ReadProjectAvatar", projectId: added.id })).toMatchObject({ data: avatar.data });
+});
+
+it("产品图去掉透明外边后等比居中，跳过全透明候选，保留对话原图的构图", async () => {
+  const path = tempHome(), { signal } = new AbortController();
+  const pixels = new Uint8Array(40 * 40 * 4);
+  const png = () => {
+    const image = new PhotonImage(pixels, 40, 40);
+    const data = Buffer.from(image.get_bytes());
+    image.free();
+    return data;
+  };
+  writeFileSync(join(path, "favicon.png"), png());
+  // 透明画布上偏右的 20×10 矩形，左上角有半透明像素。
+  for (let y = 8; y < 18; y++) pixels.fill(255, (40 * y + 15) * 4, (40 * y + 35) * 4);
+  pixels[(40 * 8 + 15) * 4 + 3] = 128;
+  const logo = png();
+  writeFileSync(join(path, "logo.png"), logo);
+  const [candidate] = await new ProjectIcons().candidates(path, signal);
+  expect(candidate?.source).toBe("logo.png");
+  const icon = PhotonImage.new_from_byteslice(Buffer.from(candidate!.image!.data, "base64"));
+  expect([icon.get_width(), icon.get_height()]).toEqual([20, 20]);
+  const raw = icon.get_raw_pixels();
+  expect([4, 5, 14, 15].map(y => raw[y * 20 * 4 + 3])).toEqual([0, 128, 255, 0]);
+  icon.free();
+  const session = PhotonImage.new_from_byteslice(await thumbnail(logo, signal));
+  expect(session.get_width()).toBe(40);
+  expect(session.get_raw_pixels()).toEqual(pixels);
+  session.free();
 });
 
 it("候选超过上限时仍保留用户固定的技术栈", async () => {
