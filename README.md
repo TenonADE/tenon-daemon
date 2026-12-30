@@ -389,11 +389,12 @@ tenon topic answer "$TOPIC" "$ITEM_ID" '[{},{"text":"保留两天"}]' "先试用
 - `questions` 列出待答卡。用卡片的 `id` 调用 `answer`，按题目顺序给出 JSON 数组。选项从 0 起算，自己输入用 `{"text":"…"}`，留空用 `{}`。至少答一题，最后可附一段话。只点选也算发言，问答全文会写入 `quotes.md`。直接用 `tenon send` 发消息会跳过卡片，总管回复、插件唤醒不影响它。
 - 待答卡计入“需要你”，不会阻止归档和接着开话题，仍留在原话题，重启后也能回答。等待期间再次提问或交回报 `SessionBusy`。多个设备同时回答，只有一个成功，其余报 `NotPending`。原生端明确拒收新一轮时恢复卡片和待送达的回执，接收后才失败则保留回答。发卡当轮立即回答或直接发消息跳过卡片时，daemon 等本轮结束后将消息作为下一轮首条输入。若卡片留到后台续写轮才作答，插话等原生确认后才更新卡片，收到 `SteerUnconfirmed` 时先核对送达情况。
 - `questionBatches` 按连接协商，旧客户端仍能发普通消息。启用提问卡的 Run 关闭原生提问。Claude 用 `disallowedTools` 排除 `AskUserQuestion`，Codex 在线程配置中关闭 `request_user_input`，Grok 在 ACP 会话参数中传 `_meta.askUserQuestion: false`。agy 的 ACP 没有找到可用的单工具开关，Pi 的扩展交互照常处理。原生提问和 MCP 表单仍走 `question`。
-- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
-- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read 和 `task` 的 list。没有开启协作审批时，`delegate`、`send_message`、`cancel` 和 `approve` 也放行。Cursor 没有接入，仍按它自己的规则询问。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
+- 本机和远端会话均按本次 Run 注册的 Tenon 工具设置免审批。发送提问、提交话题或任务结果、提议话题、把决定交给用户，以及查询项目、Agent、委派状态、历史、可见对话和内置记忆（`memory_list`、`memory_search`）的工具，以及内置插件的 `task`，在所有权限档位直接通过。提问仍须用户回答，执行时仍检查作用域。插件只有发起端标明来自内置插件才参与。
+- Claude 用 `allowedTools`，Codex 在 `mcp_servers.tenon.tools` 下逐项设置 `approval_mode = "approve"`。Grok 在 `agent --no-leader stdio` 前逐项传 `--allow`，agy 用本次启动的 `--settings` 传 `permissions.allow`。agy 再发 ACP 请求时，核对本次服务、工具和操作，只选本次允许。Claude 和 agy 能核对参数时还放行 `memory_item` 的 read。没有开启协作审批时，`delegate`、`send_message`、`cancel` 和 `approve` 也放行。Cursor 没有接入，仍按它自己的规则询问。只支持按名称授权的接口保留混合工具审批，Pi 的 MCP 注册接口没有逐工具审批设置。不改外部配置。
 - 话题用 `submit_topic` 交回。结论、证据和用户原话写到总管目录的 `topics/<日期-标题>/` 下，文件是 `conclusion.md`、`evidence.md`、`quotes.md`，再次交回时更新。用户原话从会话记录导出，不含总管写的第一句、会话间消息和 Tenon 的自动消息。
 - 用户在话题里亲自发过消息才能交回，否则报 `InvalidArguments`。只发附件也算用户发言。
-- 交回把结论、遗留问题和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。主对话派出的本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。话题派出的任务标 `fromTopic: true`，建好会话后才有 `sessionId`，回执仍交给话题。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
+- `submit_topic` 的 `tasks` 必填，没有就传 `[]`，由协调插件直接记进主对话的账本。
+- 交回把结论、后续任务和目录位置送给主对话，送出时附上主对话还没结束的委派 `unfinishedTasks`，没有就省略。主对话派出的本机任务给 `sessionId`，其他电脑上的和还没建会话的给 `delegationId`。话题派出的任务标 `fromTopic: true`，建好会话后才有 `sessionId`，回执仍交给话题。最多列最近 10 项，其余数量写在 `moreUnfinishedTasks`。
 - 送达时机：空闲时开新一轮，正在回复时插话，不支持插话时等本轮结束，重启后补发。
 - 话题里可以读主对话、它的私有记忆、负责项目的记忆和任务清单，不能写。
 - Runtime 须支持会话级 MCP，否则不能开话题。
@@ -516,7 +517,7 @@ tenon mcp --session "$ROOT"
 
 上级只可附理由放行一次或交给用户，用户始终可以抢先处理。上级正忙且不支持插话时，审批等它这一轮结束再交给它。退出计划模式的审批始终由用户处理，无人值守也不代批。
 
-交给模型的自动消息包在 `<tenon-event>` 里。`kind` 是类型，来源写在 `from`、`fromSessionId`、`fromTitle`、`fromComputer`，怎样处理写在 `reminder`，正文只放内容本身。会话的 `from` 有 `parent`（派活的上级）、`main`（话题的主对话）和 `peer`（互相认识的会话）三种。用户自己输入的不包。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
+交给模型的自动消息包在 `<tenon-event>` 里。`kind` 是类型，来源写在 `from`、`fromSessionId`、`fromTitle`、`fromComputer`，怎样处理写在 `reminder`，正文只放内容本身。会话的 `from` 有 `parent`（派活的上级）、`main`（话题的主对话）和 `peer`（互相认识的会话）三种。用户自己输入的不包。Super Agent 主对话里，协调插件提供 `task` 时，用户消息和插话后面另附一段 `kind="ledger"` 的提醒，斜杠命令除外。界面、标题和历史只存原文，回放和整理上下文时这些内容归为模型产生的内容，不算用户原话。因此任务以 `/` 开头时不会触发原生斜杠命令。
 
 子会话正在做上级派的活时，模型的原生提问不弹给用户，直接回一句话让它结束本轮，把问题和建议写给上级。上级选了 `--notify none` 时改为让它自己决定并写明假设。用户在这一轮说过话，或提问是密文、表单、网址确认时，仍交给用户。
 
@@ -555,7 +556,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 170 和说明 515 tokens。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 171、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 319 和说明 645 tokens，每条用户消息另附约 40 tokens 的记账提醒。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 293、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通对话和 Super Agent 主对话默认增加 0，启用后约增加 260 tokens（工具 220，说明 40）。本机和跨机委派的子对话始终增加 0，有问题仍先交给上级。实际问答按消息另计。
 
