@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { connect } from "node:net";
 import {
   commandResultTypes, decodeMessage, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS,
-  type Command, type Device, type CommandResult, type HostRoutes, type McpContext, type Message, type PeerStreamData, type PeerTarget, type RemoteHostCall,
-  type ListChanged, type PluginPanelData, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd, type Partner,
+  type Command, type Device, type CommandResult, type HostRoutes, type McpContext, type Message, type PeerStreamData, type PeerTarget, type RemoteHostCall, type PeerCall,
+  type ListChanged, type PluginPanelData, type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type PluginUpdated, type PluginViewChanged, type Runtime, type StreamData, type StreamEnd, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, RequestError } from "../core/errors.js";
 import { clientFeatures, peerFeatures, requireFeatures } from "../peers/features.js";
@@ -15,7 +15,7 @@ import { readFrames } from "./frames.js";
 export type Result<C extends Command> = Extract<CommandResult, { type: (typeof commandResultTypes)[C["type"]] }>;
 
 export class Client extends EventEmitter<{
-  hostCall: [RemoteHostCall]; plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]]; deleted: [string[]];
+  peerCall: [PeerCall]; hostCall: [RemoteHostCall]; artifact: [ArtifactUpdated]; todo: [TodoUpdated]; note: [NoteUpdated]; plugin: [PluginUpdated]; pluginView: [PluginViewChanged]; list: [ListChanged["list"]]; deleted: [string[]];
   device: [Device]; partners: [Partner[]]; runtime: [Runtime]; peer: [PeerTarget]; peerStream: [PeerStreamData | StreamEnd];
   stream: [StreamData | StreamEnd]; panel: [PluginPanelData | StreamEnd]; routes: []; close: [];
 }> {
@@ -86,6 +86,12 @@ export class Client extends EventEmitter<{
         if (message.result.type === "Device") this.device = message.result;
         pending.resolve(message.result);
       }
+    } else if (message.type === "TodoUpdated" && this.features.workbench) {
+      this.emit("todo", message);
+    } else if (message.type === "NoteUpdated" && this.features.workbench) {
+      this.emit("note", message);
+    } else if (message.type === "ArtifactUpdated" && this.features.artifacts) {
+      this.emit("artifact", message);
     } else if (message.type === "PluginUpdated" && this.features.plugins) {
       this.emit("plugin", message);
     } else if (message.type === "PluginViewChanged" && this.features.plugins) {
@@ -108,6 +114,8 @@ export class Client extends EventEmitter<{
       this.emit("routes");
     } else if (message.type === "PeerUpdated") {
       this.emit("peer", message.peer);
+    } else if (message.type === "PeerCall" && this.features.resourceAccess) {
+      this.emit("peerCall", message);
     } else if (message.type === "RemoteHostCall" && this.features.remoteRun) {
       this.emit("hostCall", message);
     } else if (message.type === "PeerStreamData") {
@@ -127,7 +135,7 @@ export class Client extends EventEmitter<{
     if (signal) checkCancelled(signal);
     if (this.error) throw this.error;
     if (!this.ready) throw new Error("Handshake incomplete");
-    requireFeatures(command, this.features, this.device?.id);
+    requireFeatures(command, this.features, this.device?.id, this.offered === peerFeatures);
     if (this.pending.has(requestId)) throw new Error("Duplicate request ID");
     const message = decodeMessage({ type: "Request", command, requestId });
     if (!message) throw new Error("Invalid command");

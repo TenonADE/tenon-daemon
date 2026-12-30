@@ -27,6 +27,7 @@ const reminders = {
   approval: "From Tenon. A task you delegated wants to do this. Allow it with approve if the user already asked for it explicitly or it is plainly within the task. Otherwise use escalate. Fields may be cut at 600 characters.",
   plugin: data,
   handoff: data,
+  resources: data,
   references: "The user mentioned these sessions. Read them with session_reference.",
   instructions: undefined,
   context: "Tenon moved this conversation to a fresh context. Same user, same session, same permissions. Quoted user messages still apply.",

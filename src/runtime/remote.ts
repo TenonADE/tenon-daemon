@@ -320,6 +320,12 @@ class RemoteSession implements RuntimeSession {
     this.next = Promise.withResolvers();
     this.host.keep(this.background);
     try {
+      // 工作台引用已在本机转为本轮提示，远端驱动无需再接收结构化引用。
+      if (turn.resourceReferences) {
+        const [first, ...rest] = turn.resourceReferences.filter(ref => ref.pluginId !== "workbench");
+        if (first) turn.resourceReferences = [first, ...rest];
+        else delete turn.resourceReferences;
+      }
       await this.input({ type: "send", turn, continues, images });
       for await (const { data, route, turnId } of inbox.stream) {
         if (isBackground(data)) {

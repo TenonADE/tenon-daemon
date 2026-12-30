@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginInfo, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import { readDelegation } from "../mcp/read-session.js";
 import type { Core } from "../core/core.js";
+import type { LiveRun } from "../core/runs.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { readPartners } from "../paths.js";
+import { workbenchTool } from "../core/remote-resources.js";
+import { workbench } from "../plugins/workbench.js";
 import { argumentError } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
 
@@ -19,20 +22,19 @@ export function bindMcp(core: Core, { sessionId, runId }: McpContext) {
 }
 
 // v4 的注入明细只含工具名。门面只取本 Run 的工具清单，不订阅安装目录。
-function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
-  if (!tools.length) deny();
-  const plugins = core.plugins.list().filter(p => p.enabled && tools.includes(p.manifest));
+function pluginList(plugins: PluginInfo[]): CommandResult {
+  if (!plugins.length) deny();
   return { type: "PluginList", plugins };
 }
 
-async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const info of core.runs.toolPlugins(session)) {
+async function callTool(core: Core, session: Session, live: LiveRun, command: CallPluginTool, signal: AbortSignal) {
+  for (const info of core.runs.runPlugins(session, live)) {
     const { manifest } = info;
-    if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
     const wrong = argumentError(tool, command.arguments);
     if (wrong) fail("InvalidArguments", wrong);
+    if (manifest === workbench) return workbenchTool(core, session, command, signal);
     const { rpc } = core.plugins.running(manifest.id);
     const { source, scope } = core.runs.pluginCaller(session, info);
     const params = { sessionId: source.id, projectRoot: core.runs.projectRoot(source), name: tool.name,
@@ -81,7 +83,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   if (preparing) {
     const current = preparing.catalog();
     if (current.sessionId !== sessionId) deny();
-    if (list) return pluginList(core, preparing.pluginTools);
+    if (list) return pluginList(preparing.plugins);
     if (catalog) {
       preparing.ready();
       return current;
@@ -93,8 +95,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const parent = store.session(sessionId);
   if (parent.readOnly) deny();
   if (catalog) return runs.injections(parent);
-  if (list) return pluginList(core, live.pluginTools);
-  if (command.type === "CallPluginTool") return callTool(core, parent, live.pluginTools, command, signal);
+  if (list) return pluginList(runs.runPlugins(parent, live));
+  if (command.type === "CallPluginTool") return callTool(core, parent, live, command, signal);
   if (command.type === "ReadHistory") {
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;
@@ -105,7 +107,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   if (command.type === "ReadReference") {
     const tools = runs.available(parent, live);
     if ((live.references || tools !== "off") && mentioned(command.sessionId)) {
-      return core.reference(live, command);
+      return core.reference(live, command, signal);
     }
     if (tools !== "on") deny();
     return readManaged(core, parent, command, signal);

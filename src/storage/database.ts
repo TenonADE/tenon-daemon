@@ -36,6 +36,40 @@ const schema = `
   ) STRICT;
 `;
 
+const workbench = `
+  CREATE TABLE IF NOT EXISTS todos (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, project_id TEXT, quadrant TEXT,
+    due_date TEXT, note_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL, completed_at INTEGER
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, site TEXT, author TEXT,
+    published_date TEXT, summary TEXT, cover_path TEXT, image_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+    file_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS note_projects (
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
+    project_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (note_id, device_id, project_id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS workbench_sessions (
+    kind TEXT NOT NULL, resource_id TEXT NOT NULL, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    title TEXT NOT NULL, used_at INTEGER NOT NULL, PRIMARY KEY (kind, resource_id, device_id, session_id)
+  ) STRICT;
+`;
+
+const artifacts = `
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, latest_version INTEGER NOT NULL,
+    entry TEXT NOT NULL, file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, source_session_id TEXT,
+    project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+    entry TEXT NOT NULL, file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+  ) STRICT;
+`;
+
 // 委派正文只在 items 里保留一份。额外的表保存幂等依据、尚未交付的各版通知和会话设置。
 const collaboration = `
   CREATE TABLE IF NOT EXISTS runtime_quota (
@@ -213,6 +247,8 @@ export function openDatabase(path: string): DatabaseSync {
         db.exec("PRAGMA user_version = 4");
       } else if (version !== 4) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
       db.exec(collaboration);
+      db.exec(artifacts);
+      db.exec(workbench);
     });
     return db;
   } catch (error) {

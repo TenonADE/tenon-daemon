@@ -30,7 +30,7 @@ export function paths(home = defaultHome()) {
     throw new Error("TENON_HOME is too long for a Unix socket");
   }
   return {
-    root, run, data, socket, pid: join(run, "daemon.pid"), assist: join(run, "assist"),
+    root, run, data, socket, artifacts: join(root, "artifacts"), pid: join(run, "daemon.pid"), assist: join(run, "assist"),
     keys, hostKey: join(keys, "host.key"), trustedClients: join(root, "trusted-clients.json"),
     relayRoute: join(keys, "relay-route.key"), relayToken: join(keys, "relay-token"), relayOrigin: join(keys, "relay-origin"),
     peerTargets: join(root, "peer-targets.json"), peerClientKey: join(keys, "peer-client.key"),

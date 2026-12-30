@@ -45,6 +45,10 @@ const byUser = `session_id = ? AND json_extract(payload, '$.type') = 'userMessag
   AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %'
   AND NOT EXISTS (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)`;
 
+const mentionedResources = `FROM items, json_each(payload, '$.resourceReferences') ref
+  WHERE ${byUser} AND json_extract(payload, '$.origin') IS NULL
+  AND json_extract(ref.value, '$.pluginId') = 'workbench' AND json_extract(ref.value, '$.source') IS NOT NULL`;
+
 function card(row: { payload?: unknown }) {
   const item = decodeItem(JSON.parse(String(row.payload)));
   if (item?.type !== "delegation") fail("InvalidItem", "Missing delegation card");
@@ -283,6 +287,10 @@ export class CollaborationStore {
   mentionedPartners(sessionId: string) {
     return this.db.prepare(`SELECT DISTINCT json_extract(p.value, '$.id') AS partner FROM items, json_each(payload, '$.partners') p
       WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
+  }
+
+  mentionedWorkbench(sessionId: string) {
+    return !!this.db.prepare("SELECT 1 " + mentionedResources + " LIMIT 1").get(sessionId);
   }
 
   /** 用户在这里 @ 过的和给这里来过信的本机会话，含换 Agent 之前的。值是最近一次的位置。 */

@@ -1,4 +1,4 @@
-import { supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
+import { isSharedCommand, supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
 // 仅给 Agent 查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
@@ -7,7 +7,7 @@ export const quotaPrefix = "list_runtimes:";
 export const peerFeatures: Required<PeerFeatures> = {
   sessionWorktree: false,
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
-  backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false, artifactFiles: false,
+  backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, resourceAccess: true,
   sessionManagement: false, lanControl: false, projectDirectories: false, projectSetup: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
@@ -19,7 +19,7 @@ export const peerFeatures: Required<PeerFeatures> = {
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true, sessionImport: true,
-  sessionWorktree: true, artifactFiles: true, relayEnrollment: true,
+  sessionWorktree: true, artifactFiles: true, artifacts: true, workbench: true, relayEnrollment: true,
   lanControl: true, projectDirectories: true, projectSetup: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
@@ -32,17 +32,28 @@ export function remoteIntent(command: Command, deviceId?: string) {
 }
 
 export function peerCommand(command: Command) {
+  if (isSharedCommand(command)) return command.type !== "UpdateTodo";
   switch (command.type) {
+    case "PeerReply":
     case "ListRemoteCommands": case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
-    case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": case "ListPeerGroups": return true;
+    case "ListPeerProjects": case "ListPeerSessions": case "ListPeerGroups": return true;
     default: return false;
   }
 }
 
-export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string, peer = false) {
+  if (command.type === "ReadPeerSession") {
+    if (!features.remoteProjects) fail("PeerUnsupported", "Remote sessions unavailable");
+    return;
+  }
+  if (command.type === "PeerReply" || isSharedCommand(command) && (peer || command.type !== "UpdateTodo") ||
+      command.type === "ListRemoteProjects" && command.linked) {
+    if (!features.resourceAccess) fail("PeerUnsupported", "Resource access unavailable");
+    return;
+  }
   if (!features.sessionWorktree && (command.type === "ListWorktreeBranches" || command.type === "CreateSession" && command.worktree)) {
     fail("PeerUnsupported", "Upgrade the daemon to start a session in a new worktree");
   }
@@ -140,11 +151,24 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
   if (!features.remoteProjects && (
-    ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions", "ReadPeerSession"].includes(command.type) ||
+    ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions"].includes(command.type) ||
     message?.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
     command.type === "ResolveDelegationTarget" && command.head ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
+  const resources = command.type === "RemoteRunInput" && command.input.type === "send"
+    ? command.input.turn.resourceReferences : message?.resourceReferences;
+  if (!features.resourceAccess && (["GetTodo", "ImportTodo"].includes(command.type) ||
+      resources?.some(ref => ref.source))) fail("PeerUnsupported", "Resource access unavailable");
+  if (!features.artifacts && (["ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type) ||
+      command.type === "ReadArtifactFile" && command.source === "artifact" ||
+      resources?.some(ref => !ref.source && ref.pluginId === "workbench" && ref.kind === "artifact"))) fail("PeerUnsupported", "Artifacts unavailable");
+  if (!features.workbench && (["ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo",
+      "ListNotes", "FetchNote", "SaveNote", "GetNote", "UpdateNote", "DeleteNote"].includes(command.type) ||
+      command.type === "ReadArtifactFile" && command.source === "note" ||
+      resources?.some(ref => !ref.source && ref.pluginId === "workbench" && ref.kind !== "artifact"))) {
+    fail("PeerUnsupported", "Workbench unavailable");
+  }
   if (!features.artifactFiles && command.type === "ReadArtifactFile") fail("PeerUnsupported", "Artifact files unavailable");
   if (!features.sessionImages && command.type === "ReadSessionImage") fail("PeerUnsupported", "Session images unavailable");
   if (!features.attachments && (command.type === "UploadAttachment" || command.type === "ReadAttachment" ||

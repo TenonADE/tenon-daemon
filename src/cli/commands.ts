@@ -13,7 +13,7 @@ import { findPartner, sameName } from "../core/partners.js";
 import { parseRemoteProject } from "../core/remote-projects.js";
 import { addProject, baseInstructions, paths, proxySettings, readDirectAssist, readLan, readProjects, readRelay, setDirectAssist, setLan, setRelay } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
-import { projectList, repository } from "../workspaces/metadata.js";
+import { projectList, repository, withRepositoryKey } from "../workspaces/metadata.js";
 import { answerInput, configurable, pairingInput, repeat, selection, tokenInput } from "./input.js";
 import { service } from "./service.js";
 import { startDetached, startForeground, status, stop } from "./daemon.js";
@@ -266,7 +266,7 @@ export function program() {
   for (const action of ["enable", "disable"]) {
     const toggle = plugin.command(action + " <pluginId>");
     if (action === "enable") {
-      toggle.addOption(new Option("--all-sessions <enabled>", "Apply to every session, not only bound ones").choices(["true", "false"]));
+      toggle.addOption(new Option("--all-sessions <enabled>").choices(["true", "false"]).hideHelp());
     }
     toggle.action((pluginId, { allSessions }) => withClient(client => client.request({
       type: "SetPluginEnabled", pluginId, enabled: action === "enable",
@@ -292,7 +292,7 @@ export function program() {
     } catch (error) {
       if (!offline(error)) throw error;
       const project = addProject(paths().config, path);
-      print({ ...project, repository: repository(project.path) });
+      print(await withRepositoryKey({ ...project, repository: repository(project.path) }));
     }
   });
   // 移除前要核对运行中的任务和 Super Agent，只能由 daemon 执行。
@@ -307,7 +307,7 @@ export function program() {
       return await withClient(client => client.request({ type: "ListProjects" }));
     } catch (error) {
       if (!offline(error)) throw error;
-      print({ type: "ListProjectsResult", projects: projectList(readProjects(paths().config)) });
+      print({ type: "ListProjectsResult", projects: await Promise.all(projectList(readProjects(paths().config)).map(withRepositoryKey)) });
     }
   });
 

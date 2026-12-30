@@ -1,6 +1,11 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { ResourceChannel } from "../peers/resources.js";
+import { ResourceAccess } from "./resource-access.js";
+import { Notes } from "./notes.js";
+import { changeTodo, importTodo, notifyTodo, startTodo } from "./todos.js";
+import { deleteArtifact, getArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
 import { hash, randomUUID } from "node:crypto";
@@ -8,7 +13,7 @@ import { higherPermission, resolveDelegate } from "@tenonade/protocol";
 import type {
   ActivitySummary, AnswerDevice, Attachment, CancelTurn, CommandResult, CreateSession, Delegate, Delegation, DelegationWorkspace, DeleteSession, GlobalDelegationTools, Handoff, PluginManifest, Project, Request, Run, SendTurn, Session, SessionDeleted, SessionItem,
   ProjectSettings, ProjectAvatarCandidate, ProjectAvatar, DecideDelegation, DelegationItem, ListSessions, ListUsageRequests, ManagedRemoteProject, ProjectRemoved, ReadReference, RefreshContext, ResultSummary, SendSessionMessage,
-  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, Turn, UpdateSession, UserMessageItem,
+  SetDelegationTools, SetSessionPlugins, SteerTurn, SubmitResult, NoteSummary, TodoSummary, Turn, UpdateSession, UserMessageItem,
 } from "@tenonade/protocol";
 import type { Logger } from "pino";
 import { createDirectory, prepareProject, assistSettings, instructionSettings, proxySettings, contextSettings, createScratch, listDirectory, readPartners, removePartner, removeProject, saveFavoriteModels, savePartner, updateProject, updateProjectGroup } from "../paths.js";
@@ -18,14 +23,16 @@ import type { PeerManager } from "../peers/manager.js";
 import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
+import { recordRemoteUses } from "./remote-resources.js";
+import { workbench } from "../plugins/workbench.js";
 import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
 import { createWorkspace, workspaceInfo, workspaceResolver, type WorkspaceRecord } from "../workspaces/index.js";
-import { projectList, repository, sessionList, workspace } from "../workspaces/metadata.js";
+import { projectList, repository, sessionList, withRepositoryKey, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
 import { createSessionWorktree, listWorktreeBranches } from "../workspaces/session.js";
-import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
+import { listRemoteProjects, remoteProjectId, resolveBindings } from "./remote-projects.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
@@ -52,7 +59,7 @@ import { forkSession } from "./fork.js";
 import { agentEvent, askParent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { partnerPrompt, resultReminder, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
-import { isCommand, redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
+import { isCommand, redacted, Runs, type ActiveTurn, type LiveRun, type TurnTools } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
 import { Topics } from "./topics.js";
 import { checkRequest, type Replay, type SessionMessage } from "../storage/collaboration.js";
@@ -84,6 +91,7 @@ type Launch = { command: Delegate; controller: AbortController; result: Promise<
 
 export class Core {
   readonly runs: Runs;
+  readonly notes: Notes;
   readonly plugins: PluginHost;
   readonly links: Delegations;
   readonly approvals: Approvals;
@@ -91,6 +99,7 @@ export class Core {
   private readonly questions: QuestionReplies;
   private readonly groups: TaskGroups;
   readonly remote?: RemoteDelegations;
+  readonly resources?: ResourceChannel;
   readonly hosted?: HostedRuns;
   get deviceId() { return this.registry.deviceId; }
   private readonly opening = new Map<string, AbortController>();
@@ -117,6 +126,7 @@ export class Core {
     peers?: PeerManager,
     builtins?: string,
   ) {
+    this.notes = new Notes(this, dirname(config), logger);
     this.plugins = new PluginHost(dirname(config), logger, (source, id) => {
       switch (source) {
         case "project": return this.runs.projects().some(project => project.id === id && project.kind !== "scratch");
@@ -171,6 +181,7 @@ export class Core {
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
     if (peers) {
+      this.resources = peers.resources = new ResourceChannel(peers, new ResourceAccess(this));
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
         this.startChild(child, live, task), id => this.notify(id), this.links, this.approvals, (id, newer) => this.cancel(undefined, id, undefined, newer),
         (command, signal, options) => command.type === "SendTurn" ? this.send(command, signal, options) : this.steer(command, signal, options), this.groups);
@@ -195,7 +206,7 @@ export class Core {
 
   private sessionBound(session: Session, only?: string, topics: Session[] = []) {
     for (const { manifest, status } of this.plugins.enabled(session)) {
-      if (status !== "running" || (only && manifest.id !== only)) continue;
+      if (manifest === workbench || status !== "running" || (only && manifest.id !== only)) continue;
       void this.notifyBound(manifest.id, session);
       if (manifest.contributes.coordinator) {
         for (const topic of topics) void this.notifyBound(manifest.id, topic, session.id);
@@ -233,11 +244,19 @@ export class Core {
   private async dispatch(request: Request, signal: AbortSignal, caller?: string, device?: AnswerDevice): Promise<CommandResult> {
     const { command, requestId } = request;
     checkCancelled(signal);
+    if (command.type === "ReadArtifactFile" && command.source !== "file" ||
+        ["ListNotes", "GetNote", "FetchNote", "SaveNote", "UpdateNote", "DeleteNote",
+          "ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
+      this.plugins.requireWorkbench();
+    }
     switch (command.type) {
       case "ListRemoteRuntimes": return this.runs.remotes?.list(signal) ?? { type: "RemoteRuntimes", runtimes: [] };
       case "ListDelegationTargets": return remoteTargets(this, command, signal);
-      case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
-        command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
+      case "ListRemoteProjects":
+        if (command.linked) return { type: "RemoteProjects", computers: (this.resources?.linked() ?? [])
+          .map(({ peerId, name }) => ({ peerId, name, state: "online", projects: [] })) };
+        return listRemoteProjects(this.remote?.peers,
+          command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
       case "PreviewProject": {
         const { project, save } = this.prepareDirectory(command.path);
@@ -258,9 +277,9 @@ export class Core {
         if (pluginIds?.length) for (const session of this.store.listSessions(projectId, true)) {
           for (const id of pluginIds) this.sessionBound(session, id);
         }
-        return saved;
+        return withRepositoryKey(saved);
       }
-      case "ListProjects": return { type: "ListProjectsResult", projects: projectList(this.runs.projects()) };
+      case "ListProjects": return this.listProjects(false);
       case "RefreshQuota": return this.registry.refreshQuota(command.runtimeId);
       case "RefreshRuntime": return this.registry.discover(command.runtimeId, true);
       case "ListRuntimes": return { type: "ListRuntimesResult", runtimes: this.registry.list() };
@@ -318,6 +337,15 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
+      case "ListNotes": return this.store.workbench.listNotes(requestId, command.cursor);
+      case "GetNote": return { type: "NoteDetailResult", note: this.notes.detail(command.noteId) };
+      case "GetTodo": return { type: "TodoResult", todo: this.store.workbench.get(command.todoId) };
+      case "ListTodos": return this.store.workbench.list(requestId, command.cursor);
+      case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
+      case "GetArtifact": return getArtifact(this, command);
+      case "DeleteArtifact":
+        deleteArtifact(this, command.artifactId);
+        return { type: "Ok" };
       case "ReadArtifactFile": return readArtifactFile(this, command);
       case "ReadSessionImage": return readSessionImage(this, command, signal);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
@@ -335,9 +363,21 @@ export class Core {
     }
     const previous = this.store.receipt(request);
     if (previous) {
+      if (command.type === "SaveNote" && previous.type === "NoteResult") {
+        return { type: "NoteResult", note: this.store.workbench.findNote(command.noteId) ?? previous.note };
+      }
+      if (command.type === "ImportTodo" && previous.type === "TodoResult") {
+        return { type: "TodoResult", todo: this.store.workbench.get(command.todo.id) };
+      }
+      if (command.type === "CreateTodo" && previous.type === "TodoResult") {
+        return { type: "TodoResult", todo: this.store.workbench.find(command.todoId) ?? previous.todo };
+      }
       if (command.type === "DecideDelegation") return this.store.work.get(command.sessionId, command.delegationId).delegation;
       return command.type === "OpenTopic" && command.proposal && previous.type === "Session" ? this.store.session(previous.id) : previous;
     }
+    const input = command.type === "OpenTopic" ? command.message :
+      command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
+    if (input?.resourceReferences?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
     this.store.checkSteer(requestId, key);
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     // 开始提议时别的客户端可能也在等同一次创建，同样不随一个客户端断线而中止。
@@ -365,6 +405,10 @@ export class Core {
       fail("ReadOnlySession", "Native subagent sessions are read-only");
     }
     switch (command.type) {
+      case "FetchNote": return this.notes.fetch(command, signal);
+      case "SaveNote": case "UpdateNote": case "DeleteNote": return this.notes.change(command, request);
+      case "ImportTodo": return importTodo(this, request, command.todo);
+      case "CreateTodo": case "UpdateTodo": case "DeleteTodo": return changeTodo(this, request, command);
       case "CreateDirectory": {
         // 换连接重试同一个请求时，复用首次创建的结果。另一次同名创建仍然报错。
         const result = await createDirectory(command.parent, command.name);
@@ -585,7 +629,7 @@ export class Core {
           }
           if (source.topicOf || this.runs.superAgent(source)) {
             const context = untouchedContext(this.runs, source.id) ?? await collectContext(this.runs, source, "manual", operation);
-            return this.change(command, operation, request, false, context);
+            return this.change(command, operation, request, context);
           }
           this.checkExecution(source);
           const session = await handoffSession(this.runs, this.approvals, request, source, command, operation);
@@ -806,7 +850,7 @@ export class Core {
   }
 
   private async steer(command: SteerTurn, signal: AbortSignal, { request, sender, persist, handing, refused, batch }: SteerOptions) {
-    const { sessionId, turnId, references, remoteReferences } = command;
+    const { sessionId, turnId, references, remoteReferences, resourceReferences } = command;
     const { live, native, runtime, active } = this.activeTurn(command);
     const result = { type: "Ok" } as const;
     const session = this.store.session(sessionId);
@@ -822,13 +866,20 @@ export class Core {
       throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
     }
     if (partners && live.tools === "off") fail("TurnBusy", "This turn cannot delegate to partners. Send it as the next turn");
+    if (resourceReferences?.some(r => r.source) && !live.pluginTools.includes(workbench)) {
+      fail("TurnBusy", "This turn lacks the required workbench tools. Send it as the next turn");
+    }
     const attachments = this.attached(sessionId, command.attachments);
     const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
     const text = [input, sender ? undefined : this.ledgerNote(session, input),
-      mentions && this.referencesEvent(session, live, mentions),
+      mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
       partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
+    if (resourceReferences?.some(r => r.source && r.kind === "note")) {
+      await recordRemoteUses(this, session, command, signal);
+      this.activeTurn(command);
+    }
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
     const { turn } = active;
     if (references) turn.references = [...turn.references ?? [], ...references] as typeof references;
@@ -847,14 +898,18 @@ export class Core {
       if (batch) drafts.push({ type: "ItemUpdated", item: batch.item });
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
         ...(sender && { origin: { kind: "session", ...sender } }),
-        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }), ...(partners && { partners }),
+        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
+        ...(resourceReferences && { resourceReferences }), ...(partners && { partners }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
+      let notes: NoteSummary[] = [];
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
+        if (!sender && resourceReferences) notes = this.notes.used(session, resourceReferences);
         if (request) this.store.steering(request, false);
         if (sender) this.store.work.markAgent(sessionId, id);
         persist?.();
       });
+      for (const note of notes) this.notes.notify(note);
       return result;
     } catch (error) {
       const handled = error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "SteerHandled";
@@ -887,8 +942,7 @@ export class Core {
       fail("InvalidArguments", "A Domo works in its own directory. Omit projectId and list its projects in projectIds");
     }
     if (command.plugins) this.plugins.validate(command.plugins);
-    const bindings = command.plugins &&
-      await this.plugins.withMemory(await resolveBindings(this.remote?.peers, command.plugins));
+    const bindings = command.plugins && await resolveBindings(this.remote?.peers, command.plugins);
     const id = randomUUID();
     const scratch = command.projectId === undefined
       ? createScratch(this.runs.config, id, this.deviceId, superAgent ? "agents" : "scratch") : undefined;
@@ -960,7 +1014,7 @@ export class Core {
     if (this.waiting(session.id)) fail("SessionBusy", "Waiting for an approval or a native subtask");
     const context = await collectContext(this.runs, session, trigger, signal);
     try {
-      return await this.change(command, signal, request, false, context);
+      return await this.change(command, signal, request, context);
     } catch (error) {
       checkCancelled(signal);
       const reason = (error instanceof RequestError ? error.message : "Runtime start failed").slice(0, 512);
@@ -972,7 +1026,7 @@ export class Core {
   }
 
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
-    references = false, context?: Partial<NewContext>, partners?: string[], addressed?: boolean) {
+    context?: Partial<NewContext>, turn?: TurnTools) {
     const session = this.store.session(command.sessionId);
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
@@ -981,11 +1035,8 @@ export class Core {
       this.plugins.validate(command.plugins, session.projectId);
       command = { ...command, plugins: this.plugins.withProjects(
         await resolveBindings(this.remote?.peers, command.plugins, session), session.projectId) };
-      if (!this.plugins.coordinates(session.plugins)) {
-        command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
-      }
     }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners, addressed);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, context, turn);
     this.approvals.recheck();
     if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
       const topics = this.plugins.coordinates(result.plugins)
@@ -1052,7 +1103,7 @@ export class Core {
 
   async addProject(path: string, settings?: ProjectSettings, signal = this.shutdown.signal) {
     const first = this.prepareDirectory(path);
-    if (!first.save) return this.projectIcons.apply({ ...first.project, repository: repository(first.project.path) });
+    if (!first.save) return withRepositoryKey(this.projectIcons.apply({ ...first.project, repository: repository(first.project.path) }));
     const { avatar, image } = this.projectSettings(settings ?? {});
     const candidates = settings && !settings.avatar && !settings.icon ?
       await this.avatarOptions(first.project, settings.avatarSource ?? "auto") : undefined;
@@ -1065,7 +1116,7 @@ export class Core {
       this.store.lists.emit("changed", "projects");
       this.store.lists.emit("changed", "sessions");
     }
-    return this.projectIcons.apply({ ...project, repository: repository(project.path) }, candidates);
+    return withRepositoryKey(this.projectIcons.apply({ ...project, repository: repository(project.path) }, candidates));
   }
 
   // 先发列表，头像变化后再通知。只在有用户订阅项目时定期检查，断开后停止。
@@ -1079,10 +1130,11 @@ export class Core {
     };
   }
 
-  listProjects() {
+  async listProjects(icons = true) {
     const projects = projectList(this.runs.projects());
-    this.refreshIcons(projects);
-    return { type: "ListProjectsResult" as const, projects: projects.map(p => this.projectIcons.apply(p)) };
+    if (icons) this.refreshIcons(projects);
+    await Promise.all(projects.map(withRepositoryKey));
+    return { type: "ListProjectsResult" as const, projects: icons ? projects.map(p => this.projectIcons.apply(p)) : projects };
   }
 
   private refreshIcons(projects?: Project[]) {
@@ -1350,14 +1402,14 @@ export class Core {
     return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
   }
 
-  async reference(live: LiveRun, command: ReadReference) {
+  async reference(live: LiveRun, command: ReadReference, signal: AbortSignal) {
     const { sessionId } = command;
     const active = live.active!;
     const remote = !active.turn.references?.includes(sessionId) &&
       active.turn.remoteReferences?.find(ref => ref.sessionId === sessionId);
     if (remote) {
-      requireComputer(this.remote?.peers, remote.peerId);
-      return this.remote!.peers.request(remote.peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor });
+      const { peerId } = this.resources!.sessionPeer(remote.peerId);
+      return this.resources!.call(peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor }, signal);
     }
     // 游标只属于这次引用，分页回读主线原文，不包含工具输入、审批或隐藏推理。
     return readReference(this.store.work, sessionId, active.turn.id, command.cursor);
@@ -1406,6 +1458,35 @@ export class Core {
       relation: this.links.relation(session, sender), silent: this.links.silent(session), canReply: this.runs.canMessage(session, live) }, text);
   }
 
+  private resourcesEvent({ resourceReferences }: SendTurn | SteerTurn, live: LiveRun, started?: TodoSummary) {
+    if (!resourceReferences) return;
+    const tools = live.pluginTools.some(m => m.id === workbench.id);
+    const hints = new Set<string>();
+    const resources = resourceReferences.map(ref => {
+      if (ref.pluginId !== workbench.id) return ref;
+      const { pluginId, kind, id, title, source } = ref;
+      const target = source && { computer: source.deviceId, computerName: source.name };
+      if (target) hints.add("Pass computer as shown.");
+      if (kind === "artifact") {
+        if (tools) hints.add("Use read_artifact as needed.");
+        return { pluginId, kind, ...target, artifactId: id, title };
+      }
+      if (kind === "note") {
+        if (tools) hints.add("Use read_note as needed.");
+        return { pluginId, kind, ...target, noteId: id, title };
+      }
+      if (kind === "todo" && ref.start && started) {
+        hints.add("Work on this todo now. When actually done, mark it completed with update_todo.");
+        return { pluginId, kind, ...target, todoId: id, title: started.title, description: started.description, note: started.note, start: true };
+      }
+      if (kind === "todo" && tools) hints.add("Use list_todos with todoId for details as needed.");
+      return { pluginId, kind, ...target, id, title };
+    });
+    return tenonEvent("resources", JSON.stringify(resources), {
+      reminder: ["The user mentioned these resources.", ...hints].join(" "),
+    });
+  }
+
   private referencesEvent(session: Session, live: LiveRun, mentions: object[]) {
     const reminder = `The user mentioned these sessions. Read them with ${live.references ? "session_reference" : "read_session"}.`
       + (this.runs.canMessage(session, live) ? " If the user wants you to talk to one, use send_message. Sessions marked readOnly cannot be messaged." : "");
@@ -1427,7 +1508,7 @@ export class Core {
         return { id, title: this.store.session(id).title };
       }) ?? [],
       ...remoteReferences?.map(({ peerId, sessionId: id, title }) =>
-        ({ id, title, computer: requireComputer(this.remote?.peers, peerId).name, readOnly: true })) ?? [],
+        ({ id, title, computer: this.resources?.sessionPeer(peerId).name ?? fail("TargetOffline", "This computer is not connected"), readOnly: true })) ?? [],
     ];
   }
 
@@ -1472,9 +1553,15 @@ export class Core {
         await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
       }
       const tools = this.runs.delegation(session, undefined, added);
+      const refs = command.resourceReferences;
+      if (refs?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
+      // 先联系对方再打开 Run。原生端打开后马上来取工具，中间不能再等网络。
+      const remoteTodo = refs?.some(r => r.source && (r.start || r.kind === "note"))
+        ? await recordRemoteUses(this, this.store.session(sessionId), command, operation, attachments?.[0].name) : undefined;
+      const turnTools = { references: !!mentions, partners: added, addressed, withWorkbench: refs?.some(r => !!r.source) };
       let current = this.runs.live.get(sessionId);
-      if (current && this.runs.outdated(session, current, tools, { references: !!mentions, required: !!added, addressed })) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added, addressed);
+      if (current && this.runs.outdated(session, current, tools, { ...turnTools, required: !!added })) {
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, undefined, turnTools);
         current = this.runs.live.get(sessionId);
       }
       let live = current;
@@ -1510,7 +1597,7 @@ export class Core {
           const context = saved?.runId === previous.id ? saved : undefined;
           const opening = { ...session, config };
           live = await this.runs.open(opening, operation, {
-            previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added, addressed,
+            previous: untouched ? undefined : previous, replay: context, ...turnTools, requireTools: !!added,
           });
           config = opening.config;
           if (context) replay = { ...context, runId: live.run.id };
@@ -1531,11 +1618,16 @@ export class Core {
           if (!this.plugins.bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
+        const start = refs?.find(ref => ref.start);
+        const localTodo = start && !start.source ? this.store.workbench.get(start.id) : undefined;
+        const todo = localTodo ?? remoteTodo;
+        if (refs) turn.resourceReferences = refs.map(ref =>
+          ref.start && todo ? { ...ref, title: todo.title } : ref) as Turn["resourceReferences"];
         const latest = this.store.session(sessionId);
         // 分叉的默认标题保留到自动命名完成，首句只触发一次命名。
         const first = byUser && !latest.titleSource && (!latest.title || !!latest.forkedFrom) && !latest.delegatedFrom;
         if (first) {
-          latest.title ??= promptTitle(text) ?? attachments?.[0].name;
+          latest.title ??= todo?.title ?? promptTitle(text) ?? attachments?.[0].name;
           latest.titleSource = "prompt";
         }
         const snoozed = byUser && latest.snoozedUntil !== undefined;
@@ -1556,23 +1648,28 @@ export class Core {
         const starting = plugins.some(p => p.contributes.turnHooks?.includes("starting"));
         // 从插话排到下一轮的回答和会话间的消息，重试时仍按原命令返回 Ok。
         const result = request && request.command.type !== "SendTurn" ? { type: "Ok" as const } : turn;
+        let notes: NoteSummary[] = [];
         this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
+          if (localTodo) startTodo(this, localTodo, latest);
+          if (byUser && turn.resourceReferences) notes = this.notes.used(latest, turn.resourceReferences, turn.id);
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
           if (replay && live !== current) this.store.work.saveReplay(sessionId, replay);
           if (sender) this.store.work.markAgent(sessionId, itemId);
           persist?.();
         });
+        if (localTodo) notifyTodo(this, localTodo);
+        for (const note of notes) this.notes.notify(note);
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
           : sender ? this.incoming(session, live, sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions),
+        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live, todo),
           partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
-        this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,
+        this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? todo?.title ?? text : undefined,
           peer || byUser, receipts ?? message, opener);
         if (current && live !== current) {
           await current.native.close().catch(() => this.logger.warn({ sessionId }, "Close old run failed"));
@@ -2060,6 +2157,7 @@ export class Core {
   async close() {
     clearInterval(this.iconRefresh);
     this.shutdown.abort();
+    this.notes.close();
     await Promise.allSettled([this.suggestions.close(), this.hosted?.close(), this.plugins.close(), this.registry.close(), ...(this.remote?.accepting ?? []),
       ...Array.from(this.pending.values(), item => item.result),
       ...Array.from(this.launching.values(), item => item.result), ...this.notifying.values()]);

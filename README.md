@@ -86,7 +86,7 @@ agy、Grok 和 Cursor 通过 ACP 的 `session/list` 按工作目录分页列出�
 
 全局搜索用 `moreSessionIds` 列出本次已显示且还有更多命中的对话，没有时省略。传入 `sessionId` 只查该对话，最多返回最新的 `limit` 条，超出时只带 `hasMore: true`。
 
-`Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
+`Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。仓库根项目另带可选的 `repositoryKey`，取 `projectRepositoryKey` 规范化后的远端标识，用于跨电脑识别同一仓库。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
 
 普通新对话可用 `tenon session create --runtime <id> --project <id> --worktree [--base-branch main] [--branch feat/login]`。需选择已登记的 Git 仓库根目录。协商 `sessionWorktree` 后，`ListWorktreeBranches` 只读本地分支，`CreateSession.worktree` 才建目录。省略起始分支从当前提交开始，省略新分支名时保留游离 HEAD。不会切换原目录、覆盖分支或复制未提交内容。多仓项目只有根仓应用分支选项。续聊与面板跟随新工作区，归档沿用委派工作区的清理规则，保留命名分支。 其他未归档对话即使单独登记了该目录或它的子目录，也会按正在共用工作区处理。
 
@@ -183,12 +183,11 @@ tenon plugin remove probe
 
 ### 内置插件
 
-内置插件不能移除。内置 Super Agent（Domo）始终开启，启动时忽略以前保存的关闭状态，本机和远端都不能关闭。启动失败可用 `tenon plugin enable super-agent` 重试。普通对话不增加注入。记忆默认关闭，“请求”和“用量”默认启用且不注入内容，打开时才启动。本机和已配对的远端用户都能启停这些可选插件。已有独立安装的同名插件继续使用原安装。
+内置插件不能移除。内置 Super Agent（Domo）始终开启，启动时忽略以前保存的关闭状态，本机和远端都不能关闭。启动失败可用 `tenon plugin enable super-agent` 重试。普通对话不增加注入。记忆和工作台默认关闭，“请求”和“用量”默认启用且不注入内容，打开时才启动。本机和已配对的远端用户都能启停这些可选插件。已有独立安装的同名插件继续使用原安装。
 
 ```sh
 tenon plugin enable memory
-tenon session plugins "$OTHER_SESSION_ID" --plugin memory
-tenon plugin enable memory --all-sessions true
+tenon plugin enable workbench
 tenon session create --runtime "$RUNTIME_ID" --title "发布检查" \
   --managed-project "$APP" --managed-project "$API"
 tenon session plugins "$SESSION_ID" --managed-project "$API" --managed-project "$DOCS"
@@ -198,7 +197,20 @@ tenon session plugins "$SESSION_ID" --clear
 ```
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
-- 记忆按项目或会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具，绑定可以来自会话自己，也可以来自它所属项目的 `pluginIds`（`UpdateProject` 修改，存在 `config.json`，对已有会话从下一轮起生效）。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
+- 内置会话工具插件（记忆、工作台）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。不会在开场或后续提示中自动注入记忆或工作台正文。
+- 工作台（`workbench`）把产物、待办和笔记放在同一个开关下。每台电脑独立保存，关闭后保留数据，拒绝访问本机工作台的条目。用户客户端的产物按 `artifacts` 协商，待办和笔记按 `workbench` 协商，两者都只向本机和已配对的用户客户端提供，基础中继、MCP 和 daemon 间连接不开放这些命令。会话里的 Agent 通过以下免审批工具操作。
+  - `publish_artifact`、`list_artifacts`、`read_artifact` 管理版本快照，按内容 hash 去重保存在 `$TENON_HOME/artifacts/`。
+  - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，支持按项目和状态筛选，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。批量新建和勾选各在对话中留一张卡片。
+  - 客户端用 `ListTodos` 分页读取，`CreateTodo` 按 ID 去重，`UpdateTodo` 返回 `previousStatus`，用 `null` 清空可选字段，`DeleteTodo` 删除。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
+  - 搬待办需要两端同时协商 `workbench` 和 `resourceAccess`。客户端先 `GetTodo`，换成目标项目后向目标电脑发 `ImportTodo`，核对返回的摘要再删除原件。已有 ID 不覆盖。笔记留在原电脑时带上 `note.deviceId`。
+  - 两台已认证且启用的 daemon 之间有一条连接就能互访，单独协商 `resourceAccess`。只需存放内容的电脑开启工作台。双方能列出、读取工作台，修改待办，给已有产物发布新版本，不能删除。基础中继和 MCP 连接不直接开放这些跨机命令。
+  - `list_todos`、`update_todo`、`list_notes`、`read_note`、`list_artifacts`、`read_artifact`、`publish_artifact` 可传 `computer`（设备 ID、peerId 或名称），省略时操作本机。有其他电脑连接时，本机列表附带 `computers` 名称列表。异机待办的项目和关联笔记 ID 指原电脑上的条目。异机发布必须提供 `artifactId`，快照在对话电脑收集后分段上传。完成待办和更新产物只在发起对话写卡片，带原电脑的设备 ID。
+  - `@` 异机条目用 `resourceReferences[].source` 标明电脑。当前会话即使关闭了本机工作台也能获得完整工具清单，本机数据仍不可访问。普通提及待办和产物不预查。接受消息前，开始待办调用一次 `StartTodo` 并保留原项目，引用笔记调用 `UseNote`。调用失败就拒收消息。
+  - [跨电脑命令](../protocol/docs/v4.md#跨电脑使用工作台)优先走出站连接，只有入站连接时用 `PeerCall` 和 `PeerReply`。每帧上限 1 MiB。发出后断线或超时，结果不明，不自动重发。旧客户端回放和推送省略异机引用、卡片和笔记关联。
+  - 笔记通过 `ListNotes` 分页、`GetNote` 读详情。`FetchNote` 生成 30 分钟有效的本机草稿，重启清理。默认用通用桌面浏览器标识请求网页、跳转和正文图片，遵守代理设置，不执行脚本或携带 Cookie。按响应头、网页开头的编码声明、UTF-8 的顺序解码。defuddle 和 linkedom 在本机独立线程提取 Markdown，取消或超过 10 秒即停止解析。X、Twitter 默认用 Firecrawl，其他网址仅在显式选择时交给它。需用户自行安装并登录 `firecrawl`，daemon 先检查登录状态，不读取密钥。Firecrawl CLI 1.32.0 会在自己的最近抓取记录中保留网址和抓取 ID。本机抓取失败不会自动切换服务。
+  - `SaveNote` 按笔记 ID 去重，可保存草稿、正文（可附网址）或纯链接。`UpdateNote` 替换标题、正文或关联项目，`DeleteNote` 连同文件删除，关联待办保留。变更推送 `NoteUpdated`，改标题或删除时还推送关联的 `TodoUpdated`。列表优先显示网页描述，没有描述时从正文提取最多 300 字的纯文本摘要，修改正文只会重算自动摘要。正文和图片存放在 `$TENON_HOME/notes/`。正文最多 131072 字符，图片最多 256 张，合计不超过 64 MiB。读取图片或草稿封面另需 `artifactFiles`，用 `ReadArtifactFile` 的 `source: "note"` 分段读。
+  - `save_note` 仅按用户要求保存，传 `markdown` 直接存，只传 `url` 始终本机抓取。`projectId` 与待办一致，成功后留下 `noteSaved` 卡片。`list_notes` 按标题和项目查找，`read_note` 用 `noteId` 读取外部资料，长文用返回的 `nextOffset` 继续。引用笔记向模型提供标题、ID 和异机来源，发言或插话时记录对话，首句还会关联当前项目。聊笔记不改变内容更新时间。
+  - 跨项目引用用 `resourceReferences` 的 `pluginId: "workbench"` 和 `kind` 区分资源。普通提及只带元信息。`SendTurn` 和 `OpenTopic.message` 给一条待办加 `start: true` 时允许空正文，保存轮次时一起改为正在做、记下对话，并把本机的全局待办归到所选项目。模型收到标题、说明和关联笔记信息。旧端回放省略未协商的引用，空正文补待办标题。
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。回复预览带 `replyId` 时，只查本会话中回复前的单路径读图。优先用同轮最近一次成功的记录。目录外的绝对路径只作查找键，本轮没有成功记录时允许跨轮复用，最近一次读取失败时不跨轮查找更早的同名图片。可预览工具唯一的内嵌图，读取目录外的文件只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。临时文件已清理或覆盖、工作区已归档或旧记录没有文件版本时，按需核对 Codex 线程、工具编号、路径与原始返回记录。原生图片以内容摘要作为传输版本，来源切换时仍须逐字节一致。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
@@ -460,7 +472,7 @@ tenon delegation tree "$ROOT"
 tenon delegation cancel "$ROOT" verify
 ```
 
-- 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。授权单向，B 不因此获得反向访问权。重连、重启和同一公钥重复关联保留两端的开关和限制。自动授权只随新客户端配对生效一次。B 忘记来源或 A 更换 daemon 公钥后，重新关联保持关闭，需 B 本机用户手动启用。B 撤销客户端后，再接受新邀请会建立新授权。
+- 首次接受邀请并完成关联后，A 到 B 的出站默认开启，B 默认授权 A **full**。派任务和运行命令的权限单向，工作台和会话回读双向互通。重连、重启和同一公钥重复关联保留两端的开关和限制。自动授权只随新客户端配对生效一次。B 忘记来源或 A 更换 daemon 公钥后，重新关联保持关闭，需 B 本机用户手动启用。B 撤销客户端后，再接受新邀请会建立新授权。
 - `peer grant` 只带来源公钥时查看授权。`--enabled true|false` 改变开关。授权不分档位和项目，升级前调低过的来源会变为关闭，需要时重新打开。参数中的 `--` 让以连字符开头的公钥也能作为位置参数传入。
 - 开启协作审批时，还要检查发起会话的档位和上述用户授权。A 可用 `--device "$B_DEVICE"` 选择设备，重名时用 `--peer`。省略 `--project` 时按 Git 远程地址匹配，多个匹配或无可识别来源时须显式指定 B 的项目 ID。
 - `--branch` 和 `--commit` 互斥，默认使用 A 当前 HEAD。B 在独立的 detached worktree 开工。默认不拉取，遇到 `RemoteCommitMissing` 或 `RemoteBranchMissing` 先确认已经推送，再加 `--fetch` 重试，让 B 从项目已配置的 remote 拉取缺失对象。B 没有登记项目时不能委派。
@@ -470,13 +482,13 @@ tenon delegation cancel "$ROOT" verify
 
 ### 其他电脑的项目和会话
 
-双方协商 `remoteProjects` 后，A 可以使用 B 上的项目和会话，B 不能反过来使用 A 的。旧版本返回 `PeerUnsupported` 并提示更新哪台电脑。
+A 主动连接 B 后，可以通过 `remoteProjects` 使用 B 上的项目。两边都能按需回看本轮 `@` 的会话，包括无项目会话。正向回读沿用 `remoteProjects`，反向需要 `resourceAccess`。派任务、管理项目和运行命令仍限主动连接的一方。`ListRemoteProjects { linked: true }` 只列出当前连着的电脑，含入站连接，项目列表为空。
 
 - `tenon project list --remote` 列出已连接电脑的项目和连接状态。带 `sessionId` 查询时还包含该总管已选、现在不可用的项目，`unavailable` 为 `offline`、`removed`、`revoked` 或 `unsupported`。
 - 总管的绑定用 `remoteProjects` 记录电脑和项目。新选的项目需要 B 在线并核对存在，已选的在 B 离线后保留。两台电脑的项目 ID 可能相同，所以给模型和记忆用 `<peerId>:<projectId>`。
 - 派到这些项目时，A 不需要有对应项目或提交。省略基线就从 B 的当前 HEAD 开始，未提交的改动不带入，也可以指定分支或提交。独立工作树、授权、层数、审批和回执与普通跨机委派相同。没有选过的项目返回 `PermissionDenied`。
 - 移除已选项目时，尚未获准的委派一并取消，已经开始的不受影响。
-- 总管可以列出这些项目最近 50 个未归档的主会话并读取内容，不能发消息。普通会话只能读取本轮 `@` 过的远端会话。读取经 A 的 daemon 到 B，B 的三档授权都允许读取，关闭或撤销后立即拒绝。内容不在 A 保存副本。
+- 总管可以列出这些项目最近 50 个未归档的主会话并读取内容，不能发消息。普通会话只能读取本轮 `@` 过的远端会话。回读直接走两台 daemon 之间的连接，本机不保存副本。
 - 远端项目的项目记忆保存在 A 的 `$TENON_HOME/plugin-data/memory/`，不读写 B 的记忆。
 
 ## 远端 Run
