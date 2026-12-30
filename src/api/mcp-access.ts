@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { CallPluginTool, CommandResult, McpContext, PluginInfo, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginInfo, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import { readDelegation } from "../mcp/read-session.js";
 import type { Core } from "../core/core.js";
+import type { LiveRun } from "../core/runs.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
@@ -26,8 +27,8 @@ function pluginList(plugins: PluginInfo[]): CommandResult {
   return { type: "PluginList", plugins };
 }
 
-async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const info of core.runs.runPlugins(session, tools)) {
+async function callTool(core: Core, session: Session, live: LiveRun, command: CallPluginTool, signal: AbortSignal) {
+  for (const info of core.runs.runPlugins(session, live)) {
     const { manifest } = info;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
@@ -94,8 +95,8 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const parent = store.session(sessionId);
   if (parent.readOnly) deny();
   if (catalog) return runs.injections(parent);
-  if (list) return pluginList(runs.runPlugins(parent, live.pluginTools));
-  if (command.type === "CallPluginTool") return callTool(core, parent, live.pluginTools, command, signal);
+  if (list) return pluginList(runs.runPlugins(parent, live));
+  if (command.type === "CallPluginTool") return callTool(core, parent, live, command, signal);
   if (command.type === "ReadHistory") {
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
     return;

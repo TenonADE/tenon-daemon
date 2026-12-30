@@ -1554,6 +1554,10 @@ export class Core {
       }
       const tools = this.runs.delegation(session, undefined, added);
       const refs = command.resourceReferences;
+      if (refs?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
+      // 先联系对方再打开 Run。原生端打开后马上来取工具，中间不能再等网络。
+      const remoteTodo = refs?.some(r => r.source && (r.start || r.kind === "note"))
+        ? await recordRemoteUses(this, this.store.session(sessionId), command, operation, attachments?.[0].name) : undefined;
       const turnTools = { references: !!mentions, partners: added, addressed, withWorkbench: refs?.some(r => !!r.source) };
       let current = this.runs.live.get(sessionId);
       if (current && this.runs.outdated(session, current, tools, { ...turnTools, required: !!added })) {
@@ -1614,10 +1618,7 @@ export class Core {
           if (!this.plugins.bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
-        if (refs?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
         const start = refs?.find(ref => ref.start);
-        const remoteTodo = refs?.some(r => r.source && (r.start || r.kind === "note"))
-          ? await recordRemoteUses(this, this.store.session(sessionId), command, operation, attachments?.[0].name) : undefined;
         const localTodo = start && !start.source ? this.store.workbench.get(start.id) : undefined;
         const todo = localTodo ?? remoteTodo;
         if (refs) turn.resourceReferences = refs.map(ref =>

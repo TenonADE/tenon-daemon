@@ -268,7 +268,14 @@ it("工作台未开时从异机最新待办开始，完整工具、完成出卡�
   const resourceReferences: ResourceReferences = [{ ...ref, source, start: true }];
   const send = { type: "SendTurn", sessionId, text: "", resourceReferences } as const;
   const calls = vi.spyOn(b.daemon.peers.resources!, "call");
+  // 原生端可能在消息保存前就来取工具。
+  const early: unknown[] = [];
+  const open = b.driver.startSession.bind(b.driver);
+  vi.spyOn(b.driver, "startSession").mockImplementationOnce(async input => Object.assign(await open(input), {
+    configure: async () => { early.push(await (await agent(b.files.socket, sessionId)).tools()); },
+  }));
   const turn = await b.client.request(send, "begin");
+  expect(early).toMatchObject([{ length: 9 }]);
   expect(await b.client.request(send, "begin")).toEqual(turn);
   expect(calls.mock.calls.map(c => c[1].type)).toEqual(["StartTodo"]);
   await vi.waitFor(() => expect(b.driver.turns).toHaveLength(1));
@@ -324,10 +331,12 @@ it("普通提及不预查，离线时拒收开始待办和关联笔记，缺工�
   expect(await (await agent(b.files.socket, topic.id)).tools()).toContain("read_note");
   await a.daemon.close();
   await vi.waitFor(() => expect(b.daemon.peers.client(peerId)).toBeUndefined());
+  const opened = b.driver.started.length;
   for (const resource of [{ ...ref, source, start: true }, { ...ref, source, kind: "note" }]) {
     await expect(b.client.request({ type: "SendTurn", sessionId, text: "做", resourceReferences: [resource] }))
       .rejects.toMatchObject(denied("TargetOffline"));
   }
+  expect(b.driver.started).toHaveLength(opened);
   const snapshot = await b.client.request({ type: "GetSnapshot", sessionId });
   expect(snapshot.items.some(i => i.type === "userMessage")).toBe(false);
   await b.client.request({ type: "SendTurn", sessionId: topic.id, ...message });

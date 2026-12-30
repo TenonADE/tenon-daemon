@@ -63,6 +63,8 @@ export interface LiveRun {
   /** 用户在这个会话里 @ 过的搭档 ID。 */
   partners: string[];
   pluginTools: PluginManifest[];
+  /** 打开时已确定要给工作台工具。原生端可能在消息保存前就来取清单。 */
+  withWorkbench?: boolean;
   approval: boolean;
   /** 打开时协作是否要用户审批。 */
   asks: boolean;
@@ -188,8 +190,8 @@ export class Runs {
   }
 
   // Run 打开后开关可能变化。只给当前仍可用、且这个 Run 注册过的工具。
-  runPlugins(session: Session, registered: PluginManifest[]) {
-    return this.toolPlugins(session).filter(info => registered.includes(info.manifest));
+  runPlugins(session: Session, { pluginTools, withWorkbench }: LiveRun) {
+    return this.toolPlugins(session, withWorkbench).filter(info => pluginTools.includes(info.manifest));
   }
 
   /** 以哪个会话的身份调用插件。话题只读主对话的数据。 */
@@ -396,7 +398,7 @@ export class Runs {
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
     const { known } = live?.instructions ?? this.store.work.instructions(session.id) ?? { known: [] };
     if (live && live.native.alive !== false) {
-      return this.catalog(session, preference, live, known, replay, this.runPlugins(session, live.pluginTools), live.references, live.submits, live.questionCards);
+      return this.catalog(session, preference, live, known, replay, this.runPlugins(session, live), live.references, live.submits, live.questionCards);
     }
     const tools = this.delegation(session, preference);
     // 原生会话还没打开时，按下一条消息会注入的估算。
@@ -540,7 +542,7 @@ export class Runs {
       }
       const run: Run = { type: "Run", id, sessionId: session.id, runtimeId: runtime.id,
         peerId: session.remote?.peerId, nativeSessionId: native.nativeSessionId, status: "running" };
-      return { run, runtime, native, tools: available ? tools : "unavailable", partners, approval: available && approval, asks, messages, pluginTools, coordinator, references, submits: available && submits,
+      return { run, runtime, native, tools: available ? tools : "unavailable", partners, approval: available && approval, asks, messages, pluginTools, withWorkbench: options.withWorkbench, coordinator, references, submits: available && submits,
         questionCards, instructions, remoteDelegations: new Set() };
     } catch (error) {
       await native?.close();
