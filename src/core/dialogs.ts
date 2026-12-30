@@ -269,7 +269,7 @@ export class Dialogs {
   }
 
   /** 只占用发送时看到的本会话问题。阻塞式问题在输入入队后释放，异步的要等回显。 */
-  async steer(sessionId: string, ids: string[], text: string, deliver: (input: string, queued: () => void) => Promise<void>) {
+  async steer(sessionId: string, ids: string[], text: string, deliver: (input: string, queued?: () => void) => Promise<void>) {
     const held = ids.flatMap(id => {
       const p = this.pending.get(id);
       return p?.sessionId === sessionId && !p.steering && p.item.type === "question" && p.item.canSkip ? [p] : [];
@@ -284,7 +284,7 @@ export class Dialogs {
     };
     for (const p of held) p.steering = true;
     try {
-      await deliver([...lines, text].join("\n"), () => release(true));
+      await deliver([...lines, text].join("\n"), held.some(p => !p.answerDelivery) ? () => release(true) : undefined);
       release(false);
     } finally {
       for (const p of held) p.steering = false;

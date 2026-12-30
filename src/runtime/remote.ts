@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web";
 import {
   decodeMessage, type BackgroundTask, type OpenRemoteRun, type PeerStreamData, type PermissionMode, type RemoteCallback, type RemoteCallbackCancelled, type RemoteRun,
@@ -98,6 +99,7 @@ class RemoteSession implements RuntimeSession {
   private readonly children = new Map<string, Inbox<ChildEvent>>();
   private readonly callbacks = new Map<string, AbortController>();
   private readonly received = new Set<string>();
+  private readonly queuedSteers = new Map<string, () => void>();
 
   constructor(private readonly client: Client, private readonly release: () => void, private readonly streamId: string, private readonly command: OpenRemoteRun,
     opened: RemoteRun, private readonly socket: string, private readonly host: HostExecutor) {
@@ -228,9 +230,13 @@ class RemoteSession implements RuntimeSession {
   }
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
-    const delivery = this.input({ type: "steer", turnId, text, images }, signal);
-    queued?.();
-    await delivery;
+    const steerId = queued && randomUUID();
+    if (steerId) this.queuedSteers.set(steerId, queued!);
+    try {
+      await this.input({ type: "steer", turnId, text, images, steerId }, signal);
+    } finally {
+      if (steerId) this.queuedSteers.delete(steerId);
+    }
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {
@@ -323,7 +329,10 @@ class RemoteSession implements RuntimeSession {
         switch (data.type) {
           case "Callback": this.callback(data, route, callbacks); break;
           case "CallbackCancelled": this.callbacks.get(data.callbackId)?.abort(); break;
-          case "InputAccepted": callbacks.inputAccepted?.(data.accepted); break;
+          case "InputAccepted":
+            if (data.steerId) this.queuedSteers.get(data.steerId)?.();
+            else callbacks.inputAccepted?.(data.accepted);
+            break;
           case "PlanModeExited":
             if (!turn.config.planMode || (data.permissionMode && data.permissionMode !== this.permissionMode)) {
               fail("PermissionDenied", "Invalid permission after plan");
