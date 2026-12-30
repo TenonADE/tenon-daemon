@@ -197,7 +197,7 @@ tenon session plugins "$SESSION_ID" --clear
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 记忆按项目或会话打开。启用插件后，只有绑定了 `memory` 的会话获得三个工具，绑定可以来自会话自己，也可以来自它所属项目的 `pluginIds`（`UpdateProject` 修改，存在 `config.json`，对已有会话从下一轮起生效）。会话成为 Super Agent 时自动绑定，插件未启用时一并启用，不影响其他会话。`--all-sessions true` 是单独的开关，对本机所有支持会话级 MCP 的会话生效，停用插件时复位。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目。存储位置为 `$TENON_HOME/plugin-data/memory/`。关闭立即拒绝工具调用，保留文件。不会在开场或后续提示中注入记忆内容、摘要或目录。
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
-- 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。目录外只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。旧记录没有文件版本时，只在用户请求时核对 Codex 线程、工具编号、路径与原始返回记录。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
+- 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。回复预览带 `replyId` 时，优先匹配本会话同轮、回复之前最近一次成功的单路径读图。目录外的绝对路径只作查找键。可预览工具唯一的内嵌图，读取目录外的文件只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。临时文件已清理或覆盖、工作区已归档或旧记录没有文件版本时，按需核对 Codex 线程、工具编号、路径与原始返回记录。原生图片以内容摘要作为传输版本，来源切换时仍须逐字节一致。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
 - 同一主机上的已有会话可按 ID 引用，例如 `tenon send "$SESSION_ID" "帮我回复，按第二个方案继续" --reference "$OLD_ID"`。可重复传 `--reference`。模型按需回读，读取授权随该轮结束失效。协作开启时还可以用 `send_message` 给它发消息，之后一直有效，不会形成委派关系，规则见[会话间的消息](#会话间的消息)。已连接电脑上的会话用 `--remote-reference "$B_PEER:$SESSION_ID"` 引用，只能读取，不能回复。
 
@@ -748,7 +748,7 @@ A 的 daemon 连接 B 时按 B 的路由拨号，同时连接 C 时按 C 的路�
 - STUN 用 relay 的 UDP 3478 端口，用来得知公网地址。relay 登记后会提供自己的公网 IPv4，daemon 优先用它，并经 `HostRoutes` 转告手机，没有时用 relay 的主机名。这个地址只放在内存里，不进配置、日志和配对链接，断线重连时保留，换 relay 或关闭 relay 时清掉。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。
 - 每个客户端同时只有一条在建的协商，新的取代旧的。30 秒没打开时释放，原业务连接提前断开也会释放经它发起的协商。官方信令在收到完整 answer 后即结束，不影响后续建连。打开后与其他连接一样握手、判断信任和心跳，原连接断开不影响它。撤销配对或关闭 daemon 时断开。
 - 发送缓冲超过 256 KiB 时暂停，降到 64 KiB 继续。
-- 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。许可证声明见 [NOTICE](NOTICE)。
+- 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。桌面端和 daemon 各自在进程退出时同步释放本进程的原生连接、通道和回调，包括还在协商的通道。许可证声明见 [NOTICE](NOTICE)。
 
 电脑开着代理或 VPN 时：
 

@@ -26,7 +26,7 @@ export function startDirect(peers: PeerManager, serve: (socket: MessageSocket, u
   /** 第一次有客户端协商时才加载原生库。 */
   async function load() {
     try {
-      return await import("node-datachannel");
+      return await import("./webrtc.js");
     } catch (err) {
       logger.error({ err }, "WebRTC library unavailable");
       fail("DirectChannelUnavailable", "This computer cannot open direct channels");

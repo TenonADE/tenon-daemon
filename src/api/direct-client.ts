@@ -51,7 +51,7 @@ export const dialDirect: DialDirect = async (relay, identity, target, paired, si
     }
     const hostname = relay.stunAddress ?? new URL(relay.url).hostname.replace(/^\[|\]$/g, "");
     const [{ PeerConnection }, address, fake] = await Promise.all([
-      import("node-datachannel"), bindAddress(), resolvesToProxy(hostname),
+      import("./webrtc.js"), bindAddress(), resolvesToProxy(hostname),
     ]);
     if (stopped || ws.readyState !== WebSocket.OPEN) return;
     const iceServers = fake || ["127.0.0.1", "localhost", "::1"].includes(hostname) ? [] : [{ hostname, port: 3478 }];
