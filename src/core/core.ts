@@ -1392,7 +1392,6 @@ export class Core {
     return result;
   }
 
-  /** 给模型看的来信，写明是谁发的、该怎么处理。 */
   /** 用户给 Domo 的每条消息都附上，插话也一样。插话直接交给模型，不经过轮次开头。 */
   private ledgerNote(session: Session, text: string) {
     if (session.topicOf || isCommand(text) || !this.runs.toolPlugins(session).some(({ manifest: { contributes } }) =>
@@ -1400,6 +1399,7 @@ export class Core {
     return tenonEvent("ledger", "If this message adds, changes or drops a request, update the task ledger first.");
   }
 
+  /** 给模型看的来信，写明是谁发的、该怎么处理。 */
   private incoming(session: Session, live: LiveRun, sender: Sender, text: string,
     kind: Parameters<typeof agentEvent>[0] = "message", workspace?: DelegationWorkspace) {
     return agentEvent(kind, { ...sender, title: sender.remote ? undefined : this.store.session(sender.sessionId).title, workspace,
