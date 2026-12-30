@@ -1163,7 +1163,7 @@ it("话题交回时，派到其他电脑的任务给出 delegationId，可直接
   const topic = await client.request({ type: "OpenTopic", sessionId, message: { text: "wait" } });
   const topicMcp = await Client.connect(paths(a).socket, { sessionId: topic.id });
   onTestFinished(() => topicMcp.close());
-  await call(topicMcp, topic.id, "submit_topic", { conclusion: "x", noEvidenceReason: "y" });
+  await call(topicMcp, topic.id, "submit_topic", { conclusion: "x", noEvidenceReason: "y", tasks: [] });
   await vi.waitFor(() => expect(origin.turns.at(-1)?.text).toContain('"unfinishedTasks":[{"title":"wait","delegationId":"d"}]'));
   const mcp = await Client.connect(paths(a).socket, { sessionId });
   onTestFinished(() => mcp.close());

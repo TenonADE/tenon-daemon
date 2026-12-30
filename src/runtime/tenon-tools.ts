@@ -12,13 +12,14 @@ export function trustedTools(tools: { name: string }[], granted: string[] = []) 
   return names.length ? names : undefined;
 }
 
-/** 名称白名单只允许单一用途的工具。能核对参数的驱动才放行混合工具的读取。 */
+/** task 只改 Tenon 自己的账本，用户在面板上看得到，写入也不问。其余名称白名单只允许单一用途的工具。能核对参数的驱动才放行混合工具的读取。 */
 export function allowsTenonCall(tools: string[] | undefined, name: string, args?: unknown) {
   if (!tools?.includes(name)) return false;
-  if (direct.has(name) || collaborationTools.includes(name) || name === "memory_list" || name === "memory_search") return true;
+  if (direct.has(name) || collaborationTools.includes(name) || name === "memory_list" || name === "memory_search" ||
+    name === "task") return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
   if (!("op" in args)) return false;
-  return (name === "memory_item" && args.op === "read") || (name === "task" && args.op === "list");
+  return name === "memory_item" && args.op === "read";
 }
 
 export function allowedNames(tools?: string[]) {

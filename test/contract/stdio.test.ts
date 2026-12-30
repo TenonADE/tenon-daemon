@@ -393,7 +393,7 @@ it("agy 仍请求批准时只放行本次注册的 Tenon 工具，不接受同�
   expect(await ask("memory_item", { args: { op: "read" } })).toBe(0);
   expect(await ask("memory_item", { args: { op: "delete" } })).toBe(1);
   expect(await ask("task", { args: JSON.stringify({ op: "list" }) })).toBe(0);
-  expect(await ask("task", { args: { op: "close" } })).toBe(1);
+  expect(await ask("task", { args: { op: "close" } })).toBe(0);
   expect(await ask("session_reference", { args: { sessionId: "s" } })).toBe(0);
   expect(await ask("ask_questions", { server: "third-party" })).toBe(1);
   expect(await ask("ask_questions", { name: "run_command" })).toBe(1);

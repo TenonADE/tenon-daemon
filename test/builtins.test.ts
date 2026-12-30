@@ -213,7 +213,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await expect(two.invoke("read_session", child)).rejects.toMatchObject(denied);
     await expect(one.invoke("read_session", { sessionId: unrelated.id })).rejects.toMatchObject(denied);
     await expect(one.invoke("delegate", { ...job, projectId: "c", delegationId: "outside" })).rejects.toMatchObject(denied);
-    await one.data("task", { op: "upsert", title: "Build", delegationIds: ["d"] });
+    await one.data("task", { op: "add", tasks: [{ title: "Build", request: "Build it", delegationIds: ["d"] }] });
     expect((await one.data("task", { op: "list" })).tasks).toMatchObject([{ title: "Build", delegations: [{ delegationId: "d" }] }]);
     expect((await two.data("task", { op: "list" })).tasks).toEqual([]);
     expect(await one.invoke("send_message", { ...child, text: "continue" })).toEqual({ type: "Ok" });
@@ -240,7 +240,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     const main = await create("a", managed);
     await main.data("memory_item", { op: "create", id: "x", content: "private" });
     await main.data("memory_item", { op: "create", id: "p", content: "shared", projectId: "a" });
-    await main.data("task", { op: "upsert", title: "Build" });
+    await main.data("task", { op: "add", tasks: [{ title: "Build", request: "Build it" }] });
     const topic = await client.request({ type: "OpenTopic", sessionId: main.id });
     expect(topic.plugins).toEqual([memory]);
     const { invoke, data } = await agent(topic.id);
@@ -253,7 +253,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     for (const args of writes) {
       await expect(invoke("memory_item", args)).rejects.toMatchObject(refused);
     }
-    await expect(invoke("task", { op: "upsert", title: "Other" })).rejects.toMatchObject(refused);
+    await expect(invoke("task", { op: "add", tasks: [{ title: "Other", request: "Other" }] })).rejects.toMatchObject(refused);
     expect(await main.data("memory_list")).toEqual([{ id: "x", content: "private" }]);
     expect((await main.data("task", { op: "list" })).tasks).toHaveLength(1);
     const { items } = await client.request({ type: "GetSessionInjections", sessionId: topic.id });

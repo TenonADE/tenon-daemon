@@ -9,7 +9,7 @@ it("只免除本轮已授权的内置工具和官方插件查询，第三方同�
   const whitelist = ["list_runtimes", "list_sessions", "read_session", "get_delegation_tree", "escalate", "read_history",
     "session_reference", "list_projects", "submit_result", "propose_topics", "ask_questions", "submit_topic"];
   expect(new Set(allowedNames(trustedTools(registered)))).toEqual(new Set(whitelist));
-  expect(new Set(allowedNames(trustedTools(registered, builtin)))).toEqual(new Set([...whitelist, "memory_list", "memory_search"]));
+  expect(new Set(allowedNames(trustedTools(registered, builtin)))).toEqual(new Set([...whitelist, "memory_list", "memory_search", "task"]));
   expect(trustedTools([], builtin)).toBeUndefined();
   expect(trustedTools([{ name: "approve" }, { name: "memory_item" }])).toBeUndefined();
   // 用户没有要求协作先审批时，派活和发消息也不问，但只限本次注册过的工具。
