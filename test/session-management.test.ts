@@ -150,15 +150,17 @@ it("换插件期间后台状态变化不会被旧值覆盖", async () => {
   expect(store.session(root).background).toBe(true);
 });
 
-it("换插件期间改的名字不会被旧值覆盖", async () => {
-  const { root, call, change, store, core } = await setup();
-  const { discover } = core.runs;
-  vi.spyOn(core.runs, "discover").mockImplementationOnce(async (...args) => {
-    await change(root, { title: "新名字", pinned: true });
-    return discover.apply(core.runs, args);
+it("换插件期间改的名字、置顶和已读位置不会被旧值覆盖", async () => {
+  const { root, call, change, store, core, registry, runtime } = await setup();
+  const { driver } = registry.get(runtime.id);
+  const start = driver.startSession.bind(driver);
+  vi.spyOn(core.runs, "outdated").mockReturnValueOnce(true);
+  vi.spyOn(driver, "startSession").mockImplementationOnce(async input => {
+    await change(root, { title: "新名字", pinned: true, readSeq: 4 });
+    return start(input);
   });
   await call({ type: "SetSessionPlugins", sessionId: root, plugins: [] });
-  expect(store.session(root)).toMatchObject({ title: "新名字", pinned: true, plugins: [] });
+  expect(store.session(root)).toMatchObject({ title: "新名字", pinned: true, readSeq: 4, plugins: [] });
 });
 
 it("任务和项目变化推给订阅者，轮次起止不推，重启后保留", async () => {
