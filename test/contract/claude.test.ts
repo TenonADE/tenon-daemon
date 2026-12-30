@@ -259,6 +259,37 @@ it("取消打开时终止尚未完成初始化的进程", async () => {
   expect(closed).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])("Claude 等提问回调时可跳过，不中断轮次也不重复发送，插话 %s", async steer => {
+  const replies: unknown[] = [];
+  const seen: unknown[] = [];
+  const sdk = mockSdk(async function* (prompts, options) {
+    for await (const prompt of prompts) {
+      seen.push(prompt.message.content);
+      if (prompt.message.content === "one") {
+        replies.push(await options.canUseTool!("AskUserQuestion", { questions }, tool));
+        if (steer) continue;
+      } else yield { ...delta, user_message_uuid: prompt.uuid };
+      yield answer;
+      yield result;
+    }
+  });
+  const { create, call, store } = testCore(sdk.driver);
+  const { id: sessionId } = await create();
+  const turn = await call({ type: "SendTurn", sessionId, text: "one" });
+  if (turn.type !== "Turn") throw new Error();
+  const question = await vi.waitFor(() => {
+    const q = store.snapshot(sessionId).items.find(i => i.type === "question");
+    if (!q?.canSkip) throw new Error("Expected a question");
+    return q;
+  });
+  if (steer) await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "two", skipQuestions: [question.id] });
+  else await call({ type: "SkipQuestion", sessionId, questionId: question.id });
+  await vi.waitFor(() => expect(replies).toEqual([{ behavior: "deny", toolUseID: "call", message: expect.stringContaining("skipped") }]));
+  expect(sdk.interrupt).not.toHaveBeenCalled();
+  expect(seen).toEqual(steer ? ["one", "two"] : ["one"]);
+  expect(store.item(sessionId, question.id)).toMatchObject({ status: "expired", skipped: true });
+});
+
 it("多道提问逐题交给用户，按原始题面回传自由文本和多选答案", async () => {
   const input = { questions: [...questions, { ...questions[0], question: "More?", multiSelect: true }] };
   const replies: unknown[] = [];
@@ -1052,6 +1083,7 @@ it("Claude SDK 敏感表单仅交原生活跃回调，工具回显、事件、�
     fields: { key: { options: [{ id: "option:0", label: "portal" }] } } } });
   expect(JSON.stringify(store.snapshot(sessionId))).not.toContain(key);
   expect(JSON.stringify(store.events(sessionId, 0, store.highWater(sessionId)))).not.toContain(key);
+  await expect(call({ type: "SkipQuestion", sessionId, questionId: question.id })).rejects.toMatchObject({ detail: { code: "InvalidAnswer" } });
   const fields = { count: 2, enabled: false, code: "ok" };
   const submit = (value: string) => call({ type: "AnswerQuestion", sessionId, questionId: question.id,
     answer: { selected: ["accept"], text: "", mcpContent: { value, key: "option:0", pin: "option:0", ...fields } } }, "one");

@@ -315,7 +315,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "ListSessions":
         if (command.subscribe !== undefined) {
           streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity,
-            features.sessionOrganization ? activity => core.describe(activity) : undefined);
+            features.sessionOrganization ? activity => core.describe(activity) : undefined, features.sessionOverview);
         }
         return core.request(request, signal);
       case "ListRemoteRuntimes":
@@ -351,7 +351,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (result.type === "AssistSettings" && !features.inputSuggestions) result = { type: "AssistSettings", title: result.title };
       // 紧挨着发送计算，之后的变化都会再推一次。
       if (result.type === "ListSessionsResult" && features.sessionActivity) {
-        const activities = core.store.activities(result.sessions.map(session => session.id));
+        const activities = core.store.activities(result.sessions.map(session => session.id), features.sessionOverview);
         result = { ...result, activities: features.sessionOrganization ? activities.map(activity => core.describe(activity)) : activities };
       }
       send({ type: "Response", requestId, result });
@@ -396,12 +396,12 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
         ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
-        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, steerReferences: !mcp,
+        builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, questionSkipping: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
-        backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
+        backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        peerRelay: local && !mcp, sessionOrganization: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
+        peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {

@@ -1,11 +1,13 @@
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type {
-  ActivitySummary, Command, EndStatus, McpContext, PeerFeatures, Run, Session, SessionItem, Turn,
+  ActivitySummary, Command, EndStatus, McpContext, Message, PeerFeatures, Run, Session, SessionItem, Turn,
 } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Subscriptions } from "../src/api/subscriptions.js";
-import { clientFeatures } from "../src/peers/features.js";
+import { clientFeatures, peerFeatures, requireFeatures } from "../src/peers/features.js";
 import { Store } from "../src/storage/store.js";
+import { request, tempHome } from "./helpers.js";
 import { launch, phone as raw } from "./socket.js";
 
 const config = {};
@@ -57,14 +59,70 @@ it("状态取最近一轮，换 Run 后仍按最新的算，时间与会话一�
     start(store, "s", status);
     expect(store.activity("s")).toEqual({ sessionId: "s", status: "running", waitingCount: 0, updatedAt: store.session("s").updatedAt });
     end(store, "s", status, status);
-    expect(store.activity("s")).toEqual({ sessionId: "s", status, waitingCount: 0, updatedAt: now });
+    const endedSeq = store.highWater("s");
+    expect(store.snapshot("s").lastTurnEndedSeq).toBe(endedSeq);
+    expect(store.activity("s")).toEqual({ sessionId: "s", status, endedSeq, waitingCount: 0, updatedAt: now });
   }
   store.commit("s", [{ type: "RunEnded", runId: "s:run", status: "completed" },
     { type: "RunStarted", run: { type: "Run", id: "next", sessionId: "s", runtimeId: "r", nativeSessionId: "n2", status: "running" } }]);
-  expect(store.activity("s").status).toBe("cancelled");
+  expect(store.activity("s")).toMatchObject({ status: "cancelled", endedSeq: store.snapshot("s").lastTurnEndedSeq });
   start(store, "s", "again", "next");
   expect(store.activity("s").status).toBe("running");
   expect(changed).toHaveLength(7);
+});
+
+it("已读位置可以回退和清除，重开数据库保留结果，不影响列表属性和活动时间", () => {
+  const file = join(tempHome(), "read.db");
+  let store = new Store(file);
+  onTestFinished(() => store.close());
+  seed(store, "s", { pinned: true, snoozedUntil: Date.now() + 3_600_000, group: { id: "g", name: "工作", updatedAt: 1 } });
+  start(store, "s", "one");
+  end(store, "s", "completed", "one");
+  const first = store.highWater("s");
+  start(store, "s", "two");
+  end(store, "s", "completed", "two");
+  const before = store.session("s");
+  const activity = store.activity("s");
+  expect(before).not.toHaveProperty("readSeq");
+  for (const readSeq of [store.highWater("s"), first, null]) {
+    const command = { type: "UpdateSession", sessionId: "s", readSeq } as const;
+    store.updateSession(request(command), command);
+    store.close();
+    store = new Store(file);
+    expect(store.session("s")).toStrictEqual(readSeq === null ? before : { ...before, readSeq });
+    expect(store.activity("s")).toEqual(activity);
+  }
+});
+
+it("标为已读只向列表和会话订阅者推送属性变化", async () => {
+  const { store } = memory("s");
+  start(store, "s");
+  end(store, "s", "completed");
+  const readSeq = store.highWater("s");
+  const output = new PassThrough();
+  const frames: Message[] = [];
+  const other = new Subscriptions({ output, send: frame => { frames.push(frame); return true; } }, store);
+  onTestFinished(() => { output.destroy(); });
+  other.watchList("sessions", true, true);
+  const { streamId } = other.start({ type: "Subscribe", sessionId: "s", cursor: readSeq });
+  other.credit({ type: "Credit", streamId, credit: 1 });
+  const command = { type: "UpdateSession", sessionId: "s", readSeq } as const;
+  store.updateSession(request(command), command);
+  await new Promise(setImmediate);
+  expect(frames).toMatchObject([
+    { type: "ListChanged", list: "sessions" },
+    { type: "StreamData", streamId, event: { type: "SessionUpdated", session: { readSeq } } },
+  ]);
+});
+
+it("写入或清除已读位置同时要求 readSync 和 sessionManagement，普通用户无需协商分组", () => {
+  expect(peerFeatures.readSync).toBe(false);
+  for (const readSeq of [1, null]) {
+    const command = { type: "UpdateSession", sessionId: "s", readSeq } as const;
+    expect(() => requireFeatures(command, { sessionManagement: true })).toThrow("sync read status");
+    expect(() => requireFeatures(command, { readSync: true })).toThrow("session management");
+    expect(() => requireFeatures(command, { readSync: true, sessionManagement: true })).not.toThrow();
+  }
 });
 
 it("审批、提问、提问卡和派活授权增减等待数，代审中的审批、普通工具和增量不算", () => {
@@ -177,6 +235,43 @@ it("取列表和发出响应之间的变化不漏，且排在响应之后", asyn
   expect(frames.findIndex(f => f.type === "Response")).toBeLessThan(frames.findIndex(f => f.type === "ActivityUpdated"));
 });
 
+it("按需订阅不读正文也能知道委派、缓存状态和实时待办，重读列表不重放提示", async () => {
+  const { store, put } = memory("a");
+  const output = new PassThrough();
+  const updates: Extract<Message, { type: "ActivityUpdated" }>[] = [];
+  const streams = new Subscriptions({ output, send: frame => {
+    if (frame.type === "ActivityUpdated") updates.push(frame);
+    return true;
+  } }, store);
+  onTestFinished(() => { output.destroy(); });
+  const begin = () => streams.watchList("sessions", true, true, undefined, true);
+  begin();
+  start(store, "a");
+  store.commit("a", [{ type: "UsageUpdated", runId: "a:run", inputTokens: 5, outputTokens: 4, lastRequestAt: 42,
+    request: { at: 42, inputTokens: 5, outputTokens: 4, model: "current" }, cacheTtlSeconds: 300 }]);
+  const delegation = { type: "delegation", id: "d", turnId: "aturn", status: "pending", task: "x", notification: "none",
+    delegation: { type: "Delegation", id: "d", rootSessionId: "a", parentSessionId: "a", depth: 1, deviceId: "test", runtimeId: "r", projectId: "work",
+      state: "queued", revision: 0, permissionRequest: { harness: "pi", parentMode: "auto", requestedMode: "full-access" } } } satisfies SessionItem;
+  put("a", delegation, "ItemAdded");
+  const seq = store.highWater("a");
+  begin();
+  await new Promise(setImmediate);
+  expect(updates).toMatchObject([{ activity: { delegating: true, waitingCount: 1, lastRequestAt: 42,
+    cacheTtlSeconds: 300, requestModel: "current" }, notices: [{ seq, itemId: "d" }] }]);
+  expect(store.activity("a")).not.toHaveProperty("delegating");
+  expect(store.activity("a", true)).not.toHaveProperty("notices");
+  put("a", { ...delegation, status: "cancelled", delegation: { ...delegation.delegation, state: "cancelled" } });
+  end(store, "a", "completed");
+  await new Promise(setImmediate);
+  expect(updates.at(-1)?.activity.delegating).toBeUndefined();
+  expect(updates.at(-1)?.notices).toEqual([{ seq: store.highWater("a") }]);
+  store.commit("a", [{ type: "RunEnded", runId: "a:run", status: "completed" },
+    { type: "RunStarted", run: { type: "Run", id: "next", sessionId: "a", runtimeId: "r", nativeSessionId: "other", status: "running" } }]);
+  await new Promise(setImmediate);
+  expect(updates.at(-1)?.activity.lastRequestAt).toBeUndefined();
+  expect(updates.at(-1)?.notices).toBeUndefined();
+});
+
 it("背压期间每个会话只留最新值", async () => {
   const { store } = memory("a", "b");
   const output = new PassThrough({ highWaterMark: 1 });
@@ -210,9 +305,11 @@ it("背压期间每个会话只留最新值", async () => {
 it("未协商时列表和推送不变，MCP 连接协商不到", async () => {
   const { files, client, create } = await launch();
   const { id } = await create();
-  const old = await phone(files.socket, clientFeatures);
+  const old = await phone(files.socket, { ...clientFeatures, readSync: false });
   const agent = await phone(files.socket, undefined, { sessionId: id });
   const current = await phone(files.socket);
+  expect([current.features.readSync, old.features.readSync, agent.features.readSync]).toEqual([true, false, false]);
+  await expect(old.call({ type: "UpdateSession", sessionId: id, readSeq: null })).rejects.toThrow("PeerUnsupported");
   expect([old, agent].map(c => c.features.sessionActivity)).toEqual([false, false]);
   const { sessions } = await current.list({ subscribe: true });
   expect(await old.list({ subscribe: true })).toEqual({ type: "ListSessionsResult", sessions });

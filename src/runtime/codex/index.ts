@@ -471,8 +471,8 @@ class CodexSession implements RuntimeSession {
     return this.active;
   }
 
-  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]) {
-    await this.current(turnId).steer(text, signal, images);
+  async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
+    await this.current(turnId).steer(text, signal, images, queued);
   }
 
   async cancelTurn(turnId: string, signal: AbortSignal) {

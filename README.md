@@ -1,6 +1,8 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。桌面端和 CLI 在握手前通过 Windows API 核对该连接服务端的账户。Windows 预览版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。桌面端和 CLI 在握手前通过 Windows API 核对该连接服务端的账户。Windows 版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+
+Windows 的后台服务和桌面端共用 CLI 查找规则，按用户 PATH、官方安装目录、npm 全局前缀和 WinGet 链接查找原生程序。WSL2 使用发行版已有的 Linux x64 版 Node.js 24 运行后台服务，数据位于 `~/.tenon-wsl`，跳过 Windows 挂载目录下的 CLI。同一 Windows 用户主动选择发行版后，桌面经 `wsl.exe` 的标准输入输出连接其私有 Unix socket，无需启用局域网或中继。
 
 ## 开发与验证
 
@@ -219,6 +221,8 @@ tenon send "$SESSION_ID" "使用默认设置" --reset-config
 
 - 新建时省略模型和选项沿用原生设置。权限没选过的定为 `auto`，不支持就用 `approval-required`，只有一档的用那一档，例如 Pi 是 `full-access`，并写回会话配置。旧会话在下次发送时补上。`send` 不带配置时沿用会话配置，带任何配置时整份替换，`--reset-config` 发送 `{}`，权限回到默认档。`--option` 可重复，必须与 `--model` 同用。布尔值用 `true` 或 `false`。配置和输入同一事务提交，在 `TurnStarted.turn.config` 回显。未支持的权限或计划模式报 `UnsupportedCapability`，未声明的模型和选项报 `InvalidSessionConfig`。
 - `watch` 每行输出一个 JSON 事件。需审批或提问时，另开终端用 `item.id` 回答。审批只接受该条目 `options` 列出的 `allowOnce`、`allowSession`、`allowAlways`、`deny`、`cancel` 子集。选择 `allowSession` 或 `allowAlways` 前先看条目的 `grant`：会记住哪些操作、对本会话、本项目还是全部项目生效。原生端没说明的部分不填。修改文件的审批用 `diffs` 列出将要做的改动。用户作答后 `answeredOn` 记录所用设备：本机 socket 记这台电脑，局域网客户端记配对名称。
+- 协商 `questionSkipping` 后，用户可以发送 `SkipQuestion { sessionId, questionId }` 跳过带 `canSkip` 的原生问题和统一提问卡。`SendTurn` 和 `SteerTurn` 的 `skipQuestions` 只带提交时看到的本对话问题 ID。密文、审批、MCP 表单和网址不接受跳过。未协商时保留原来的回答方式。
+- Codex 同步提问只回传已答项，异步提问等插话回显。Claude 只结束这次提问工具，Pi 取消扩展提问。点“跳过”时用原生回调或 Tenon 事件告知没有选择，直接发送时不重复通知。处理完的原生条目标记 `expired` 和 `skipped: true`，旧版也能清除待办。
 - `answer` 按选项 **ID** 提交，支持重复 `--select` 和同时 `--text`，是否允许由题面决定。密文题的 ID 含 `:secret:`，只从标准输入读取。终端输入不回显，管道输入去掉最后一个换行。密文题带选项时用 `--stdin-json` 从标准输入传入含 `selected` 数组和 `text` 字符串的对象。避免把密文放进命令行或 shell 历史。原文仅用于活跃回调及本轮回显过滤，事件、快照、幂等回执只保留已答状态。原生服务自身的数据保留规则由相应 harness 管理。
 - `daemon stop --if-idle` 经本机连接发 `StopDaemon`。Windows 确认中断后也用这个请求，带上目标进程号，由后台完成清理。其他平台的 `daemon stop` 先握手，再读取私有目录中的 `daemon.pid` 发 SIGTERM。
 
@@ -571,7 +575,7 @@ tenon instructions set --base off
 另协商 `questionCards` 后，以上命令可独立读写 `instructions.questionCards`，如 `SetInstructionSettings { questionCards: true }`。未传入的开关保持原值。提问卡的展示和作答仍需 `questionBatches`。
 
 - 普通对话和 Super Agent 主对话默认关闭提问卡。开启后独立于基础说明和委派工具，需 Runtime 支持会话级 MCP。改动在新建或下一轮载入时生效，不打断当前轮。关闭后恢复原生提问，已送入上下文的说明仍按下述规则计入，待答卡仍可回答或跳过。
-- 任务回执和话题交回照常排队、插话或唤醒主对话，不替用户回答或跳过卡片。回执照常记录送达。已有待答卡时再次提问报 `SessionBusy`，只有用户发消息或作答才结算卡片。
+- 任务回执和话题交回照常排队、插话或唤醒主对话，不替用户回答或跳过卡片。回执照常记录送达。已有待答卡时再次提问报 `SessionBusy`，只有用户发消息、作答或点“跳过”才结算卡片。
 
 每个 Tenon 会话按固定顺序取以下各层，`injections` 逐层列出：
 
@@ -605,7 +609,11 @@ tenon instructions set --base off
 
 `tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。若只剩原生后台命令或 Codex、Grok 的后台子任务，返回 `BackgroundRunning`。客户端经用户确认后可用 `UpdateSession { archived: true, stopBackground: true }` 停止后台工作再归档。移除项目仍会被运行中的命令或子任务阻止。
 
-本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，总管的摘要还带一句短文字，依次取要用户决定的事、正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
+本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、结束事件序号、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，总管的摘要还带一句短文字，依次取要用户决定的事、正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
+
+本机、直连和完整中继的用户客户端还可协商 `sessionOverview`。摘要补充未结束的委派、当前原生会话的主线请求时间、模型和缓存时长。`ActivityUpdated.notices` 只在发生新待办、完成或失败时带事件位置，客户端追平正文后再核对是否通知。列表重读不重放通知。摘要不推进正文游标，基础中继和旧端保持原有字段和权限。
+
+用户客户端同时协商 `sessionManagement` 和 `readSync` 后，可用 `UpdateSession.readSeq` 在设备间同步已读位置。传 `TurnEnded` 的会话事件序号，撤销时写回旧值或传 `null` 清除。记录保存在会话所在电脑，缺省时沿用客户端本机记录。列表里的 `ActivitySummary.endedSeq` 可与 `Session.readSeq` 比较，详见[已读同步](../protocol/docs/v4.md#已读同步)。
 
 协商 `snapshotPaging` 后，`GetSnapshot` 可带 `limit` 只取最近一段，再用 `before` 往前翻。每页按索引从新到旧逐行读，条数或单帧大小先到为止，不读整个会话。首屏另带窗口外未结束的条目。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/events.md#分页)。
 

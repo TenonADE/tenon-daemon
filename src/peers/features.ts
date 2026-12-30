@@ -11,9 +11,9 @@ export const peerFeatures: Required<PeerFeatures> = {
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
-  topics: false, questionBatches: false, remoteMessages: true, sessionActivity: false, sessionImport: false,
+  topics: false, questionBatches: false, questionSkipping: false, remoteMessages: true, sessionActivity: false, sessionOverview: false, sessionImport: false,
   snapshotPaging: false, heartbeat: true, relayControl: false, relayService: true, hostRoutes: true,
-  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false, sessionDeletion: false,
+  directChannel: false, directAssist: false, remoteUpdate: false, peerRelay: false, sessionOrganization: false, readSync: false, delegationGroups: true, projectAvatars: false, partners: false, favoriteModels: false, projectPlugins: false, proxySettings: false, sessionDeletion: false,
 };
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
@@ -21,7 +21,7 @@ export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: f
   lanControl: true, projectDirectories: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
-  displaySettings: true, logManagement: true, logExport: true, superAgentSettings: true, topics: true, questionBatches: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true,
+  displaySettings: true, logManagement: true, logExport: true, superAgentSettings: true, topics: true, questionBatches: true, questionSkipping: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true, readSync: true,
   projectAvatars: true, partners: true, favoriteModels: true, projectPlugins: true, proxySettings: true, sessionDeletion: true };
 
 export function remoteIntent(command: Command, deviceId?: string) {
@@ -141,6 +141,9 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (command.type === "DeleteSession" && !features.sessionDeletion) {
     fail("PeerUnsupported", "Upgrade the daemon to delete Domo sessions");
   }
+  if (!features.readSync && command.type === "UpdateSession" && command.readSeq !== undefined) {
+    fail("PeerUnsupported", "Upgrade the daemon to sync read status");
+  }
   if (!features.sessionOrganization && (command.type === "UpdateGroup" ||
       command.type === "UpdateSession" && (command.pin !== undefined || command.snoozedUntil !== undefined || command.group !== undefined) ||
       command.type === "UpdateProject" && command.group !== undefined)) {
@@ -168,6 +171,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   }
   if (["OpenTopic", "ProposeTopics", "SubmitTopic"].includes(command.type) && !features.topics) {
     fail("PeerUnsupported", "Upgrade the daemon to use topics");
+  }
+  if (!features.questionSkipping && (command.type === "SkipQuestion" ||
+      (command.type === "SendTurn" || command.type === "SteerTurn") && command.skipQuestions)) {
+    fail("PeerUnsupported", "Upgrade the daemon to skip questions");
   }
   if (!features.questionBatches && (command.type === "AskQuestions" ||
       (command.type === "SendTurn" || command.type === "SteerTurn") && command.answers)) {

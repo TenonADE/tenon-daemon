@@ -49,6 +49,7 @@ it("原生子任务用所属会话开关，优先本次许可，其次会话许�
         callbacks.askQuestion({ route, tool: tool("q", "other", "q", null), prompt, options: [],
           allowFreeText: true, multiSelect: false, secret: false }),
       ]);
+      if ("type" in answer) throw new Error("Unexpected skip");
       driver.replies.push(manual, answer.text);
       yield { type: "ChildEnded", id: route, status: "completed", result: "done" };
       yield { type: "TurnEnded", status: "completed" };

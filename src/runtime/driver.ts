@@ -2,7 +2,7 @@
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
   ApprovalDecision, ApprovalItem, BackgroundTask, ContextDetails, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
-  ListRemoteCommands, RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
+  ListRemoteCommands, RemoteCallback, RemoteQuestionSkip, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
 
@@ -176,7 +176,7 @@ type Dialog = Route & { tool: RuntimeTool; signal?: AbortSignal; synthetic?: boo
 export type Approval = Dialog & Pick<ApprovalItem, "prompt" | "options" | "mcpServerName" | "diffs" | "grant"> & {
   plan?: Extract<RuntimeItem, { type: "plan" }>;
 };
-export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret" | "elicitation"> & {
+export type Question = Dialog & Pick<QuestionItem, "prompt" | "options" | "multiSelect" | "allowFreeText" | "secret" | "elicitation" | "canSkip"> & {
   /** 同批异步回答由最后一题发出，以父工具的交付结果统一确认。 */
   answerDelivery?: RemoteCallback["answerDelivery"];
   validate?: (answer: QuestionAnswer) => boolean;
@@ -196,7 +196,7 @@ export interface TurnCallbacks {
   /** 用户批准后，原生端已经恢复原来的权限。只更新当前会话，不改轮次历史。 */
   planModeExited?(permissionMode?: PermissionMode): void;
   unsupportedElicitation?(route?: string): void;
-  askQuestion(input: Question): Promise<QuestionAnswer>;
+  askQuestion(input: Question): Promise<QuestionAnswer | RemoteQuestionSkip>;
 }
 
 export interface RuntimeSession {
@@ -231,8 +231,8 @@ export interface RuntimeSession {
   configure?(config: SessionConfig, signal: AbortSignal, unattended?: boolean): Promise<void>;
   /** 一次只跑一轮。最后恰好 yield 一个 TurnEnded，进程意外退出时为 failed。 */
   sendTurn(turn: Readonly<RuntimeTurn>, callbacks: TurnCallbacks): AsyncIterable<RuntimeEvent>;
-  /** 收到原生用户消息确认后才 resolve，内核负责记录这条用户消息。 */
-  steerTurn?(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[]): Promise<void>;
+  /** 入队后先释放阻塞的提问，收到原生用户消息确认后才 resolve。 */
+  steerTurn?(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void): Promise<void>;
   cancelTurn(turnId: string, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
