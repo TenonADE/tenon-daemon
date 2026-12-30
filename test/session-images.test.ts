@@ -28,22 +28,26 @@ async function setup(harness = "codex") {
   const { call, store, create, core } = testCore(driver, project, join(tempHome(), "session-test.sqlite"));
   const { id: sessionId } = await create();
   const read = (options: Partial<ReadSessionImage>) => call({ type: "ReadSessionImage", sessionId, ...options }) as Promise<SessionImageData>;
-  const add = async (path: string, extra: Partial<ToolItem> = {}) => {
-    const turn = await call({ type: "SendTurn", sessionId, text: "ok" });
+  const nextTurn = async (id = sessionId) => {
+    const turn = await call({ type: "SendTurn", sessionId: id, text: "ok" });
     if (turn.type !== "Turn") throw new Error("Expected turn");
-    await vi.waitFor(() => expect(core.runs.live.get(sessionId)?.active).toBeUndefined());
-    const item: ToolItem = { type: "tool", id: turn.id + ":view", turnId: turn.id, kind: "read", title: "image_view",
+    await vi.waitFor(() => expect(core.runs.live.get(id)?.active).toBeUndefined());
+    return { sessionId: id, turnId: turn.id };
+  };
+  const add = async (path: string, extra: Partial<ToolItem> = {}) => {
+    const { turnId } = await nextTurn();
+    const item: ToolItem = { type: "tool", id: turnId + ":view", turnId, kind: "read", title: "image_view",
       locations: [{ path }], rawInput: path, imageVersion: imageVersion(path), status: "completed", content: [], ...extra };
     store.commit(sessionId, [{ type: "ItemAdded", item }]);
     return item;
   };
-  const reply = (view: ToolItem) => {
+  const reply = (view: ToolItem, turn = { sessionId, turnId: view.turnId }) => {
     const id = randomUUID();
-    store.commit(sessionId, [{ type: "ItemAdded", item: { type: "agentMessage", id, turnId: view.turnId,
+    store.commit(turn.sessionId, [{ type: "ItemAdded", item: { type: "agentMessage", id, turnId: turn.turnId,
       status: "completed", text: `![效果](${view.locations[0]!.path})` } }]);
     return id;
   };
-  return { sessionId, root: project.path, read, add, reply, create, store, core };
+  return { sessionId, root: project.path, read, add, reply, nextTurn, create, store, core };
 }
 
 it("只先传缩略图，原图按相同版本分块，拒绝文件替换、越界、伪装格式和超限尺寸", async () => {
@@ -93,8 +97,8 @@ it("目录外只认同一会话真实完成的 Codex 读图，拒绝普通路径
   await expect(read({ itemId })).rejects.toMatchObject({ detail: { code: "ImageChanged" } });
 });
 
-it("回复用同轮、排在它前面的读图记录预览目录外图片，单给路径或借用其他轮次不可读", async () => {
-  const { sessionId, store, read, add, reply, create, root } = await setup();
+it("目录外预览只认回复前的读图记录，拒绝裸路径、其他会话及失败的读图", async () => {
+  const { sessionId, store, read, add, reply, nextTurn, create, root } = await setup();
   const path = join(tempHome(), "shot.png");
   const bytes = picture();
   writeFileSync(path, bytes);
@@ -102,7 +106,8 @@ it("回复用同轮、排在它前面的读图记录预览目录外图片，单�
   const target = { path, replyId: reply(view) };
   const denied = { detail: { code: "PermissionDenied" } };
   await expect(read({ path })).rejects.toMatchObject(denied);
-  await expect(read({ ...target, sessionId: (await create()).id })).rejects.toMatchObject(denied);
+  const otherChat = await nextTurn((await create()).id);
+  await expect(read({ sessionId: otherChat.sessionId, path, replyId: reply(view, otherChat) })).rejects.toMatchObject(denied);
   await expect(read({ path, replyId: view.id })).rejects.toMatchObject(denied);
   await expect(read({ ...target, path: relative(root, path) })).rejects.toMatchObject(denied);
   await expect(read({ ...target, path: join(tempHome(), "shot.png") })).rejects.toMatchObject(denied);
@@ -120,8 +125,28 @@ it("回复用同轮、排在它前面的读图记录预览目录外图片，单�
   await expect(read(target)).rejects.toMatchObject({ detail: { code: "ImageChanged" } });
 });
 
+it("同一对话后续回复可复用目录外原图，同名新图只影响之后的回复", async () => {
+  const { read, add, reply, nextTurn } = await setup();
+  const path = join(tempHome(), "invitation-entry.png");
+  const first = picture();
+  writeFileSync(path, first);
+  const view = await add(path);
+  const target = { path, replyId: reply(view, await nextTurn()) };
+  const { version } = await read(target);
+  expect(version).toBe(hash("sha256", first));
+  const head = await read({ ...target, version });
+  const tail = await read({ ...target, version, offset: 512 * 1024 });
+  expect(Buffer.concat([Buffer.from(head.data, "base64"), Buffer.from(tail.data, "base64")]).equals(first)).toBe(true);
+
+  const second = picture();
+  writeFileSync(path, second);
+  const newer = await add(path);
+  await expect(read(target)).rejects.toMatchObject({ detail: { code: "ImageChanged" } });
+  expect((await read({ path, replyId: reply(newer, await nextTurn()) })).version).toBe(hash("sha256", second));
+});
+
 it("其他驱动只用读图工具明确返回的唯一图片，不能凭路径读盘", async () => {
-  const { read, add, reply, core } = await setup("claude");
+  const { read, add, reply, nextTurn, core } = await setup("claude");
   const path = join(tempHome(), "private.png");
   writeFileSync(path, picture());
   const denied = { detail: { code: "PermissionDenied" } };
@@ -134,10 +159,23 @@ it("其他驱动只用读图工具明确返回的唯一图片，不能凭路径�
   const target = { path, replyId: reply(view) };
   const { version } = await read(target);
   expect((await read({ ...target, version })).data).toBe(data);
+  const reused = { path, replyId: reply(view, await nextTurn()) };
+  expect((await read({ ...reused, version })).data).toBe(data);
   const multiple = await add(path, { title: "Read", content: [block, block] });
   await expect(read({ path, replyId: reply(multiple) })).rejects.toMatchObject(denied);
   vi.spyOn(core.runs, "projectRoot").mockImplementation(() => fail("WorkspaceUnavailable", "archived"));
   expect((await read({ ...target, version })).data).toBe(data);
+});
+
+it("同轮读图成功后重试失败仍能用已保存的图，下一轮不能跳过失败记录", async () => {
+  const { sessionId, read, add, reply, nextTurn, store } = await setup("claude");
+  const path = join(tempHome(), "preview.png");
+  const bytes = picture();
+  const uri = "data:image/png;base64," + bytes.toString("base64");
+  const view = await add(path, { title: "Read", content: [{ type: "ref", title: "preview", mimeType: "image/png", uri }] });
+  store.commit(sessionId, [{ type: "ItemAdded", item: { ...view, id: view.id + "-retry", status: "failed", content: [] } }]);
+  expect((await read({ path, replyId: reply(view) })).version).toBe(hash("sha256", bytes));
+  await expect(read({ path, replyId: reply(view, await nextTurn()) })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
 });
 
 it("不接受其他驱动同名工具冒充 Codex，内嵌图在快照和事件中均只给引用", async () => {
@@ -177,7 +215,7 @@ function rollout(thread: string) {
 }
 
 async function savedReply({ inProject = false, returned }: { inProject?: boolean; returned?: Buffer } = {}) {
-  const { sessionId, store, add, reply, read, root, core } = await setup();
+  const { sessionId, store, add, reply, nextTurn, read, root, core } = await setup();
   const path = join(inProject ? root : tempHome(), "图 1.png");
   const bytes = picture();
   writeFileSync(path, bytes);
@@ -192,11 +230,11 @@ async function savedReply({ inProject = false, returned }: { inProject?: boolean
     { type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: image } },
     { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "shot", output } },
   ].map(row => JSON.stringify(row)).join("\n"));
-  return { read, path, target, bytes, core, view };
+  return { read, path, target, bytes, core, view, later: async () => ({ path, replyId: reply(view, await nextTurn()) }) };
 }
 
 it("缩略图和首段来自磁盘，临时文件清理或被覆盖后仍能按同一内容版本读原图", async () => {
-  const { read, path, target, bytes } = await savedReply();
+  const { read, path, target, bytes, later } = await savedReply();
   const { version } = await read(target);
   const first = await read({ ...target, version, offset: 0 });
   renameSync(path, path + ".old");
@@ -205,6 +243,8 @@ it("缩略图和首段来自磁盘，临时文件清理或被覆盖后仍能按�
   expect((await read(target)).version).toBe(version);
   writeFileSync(path, picture());
   expect((await read({ ...target, version })).data).toBe(first.data);
+  const reused = await later();
+  expect((await read({ ...reused, version })).data).toBe(first.data);
   await expect(read({ ...target, version: "different", offset: 512 * 1024 })).rejects.toMatchObject({ detail: { code: "ImageChanged" } });
 });
 
@@ -218,12 +258,13 @@ it("原生工具返回的内容经过转换，不能把它拼进磁盘版本的�
 });
 
 it("项目内的同名图片被覆盖，旧回复仍显示当轮读到的图，没有记录的路径照常预览", async () => {
-  const { read, path, target } = await savedReply({ inProject: true });
+  const { read, path, target, later } = await savedReply({ inProject: true });
   const { version } = await read(target);
   writeFileSync(path, picture());
   expect((await read(target)).version).toBe(version);
   expect((await read({ ...target, path: "./图 1.png" })).version).toBe(version);
   expect((await read({ path, replyId: "other" })).version).toBe((await read({ path })).version);
+  expect((await read(await later())).version).toBe((await read({ path })).version);
 });
 
 it("归档后隔离工作区不在了，回复和原生工具详情仍能读取已保存的图片", async () => {

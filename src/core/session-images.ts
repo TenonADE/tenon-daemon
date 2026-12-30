@@ -108,12 +108,18 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
   let tool: ToolItem | undefined;
   // 绝对路径只作查找键，归档后仍能读已保存的图片。相对路径只在工作目录内展开。
   let directory: string | undefined;
-  if (replyId && path && !isAbsolute(path)) {
-    directory = core.runs.projectRoot(owner);
-    path = resolve(directory, path);
-    if (outsideRoot(directory, path)) fail("PermissionDenied", "Image outside session directory");
+  let source: SessionItem | undefined;
+  if (replyId && path) {
+    const absolute = isAbsolute(path);
+    if (!absolute) {
+      directory = core.runs.projectRoot(owner);
+      path = resolve(directory, path);
+      if (outsideRoot(directory, path)) fail("PermissionDenied", "Image outside session directory");
+    }
+    // 目录内可能刚生成了同名新图，只匹配本轮。目录外可沿用本对话之前读过的原图。
+    const external = absolute && !!owner.workspace && outsideRoot(owner.workspace.path, path);
+    source = core.store.imageReadForReply(sessionId, replyId, path, external);
   }
-  const source = replyId && path ? core.store.imageReadForReply(sessionId, replyId, path) : undefined;
   if (itemId || source) {
     const item = source ?? core.store.item(sessionId, itemId!);
     if (item?.type !== "tool" || item.status !== "completed" || (itemId && path !== undefined)) {
