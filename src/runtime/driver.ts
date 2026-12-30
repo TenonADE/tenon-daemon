@@ -31,6 +31,8 @@ export interface OpenSession {
   readonly additionalDirectories?: string[];
   /** 在计划期间重启时，原生默认值可能与进入计划前的选择不同。 */
   readonly permissionBeforePlan?: PermissionMode;
+  /** 不加载用户的全局规则和原生自动记忆，用于 Domo 主对话。原生端没有开关时照常加载。 */
+  readonly skipUserRules?: boolean;
   /** Tenon 的说明，同一原生会话每次打开都相同。仅传给声明 systemInstructions 的驱动。 */
   readonly instructions?: string;
   /** 仅本次原生会话的 stdio 服务。ACP 用 session/new 的 mcpServers。 */

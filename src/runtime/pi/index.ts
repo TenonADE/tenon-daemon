@@ -61,7 +61,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
 
   function open(input: OpenSession, resume?: string, fork?: undefined, host?: RemoteHost): Promise<PiSession>;
   function open(input: OpenSession, resume: string, fork: NativeFork): Promise<PiSession | undefined>;
-  async function open({ project, session, signal, mcpServers, instructions }: OpenSession, resume?: string, fork?: NativeFork, host?: RemoteHost) {
+  async function open({ project, session, signal, mcpServers, instructions, skipUserRules }: OpenSession, resume?: string, fork?: NativeFork, host?: RemoteHost) {
     signal.throwIfAborted();
     // --session-id 在找不到旧记录时会创建同 ID 的空会话，不能用来续接。
     const args = host ? remoteArgs(!!mcpServers, instructions, resume) : resume ? ["--session", resume] : [];
@@ -71,6 +71,7 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       if (existsSync(user)) args.push("--append-system-prompt", user);
       args.push("--append-system-prompt", instructions);
     }
+    if (skipUserRules && !host) args.push("--no-context-files");
     if (mcpServers) args.push(...extension("mcp"));
     const env = mcpServers ? { ...process.env, TENON_PI_MCP_SERVERS: JSON.stringify(mcpServers) } : undefined;
     let remote: ReturnType<typeof serveHost> | undefined;

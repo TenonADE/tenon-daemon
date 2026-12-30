@@ -609,6 +609,7 @@ tenon instructions set --base off
 
 - 同一原生会话的系统提示保持不变，续接时原样再传。中途新增的层随下一条消息发送一次，已有的层不因设置变化而改写或撤回。以斜杠命令开头的消息不附带说明和交接回放，两者都留到下一条。引用只对当轮有效，始终放在正文后面。
 - 交接、重开等新的原生会话按当时的设置重新取。Claude 和 Codex 的原生分叉会沿用源会话的系统提示，只补发缺少或改过的层，已关闭的层要到压缩后才消失。
+- Domo 主对话不加载用户的全局规则：Claude 设置 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` 并关闭 `autoMemoryEnabled`，Pi 加 `--no-context-files`。Codex 的 `project_doc_max_bytes` 管不到全局 `AGENTS.md`，和 Grok、agy、Cursor 一样照常加载。话题和派出的任务不受影响。
 - agy 压缩时不发 ACP 通知，按原生记录里的 `CHECKPOINT` 识别，并显示为压缩条目。
 
 `TENON_SMOKE_V4=1 node test/smoke/v4.mjs` 使用隔离的临时工作区，以五轮真实输入验证两级 MCP 委派、无人值守、无项目会话和 Claude、Codex 原生分叉。运行前先构建并隔离原生配置目录，会消耗模型额度。脚本只报告模型返回的额度窗口。

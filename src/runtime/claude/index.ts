@@ -125,7 +125,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
     }
   }
 
-  async function open({ project, additionalDirectories, signal, session: requested, tenonTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions }: OpenSession, resume?: string, host?: RemoteHost) {
+  async function open({ project, additionalDirectories, signal, session: requested, tenonTools, mcpServers, reportQuota, permissionBeforePlan, attachments, instructions, skipUserRules }: OpenSession, resume?: string, host?: RemoteHost) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
     const cwd = project.path;
     const id = resume ?? randomUUID();
@@ -139,7 +139,7 @@ export function createClaudeDriver(pathToClaudeCodeExecutable = "claude"): Runti
       const remote = host && await withSignal(deadline, () => ClaudeRemote.open(host, cwd, attachments));
       session = new ClaudeSession(api, id, requested.runtimeId, cwd, pathToClaudeCodeExecutable, Boolean(resume), tenonTools,
         !requested.readOnly && !requested.delegatedFrom, mcpServers, reportQuota, attachments, instructions, additionalDirectories,
-        requested.forkedFrom?.method === "native" && requested.titleSource !== "user", remote);
+        requested.forkedFrom?.method === "native" && requested.titleSource !== "user", remote, skipUserRules);
       const config = permissionBeforePlan ? { ...requested.config, permissionMode: permissionBeforePlan } : requested.config;
       await session.initialize(config, deadline);
       return session;
@@ -365,7 +365,7 @@ class ClaudeSession implements RuntimeSession {
     private readonly servers?: OpenSession["mcpServers"],
     private readonly reportQuota?: OpenSession["reportQuota"], private readonly attachments?: string,
     private readonly instructions?: string, private readonly additionalDirectories?: string[],
-    private readonly untitledFork = false, private readonly remote?: ClaudeRemote,
+    private readonly untitledFork = false, private readonly remote?: ClaudeRemote, private readonly skipUserRules = false,
   ) {}
 
   get alive() {
@@ -527,8 +527,11 @@ class ClaudeSession implements RuntimeSession {
       ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
       ...(config.modelId ? { model: config.modelId } : {}),
       ...(config.options?.effort ? { effort: config.options.effort as EffortLevel } : {}),
-      ...(typeof config.options?.fast === "boolean" ?
-        { settings: { fastMode: config.options.fast }, settingsDelivery: "initialize" } : {}),
+      ...(this.skipUserRules && { env: { ...process.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }),
+      ...(typeof config.options?.fast === "boolean" || this.skipUserRules ? { settings: {
+        ...(typeof config.options?.fast === "boolean" && { fastMode: config.options.fast }),
+        ...(this.skipUserRules && { autoMemoryEnabled: false }),
+      }, settingsDelivery: "initialize" } : {}),
       includePartialMessages: true,
       extraArgs: { "replay-user-messages": null },
       onElicitation: async (request, options) => {
