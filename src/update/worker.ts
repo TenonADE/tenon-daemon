@@ -82,18 +82,28 @@ async function curl(url: string, file: string) {
     .catch(error => { throw new UpdateError("downloadFailed", `Download failed (curl ${error.code})`); });
 }
 
+/** 旧清单只含 Apple Silicon 包，Linux 缺包时不能回退到它。 */
+export function daemonPackage(platform: NodeJS.Platform, arch: string) {
+  if (platform === "darwin" && arch === "arm64") return { field: "daemon", name: "daemon-arm64.tgz" } as const;
+  if (platform === "linux" && arch === "x64") return { field: "linuxDaemon", name: "daemon-linux-x64.tgz" } as const;
+  throw new UpdateError("verificationFailed", "Unsupported daemon platform");
+}
+
 /** 地址只由固定仓库、目标版本和已知文件名拼出，清单不能指定其他位置。 */
 async function download({ lock, targetVersion, progress }: Update, component: "app" | "daemon") {
   const prefix = `${releases}/download/v${targetVersion}/`;
   await curl(prefix + "manifest.json", join(lock, "manifest.json"));
-  const name = component === "app" ? "Tenon-arm64.zip" : "daemon-arm64.tgz";
+  const pkg = daemonPackage(process.platform, process.arch);
+  const name = component === "app" ? "Tenon-arm64.zip" : pkg.name;
   let asset: Asset, version: string;
   try {
     const manifest = JSON.parse(readFileSync(join(lock, "manifest.json"), "utf8")) as
-      { version: string; app: Asset; daemon: Asset & { version: string } };
-    asset = manifest[component];
-    ({ version } = manifest.daemon);
-    if (manifest.version !== targetVersion || asset.name !== name || !Number.isSafeInteger(asset.size) ||
+      { version: string; app: Asset; daemon: Asset & { version: string }; linuxDaemon?: Asset & { version: string } };
+    const runtime = manifest[component === "app" ? "daemon" : pkg.field];
+    if (!runtime) throw new Error();
+    asset = component === "app" ? manifest.app : runtime;
+    ({ version } = runtime);
+    if (manifest.version !== targetVersion || asset.name !== name || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
       !/^[a-f0-9]{12}$/.test(version.slice(targetVersion.length + 1)) || !version.startsWith(targetVersion + "+")) throw new Error();
   } catch {
     throw new UpdateError("verificationFailed", "Invalid release manifest");
@@ -111,7 +121,7 @@ async function download({ lock, targetVersion, progress }: Update, component: "a
   }
   const hash = createHash("sha256");
   await pipeline(createReadStream(file), hash);
-  if (hash.digest("hex") !== asset.sha256) throw new UpdateError("verificationFailed", "Checksum mismatch");
+  if (statSync(file).size !== asset.size || hash.digest("hex") !== asset.sha256) throw new UpdateError("verificationFailed", "Checksum mismatch");
   return { file, version };
 }
 
