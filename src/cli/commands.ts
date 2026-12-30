@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
 import { Command, Option } from "commander";
 import type { ApprovalDecision, DelegationBase, DelegationDecision, SessionPlugin, SetRelay, StreamData, StreamEnd } from "@tenonade/protocol";
+import { parseRelayCredential, relayBackup, sharePairingLink } from "@tenonade/protocol/connection";
 import { Client } from "../api/client.js";
 import { isFrameTooLarge, RequestError } from "../core/errors.js";
 import { findPartner, sameName } from "../core/partners.js";
@@ -188,19 +189,36 @@ export function program() {
     }
   };
   relay.command("enable").option("--url <url>", "Relay address, such as wss://relay.example.com")
-    .option("--stdin", "Read the full relay key from stdin")
+    .option("--stdin", "Read a relay key, one-time credential or backup from stdin")
     .option("--ordinary", "Use text-only fallback without a key (defaults to relay.tenon.fans)")
-    .action(async ({ url, stdin, ordinary }) => {
-      if (ordinary && stdin) throw new Error("Use --ordinary or --stdin");
-      return configureRelay({ enabled: true, url, ...(ordinary || (url && !stdin) ? { full: false } : {}), accessToken: stdin ? await tokenInput() : undefined });
+    .option("--auto", "Use the saved key or request one, otherwise use basic relay")
+    .action(async ({ url, stdin, ordinary, auto }) => {
+      if ([auto, ordinary, stdin].filter(Boolean).length > 1) throw new Error("Use --auto, --ordinary or --stdin");
+      const token = stdin ? await tokenInput() : undefined;
+      if (token?.startsWith("tenon-relay:")) {
+        if (url) throw new Error("The credential already contains a relay URL");
+        const command = parseRelayCredential(token);
+        return withClient(client => client.request(command));
+      }
+      return configureRelay({ enabled: true, url, ...(auto ? { autoIssue: true } : ordinary || (url && !stdin) ? { full: false } : {}), accessToken: token });
     });
+  relay.command("backup <file>").description("Save this relay key privately, without pairing identities").action((file: string) =>
+    withClient(async client => {
+      const backup = await client.request({ type: "ExportRelayKey" });
+      await writeFile(file, relayBackup(backup) + "\n", { flag: "wx", mode: 0o600 });
+      return { saved: true };
+    }));
   relay.command("disable").action(() => configureRelay({ enabled: false }));
   relay.command("status").action(() => configureRelay());
 
-  cli.command("pair").action(() => withClient(async client => {
-    const { link, expiresAt } = await client.request({ type: "CreatePairingOffer" });
-    return { name: client.device?.name, link, expiresAt: new Date(expiresAt).toISOString() };
-  }));
+  cli.command("pair").description("Prepare remote access and invite one device for five minutes")
+    .option("--lan-only", "Enable LAN access and issue a local-only invitation")
+    .option("--configured", "Use only existing settings and return the original native link")
+    .action(({ lanOnly, configured }) => withClient(async client => {
+      if (lanOnly && configured) throw new Error("Use --lan-only or --configured");
+      const { link, expiresAt } = await client.request({ type: "CreatePairingOffer", ...(!configured && { crossNetwork: !lanOnly }) });
+      return { name: client.device?.name, link: configured ? link : sharePairingLink(link), expiresAt: new Date(expiresAt).toISOString() };
+    }));
   const clients = cli.command("clients");
   clients.command("list").action(() => withClient(client => client.request({ type: "ListTrustedClients" })));
   clients.command("revoke <clientId>").action((clientId: string) =>

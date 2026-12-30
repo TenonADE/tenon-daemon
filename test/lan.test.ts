@@ -1007,7 +1007,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   const local: Command[] = [
     { type: "GetDaemonStatus" }, { type: "StopDaemon" }, { type: "GetLanStatus" }, { type: "SetLanEnabled", enabled: false },
     { type: "GetDirectAssist" }, { type: "SetDirectAssist", enabled: true },
-    { type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }, { type: "CreatePairingOffer" },
+    { type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }, { type: "ExportRelayKey" }, { type: "CreatePairingOffer" },
     { type: "ListTrustedClients" }, { type: "RevokeTrustedClient", clientId: "desktop" },
     { type: "GetPeerIdentity" }, { type: "PairPeer", link }, { type: "ListPeers" },
     { type: "RegisterPeerTarget", peerId, deviceId: "lab", name: "Lab", addresses: ["127.0.0.1:1"], pairedClientId: "desktop" },
@@ -1047,7 +1047,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
   expect(Object.values(access).flat().sort()).toEqual(schema.oneOf.map(({ $ref }: { $ref: string }) => basename($ref)).sort());
   expect(await user.call({ type: "ListWorktreeBranches", projectId: "unregistered" }))
     .toMatchObject({ type: "Error", error: { code: "ProjectNotFound" } });
-  const negotiated = ["GetDirectAssist", "SetDirectAssist", "GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay"];
+  const negotiated = ["GetDirectAssist", "SetDirectAssist", "GetDaemonStatus", "StopDaemon", "SetLanEnabled", "GetRelayStatus", "SetRelay", "ExportRelayKey"];
   // 配对用户只能切换内置插件。
   for (const command of [...local, { type: "SetPluginEnabled", pluginId: "probe", enabled: true } as const]) {
     const code = negotiated.includes(command.type) ? "PeerUnsupported" : "Forbidden";

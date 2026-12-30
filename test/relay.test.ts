@@ -246,6 +246,21 @@ it("旧令牌实例改档不换路由，另一个域名不会复用，首次 --s
   }
 });
 
+it("旧版目录第一次切到其他中继自动领取，不把已有密钥算作新域名的密钥", async () => {
+  const home = tempHome();
+  const cli = useCli(home);
+  const files = paths(home);
+  const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([accessToken]) as typeof process.stdin);
+  try {
+    await cli("relay", "enable", "--url", "old.example.com", "--stdin");
+  } finally { stdin.mockRestore(); }
+  rmSync(files.relayOrigin);
+  expect(await cli("relay", "enable", "--url", "new.example.com", "--auto"))
+    .toEqual({ enabled: true, url: "wss://new.example.com", full: false, autoIssue: true });
+  expect(readFileSync(files.relayOrigin, "utf8").trim()).toBe("wss://old.example.com");
+  expect(readFileSync(files.relayToken, "utf8").trim()).toBe(accessToken);
+});
+
 it("CLI 只从 stdin 读令牌，daemon 没运行时改保存的配置", async () => {
   const relay = await fakeRelay();
   const home = tempHome();
@@ -306,7 +321,8 @@ describe.skipIf(!relayBuilt)("真实 relay", () => {
     expect((await local.request({ type: "ListTrustedClients" })).clients).toHaveLength(1);
     phone.send({ type: "Ping" });
     expect(await phone.next()).toEqual({ type: "Pong" });
-    for (const command of [{ type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }] as const) {
+    for (const command of [{ type: "GetRelayStatus" }, { type: "SetRelay", enabled: false }, { type: "ExportRelayKey" },
+      { type: "CreatePairingOffer", crossNetwork: true }] as const) {
       expect(await phone.call(command)).toMatchObject({ type: "Error", error: { code: "PeerUnsupported" } });
     }
     expect(await phone.call({ type: "CreatePairingOffer" })).toMatchObject({ type: "Error", error: { code: "Forbidden" } });

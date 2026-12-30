@@ -9,7 +9,7 @@ import {
 import { PairingOffer, publicKeyOf, type ClientPeer } from "@tenonade/protocol/connection";
 import { fail } from "../core/errors.js";
 import {
-  type paths, privateDirectory, readDirectAssist, readLan, readRelay, readRelayToken, relayFiles, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
+  type paths, privateDirectory, readDirectAssist, readLan, readRelay, readRelayToken, relayFiles, reserveRelayOrigin, setDirectAssist, setLan, setRelay, updateDevice, writePrivateJson,
 } from "../paths.js";
 import { keyId, loadKey, readPrivate } from "../peers/keys.js";
 import { detectTailscale, isProxyAddress } from "./network.js";
@@ -121,8 +121,12 @@ export class LanAccess {
 
   /** 只在开启 relay 时读取，第一次读取时生成密钥。 */
   get route() {
-    privateDirectory(this.files.keys);
-    const secret = loadKey(relayFiles(this.files, this.relay.url!).route, () => randomBytes(32));
+    return this.routeFor(this.relay.url!);
+  }
+
+  routeFor(url: string) {
+    reserveRelayOrigin(this.files, this.relay.url ?? url);
+    const secret = loadKey(relayFiles(this.files, url).route, () => randomBytes(32));
     return { id: routeIdOf(secret), secret: Buffer.from(secret).toString("base64url") };
   }
 
@@ -160,7 +164,8 @@ export class LanAccess {
     switch (command.type) {
       case "GetLanStatus": return { type: "LanStatus", ...this.config, tailscaleAddress: this.routes.tailscaleAddress };
       case "CreatePairingOffer": {
-        const { addresses, relay } = this.routes;
+        const { addresses, relay: enabledRelay } = this.routes;
+        const relay = command.crossNetwork === false ? undefined : enabledRelay;
         if (!this.config.enabled && !relay) {
           fail("LanDisabled", "Run tenon lan enable to pair over the local network, or tenon relay enable to pair through a relay");
         }

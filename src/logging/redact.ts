@@ -12,7 +12,7 @@ const enums = new Set([
   "permissionMode", "behavior", "decision", "decidedBy", "harness", "tool_name", "toolName", "method", "direction",
   "version", "signal", "phase", "commandType", "resultType", "itemType", "errorType", "code", "access",
 ]);
-const sensitive = /token(?!s$)|secret|password|credential|authorization|cookie|key|invitation|invite|pairing|^link$|^env|^headers$|^auth$|peerId$|clientId$/i;
+const sensitive = /token(?!s$)|secret|claimCode|password|credential|authorization|cookie|key|invitation|invite|pairing|^link$|^env|^headers$|^auth$|peerId$|clientId$/i;
 const containers = new Set([
   "frame", "events", "event", "before", "after", "message", "content", "content_block", "delta", "params",
   "result", "update", "item", "items", "thread", "turn", "data", "error", "toolCall", "toolCalls",
