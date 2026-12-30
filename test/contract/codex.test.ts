@@ -1189,7 +1189,7 @@ it("Codex 的启动与续接只覆盖目标线程的 mcp_servers，同进程普�
   expect(f.requests("thread/start").at(-1)?.params?.config).toEqual(overrides.config);
   await (await f.driver.startSession({ ...input, tenonTools: ["submit_result", "memory_item", "task"] })).close();
   expect(f.requests("thread/start").at(-1)?.params?.config).toEqual({
-    mcp_servers: { tenon: { ...tenon, tools: { submit_result: { approval_mode: "approve" } } } },
+    mcp_servers: { tenon: { ...tenon, tools: { submit_result: { approval_mode: "approve" }, task: { approval_mode: "approve" } } } },
   });
   const topic = { ...input, mcpServers: { tenon, other: tenon }, tenonTools: ["ask_questions", "submit_topic"] };
   await (await f.driver.startSession({ ...topic, tenonTools: ["ask_questions"] })).close();
