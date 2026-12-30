@@ -56,9 +56,9 @@ pnpm test
 
 本机和已配对用户协商 `displaySettings` 后，用 `UpdateDevice` 和 `UpdateProject` 修改名称和图标。委派连接与 MCP 不开放。设置写入所属电脑的 `config.json`，电脑用 `device`，项目用对应的 `projects` 条目。省略字段保留原值，`null` 恢复默认电脑名称、目录名或默认图标，同一字段后保存的生效。macOS 默认使用系统设置中的电脑名称，取不到时和其他系统一样使用主机名。路径和 ID 保持不变。重连从 `Welcome.device` 取得最新电脑信息，在线时其他已协商的用户收到 `DeviceUpdated`。项目订阅者收到 `ListChanged` 后重读项目列表。委派目录在登记或连接时同步名称，经 `PeerUpdated` 通知订阅者。mDNS 的名称最多广播 250 个 UTF-8 字节，配对握手提供全名。
 
-手动项目头像用 `UpdateProject` 设置，另须协商 `projectAvatars`，CLI 不提供。`avatar` 是最多两个字，或与[总管头像](#super-agent-设置)要求相同的图片。协商 `projectSetup` 后，`letterColor` 是首字母和文字共用的渐变，`imageBackground` 是当前上传图片的衬底。两项写入 `config.json` 的项目条目，旧 `color` 独立保留。重新裁剪已保存的图片或单独改衬底时，按 `expectedAvatarId` 核对原图，避免覆盖其他设备刚换的图片。`avatar` 与 `icon` 只留后设置的一个。图片存在数据库的 `project_avatars` 表，每个项目只留当前一张，条目里只带内容标识，用 `ReadProjectAvatar` 读取。移除项目时删掉图片。规则见[协议说明](../protocol/docs/v4.md#项目头像)。
+手动项目头像用 `UpdateProject` 设置，另须协商 `projectAvatars`，CLI 不提供。`avatar` 是最多两个字，或与[总管头像](#super-agent-设置)要求相同的图片。协商 `projectSetup` 后，`avatarShape` 是图标和文字共用的背景形状，`letterColor` 是首字母和文字共用的渐变，`imageBackground` 是当前上传图片的衬底。三项写入 `config.json` 的项目条目，旧 `color` 独立保留。重新裁剪已保存的图片或单独改衬底时，按 `expectedAvatarId` 核对原图，避免覆盖其他设备刚换的图片。`avatar` 与 `icon` 只留后设置的一个。图片存在数据库的 `project_avatars` 表，每个项目只留当前一张，条目里只带内容标识，用 `ReadProjectAvatar` 读取。移除项目时删掉图片。规则见[协议说明](../protocol/docs/v4.md#项目头像)。
 
-daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称、图标、文字头像、背景色和会话，图片头像要重新上传。项目里有任务在进行或等用户时报 `SessionBusy`，带 `sessionId`。总管的负责范围会去掉这个项目，重新添加后不自动恢复。
+daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称、图标、文字头像、背景形状、背景色和会话，图片头像要重新上传。项目里有任务在进行或等用户时报 `SessionBusy`，带 `sessionId`。总管的负责范围会去掉这个项目，重新添加后不自动恢复。
 
 首次启动 daemon 或首次离线读取、登记项目时，在 `$TENON_HOME/device-id` 保存随机设备 ID。不同数据目录独立生成，主机名只作显示。换网络或重启后，Runtime、会话和项目仍使用同一设备 ID。跨机授权校验固定公钥，设备 ID 不授予权限。
 
