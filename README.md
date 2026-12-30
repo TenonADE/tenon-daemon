@@ -1,6 +1,8 @@
 # tenon-daemon
 
-每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。桌面端和 CLI 在握手前通过 Windows API 核对该连接服务端的账户。Windows 预览版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+每台主机一个常驻服务，负责会话、原生运行、轮次、人工审批、本机与跨机委派、手动交接和事件同步。本机 CLI、MCP 和桌面端在 macOS 和 Linux 共用 Unix socket，Windows 使用按数据目录区分的命名管道。管道只授权当前用户并拒绝网络登录。桌面端和 CLI 在握手前通过 Windows API 核对该连接服务端的账户。Windows 版使用系统自带的 Windows PowerShell 设置访问控制，支持通过桌面程序启动后台服务，暂不注册系统服务。局域网加密连接和 relay 默认关闭，委派工具按会话授权注入。生产入口为每个内置 harness 登记一个 Runtime，测试通过参数传入 `FakeRuntime`，它不会编进 `dist`。Tenon 为委派工具、历史回读、插件工具和远端 Run 传入会话级 MCP，不改写 harness 或项目配置。
+
+Windows 的后台服务和桌面端共用 CLI 查找规则，按用户 PATH、官方安装目录、npm 全局前缀和 WinGet 链接查找原生程序。WSL2 使用发行版已有的 Linux x64 版 Node.js 24 运行后台服务，数据位于 `~/.tenon-wsl`，跳过 Windows 挂载目录下的 CLI。同一 Windows 用户主动选择发行版后，桌面经 `wsl.exe` 的标准输入输出连接其私有 Unix socket，无需启用局域网或中继。
 
 ## 开发与验证
 

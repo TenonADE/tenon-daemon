@@ -10,7 +10,7 @@ export const run = promisify(execFile);
 
 /** 执行一次 Agent CLI 的后台命令。 */
 export function runCli(harness: string, binary: string, args: string[], options: { signal: AbortSignal; timeout?: number }) {
-  return run(binary, args, { ...options, env: agentEnv(harness, probeEnv(harness)) });
+  return run(binary, args, { ...options, windowsHide: true, env: agentEnv(harness, probeEnv(harness)) });
 }
 
 /**

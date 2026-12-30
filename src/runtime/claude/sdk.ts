@@ -37,7 +37,9 @@ async function install(root: string, directory: string) {
     const file = join(staging, "sdk.tgz");
     await writeFile(file, archive);
     // sdk.mjs 内联了运行依赖，query 始终指定用户的 CLI。无需安装平台二进制包。
-    await promisify(execFile)(process.platform === "win32" ? "tar.exe" : "/usr/bin/tar", ["-xzf", file, "-C", staging, "--strip-components=1", "package/sdk.mjs"]);
+    // Windows tar 对命令行里的非 ASCII 路径支持不一致，目录交给系统的宽字符 cwd。
+    const tar = process.platform === "win32" ? join(process.env.SystemRoot!, "System32/tar.exe") : "/usr/bin/tar";
+    await promisify(execFile)(tar, ["-xzf", "sdk.tgz", "--strip-components=1", "package/sdk.mjs"], { cwd: staging, windowsHide: true });
     await rm(file);
     await rename(staging, directory);
   } finally {
