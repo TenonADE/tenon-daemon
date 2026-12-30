@@ -18,7 +18,7 @@ import { secureClient } from "./secure-client.js";
 const { PeerConnection } = vi.hoisted(() => ({ PeerConnection: vi.fn() }));
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn() }));
 // 只看传给原生库的参数，不真的协商。
-vi.mock("node-datachannel", () => ({ PeerConnection }));
+vi.mock("node-datachannel", () => ({ PeerConnection, cleanup() {} }));
 
 const resolveTo = (address: string) =>
   vi.mocked(lookup).mockImplementation((async () => [{ address, family: 4 }]) as unknown as typeof lookup);

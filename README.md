@@ -743,7 +743,7 @@ A 的 daemon 连接 B 时按 B 的路由拨号，同时连接 C 时按 C 的路�
 - STUN 用 relay 的 UDP 3478 端口，用来得知公网地址。relay 登记后会提供自己的公网 IPv4，daemon 优先用它，并经 `HostRoutes` 转告手机，没有时用 relay 的主机名。这个地址只放在内存里，不进配置、日志和配对链接，断线重连时保留，换 relay 或关闭 relay 时清掉。没开 relay 或 STUN 没有回应时只用本机地址，最多等 3 秒。不使用 TURN 和 ICE-TCP。
 - 每个客户端同时只有一条在建的协商，新的取代旧的。30 秒没打开时释放，原业务连接提前断开也会释放经它发起的协商。官方信令在收到完整 answer 后即结束，不影响后续建连。打开后与其他连接一样握手、判断信任和心跳，原连接断开不影响它。撤销配对或关闭 daemon 时断开。
 - 发送缓冲超过 256 KiB 时暂停，降到 64 KiB 继续。
-- 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。许可证声明见 [NOTICE](NOTICE)。
+- 原生库 `node-datachannel` 在第一次协商时才加载。加载失败时返回 `DirectChannelUnavailable`，其余功能不受影响。桌面端和 daemon 各自在进程退出时同步释放本进程的原生连接、通道和回调，包括还在协商的通道。许可证声明见 [NOTICE](NOTICE)。
 
 电脑开着代理或 VPN 时：
 
