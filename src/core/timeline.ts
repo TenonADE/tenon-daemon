@@ -21,6 +21,7 @@ export function startTurn(turn: Turn, attachments?: UserMessageItem["attachments
   return [{ type: "TurnStarted", turn }, { type: "ItemAdded", item: {
     type: "userMessage", id: itemId, turnId: turn.id, status: "completed", text: turn.text, ...(answersTo && { answersTo }),
     ...(origin && { origin }), ...(turn.references && { references: turn.references }),
+    ...(turn.resourceReferences && { resourceReferences: turn.resourceReferences }),
     ...(turn.remoteReferences && { remoteReferences: turn.remoteReferences }), ...(turn.partners && { partners: turn.partners }),
     ...(turn.replyFrom && { replyFrom: turn.replyFrom }),
     ...(attachments && { attachments }),

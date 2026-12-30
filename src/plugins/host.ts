@@ -10,6 +10,7 @@ import type { KeepAlive, PanelClose, ViewChanged, ViewGetResult } from "@tenonad
 import type { Logger } from "pino";
 import { fail } from "../core/errors.js";
 import { privateDirectory, writePrivateJson } from "../paths.js";
+import { artifacts } from "./artifacts.js";
 import { install, pluginEntry } from "./install.js";
 import { checkTools, estimatedTokens } from "./tools.js";
 import { PluginRpc, type CoreCall, type HostHandler } from "./rpc.js";
@@ -60,7 +61,7 @@ export class PluginHost extends EventEmitter<{
     this.file = join(home, "data", "plugins.json");
     const saved: PluginInfo[] = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
     for (const info of saved) {
-      if (info.builtin) continue;
+      if (info.builtin || info.manifest.id === artifacts.id) continue;
       try {
         decodePluginManifest(info.manifest);
       } catch (err) {
@@ -74,7 +75,7 @@ export class PluginHost extends EventEmitter<{
     // 只信任发行目录内的清单。已有的独立安装继续使用原版本和显式绑定。
     if (builtins && existsSync(builtins)) for (const id of readdirSync(builtins)) {
       const path = join(builtins, id, "tenon-plugin.json");
-      if (this.plugins.has(id) || !existsSync(path)) continue;
+      if (id === artifacts.id || this.plugins.has(id) || !existsSync(path)) continue;
       const manifest = decodePluginManifest(JSON.parse(readFileSync(path, "utf8")));
       if (manifest.id !== id) fail("InvalidPlugin", "Invalid builtin plugin ID");
       checkManifest(manifest);
@@ -86,9 +87,12 @@ export class PluginHost extends EventEmitter<{
       const info: PluginInfo = { type: "PluginInfo", manifest, enabled, builtin: true,
         status: enabled ? "starting" : "disabled",
         // 协调角色另有绑定方式，其余会话工具才能对所有会话生效。
-        ...(session && !coordinator && { autoBind: enabled && !!previous?.autoBind }) };
+        ...(session && !coordinator && { autoBind: enabled }) };
       this.plugins.set(id, create(info));
     }
+    const enabled = saved.some(info => info.builtin && info.manifest.id === artifacts.id && info.enabled);
+    this.plugins.set(artifacts.id, create({ type: "PluginInfo", manifest: artifacts, builtin: true,
+      enabled, autoBind: enabled, status: enabled ? "running" : "disabled" }));
   }
 
   /** 插件用 keepAlive 报告还有后台工作。 */
@@ -99,7 +103,7 @@ export class PluginHost extends EventEmitter<{
   start() {
     for (const plugin of this.plugins.values()) {
       const { enabled, status, manifest } = plugin.info;
-      if (!enabled) continue;
+      if (!enabled || manifest === artifacts) continue;
       if (manifest.activation) plugin.info = { ...plugin.info, status: "idle", error: undefined };
       else if (status !== "failed") void this.launch(plugin);
     }
@@ -136,15 +140,6 @@ export class PluginHost extends EventEmitter<{
       const [first = home, ...rest] = binding.projectIds?.filter(id => id !== home) ?? [];
       return { ...binding, projectIds: [first, ...rest] } satisfies SessionPlugin;
     });
-  }
-
-  // 会话成为 Super Agent 时只为它打开内置记忆，不改变对所有会话生效的开关。
-  async withMemory(bindings: SessionPlugin[]) {
-    const pluginId = "memory";
-    const memory = this.plugins.get(pluginId)?.info;
-    if (!memory?.builtin || !this.coordinates(bindings)) return bindings;
-    if (!memory.enabled) await this.setEnabled({ type: "SetPluginEnabled", pluginId, enabled: true });
-    return bindings.some(b => b.pluginId === pluginId) ? bindings : [...bindings, { pluginId }];
   }
 
   /** 会话自己绑定的，加上所在项目的。 */
@@ -204,10 +199,11 @@ export class PluginHost extends EventEmitter<{
     const { info: old } = plugin;
     if (!enabled && old.builtin && old.manifest.contributes.coordinator) fail("Forbidden", "Domo is always enabled");
     if (autoBind && old.autoBind === undefined) fail("Forbidden", "Plugin cannot apply to all sessions");
-    const start = enabled && !plugin.rpc;
+    const start = enabled && !plugin.rpc && old.manifest !== artifacts;
     const info = { ...old, enabled,
-      ...(old.autoBind !== undefined && { autoBind: enabled && (autoBind ?? old.autoBind) }) };
-    if (!enabled || start) {
+      ...(old.autoBind !== undefined && { autoBind: enabled }) };
+    if (enabled && info.manifest === artifacts) info.status = "running";
+    else if (!enabled || start) {
       info.status = !enabled ? "disabled" : info.manifest.activation ? "idle" : "starting";
       delete info.error;
       plugin.restarts = [];
@@ -406,6 +402,7 @@ export class PluginHost extends EventEmitter<{
   asset(command: GetPluginAsset) {
     const plugin = this.get(command.pluginId);
     if (!plugin.info.enabled) fail("PluginUnavailable", "Plugin is disabled");
+    if (plugin.info.manifest === artifacts) fail("NotFound", "Plugin has no assets");
     return readAsset(this.path(plugin), plugin.info.manifest, command);
   }
 

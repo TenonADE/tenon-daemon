@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { deleteArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
 import { hash, randomUUID } from "node:crypto";
@@ -18,6 +19,7 @@ import type { PeerManager } from "../peers/manager.js";
 import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
+import { artifacts } from "../plugins/artifacts.js";
 import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
@@ -195,7 +197,7 @@ export class Core {
 
   private sessionBound(session: Session, only?: string, topics: Session[] = []) {
     for (const { manifest, status } of this.plugins.enabled(session)) {
-      if (status !== "running" || (only && manifest.id !== only)) continue;
+      if (manifest === artifacts || status !== "running" || (only && manifest.id !== only)) continue;
       void this.notifyBound(manifest.id, session);
       if (manifest.contributes.coordinator) {
         for (const topic of topics) void this.notifyBound(manifest.id, topic, session.id);
@@ -318,6 +320,11 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
+      case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
+      case "GetArtifact": return { type: "ArtifactDetailResult", artifact: this.store.artifacts.detail(command.artifactId) };
+      case "DeleteArtifact":
+        deleteArtifact(this, command.artifactId);
+        return { type: "Ok" };
       case "ReadArtifactFile": return readArtifactFile(this, command);
       case "ReadSessionImage": return readSessionImage(this, command, signal);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
@@ -806,7 +813,7 @@ export class Core {
   }
 
   private async steer(command: SteerTurn, signal: AbortSignal, { request, sender, persist, handing, refused, batch }: SteerOptions) {
-    const { sessionId, turnId, references, remoteReferences } = command;
+    const { sessionId, turnId, references, remoteReferences, resourceReferences } = command;
     const { live, native, runtime, active } = this.activeTurn(command);
     const result = { type: "Ok" } as const;
     const session = this.store.session(sessionId);
@@ -826,7 +833,7 @@ export class Core {
     const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
     const text = [input,
-      mentions && this.referencesEvent(session, live, mentions),
+      mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
       partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
@@ -847,7 +854,8 @@ export class Core {
       if (batch) drafts.push({ type: "ItemUpdated", item: batch.item });
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
         ...(sender && { origin: { kind: "session", ...sender } }),
-        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }), ...(partners && { partners }),
+        status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
+        ...(resourceReferences && { resourceReferences }), ...(partners && { partners }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
       this.store.commitBatch([{ sessionId, drafts }], request && { request, result }, () => {
@@ -887,8 +895,7 @@ export class Core {
       fail("InvalidArguments", "A Domo works in its own directory. Omit projectId and list its projects in projectIds");
     }
     if (command.plugins) this.plugins.validate(command.plugins);
-    const bindings = command.plugins &&
-      await this.plugins.withMemory(await resolveBindings(this.remote?.peers, command.plugins));
+    const bindings = command.plugins && await resolveBindings(this.remote?.peers, command.plugins);
     const id = randomUUID();
     const scratch = command.projectId === undefined
       ? createScratch(this.runs.config, id, this.deviceId, superAgent ? "agents" : "scratch") : undefined;
@@ -981,9 +988,6 @@ export class Core {
       this.plugins.validate(command.plugins, session.projectId);
       command = { ...command, plugins: this.plugins.withProjects(
         await resolveBindings(this.remote?.peers, command.plugins, session), session.projectId) };
-      if (!this.plugins.coordinates(session.plugins)) {
-        command = { ...command, plugins: await this.plugins.withMemory(command.plugins) };
-      }
     }
     const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners, addressed);
     this.approvals.recheck();
@@ -1399,6 +1403,16 @@ export class Core {
       relation: this.links.relation(session, sender), silent: this.links.silent(session), canReply: this.runs.canMessage(session, live) }, text);
   }
 
+  private resourcesEvent({ resourceReferences }: SendTurn | SteerTurn, live: LiveRun) {
+    if (!resourceReferences) return;
+    const resources = resourceReferences.map(({ pluginId, id, ...rest }) =>
+      pluginId === artifacts.id ? { pluginId, artifactId: id, ...rest } : { pluginId, id, ...rest });
+    const read = live.pluginTools.includes(artifacts) && resources.some(r => r.pluginId === artifacts.id);
+    return tenonEvent("resources", JSON.stringify(resources), {
+      reminder: "The user mentioned these resources." + (read ? " Use read_artifact as needed." : ""),
+    });
+  }
+
   private referencesEvent(session: Session, live: LiveRun, mentions: object[]) {
     const reminder = `The user mentioned these sessions. Read them with ${live.references ? "session_reference" : "read_session"}.`
       + (this.runs.canMessage(session, live) ? " If the user wants you to talk to one, use send_message. Sessions marked readOnly cannot be messaged." : "");
@@ -1514,6 +1528,7 @@ export class Core {
         const turn = this.turn(live.run, text, config);
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
+        if (command.resourceReferences) turn.resourceReferences = command.resourceReferences;
         if (partners) turn.partners = partners;
         if (opener) turn.replyFrom = opener.sessionId;
         if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
@@ -1562,7 +1577,7 @@ export class Core {
           : sender ? this.incoming(session, live, sender, text)
           : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
         // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, mentions && this.referencesEvent(session, live, mentions),
+        const prompt = [input, mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
           partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? text : undefined,

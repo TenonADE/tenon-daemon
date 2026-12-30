@@ -37,7 +37,7 @@ async function setup() {
   }
   const starts = () => readFileSync(join(data, "starts"), "utf8").trim().split("\n").map(Number);
   const run = (text: string) => client.request(action({ text }));
-  const info = async () => (await client.request({ type: "ListPlugins" })).plugins[0]!;
+  const info = async () => (await client.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === pluginId)!;
   return { ...instance, path, data, installed, manifest, save, inspect, install, starts, run, info };
 }
 
@@ -109,7 +109,7 @@ it("目录与视图可重复订阅、取消，动作完成推送刷新，移除�
   onTestFinished(() => { vi.unstubAllEnvs(); });
   expect(client.features.plugins).toBe(true);
   const list = { type: "ListPlugins", subscribe: true } as const;
-  expect(await client.request(list)).toEqual({ type: "PluginList", plugins: [] });
+  expect(await client.request(list)).toMatchObject({ type: "PluginList", plugins: [{ manifest: { id: "artifacts" } }] });
   await client.request(list);
   const added = once(client, "plugin");
   const info = await install();
@@ -249,7 +249,7 @@ it("daemon 重启恢复已启用插件和独立数据目录", async () => {
   onTestFinished(() => next.close());
   const local = await Client.connect(files.socket);
   onTestFinished(() => local.close());
-  await vi.waitFor(async () => expect((await local.request({ type: "ListPlugins" })).plugins[0]?.status).toBe("running"));
+  await vi.waitFor(async () => expect((await local.request({ type: "ListPlugins" })).plugins.find(p => p.manifest.id === pluginId)?.status).toBe("running"));
   expect(starts()).toHaveLength(2);
 });
 
@@ -260,16 +260,16 @@ it("登记的旧清单不兼容时只跳过这个插件，重新安装后沿用�
   await client.request(disable);
   await daemon.close();
   const file = join(home, "data", "plugins.json");
-  const [saved] = JSON.parse(readFileSync(file, "utf8"));
+  const saved = JSON.parse(readFileSync(file, "utf8")).find((p: { builtin?: boolean }) => !p.builtin);
   saved.manifest.contributes.view = { title: "Old" };
   writeFileSync(file, JSON.stringify([saved]));
   const next = await startDaemon({ home });
   onTestFinished(() => next.close());
   const local = await Client.connect(files.socket);
   onTestFinished(() => local.close());
-  expect((await local.request({ type: "ListPlugins" })).plugins).toEqual([]);
+  expect((await local.request({ type: "ListPlugins" })).plugins.filter(p => !p.builtin)).toEqual([]);
   const { digest } = await local.request({ type: "InspectPlugin", path });
   await local.request({ type: "InstallPlugin", path, digest });
-  expect((await local.request({ type: "ListPlugins" })).plugins).toHaveLength(1);
+  expect((await local.request({ type: "ListPlugins" })).plugins.filter(p => !p.builtin)).toHaveLength(1);
   expect(existsSync(join(data, "starts"))).toBe(true);
 });

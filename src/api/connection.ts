@@ -1,6 +1,6 @@
 import {
   negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
+  type ArtifactUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -62,6 +62,11 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
   }
+  const pendingArtifacts = new Map<string, ArtifactUpdated>();
+  function artifactChanged(update: ArtifactUpdated) {
+    pendingArtifacts.set(update.artifactId, update);
+    flushPeers();
+  }
   let pendingPartners: Partner[] | undefined;
   function partnersChanged(partners: Partner[]) {
     pendingPartners = partners;
@@ -82,6 +87,10 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         const device = pendingDevice;
         pendingDevice = undefined;
         if (!send({ type: "DeviceUpdated", device })) return;
+      }
+      for (const [id, update] of pendingArtifacts) {
+        pendingArtifacts.delete(id);
+        if (!send(update)) return;
       }
       if (pendingPartners) {
         const partners = pendingPartners;
@@ -146,6 +155,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     watchPeers(false);
     stopProjectIcons?.();
     peers.off("device", deviceChanged);
+    core.store.lists.off("artifacts", artifactChanged);
     core.store.lists.off("partners", partnersChanged);
     core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
@@ -411,13 +421,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary,
+        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary,
         peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
-        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, projectAvatars: false,
+        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, projectAvatars: false,
           pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
@@ -432,6 +442,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
+      if (features.artifacts) core.store.lists.on("artifacts", artifactChanged);
       if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
       if (features.sessionDeletion && !mcp) core.store.lists.on("deleted", sessionsDeleted);
       send({ type: "Welcome", version, versions: PROTOCOL_VERSIONS, device: lan.device, daemon: updates.daemon, features, ...(features.relayService && relayTier && { relayTier }) });

@@ -1,7 +1,8 @@
-import { constants } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { extname, resolve, win32 } from "node:path";
+import { dirname, extname, join, resolve, win32 } from "node:path";
 import type { ArtifactFileData, ReadArtifactFile } from "@tenonade/protocol";
+import { paths } from "../paths.js";
 import { inside } from "../plugins/install.js";
 import { attachmentChunk } from "../storage/attachments.js";
 import { versionOf } from "../storage/image-version.js";
@@ -37,7 +38,7 @@ export function artifactMimeType(path: string) {
   }
 }
 
-function directory(core: Core, { sessionId, projectId }: ReadArtifactFile) {
+export function artifactDirectory(core: Core, { sessionId, projectId }: { sessionId: string; projectId?: string }) {
   let owner = core.store.session(sessionId);
   while (owner.parentSessionId) owner = core.store.session(owner.parentSessionId);
   if (projectId === undefined || projectId === owner.projectId) return core.runs.projectRoot(owner);
@@ -51,17 +52,53 @@ function changed(): never {
   fail("FileChanged", "File has changed since it was read");
 }
 
-export async function readArtifactFile(core: Core, command: ReadArtifactFile): Promise<ArtifactFileData> {
-  const { path, offset = 0 } = command;
+export function checkArtifactPath(path: string) {
   if (!path || win32.isAbsolute(path) || path.includes("\0") || path.includes("\\") ||
       path.split("/").some(part => !part || part === "." || part === "..")) {
     fail("InvalidArguments", "Expected a relative file path");
   }
-  const root = directory(core, command);
+}
+
+export interface Manifest {
+  entry: string;
+  files: { path: string; sha256: string; size: number; mimeType: string }[];
+  totalBytes: number;
+}
+
+export const artifactRoot = (core: Core) => paths(dirname(core.runs.config)).artifacts;
+
+// 只有数据库中已发布的 ID 能传到这里，不把用户给的 ID 直接拼进路径。
+export function readManifest(root: string, id: string, version: number): Manifest {
+  return JSON.parse(readFileSync(join(root, "manifests", id, `v${version}.json`), "utf8"));
+}
+
+export function artifactManifest(core: Core, id: string, version?: number) {
+  const artifact = core.store.artifacts.get(id);
+  version ??= artifact.latestVersion;
+  if (!Number.isSafeInteger(version) || version < 1 || version > artifact.latestVersion) fail("NotFound", "Unknown artifact version");
+  return { title: artifact.title, version, manifest: readManifest(artifactRoot(core), artifact.id, version) };
+}
+
+export function manifestFile(manifest: Manifest, path: string) {
+  checkArtifactPath(path);
+  return manifest.files.find(file => file.path === path) ?? fail("NotFound", "File unavailable");
+}
+
+export function fileError(error: unknown): never {
+  switch ((error as NodeJS.ErrnoException).code) {
+    case "ENOENT": case "ENOTDIR": fail("NotFound", "File unavailable");
+    case "ELOOP": case "EACCES": case "EPERM": case "EISDIR": case "ENXIO": fail("PermissionDenied", "Cannot open file");
+    default: throw error;
+  }
+}
+
+export async function readLocalFile(root: string, path: string, {
+  offset = 0, expected, limit = maxBytes, fixedRoot = false,
+}: { offset?: number; expected?: string; limit?: number; fixedRoot?: boolean }) {
   const candidate = resolve(root, path);
   if (!inside(root, candidate)) fail("PermissionDenied", "File outside session directory");
   try {
-    const [realRoot, target] = await Promise.all([realpath(root), realpath(candidate)]);
+    const [realRoot, target] = await Promise.all([fixedRoot ? root : realpath(root), realpath(candidate)]);
     if (!inside(realRoot, target)) fail("PermissionDenied", "File outside session directory");
     const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -69,25 +106,38 @@ export async function readArtifactFile(core: Core, command: ReadArtifactFile): P
       // 打开期间父目录也可能被替换，核对路径和文件句柄仍指向同一文件。
       if (!info.isFile() || await realpath(candidate) !== target) fail("PermissionDenied", "Invalid file target");
       const version = versionOf(info);
-      if (command.version !== undefined && command.version !== version) changed();
+      if (expected !== undefined && expected !== version) changed();
       if (versionOf(await stat(target, { bigint: true })) !== version) changed();
       const size = Number(info.size);
       if (size > maxBytes) fail("FileTooLarge", "File must be at most 20 MiB");
       if (!Number.isInteger(offset) || offset < 0 || (offset !== 0 && offset >= size)) {
         fail("InvalidArguments", "Invalid file offset");
       }
-      const bytes = Buffer.alloc(Math.min(attachmentChunk, size - offset));
+      const bytes = Buffer.alloc(Math.min(limit, size - offset));
       const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
       if (bytesRead !== bytes.length || versionOf(await file.stat({ bigint: true })) !== version) changed();
-      return { type: "ArtifactFileData", version, size, offset, mimeType: artifactMimeType(path), data: bytes.toString("base64") };
+      return { bytes, size, version };
     } finally {
       await file.close();
     }
   } catch (error) {
-    switch ((error as NodeJS.ErrnoException).code) {
-      case "ENOENT": case "ENOTDIR": fail("NotFound", "File unavailable");
-      case "ELOOP": case "EACCES": case "EPERM": case "EISDIR": case "ENXIO": fail("PermissionDenied", "Cannot open file");
-      default: throw error;
-    }
+    fileError(error);
   }
+}
+
+export async function readArtifactFile(core: Core, command: ReadArtifactFile): Promise<ArtifactFileData> {
+  const { path, offset = 0 } = command;
+  if (command.source === "artifact") {
+    if (!command.artifactId || command.artifactVersion === undefined) fail("InvalidArguments", "Expected artifact ID and version");
+    const { manifest } = artifactManifest(core, command.artifactId, command.artifactVersion);
+    const { size, sha256, mimeType } = manifestFile(manifest, path);
+    if (command.version !== undefined && command.version !== sha256) changed();
+    const { bytes } = await readLocalFile(join(artifactRoot(core), "blobs"), sha256, { offset, limit: attachmentChunk });
+    return { type: "ArtifactFileData", version: sha256, size, offset, mimeType, data: bytes.toString("base64") };
+  }
+  checkArtifactPath(path);
+  if (!command.sessionId) fail("InvalidArguments", "Expected session ID");
+  const root = artifactDirectory(core, { sessionId: command.sessionId, projectId: command.projectId });
+  const { bytes, size, version } = await readLocalFile(root, path, { offset, expected: command.version, limit: attachmentChunk });
+  return { type: "ArtifactFileData", version, size, offset, mimeType: artifactMimeType(path), data: bytes.toString("base64") };
 }

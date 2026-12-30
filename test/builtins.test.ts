@@ -82,9 +82,9 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     const cli = useCli(home);
     const session = await cli("session", "create", "--runtime", runtimeId, "--title", "release",
       "--plugin", "super-agent", "--managed-project", "a", "--managed-project", "b");
-    expect(session).toMatchObject({ title: "release", plugins: [...managed, memory] });
+    expect(session).toMatchObject({ title: "release", plugins: managed });
     const changed = await cli("session", "plugins", session.id, "--managed-project", "c");
-    expect(changed.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c"] }, memory]);
+    expect(changed.plugins).toEqual([{ pluginId: "super-agent", projectIds: ["c"] }]);
     const a = await create(), b = await create();
     const turn = await cli("send", session.id, "Read both", "--reference", a.id, "--reference", b.id);
     expect(turn.references).toEqual([a.id, b.id]);
@@ -100,36 +100,33 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
       .toMatchObject({ kind: "scratch", path: resolve(home, "agents", only.id) });
     expect(statSync(resolve(home, "agents", only.id)).mode & 0o777).toBe(0o700);
     expect(await useCli(home)("project", "remove", "a")).toEqual({ type: "ProjectRemoved", superAgentIds: [both.id, only.id] });
-    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }, memory]);
-    expect((await session(only.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: [own] }, memory]);
+    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }]);
+    expect((await session(only.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: [own] }]);
     expect(await only.invoke("list_projects")).toEqual([]);
     await client.request({ type: "AddProject", path: projects[0]!.path });
-    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }, memory]);
+    expect((await session(both.id)).plugins).toEqual([{ pluginId: "super-agent", projectIds: ["b"] }]);
   });
 
-  it("记忆默认关闭，只对绑定的会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
+  it("记忆默认关闭，开启后对所有会话生效，按项目共享，重启保留，关闭后即刻撤销工具且不改仓库", async () => {
     const { daemon, client, projects, home, driver, list, enable, create, start } = await setup();
     const panel = (id: string) => ({ enabled: true, status: "idle", manifest: { id } });
     const off = (id: string) => ({ builtin: true, enabled: false, manifest: { id } });
     expect(await list()).toMatchObject([panel("files"), panel("git"), { ...off("memory"), autoBind: false },
-      panel("requests"), { builtin: true, enabled: true, manifest: { id: "super-agent" } }, panel("terminal"), panel("usage")]);
-    expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory"]);
+      panel("requests"), { builtin: true, enabled: true, manifest: { id: "super-agent" } }, panel("terminal"), panel("usage"), { ...off("artifacts"), autoBind: false }]);
+    expect((await list()).filter(p => "autoBind" in p).map(p => p.manifest.id)).toEqual(["memory", "artifacts"]);
     await expect(client.request({ type: "RemovePlugin", pluginId: "memory" })).rejects.toMatchObject({ detail: { code: "Forbidden" } });
     const original = await create();
-    expect(await enable("memory")).toMatchObject({ status: "running", autoBind: false });
+    expect(await enable("memory")).toMatchObject({ status: "running", autoBind: true });
     await client.request({ type: "SendTurn", sessionId: original.id, text: "prompt" });
     const injected = async () => (await client.request({ type: "GetSessionInjections", sessionId: original.id })).items;
-    expect(await injected()).toEqual([]);
-    await vi.waitFor(() => client.request({ type: "SetSessionPlugins", sessionId: original.id, plugins: [memory] }),
-      { timeout: 10_000 });
     const items = await injected();
     expect(items.map(i => i.name)).toEqual(["memory_list", "memory_search", "memory_item"]);
     expect(items.every(i => i.kind === "mcpTool")).toBe(true);
-    await expect((await create()).data("memory_list")).rejects.toMatchObject(denied);
+    expect(await (await create()).data("memory_list")).toEqual([]);
     const writer = await create("a", [memory]);
     const entry = { id: "build", content: "strictly private baseline" };
     await writer.data("memory_item", { ...entry, op: "create" });
-    await client.request({ type: "SendTurn", sessionId: original.id, text: "again" });
+    await vi.waitFor(() => client.request({ type: "SendTurn", sessionId: original.id, text: "again" }));
     expect(driver.turns.map(t => t.text)).toEqual(["prompt", "again"]);
     expect(await (await create("a", [memory])).data("memory_list")).toEqual([entry]);
     expect(await (await create("b", [memory])).data("memory_list")).toEqual([]);
@@ -146,7 +143,7 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await expect(reader.data("memory_list")).rejects.toMatchObject(denied);
   }, 30_000);
 
-  it("对所有会话生效是单独的开关，重启保留，停用后复位", async () => {
+  it("记忆全局开关重启保留，旧客户端不能单独关闭 autoBind", async () => {
     const { daemon, enable, create, start, home } = await setup();
     const enabled = await useCli(home)("plugin", "enable", "memory", "--all-sessions", "true");
     expect(enabled).toMatchObject({ status: "running", autoBind: true });
@@ -157,14 +154,14 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await vi.waitFor(async () => expect(await after.memoryInfo()).toMatchObject({ status: "running", autoBind: true }),
       { timeout: 10_000 });
     expect(await (await after.create()).data("memory_list")).toEqual([]);
-    expect(await after.enable("memory", true, false)).toMatchObject({ enabled: true, autoBind: false });
-    await expect((await after.create()).data("memory_list")).rejects.toMatchObject(denied);
+    expect(await after.enable("memory", true, false)).toMatchObject({ enabled: true, autoBind: true });
+    expect(await (await after.create()).data("memory_list")).toEqual([]);
     await after.enable("memory", true, true);
     expect(await after.enable("memory", false)).toMatchObject({ autoBind: false });
-    expect(await after.enable("memory")).toMatchObject({ autoBind: false });
+    expect(await after.enable("memory")).toMatchObject({ autoBind: true });
   }, 30_000);
 
-  it("项目打开记忆后，已有和新建的对话都能用，其他项目不受影响，重启保留，清空后收回", async () => {
+  it("旧项目绑定不影响记忆全局开关，各项目数据隔离，重启保留", async () => {
     const { daemon, client, enable, create, start } = await setup();
     const existing = await create();
     await client.request({ type: "SendTurn", sessionId: existing.id, text: "prompt" });
@@ -177,24 +174,25 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
     await (await create()).data("memory_item", { ...entry, op: "create" });
     await vi.waitFor(() => client.request({ type: "SendTurn", sessionId: existing.id, text: "again" }));
     expect((await client.request({ type: "GetSessionInjections", sessionId: existing.id })).items.map(i => i.name)).toContain("memory_list");
-    await expect((await create("b")).data("memory_list")).rejects.toMatchObject(denied);
+    expect(await (await create("b")).data("memory_list")).toEqual([]);
     await daemon.close();
     const after = await start();
     await vi.waitFor(async () => expect((await after.memoryInfo())?.status).toBe("running"), { timeout: 10_000 });
     const reader = await after.create();
     expect(await reader.data("memory_list")).toEqual([entry]);
     expect(await after.client.request({ type: "UpdateProject", projectId: "a", pluginIds: [] })).not.toHaveProperty("pluginIds");
-    await expect(reader.data("memory_list")).rejects.toMatchObject(denied);
+    expect(await reader.data("memory_list")).toEqual([entry]);
   }, 30_000);
 
   it("多个负责人可同时负责相同项目，任务、会话和私有记忆隔离，读写项目记忆受绑定限制", async () => {
     const { create, client, enable, memoryInfo, runtimeId } = await setup();
     const before = await create();
+    const domo = await create("a", managed);
+    expect(await memoryInfo()).toMatchObject({ enabled: false, status: "disabled", autoBind: false });
+    for (const session of [before, domo]) await expect(session.data("memory_list")).rejects.toMatchObject(denied);
+    await enable("memory");
     const one = await create("a", managed);
     const two = await create("b", managed);
-    // 创建 Super Agent 只为它自己打开记忆。
-    expect(await memoryInfo()).toMatchObject({ enabled: true, status: "running", autoBind: false });
-    for (const session of [before, await create()]) await expect(session.data("memory_list")).rejects.toMatchObject(denied);
     const unrelated = await create("b", [memory]);
     expect(await one.invoke("list_projects")).toEqual(["a", "b"].map(id => ({ id, name: id, path: expect.any(String) })));
     const content = { op: "create", id: "x", content: "one only" };
@@ -236,13 +234,14 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
   });
 
   it("话题只读主对话的私有记忆、项目记忆和任务清单，主对话解绑协调插件后收回", async () => {
-    const { create, client, agent } = await setup();
+    const { create, client, agent, enable } = await setup();
+    await enable("memory");
     const main = await create("a", managed);
     await main.data("memory_item", { op: "create", id: "x", content: "private" });
     await main.data("memory_item", { op: "create", id: "p", content: "shared", projectId: "a" });
     await main.data("task", { op: "upsert", title: "Build" });
     const topic = await client.request({ type: "OpenTopic", sessionId: main.id });
-    expect(topic.plugins).toEqual([memory]);
+    expect(topic.plugins).toEqual([]);
     const { invoke, data } = await agent(topic.id);
     expect(await data("memory_list")).toEqual([{ id: "x", content: "private" }]);
     expect(await data("memory_search", { keyword: "shared", projectId: "a" })).toMatchObject([{ id: "p" }]);
@@ -283,10 +282,10 @@ describe.skipIf(!bundled.every(id => existsSync(resolve(builtins, id, "tenon-plu
       .rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
     const root = await client.request({ type: "CreateSession", runtimeId, plugins: [{ pluginId: "super-agent" }] });
     const empty = { pluginId: "super-agent", projectIds: [root.projectId] };
-    expect(root.plugins).toEqual([empty, memory]);
+    expect(root.plugins).toEqual([empty]);
     expect(await bind(root.id, managed)).toEqual(managed);
     expect(await bind(root.id, [])).toEqual([]);
-    expect(await bind(root.id, [empty as SessionPlugin])).toEqual([empty, memory]);
+    expect(await bind(root.id, [empty as SessionPlugin])).toEqual([empty]);
     expect(await bind(root.id, [{ pluginId: "super-agent", projectIds: [root.projectId, "b"] }]))
       .toEqual([{ pluginId: "super-agent", projectIds: ["b"] }]);
   });

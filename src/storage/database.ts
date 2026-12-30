@@ -36,6 +36,19 @@ const schema = `
   ) STRICT;
 `;
 
+const artifacts = `
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, latest_version INTEGER NOT NULL,
+    entry TEXT NOT NULL, file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, source_session_id TEXT,
+    project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+    entry TEXT NOT NULL, file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+  ) STRICT;
+`;
+
 // 委派正文只在 items 里保留一份。额外的表保存幂等依据、尚未交付的各版通知和会话设置。
 const collaboration = `
   CREATE TABLE IF NOT EXISTS runtime_quota (
@@ -213,6 +226,7 @@ export function openDatabase(path: string): DatabaseSync {
         db.exec("PRAGMA user_version = 4");
       } else if (version !== 4) throw new Error(`Unsupported database version: ${version}. Use a fresh TENON_HOME.`);
       db.exec(collaboration);
+      db.exec(artifacts);
     });
     return db;
   } catch (error) {

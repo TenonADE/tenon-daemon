@@ -247,7 +247,7 @@ export function program() {
   for (const action of ["enable", "disable"]) {
     const toggle = plugin.command(action + " <pluginId>");
     if (action === "enable") {
-      toggle.addOption(new Option("--all-sessions <enabled>", "Apply to every session, not only bound ones").choices(["true", "false"]));
+      toggle.addOption(new Option("--all-sessions <enabled>").choices(["true", "false"]).hideHelp());
     }
     toggle.action((pluginId, { allSessions }) => withClient(client => client.request({
       type: "SetPluginEnabled", pluginId, enabled: action === "enable",
