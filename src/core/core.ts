@@ -288,7 +288,15 @@ export class Core {
           join(dirname(this.runs.config), "run", "empty.git"), signal) };
       }
       case "GetGlobalDelegationTools": return this.runs.global();
-      case "GetSessionInjections": return this.runs.injections(this.store.session(command.sessionId));
+      case "GetSessionInjections": {
+        const catalog = this.runs.injections(this.store.session(command.sessionId));
+        const live = this.runs.live.get(command.sessionId);
+        if (command.includeContext && live && live.native.alive !== false && live.native.contextDetails) {
+          const details = await live.native.contextDetails(signal);
+          if (details && this.runs.live.get(command.sessionId) === live) catalog.contextDetails = details;
+        }
+        return catalog;
+      }
       case "ReadHistory":
         this.store.session(command.sessionId);
         return readHistory(this.store.work, command.sessionId, this.runs.replay(command.sessionId), command.cursor);

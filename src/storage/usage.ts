@@ -29,6 +29,13 @@ export class UsageStore {
       SELECT id FROM usage_requests ORDER BY id LIMIT max(0, (SELECT count(*) FROM usage_requests) - ?))`).run(this.limits.total);
   }
 
+  get capacity() { return this.limits.session; }
+
+  sessionPage(sessionId: string): UsageRequestPage {
+    const rows = this.db.prepare("SELECT payload FROM usage_requests WHERE session_id=? ORDER BY id DESC").all(sessionId);
+    return { type: "UsageRequestPage", requests: rows.map(row => JSON.parse(String(row.payload))) };
+  }
+
   list(command: ListUsageRequests): UsageRequestPage {
     const { cursor, limit = 100 } = command;
     if (cursor !== undefined && !/^\d{1,15}$/.test(cursor)) fail("InvalidCursor", "Invalid usage cursor");

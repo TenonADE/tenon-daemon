@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Query, SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import { contextDetails, contextSummary } from "./context.js";
+import type { Query, SDKControlGetContextUsageResponse, SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeSdk } from "./sdk.js";
 import type { EndStatus, UsageRequest, UsageUpdated } from "@tenonade/protocol";
 import type { RuntimeEvent, TurnCallbacks } from "../driver.js";
@@ -45,7 +46,8 @@ export class ClaudeUsage {
   private partial = { input: 0, output: 0 };
   private request?: UsageRequest & Pick<UsageUpdated, "cacheTtlSeconds">;
   private timing?: RequestTiming;
-  private window: Pick<UsageUpdated, "contextUsedTokens" | "contextLimitTokens" | "context" | "costUsd"> = {};
+  private reportDetails?: SDKControlGetContextUsageResponse;
+  private window: Pick<UsageUpdated, "contextReserveTokens" | "contextAutoCompactTokens" | "contextUsedTokens" | "contextLimitTokens" | "context" | "costUsd"> = {};
   private readonly seen = new Set<string>();
 
   discardRequest() {
@@ -61,13 +63,12 @@ export class ClaudeUsage {
   /** 当前窗口的占用。Claude 按最近一次回复估算，不另发请求，一轮进行中也能取。 */
   private async measure(sdk: Query) {
     const context = await sdk.getContextUsage?.({ detail: "summary" }).catch(() => undefined);
-    const limit = context?.rawMaxTokens || context?.maxTokens;
-    const categories = context?.categories?.filter(row => row.kind === "used" && row.name).map(({ name, tokens }) => ({ name, tokens }));
-    return {
-      ...(limit && limit > 0 ? { contextLimitTokens: limit } : {}),
-      ...(context && context.totalTokens >= 0 ? { contextUsedTokens: context.totalTokens } : {}),
-      ...(categories?.length ? { context: categories } : {}),
-    };
+    this.reportDetails = context;
+    return context && contextSummary(context);
+  }
+
+  details(cwd: string) {
+    return this.reportDetails && contextDetails(this.reportDetails, cwd);
   }
 
   async *observe(frame: SDKMessage, sdk: Query, signal: AbortSignal): AsyncGenerator<RuntimeEvent> {
@@ -103,7 +104,8 @@ export class ClaudeUsage {
       this.discardRequest();
       this.partial.input += size(request);
       this.partial.output += request.outputTokens;
-      this.window = { ...this.window, ...await withSignal(signal, () => this.measure(sdk)) };
+      const measured = await withSignal(signal, () => this.measure(sdk));
+      if (measured) this.window = { ...measured, costUsd: this.window.costUsd };
       yield this.report({ request, ...(cacheTtlSeconds && { cacheTtlSeconds }) });
     }
   }

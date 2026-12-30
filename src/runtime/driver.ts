@@ -1,7 +1,7 @@
 // 接口参考 Paseo agent-sdk-types.ts，按 Tenon 的条目模型收敛。
 // Copyright (c) 2025-present Mohamed Boudra · Apache-2.0，见 NOTICE、LICENSE。
 import type {
-  ApprovalDecision, ApprovalItem, BackgroundTask, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
+  ApprovalDecision, ApprovalItem, BackgroundTask, ContextDetails, EndStatus, HostChunk, HostExit, HostGrep, ImportableSession, InputCommand, ItemDelta, PermissionMode, Project, QuotaWindow, QuestionAnswer, QuestionItem,
   ListRemoteCommands, RemoteCallback, Runtime, RuntimeCapabilities, RuntimeModel, Session, SessionConfig, SessionItem, ToolItem,
   Turn, TurnEnded, TurnError, UsageUpdated,
 } from "@tenonade/protocol";
@@ -201,6 +201,8 @@ export interface TurnCallbacks {
 
 export interface RuntimeSession {
   readonly nativeSessionId: string;
+  /** 桌面展开用量明细时读取，名称列表不进入事件流。 */
+  contextDetails?(signal: AbortSignal): Promise<ContextDetails | undefined>;
   /** 仅读取原生标题。首轮中可以等待推送，结束时读取最终快照。 */
   readTitle?(signal: AbortSignal, duringTurn?: boolean): Promise<string | undefined>;
   /** 仅读取该轮原生建议，不能占用下一轮的消息。 */

@@ -372,6 +372,10 @@ class ClaudeSession implements RuntimeSession {
     return !this.closed && !this.retired && (!this.child || this.child.exitCode === null && this.child.signalCode === null);
   }
 
+  async contextDetails() {
+    return this.usage.details(this.cwd);
+  }
+
   async readTitle() {
     const info = await this.api.getSessionInfo(this.nativeSessionId, { dir: this.cwd });
     if (info?.sessionId !== this.nativeSessionId) return;
