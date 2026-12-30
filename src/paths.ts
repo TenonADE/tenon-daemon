@@ -84,7 +84,7 @@ export function updateDevice(file: string, id: string, change: UpdateDevice) {
   return device;
 }
 
-type ProjectEntry = Display & Pick<Project, "avatar" | "avatarSource" | "color" | "group" | "pluginIds" | "path"> & { id?: string };
+type ProjectEntry = Display & Pick<Project, "avatar" | "avatarSource" | "letterColor" | "imageBackground" | "color" | "group" | "pluginIds" | "path"> & { id?: string };
 
 function applySettings(entry: ProjectEntry | string, change: ProjectSettings, avatar?: ProjectAvatar) {
   const item: ProjectEntry = typeof entry === "string" ? { path: entry } : entry;
@@ -101,6 +101,15 @@ function applySettings(entry: ProjectEntry | string, change: ProjectSettings, av
       item.avatar = avatar;
     }
     if (avatar || change.icon || change.icon === null && change.avatar === null) delete item.avatarSource;
+  }
+  // 文字渐变随项目保存，图片衬底只属于当前这张上传的图片。
+  if (change.letterColor === null) delete item.letterColor;
+  else if (change.letterColor) item.letterColor = change.letterColor;
+  if (change.imageBackground) {
+    if (item.avatar?.type !== "image") fail("InvalidArguments", "Only uploaded images can have a background");
+    item.imageBackground = change.imageBackground;
+  } else if (change.imageBackground === null || avatar || item.avatar?.type !== "image") {
+    delete item.imageBackground;
   }
   if (change.pluginIds?.length) item.pluginIds = change.pluginIds;
   else if (change.pluginIds) delete item.pluginIds;
@@ -200,6 +209,8 @@ function projectsFrom(entries: (string | ProjectEntry)[], deviceId: string): Pro
       type: "Project", id: item.id ?? path, deviceId, path,
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
       ...(item.avatarSource && { avatarSource: item.avatarSource }),
+      ...(item.letterColor && { letterColor: item.letterColor }),
+      ...(item.imageBackground && { imageBackground: item.imageBackground }),
       ...(item.avatar && { avatar: item.avatar }), ...(item.color && { color: item.color }), ...(item.group && { group: item.group }),
       ...(item.pluginIds && { pluginIds: item.pluginIds }),
     });
@@ -529,7 +540,10 @@ export function removeProject(file: string, projectId: string, deviceId: string)
   if (index < 0) fail("NotFound", "Unknown project");
   const [entry] = config.projects.splice(index, 1);
   // 图片随移除删掉，不留指向它的标识。
-  if (entry.avatar?.type === "image") delete entry.avatar;
+  if (entry.avatar?.type === "image") {
+    delete entry.avatar;
+    delete entry.imageBackground;
+  }
   config.removedProjects = [...config.removedProjects ?? [], entry];
   writePrivateJson(file, config);
 }

@@ -248,3 +248,30 @@ it("项目头像须协商 projectAvatars，已有数据库打开时补上新表"
   onTestFinished(() => reopened.close());
   expect(() => reopened.projectAvatars.read("p")).toThrow("No uploaded avatar");
 });
+
+it("只改衬底保留图片内容，换图、切到首字母和移除项目时清除旧衬底", async () => {
+  const { client, home, update, read, saved, listed, projectId, path } = await setupProject();
+  const avatar = upload(png(32, 32));
+  const next = join(home, "other");
+  mkdirSync(next);
+  const other = await client.request({ type: "AddProject", path: next, settings: { avatar, imageBackground: "dark" } });
+  expect(other.imageBackground).toBe("dark");
+  await expect(update({ imageBackground: "light", name: "未生效" })).rejects.toMatchObject(code("InvalidArguments"));
+  expect((await listed()).name).not.toBe("未生效");
+  await update({ avatar, imageBackground: "dark" });
+  const original = await read();
+  await update({ name: "应用" });
+  expect((await listed()).imageBackground).toBe("dark");
+  for (const imageBackground of ["light", null, "dark"] as const) {
+    await update({ imageBackground });
+    expect((await listed()).imageBackground).toBe(imageBackground ?? undefined);
+    expect(await read()).toEqual(original);
+  }
+  expect((await update({ avatar: upload(png(32, 32, "replacement")) })).imageBackground).toBeUndefined();
+  await update({ imageBackground: "light" });
+  expect((await update({ avatarSource: "initials" })).imageBackground).toBeUndefined();
+  expect(saved()).toHaveLength(1);
+  await update({ avatar, imageBackground: "dark" });
+  await client.request({ type: "RemoveProject", projectId });
+  expect((await client.request({ type: "AddProject", path })).imageBackground).toBeUndefined();
+});

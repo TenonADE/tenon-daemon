@@ -164,7 +164,9 @@ it("候选超过上限时仍保留用户固定的技术栈", async () => {
 it("目录创建、候选和初始设置仅限协商过的用户，不能绕过插件授权", () => {
   for (const cmd of [{ type: "PreviewProject", path: "/" }, { type: "CreateDirectory", parent: "/", name: "app" },
     { type: "AddProject", path: "/", settings: { name: "app" } },
-    { type: "UpdateProject", projectId: "p", avatarSource: "auto" }] as const) {
+    { type: "UpdateProject", projectId: "p", avatarSource: "auto" },
+    { type: "UpdateProject", projectId: "p", letterColor: null },
+    { type: "UpdateProject", projectId: "p", imageBackground: "dark" }] as const) {
     for (const features of [peerFeatures, { ...clientFeatures, projectSetup: false }, { ...clientFeatures, projectDirectories: false }]) {
       expect(() => requireFeatures(cmd, features)).toThrow();
     }
@@ -172,4 +174,19 @@ it("目录创建、候选和初始设置仅限协商过的用户，不能绕过�
   }
   expect(() => requireFeatures({ type: "AddProject", path: "/", settings: { pluginIds: ["memory"] } },
     { ...clientFeatures, projectPlugins: false })).toThrow();
+});
+
+it("首次登记的首字母和文字共用渐变，切到图标或跟随推荐不清除，恢复自动配色不碰旧颜色", async () => {
+  const { client, connect } = await launch();
+  const path = tempHome();
+  const { id: projectId } = await client.request({ type: "AddProject", path, settings: { avatarSource: "initials", letterColor: "violet" } });
+  const other = await connect();
+  const update = { type: "UpdateProject", projectId } as const;
+  expect((await other.request({ type: "PreviewProject", path })).project).toMatchObject({ avatarSource: "initials", letterColor: "violet" });
+  for (const look of [{ icon: { type: "builtin", name: "stack-react" } }, { avatarSource: "auto" }, { avatar: { type: "text", text: "榫卯" } }] as const) {
+    expect((await client.request({ ...update, ...look })).letterColor).toBe("violet");
+  }
+  const project = await other.request({ ...update, letterColor: null, color: "pink" });
+  expect(project.letterColor).toBeUndefined();
+  expect(project.color).toBe("pink");
 });
