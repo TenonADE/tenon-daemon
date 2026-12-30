@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
+    "@resvg/resvg-wasm": "2.6.2",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@tenonade/protocol": "link:../protocol/ts",
     "ajv": "8.20.0",

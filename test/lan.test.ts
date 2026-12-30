@@ -307,13 +307,15 @@ it("已配对用户协商目录能力后能浏览和登记项目，管理操作�
   expect(await old.call({ type: "SuggestInput", sessionId: "s", turnId: "t" })).toMatchObject({ error: { code: "PeerUnsupported" } });
   const add = { type: "AddProject" as const, path: alias };
   const read = { type: "ListDirectory" as const, path: root };
-  for (const command of [add, read]) expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
+  const createDir = { type: "CreateDirectory", parent: root, name: "sample" } as const;
+  const preview = { type: "PreviewProject", path: repo } as const;
+  for (const command of [add, read, createDir, preview]) expect(await old.call(command)).toMatchObject({ error: { code: "PeerUnsupported" } });
   const remote = await dial(parsePairingLink(link).publicKey);
   await remote.hello(clientFeatures);
   const result = await local.request(read);
   vi.stubEnv("HOME", root);
   try {
-    expect(await local.request({ type: "ListDirectory" })).toEqual(result);
+    expect(await local.request({ type: "ListDirectory" })).toEqual({ ...result, home: root });
   } finally {
     vi.unstubAllEnvs();
   }
@@ -333,7 +335,11 @@ it("已配对用户协商目录能力后能浏览和登记项目，管理操作�
     } });
     expect(await remote.call({ ...add, path })).toMatchObject({ type: "Error" });
   }
-  expect(await remote.call(add)).toMatchObject({ result: { path: repo, repository: { branch: "main" } } });
+  expect(await remote.call(createDir)).toMatchObject({ result: { path: join(root, "sample"), directories: [] } });
+  expect(await remote.call(preview)).toMatchObject({ result: { type: "ProjectPreview", existing: false } });
+  expect(await remote.call({ ...add, settings: { avatarSource: "initials" } })).toMatchObject({
+    result: { path: repo, avatarSource: "initials", repository: { branch: "main" } },
+  });
   await local.request({ ...add, path: repo });
   expect((await local.request({ type: "ListProjects" })).projects.map(p => p.path)).toEqual([home, repo]);
   const removal = { type: "RemoveProject" as const, projectId: repo };
@@ -1027,7 +1033,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
       "Subscribe", "GetSnapshot", "Delegate", "CancelDelegation", "GetDelegationTree", "GetSessionInjections",
       "ListDelegationTargets", "ListRemoteProjects", "ListPlugins", "ListPartners"],
     localPaired: ["GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
-      "ListDirectory", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
+      "ListDirectory", "CreateDirectory", "PreviewProject", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListWorktreeBranches", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
       "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "CancelTurn", "StopBackgroundTask", "DecideApproval", "AnswerQuestion", "SkipQuestion",
       "Handoff", "PreviewHandoff", "DecideDelegation", "SetDelegationTools", "GetGlobalDelegationTools", "SetGlobalDelegationTools",

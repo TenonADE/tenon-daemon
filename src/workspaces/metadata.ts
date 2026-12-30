@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Project, ProjectRepository, Session, SessionWorkspace } from "@tenonade/protocol";
 
 // 只读 Git 的短文本元数据。目录可能来自未受信任的项目，不打开管道或设备。
@@ -43,12 +43,17 @@ export function repository(path: string, rootOnly = false) {
 /** 只信能从工作树根反查到同一公共目录的登记，跳过已删除的工作树。 */
 export function projectRoots(path: string) {
   const root = realpathSync.native(path);
-  const repo = repository(root, true);
+  const repo = repository(root);
   const roots = new Map([[root, repo]]);
   if (!repo) return roots;
+  const subdir = relative(repo.root, root);
   const include = (candidate: string) => {
     const other = repository(candidate, true);
-    if (other && other.id === repo.id) roots.set(other.root, other);
+    if (!other || other.id !== repo.id) return;
+    const cwd = join(other.root, subdir);
+    // 对应目录必须仍在这个工作树内，不能借软链跳到别处或跨进嵌套仓库。
+    if (subdir && (repository(cwd)?.root !== other.root || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())) return;
+    roots.set(cwd, other);
   };
   if (repo.worktree) include(dirname(repo.id));
   const dir = join(repo.id, "worktrees");

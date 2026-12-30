@@ -56,15 +56,20 @@ pnpm test
 
 本机和已配对用户协商 `displaySettings` 后，用 `UpdateDevice` 和 `UpdateProject` 修改名称和图标。委派连接与 MCP 不开放。设置写入所属电脑的 `config.json`，电脑用 `device`，项目用对应的 `projects` 条目。省略字段保留原值，`null` 恢复默认电脑名称、目录名或默认图标，同一字段后保存的生效。macOS 默认使用系统设置中的电脑名称，取不到时和其他系统一样使用主机名。路径和 ID 保持不变。重连从 `Welcome.device` 取得最新电脑信息，在线时其他已协商的用户收到 `DeviceUpdated`。项目订阅者收到 `ListChanged` 后重读项目列表。委派目录在登记或连接时同步名称，经 `PeerUpdated` 通知订阅者。mDNS 的名称最多广播 250 个 UTF-8 字节，配对握手提供全名。
 
-项目头像也用 `UpdateProject` 设置，另须协商 `projectAvatars`，CLI 不提供。`avatar` 是最多两个字，或与[总管头像](#super-agent-设置)要求相同的图片。`color` 是背景色名。两者写入 `config.json` 的项目条目，`avatar` 与 `icon` 只留后设置的一个。图片存在数据库的 `project_avatars` 表，每个项目只留当前一张，条目里只带内容标识，用 `ReadProjectAvatar` 读取。移除项目时删掉图片。规则见[协议说明](../protocol/docs/v4.md#项目头像)。
+手动项目头像用 `UpdateProject` 设置，另须协商 `projectAvatars`，CLI 不提供。`avatar` 是最多两个字，或与[总管头像](#super-agent-设置)要求相同的图片。协商 `projectSetup` 后，`avatarShape` 是图标和文字共用的背景形状，`letterColor` 是首字母和文字共用的渐变，`imageBackground` 是当前上传图片的衬底。三项写入 `config.json` 的项目条目，旧 `color` 独立保留。重新裁剪已保存的图片或单独改衬底时，按 `expectedAvatarId` 核对原图，避免覆盖其他设备刚换的图片。`avatar` 与 `icon` 只留后设置的一个。图片存在数据库的 `project_avatars` 表，每个项目只留当前一张，条目里只带内容标识，用 `ReadProjectAvatar` 读取。移除项目时删掉图片。规则见[协议说明](../protocol/docs/v4.md#项目头像)。
 
-daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称、图标、文字头像、背景色和会话，图片头像要重新上传。项目里有任务在进行或等用户时报 `SessionBusy`，带 `sessionId`。总管的负责范围会去掉这个项目，重新添加后不自动恢复。
+daemon 运行时用 `tenon project remove <projectId>` 移除项目。这只取消登记，不动目录里的文件。会话数据保留，但不再列出。重新添加同一目录时恢复原项目 ID、名称、图标、文字头像、背景形状、背景色和会话，图片头像要重新上传。项目里有任务在进行或等用户时报 `SessionBusy`，带 `sessionId`。总管的负责范围会去掉这个项目，重新添加后不自动恢复。
 
 首次启动 daemon 或首次离线读取、登记项目时，在 `$TENON_HOME/device-id` 保存随机设备 ID。不同数据目录独立生成，主机名只作显示。换网络或重启后，Runtime、会话和项目仍使用同一设备 ID。跨机授权校验固定公钥，设备 ID 不授予权限。
 
 本机用户和已配对用户客户端可用 `ListDirectory { path? }` 在目标机浏览目录，再用 `AddProject` 登记。路径须为绝对路径，浏览时省略路径从目标机用户主目录开始。结果含当前目录、上级目录（根目录省略）和直接子目录。跳过隐藏项、无权访问的子目录和失效链接。目录链接按真实路径打开和去重，`isGitRepository` 只标记仓库或工作树根。浏览要求 `projectDirectories`，远端登记同时要求该能力和 `sessionManagement`。peer 和 MCP 均无权浏览、添加或移除项目。
 
-协商 `sessionImport` 后，用户客户端可用 `ListImportableSessions { projectId }` 列出项目目录和同仓现有工作树根目录的对话。路径按真实目录精确匹配，子目录项目只匹配自身，无项目不支持。用 `ImportSession { projectId, runtimeId, nativeSessionId }` 导入，工作树自动登记为项目。导入前应在终端退出该对话，daemon 不检查占用。
+- 直连或完整中继的已配对用户及本机用户在协商 `projectSetup` 后可用 `CreateDirectory` 新建单层目录、`PreviewProject` 获取未保存的项目和头像候选。新建文件夹立即生效。同一个请求按回执重放，另一次创建同名目录不覆盖，`AddProject.settings` 与首次登记一起写入。已登记的路径沿用原设置。
+- `src/core/project-icons.ts` 只读静态清单和常用图标入口，查项目本身及有标记的直接子目录、`apps/*`、`packages/*`。最多检查 32 个子目录，跳过依赖和软链。不执行项目脚本，不从网络取图。PNG、JPEG、WebP、ICO、带 PNG 的 ICNS 和 SVG 在工作线程中转成小 PNG，每张不超过 64 KB，最多返回六张图片和共 16 个候选。
+- 未手动设置时默认跟随产品图标、技术栈和首字母。配置只保存用户固定的 `avatarSource`（相对来源、技术栈或 `initials`），识别结果存在内存。读列表后异步识别，有客户端订阅时每分钟复查一次，结果变化沿用 `ListChanged` 和 `ReadProjectAvatar`。手动设置优先，旧表情继续保留。
+- 同一仓库内分别添加的不同目录独立分组。不同工作树中相对路径相同的项目归为一个，导入对话只查对应目录。
+
+协商 `sessionImport` 后，用户客户端可用 `ListImportableSessions { projectId }` 列出项目目录和同仓其他工作树内相同相对目录的对话。路径按真实目录精确匹配，无项目不支持。用 `ImportSession { projectId, runtimeId, nativeSessionId }` 导入，工作树自动登记为项目。导入前应在终端退出该对话，daemon 不检查占用。
 
 驱动实现 `listExternalSessions(cwd, signal)` 和 `readExternalSession(cwd, nativeSessionId, signal)` 后参与导入。Claude 用 SDK 列举并排除程序调用，从 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `projects/*/<sessionId>.jsonl` 按行读取主对话，按 UUID 去重，保留压缩前后的历史和压缩标记。Codex 通过独立的 app-server 按工作目录分页列出各提供方的主对话，排除空对话和临时调用，用 `thread/turns/list` 的完整视图按时间顺序读取，轮中插话按用户消息分开。历史按原时间一次落库，子代理只留调用和结果。客户端按 `Session.importedRunId` 跳过历史通知和未读。归档后再次导入恢复原会话。下一条消息通过 `resumeSession` 接续原生 ID。
 

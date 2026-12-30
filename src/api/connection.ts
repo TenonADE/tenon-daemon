@@ -113,6 +113,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pending.clear();
     if (enabled) peers.on("update", changed);
   }
+  let stopProjectIcons: (() => void) | undefined;
   let routesTimer: NodeJS.Timeout | undefined;
   let sentRoutes: string | undefined;
   async function refreshTailscale() {
@@ -143,6 +144,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     logger.info({ connectionId, ready }, "Disconnected");
     clearTimeout(silence);
     watchPeers(false);
+    stopProjectIcons?.();
     peers.off("device", deviceChanged);
     core.store.lists.off("partners", partnersChanged);
     core.store.lists.off("deleted", sessionsDeleted);
@@ -309,13 +311,21 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       }
       case "AddProject":
         if (!local && !features.projectDirectories) fail("PeerUnsupported", "Upgrade the client to add remote projects");
-        return core.addProject(command.path);
+        return core.addProject(command.path, command.settings, signal);
       case "RemoveProject": return core.removeProject(command.projectId);
       case "ListProjects":
       case "ListSessions":
         if (command.subscribe !== undefined) {
           streams.watchList(command.type === "ListProjects" ? "projects" : "sessions", command.subscribe, features.sessionActivity,
             features.sessionOrganization ? activity => core.describe(activity) : undefined, features.sessionOverview);
+        }
+        if (command.type === "ListProjects" && features.projectSetup && features.projectAvatars) {
+          if (command.subscribe) stopProjectIcons ??= core.watchProjectIcons();
+          else if (command.subscribe === false) {
+            stopProjectIcons?.();
+            stopProjectIcons = undefined;
+          }
+          return core.listProjects();
         }
         return core.request(request, signal);
       case "ListRemoteRuntimes":
@@ -395,7 +405,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
-        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
+        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, projectSetup: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, questionSkipping: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
@@ -408,7 +418,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
         features = { ...features, attachments: false, sessionImages: false, projectAvatars: false,
-          pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false,
+          pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
       if ("sourcePeerId" in caller) {

@@ -248,3 +248,52 @@ it("项目头像须协商 projectAvatars，已有数据库打开时补上新表"
   onTestFinished(() => reopened.close());
   expect(() => reopened.projectAvatars.read("p")).toThrow("No uploaded avatar");
 });
+
+it("只改衬底保留图片内容，换图、切到首字母和移除项目时清除旧衬底", async () => {
+  const { client, home, update, read, saved, listed, projectId, path } = await setupProject();
+  const avatar = upload(png(32, 32));
+  const next = join(home, "other");
+  mkdirSync(next);
+  const other = await client.request({ type: "AddProject", path: next, settings: { avatar, imageBackground: "dark" } });
+  expect(other.imageBackground).toBe("dark");
+  await expect(update({ imageBackground: "light", name: "未生效" })).rejects.toMatchObject(code("InvalidArguments"));
+  expect((await listed()).name).not.toBe("未生效");
+  await update({ avatar, imageBackground: "dark" });
+  const original = await read();
+  await update({ name: "应用" });
+  expect((await listed()).imageBackground).toBe("dark");
+  for (const imageBackground of ["light", null, "dark"] as const) {
+    await update({ imageBackground });
+    expect((await listed()).imageBackground).toBe(imageBackground ?? undefined);
+    expect(await read()).toEqual(original);
+  }
+  expect((await update({ avatar: upload(png(32, 32, "replacement")) })).imageBackground).toBeUndefined();
+  await update({ imageBackground: "light" });
+  expect((await update({ avatarSource: "initials" })).imageBackground).toBeUndefined();
+  expect(saved()).toHaveLength(1);
+  await update({ avatar, imageBackground: "dark" });
+  await client.request({ type: "RemoveProject", projectId });
+  expect((await client.request({ type: "AddProject", path })).imageBackground).toBeUndefined();
+});
+
+it("跨端换图后旧的裁剪和衬底都不能套到新图，已成功的裁剪请求仍能重发", async () => {
+  const { projectId, update, connect, listed, read } = await setupProject();
+  const other = await connect();
+  await update({ avatar: upload(png(32, 32, "original")), imageBackground: "light" });
+  const expectedAvatarId = (await read()).id;
+  const crop = { expectedAvatarId, avatar: upload(png(32, 32, "crop")), imageBackground: "dark" } as const;
+  await other.request({ type: "UpdateProject", projectId, avatar: upload(png(32, 32, "replacement")) });
+  const replacement = await read();
+  for (const change of [crop, { expectedAvatarId, imageBackground: "dark" }, { expectedAvatarId, imageBackground: null }] as const) {
+    await expect(update({ name: "草稿", ...change })).rejects.toMatchObject(code("ProjectAvatarChanged"));
+  }
+  expect(await read()).toEqual(replacement);
+  expect((await listed()).name).not.toBe("草稿");
+  expect((await listed()).imageBackground).toBeUndefined();
+  const valid = { ...crop, expectedAvatarId: replacement.id };
+  const saved = await update(valid);
+  expect((await update(valid)).avatar).toEqual(saved.avatar);
+  const current = (await read()).id;
+  await update({ avatarSource: "initials" });
+  await expect(update({ expectedAvatarId: current, imageBackground: "light" })).rejects.toMatchObject(code("ProjectAvatarChanged"));
+});

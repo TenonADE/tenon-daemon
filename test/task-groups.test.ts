@@ -106,6 +106,15 @@ it("同一仓库的两个工作树算一个项目，项目分组记在任一工�
   git(repo, "worktree", "add", "-b", "feat", tree);
   const [main, feat] = [(await client.request({ type: "AddProject", path: repo })).id, (await client.request({ type: "AddProject", path: tree })).id];
   const run = (id: string, projectId: string, group = "登录") => delegate(id, group, { sessionId: parent, projectId });
+  const addSub = async (path: string) => {
+    mkdirSync(path);
+    return (await client.request({ type: "AddProject", path })).id;
+  };
+  const web = await addSub(join(repo, "web")), admin = await addSub(join(repo, "admin")), webTree = await addSub(join(tree, "web"));
+  const webGroup = (await run("web", web, "网页")).group;
+  expect((await run("web-tree", webTree, "网页")).group).toEqual(webGroup);
+  expect(await run("admin", admin, "网页")).toMatchObject({ ungroupedReason: outside });
+  expect(await run("root", main, "网页")).toMatchObject({ ungroupedReason: outside });
   const first = await run("a", main);
   const second = await run("b", feat);
   expect(second.group).toEqual(first.group);

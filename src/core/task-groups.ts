@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Delegate, Delegation, DelegationItem, PeerGroups, Session } from "@tenonade/protocol";
 import type { PeerManager } from "../peers/manager.js";
@@ -26,7 +27,8 @@ export function localGroups(runs: Runs): PeerGroups {
   const ids = new Set(projects.map(project => project.id));
   const sessions = new Map(runs.store.listSessions().flatMap(({ projectId, group }) =>
     group && ids.has(projectId) ? [[JSON.stringify([projectId, group.id]), { projectId, group }]] : []));
-  const repositories = Map.groupBy(projects.filter(p => p.kind !== "scratch" && p.repository), p => p.repository!.id);
+  const repositories = Map.groupBy(projects.filter(p => p.kind !== "scratch" && p.repository),
+    p => JSON.stringify([p.repository!.id, relative(p.repository!.root, p.path)]));
   return { type: "PeerGroups", projects: projects.flatMap(({ id, group }) => group ? [{ projectId: id, group }] : []),
     sessions: [...sessions.values()],
     repositories: [...repositories.values()].filter(list => list.length > 1).map(list => ({ projectIds: list.map(p => p.id) })) };
@@ -76,7 +78,7 @@ export class TaskGroups {
     }));
     if (!computers.has(target.peerId)) return refuse("could not read the other computer's groups");
 
-    // 同一仓库的几个项目 → 其中第一个。
+    // 同仓库不同工作树的同一相对目录 → 其中第一个。
     const folders = new Map<string, string>();
     const folderOf = (project: string) => folders.get(project) ?? project;
     const scopes = new Map<string, string>();
