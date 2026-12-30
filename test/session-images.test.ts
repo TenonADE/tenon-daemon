@@ -167,6 +167,17 @@ it("其他驱动只用读图工具明确返回的唯一图片，不能凭路径�
   expect((await read({ ...target, version })).data).toBe(data);
 });
 
+it("同轮读图成功后重试失败仍能用已保存的图，下一轮不能跳过失败记录", async () => {
+  const { sessionId, read, add, reply, nextTurn, store } = await setup("claude");
+  const path = join(tempHome(), "preview.png");
+  const bytes = picture();
+  const uri = "data:image/png;base64," + bytes.toString("base64");
+  const view = await add(path, { title: "Read", content: [{ type: "ref", title: "preview", mimeType: "image/png", uri }] });
+  store.commit(sessionId, [{ type: "ItemAdded", item: { ...view, id: view.id + "-retry", status: "failed", content: [] } }]);
+  expect((await read({ path, replyId: reply(view) })).version).toBe(hash("sha256", bytes));
+  await expect(read({ path, replyId: reply(view, await nextTurn()) })).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+});
+
 it("不接受其他驱动同名工具冒充 Codex，内嵌图在快照和事件中均只给引用", async () => {
   const { sessionId, read, add, store } = await setup("other");
   const path = join(tempHome(), "external.png");

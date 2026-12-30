@@ -725,9 +725,9 @@ export class Store {
     return run?.type === "Run" ? run : undefined;
   }
 
-  /** 只看回复之前的记录。目录外可以跨轮，但最近一次读取失败时，不能拿更早的同名图片替代。 */
+  /** 只看回复之前的记录。先保留本轮成功读到的图，跨轮时不跳过最近一次失败。 */
   imageReadForReply(sessionId: string, replyId: string, path: string, external: boolean) {
-    const row = this.db.prepare(`
+    const find = this.db.prepare(`
       SELECT t.status, t.payload FROM items m JOIN items t
         ON t.session_id = m.session_id AND t.rowid < m.rowid
       WHERE m.session_id = ? AND m.id = ? AND json_extract(m.payload, '$.type') = 'agentMessage'
@@ -736,7 +736,8 @@ export class Store {
         AND json_extract(t.payload, '$.kind') = 'read' AND json_array_length(t.payload, '$.locations') = 1
         AND json_extract(t.payload, '$.locations[0].path') = ?
       ORDER BY t.rowid DESC LIMIT 1
-    `).get(sessionId, replyId, Number(external), path);
+    `);
+    const row = find.get(sessionId, replyId, 0, path) ?? (external ? find.get(sessionId, replyId, 1, path) : undefined);
     return row?.status === "completed" ? decodeItem(JSON.parse(String(row.payload))) : undefined;
   }
 
