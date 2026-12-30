@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
+import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
 import { hash, randomUUID } from "node:crypto";
 import { higherPermission, resolveDelegate } from "@tenonade/protocol";
@@ -221,7 +222,7 @@ export class Core {
       if (error instanceof RequestError && error.detail.type === "CommandError" &&
           ["SessionNotFound", "ProjectNotFound", "RuntimeNotFound"].includes(error.detail.code) &&
           ["ListDelegationTargets", "Delegate", "CancelDelegation", "CancelSession", "GetDelegationTree", "Handoff", "PreviewHandoff", "ReadHistory",
-            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "ReadSessionImage", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
+            "SetDelegationTools", "SetSessionPlugins", "SetSuperAgentSettings", "ReadAvatar", "ReadSessionImage", "ReadArtifactFile", "GetSessionInjections", "ForkSession", "SetUnattended", "RefreshRuntime",
             "RefreshQuota", "RefreshContext", "GetContextStatus", "UpdateSession", "DeleteSession", "OpenTopic", "ProposeTopics", "SubmitTopic", "AskQuestions", "CheckRuntimeUpdate", "UpdateRuntime", "ListCommands", "SearchFiles"].includes(request.command.type)) {
         fail("NotFound", error.message);
       }
@@ -317,6 +318,7 @@ export class Core {
         this.store.session(command.sessionId);
         return this.store.avatars.read(command.sessionId);
       case "ReadProjectAvatar": return this.projectIcons.read(command.projectId) ?? this.store.projectAvatars.read(command.projectId);
+      case "ReadArtifactFile": return readArtifactFile(this, command);
       case "ReadSessionImage": return readSessionImage(this, command, signal);
       case "ReadAttachment": return this.store.attachments.read(command.attachmentId, command.offset);
       case "SendRemoteMessage": return this.remote?.sendMessage(command) ?? fail("TargetOffline", "Peer is not connected");
