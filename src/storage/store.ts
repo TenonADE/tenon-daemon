@@ -90,6 +90,7 @@ export class Store {
   readonly backgroundTools = new Set<string>();
   private readonly logs = logging.getStore();
   private readonly db;
+  private readonly lastTurnEnded;
   readonly attachments: Attachments;
   readonly work: CollaborationStore;
   readonly remote: RemoteStore;
@@ -103,6 +104,9 @@ export class Store {
 
   constructor(path: string) {
     this.db = openDatabase(path);
+    // 快照和列表共用，按 (session_id, seq) 主键倒查到第一条就停。
+    this.lastTurnEnded = this.db.prepare(`SELECT seq FROM events WHERE session_id = ? AND json_extract(payload, '$.type') = 'TurnEnded'
+      ORDER BY seq DESC LIMIT 1`);
     this.attachments = new Attachments(this.db, join(dirname(path), "attachments"));
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
@@ -221,9 +225,11 @@ export class Store {
     const pending = this.db.prepare("SELECT payload FROM items WHERE session_id = ? AND status = 'pending'");
     return sessionIds.map(sessionId => {
       const { updated, turn, status } = latest.get(sessionId)!;
+      const last = turn !== null && status !== null ? this.lastTurnEnded.get(sessionId) : undefined;
       return {
         sessionId,
         ...(turn !== null && { status: (status ?? "running") as ActivitySummary["status"] }),
+        ...(last && { endedSeq: Number(last.seq) }),
         waitingCount: pending.all(sessionId).filter(item => awaitsUser(JSON.parse(String(item.payload)))).length,
         ...(updated !== null && { updatedAt: Number(updated) }),
       };
@@ -270,11 +276,11 @@ export class Store {
   keepListFields(session: Session) {
     const current = this.find(session.id);
     if (!current) return;
-    const { title, titleSource, archived, pinned, pin, snoozedUntil, group, superAgentSettings } = current;
-    Object.assign(session, { title, titleSource, archived, pinned, pin, snoozedUntil, group, superAgentSettings });
+    const { title, titleSource, archived, pinned, pin, snoozedUntil, readSeq, group, superAgentSettings } = current;
+    Object.assign(session, { title, titleSource, archived, pinned, pin, snoozedUntil, readSeq, group, superAgentSettings });
   }
 
-  updateSession(request: Request, { sessionId, title, archived, pinned, pin, snoozedUntil, group }: UpdateSession) {
+  updateSession(request: Request, { sessionId, title, archived, pinned, pin, snoozedUntil, readSeq, group }: UpdateSession) {
     const session = this.session(sessionId);
     if (title !== undefined) {
       session.title = title.trim();
@@ -288,6 +294,7 @@ export class Store {
       session.pinned = scope === "global" || undefined;
     }
     if (snoozedUntil !== undefined) session.snoozedUntil = snoozedUntil ?? undefined;
+    if (readSeq !== undefined) session.readSeq = readSeq ?? undefined;
     if (group !== undefined) {
       session.group = group ? this.savedGroup(group) : undefined;
     }
@@ -684,8 +691,7 @@ export class Store {
     if (session.workspace) session.workspace = workspace(session.workspace.path, session.projectId);
     const snapshot: Snapshot = { type: "Snapshot", sessionId, cursor: this.highWater(sessionId), entities: [session], items: [] };
     if (before === undefined) {
-      const last = this.db.prepare(`SELECT seq FROM events WHERE session_id = ? AND json_extract(payload, '$.type') = 'TurnEnded'
-        ORDER BY seq DESC LIMIT 1`).get(sessionId);
+      const last = this.lastTurnEnded.get(sessionId);
       if (last) snapshot.lastTurnEndedSeq = Number(last.seq);
     }
     return snapshot;

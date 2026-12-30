@@ -55,6 +55,7 @@ it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算
   const first = await send(sessionId, "earlier");
   const throughSeq = store.highWater(sessionId);
   await send(sessionId, "later");
+  await call({ type: "UpdateSession", sessionId, readSeq: throughSeq });
   const at = { kind: "turn", id: first.id } as const;
   const before = store.snapshot(sessionId);
   const create = () => fork(at, { title: "new" }, "same");
@@ -62,6 +63,7 @@ it("轮次包含 TurnEnded，分叉是独立会话，重发复用结果，预算
   expect(await create()).toEqual(retry);
   expect(copy).toEqual(retry);
   expect(copy.id).not.toBe(sessionId);
+  expect(copy).not.toHaveProperty("readSeq");
   expect(copy).toMatchObject({ title: "new", runtimeId: source.runtimeId, projectId: source.projectId, kind: "main",
     readOnly: false, canDelegate: false, config: source.config, unattended: false,
     forkedFrom: { at, sessionId, throughSeq, method: "replay", replayBudgetTokens: 16000 } });
