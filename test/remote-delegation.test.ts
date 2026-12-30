@@ -649,7 +649,9 @@ it("原生子任务审批、主线问题和阻塞只推引用，B 仲裁回答�
         secret: true, multiSelect: false, allowFreeText: true, options: [] });
       driver.replies.push(await approval);
       yield { type: "ChildEnded", id: route, status: "completed", result: "private native result" };
-      const { text } = await answer;
+      const reply = await answer;
+      if ("type" in reply) throw new Error("Unexpected skip");
+      const { text } = reply;
       driver.replies.push(text);
       yield { type: "ItemUpdated", item: { ...blocked, status: "running" } };
       await resume.promise;

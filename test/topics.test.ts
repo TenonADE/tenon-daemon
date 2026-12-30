@@ -1232,6 +1232,26 @@ it("取消排队的回答会释放提问卡，原轮结束后不再发送", asyn
   await idle(sessionId);
 });
 
+it("跳过统一提问卡会继续对话，旧消息不跳过后来才提出的问题", async () => {
+  const { client, driver, open, start, ask, idle, items } = await setup();
+  const { id: sessionId } = await open();
+  const { id: turnId } = await start(sessionId, "wait");
+  const card = await ask(sessionId);
+  await driver.native.steerTurn(turnId, "done");
+  await idle(sessionId);
+  await client.request({ type: "SendTurn", sessionId, text: "旧消息", skipQuestions: [] });
+  await idle(sessionId);
+  expect(await items("questionBatch", sessionId)).toEqual([card]);
+  const skip = { type: "SkipQuestion", sessionId, questionId: card.id } as const;
+  await client.request(skip, "skip");
+  await idle(sessionId);
+  await client.request(skip, "skip");
+  await expect(client.request(skip)).rejects.toMatchObject(error("NotPending"));
+  expect(driver.turns).toHaveLength(3);
+  expect(driver.turns.at(-1)?.text).toContain("skipped");
+  expect(await items("questionBatch", sessionId)).toMatchObject([{ id: card.id, status: "skipped" }]);
+});
+
 it("待答时直接发消息也等到下一轮再跳过，后续插话不能抢先", async () => {
   const { client, driver, open, start, ask, idle, items } = await setup();
   const { id: sessionId } = await open();

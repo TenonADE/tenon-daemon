@@ -85,6 +85,22 @@ for (const harness of ["acp", "agy", "grok", "cursor", "pi"]) {
   });
 }
 
+it("Pi 跳过扩展提问返回取消，不选择第一个选项", async () => {
+  const f = fixture("pi");
+  const { create, call, store } = testCore(f.driver, f.input.project);
+  const { id: sessionId } = await create();
+  await call({ type: "SendTurn", sessionId, text: "question" });
+  const question = await vi.waitFor(() => {
+    const q = store.snapshot(sessionId).items.find(i => i.type === "question");
+    if (!q) throw new Error("Missing question");
+    return q;
+  });
+  await call({ type: "SkipQuestion", sessionId, questionId: question.id });
+  await vi.waitFor(() => expect(f.sent("extension_ui_response")).toEqual([
+    { type: "extension_ui_response", id: "ui", cancelled: true },
+  ]));
+});
+
 function run(native: RuntimeSession, text: string, forkPoint?: (id: string) => void, images?: RuntimeImage[]) {
   const id = randomUUID();
   const signal = new AbortController().signal;

@@ -104,10 +104,10 @@ class FakeSession implements RuntimeSession {
     if (text === "ask" || text === "secret" || text === "multi") {
       const call = tool("ask", "other", "ask", null);
       yield items.put(call);
-      const reply = await callbacks.askQuestion({ prompt: "Which file?", tool: call,
+      const reply = await callbacks.askQuestion({ prompt: "Which file?", tool: call, canSkip: true,
         options: [{ id: "1", label: "a" }, { id: "2", label: "b" }], multiSelect: text === "multi",
         secret: text === "secret", allowFreeText: text !== "ask" });
-      text = [...reply.selected.map(id => id === "1" ? "a" : "b"), reply.text].filter(Boolean).join(", ");
+      text = "type" in reply ? "skipped" : [...reply.selected.map(id => id === "1" ? "a" : "b"), reply.text].filter(Boolean).join(", ");
       driver.replies.push(text);
       yield items.put({ ...call, rawInput: { answers: text }, content: [{ type: "markdown", text }], status: "completed" });
     }
