@@ -5,6 +5,7 @@ import { fail } from "../core/errors.js";
 export const quotaPrefix = "list_runtimes:";
 
 export const peerFeatures: Required<PeerFeatures> = {
+  sessionWorktree: false,
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
   backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false,
   sessionManagement: false, lanControl: false, projectDirectories: false, projectSetup: false, assistSettings: false, inputSuggestions: false,
@@ -18,6 +19,7 @@ export const peerFeatures: Required<PeerFeatures> = {
 
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true, sessionImport: true,
+  sessionWorktree: true,
   lanControl: true, projectDirectories: true, projectSetup: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
@@ -41,6 +43,9 @@ export function peerCommand(command: Command) {
 }
 
 export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+  if (!features.sessionWorktree && (command.type === "ListWorktreeBranches" || command.type === "CreateSession" && command.worktree)) {
+    fail("PeerUnsupported", "Upgrade the daemon to start a session in a new worktree");
+  }
   if (!features.backgroundTasks && (command.type === "StopBackgroundTask" ||
       command.type === "RemoteRunInput" && command.input.type === "stopBackgroundTask")) {
     fail("PeerUnsupported", "Upgrade the daemon to stop individual background tasks");

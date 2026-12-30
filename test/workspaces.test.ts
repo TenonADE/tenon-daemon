@@ -10,6 +10,8 @@ import { removeWorkspace } from "../src/workspaces/remove.js";
 import { FakeRuntime } from "./fake-runtime.js";
 import { tempHome, testCore, testProject } from "./helpers.js";
 import { repository as readRepository, sessionList } from "../src/workspaces/metadata.js";
+import { launch } from "./socket.js";
+import { clientFeatures, requireFeatures } from "../src/peers/features.js";
 
 function repository(name = "local project") {
   const home = tempHome();
@@ -33,6 +35,121 @@ function repository(name = "local project") {
 const missing = "f".repeat(40);
 const branch = { type: "Branch", value: "main" } as const;
 const error = (code: string) => ({ detail: { type: "CommandError", code } });
+
+it("普通新对话从本地分支创建独立目录，可选新分支，断线后同请求只创建一次", async () => {
+  const { git, path, head, commit } = repository();
+  git("branch", "stable", head);
+  const main = commit("second");
+  writeFileSync(join(path, "file"), "working");
+  const { client, connect, runtime, driver } = await launch();
+  const project = await client.request({ type: "AddProject", path });
+  const start = vi.spyOn(driver, "startSession");
+  const branches = await client.request({ type: "ListWorktreeBranches", projectId: project.id });
+  expect(branches.current).toBe("main");
+  expect(branches.branches.sort()).toEqual(["main", "stable"]);
+  const create = { type: "CreateSession", runtimeId: runtime.id, projectId: project.id } as const;
+  const command = { ...create, worktree: { baseBranch: "stable", branchName: "feat/login" } };
+  const other = await connect();
+  const [one, two] = await Promise.all([client.request(command, "one-id"), other.request(command, "one-id")]);
+  expect(two).toEqual(one);
+  expect(await other.request(command, "one-id")).toEqual(one);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(one.workspace).toMatchObject({ worktree: true, branch: "feat/login" });
+  const runPath = one.workspace!.path;
+  expect(start.mock.calls[0]![0].project.path).toBe(runPath);
+  expect(git("-C", runPath, "rev-parse", "HEAD")).toBe(head);
+  expect(git("-C", runPath, "branch", "--show-current")).toBe("feat/login");
+  expect(readFileSync(join(runPath, "file"), "utf8")).toBe("first");
+  expect(git("branch", "--show-current")).toBe("main");
+  expect(git("rev-parse", "main")).toBe(main);
+  expect(readFileSync(join(path, "file"), "utf8")).toBe("working");
+  const detached = await client.request({ ...create, worktree: {} });
+  expect(detached.workspace?.branch).toBeUndefined();
+  expect(git("-C", detached.workspace!.path, "rev-parse", "HEAD")).toBe(main);
+  expect(git("-C", detached.workspace!.path, "branch", "--show-current")).toBe("");
+  await client.request({ type: "UpdateSession", sessionId: one.id, archived: true });
+  expect(existsSync(runPath)).toBe(false);
+  expect(git("rev-parse", "feat/login")).toBe(head);
+  await client.request({ type: "UpdateSession", sessionId: detached.id, archived: true });
+});
+
+it("重名、无效名称、失效起点及 Agent 启动失败均不改原仓库，失败可重试", async () => {
+  const { git, path } = repository();
+  const { client, runtime, driver } = await launch();
+  const project = await client.request({ type: "AddProject", path });
+  const create = { type: "CreateSession", runtimeId: runtime.id, projectId: project.id } as const;
+  const trees = git("worktree", "list", "--porcelain");
+  const refs = git("show-ref");
+  for (const [worktree, reason] of [
+    [{ branchName: "main" }, "BranchExists"],
+    [{ branchName: "bad name" }, "InvalidBranchName"],
+    [{ branchName: "@{-1}" }, "InvalidBranchName"],
+    [{ baseBranch: "missing" }, "RemoteBranchMissing"],
+  ] as const) {
+    await expect(client.request({ ...create, worktree })).rejects.toMatchObject(error(reason));
+  }
+  const command = { ...create, worktree: { branchName: "fix/retry" } };
+  vi.spyOn(driver, "startSession").mockRejectedValueOnce(new Error("unavailable"));
+  await expect(client.request(command)).rejects.toThrow();
+  expect(git("worktree", "list", "--porcelain")).toBe(trees);
+  expect(git("show-ref")).toBe(refs);
+  const created = await client.request(command);
+  expect(created.workspace?.branch).toBe("fix/retry");
+  await client.request({ type: "UpdateSession", sessionId: created.id, archived: true });
+  for (const cmd of [command, { type: "ListWorktreeBranches", projectId: project.id }] as const) {
+    expect(() => requireFeatures(cmd, { ...clientFeatures, sessionWorktree: false })).toThrow("new worktree");
+  }
+});
+
+it("独立工作树另行登记为项目后，归档原对话不能清掉其他对话的目录", async () => {
+  const { path } = repository();
+  const { client, runtime } = await launch();
+  const project = await client.request({ type: "AddProject", path });
+  const create = { type: "CreateSession", runtimeId: runtime.id } as const;
+  const owner = await client.request({ ...create, projectId: project.id, worktree: {} });
+  const folder = owner.workspace!.path;
+  const registered = await client.request({ type: "AddProject", path: folder });
+  const active = await client.request({ ...create, projectId: registered.id });
+  expect(active.workspace!.path).toBe(folder);
+  const archived = await client.request({ type: "UpdateSession", sessionId: owner.id, archived: true });
+  expect(archived.workspaceNotices).toEqual([{ path: folder, reason: "shared" }]);
+  expect(existsSync(folder)).toBe(true);
+});
+
+it("从未被分支包含的游离提交启动失败时，不遗留重复工作树", async () => {
+  const { git, path, commit } = repository();
+  git("switch", "--detach");
+  const original = commit("detached");
+  const trees = git("worktree", "list", "--porcelain");
+  const { client, driver, runtime } = await launch();
+  const project = await client.request({ type: "AddProject", path });
+  vi.spyOn(driver, "startSession").mockRejectedValueOnce(new Error("unavailable"));
+  await expect(client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id, worktree: {} })).rejects.toThrow();
+  expect(git("worktree", "list", "--porcelain")).toBe(trees);
+  expect(git("rev-parse", "HEAD")).toBe(original);
+});
+
+it("从已有工作树新建对话时使用它的 HEAD，其他独立仓仍不切分支", async () => {
+  const { git, path, head, commit } = repository();
+  git("worktree", "add", "--detach", "alternate", head);
+  commit("newer");
+  const { client, runtime } = await launch();
+  const project = await client.request({ type: "AddProject", path: join(path, "alternate") });
+  const created = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id, worktree: {} });
+  expect(git("-C", created.workspace!.path, "rev-parse", "HEAD")).toBe(head);
+  await client.request({ type: "UpdateSession", sessionId: created.id, archived: true });
+  expect(existsSync(join(path, "alternate"))).toBe(true);
+});
+
+it("明确选择的项目使用独立 Git 元数据目录时也能按分支创建", async () => {
+  const { git, path, head } = repository();
+  git("init", "--separate-git-dir", join(path, "..", "separate"));
+  const { client, runtime } = await launch();
+  const project = await client.request({ type: "AddProject", path });
+  const created = await client.request({ type: "CreateSession", runtimeId: runtime.id, projectId: project.id, worktree: { baseBranch: "main" } });
+  expect(git("-C", created.workspace!.path, "rev-parse", "HEAD")).toBe(head);
+  await client.request({ type: "UpdateSession", sessionId: created.id, archived: true });
+});
 
 it("SSH、SCP、HTTPS 去掉凭据与默认端口，保留自建服务的路径大小写和非默认端口", () => {
   for (const address of ["ssh://user:secret@HOST.test:22/A/b.git/", "git@Host.test:A/b.git?key=secret",

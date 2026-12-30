@@ -136,6 +136,10 @@ export class Store {
     this.db.prepare("INSERT INTO workspaces(id, payload) VALUES (?, ?)").run(record.id, JSON.stringify(record));
   }
 
+  discardWorkspace(id: string) {
+    this.db.prepare("DELETE FROM workspaces WHERE id = ?").run(id);
+  }
+
   getWorkspace(id: string): WorkspaceRecord | undefined {
     const row = this.db.prepare("SELECT payload FROM workspaces WHERE id = ?").get(id);
     return row && JSON.parse(String(row.payload));

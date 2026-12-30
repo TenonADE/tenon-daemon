@@ -87,6 +87,8 @@ agy、Grok 和 Cursor 通过 ACP 的 `session/list` 按工作目录分页列出�
 
 `Project.repository` 给出仓库 ID、工作树根、分支和是否附加工作树。ID 取本机 Git 公共目录的真实路径，主工作树和同仓附加工作树共用。会话的 `workspace` 按实际工作目录计算，游离 HEAD 省略分支。例如跨机受托会话在独立工作树中运行，不能沿用原项目的分支。列表按目录合并读取，轮次结束时检查分支变化。只读本机 Git 元数据，不联网、不轮询。
 
+普通新对话可用 `tenon session create --runtime <id> --project <id> --worktree [--base-branch main] [--branch feat/login]`。需选择已登记的 Git 仓库根目录。协商 `sessionWorktree` 后，`ListWorktreeBranches` 只读本地分支，`CreateSession.worktree` 才建目录。省略起始分支从当前提交开始，省略新分支名时保留游离 HEAD。不会切换原目录、覆盖分支或复制未提交内容。多仓项目只有根仓应用分支选项。续聊与面板跟随新工作区，归档沿用委派工作区的清理规则，保留命名分支。 其他未归档对话即使单独登记了该目录或它的子目录，也会按正在共用工作区处理。
+
 省略配置时项目列表为空。手写配置时使用绝对路径，简写成字符串时路径本身就是项目 ID。
 
 ```json
