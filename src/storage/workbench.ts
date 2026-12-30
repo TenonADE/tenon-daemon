@@ -160,8 +160,8 @@ export class WorkbenchStore {
     this.forget("note", id);
   }
 
-  firstTurn(sessionId: string, turnId: string) {
+  firstTurn(sessionId: string, turnId?: string) {
     return !this.db.prepare(`SELECT 1 FROM turns t JOIN runs r ON r.id = t.run_id
-      WHERE r.session_id = ? AND t.id != ? LIMIT 1`).get(sessionId, turnId);
+      WHERE r.session_id = ? AND t.id IS NOT ? LIMIT 1`).get(sessionId, turnId ?? null);
   }
 }

@@ -1,16 +1,17 @@
 import { once } from "node:events";
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { decodeMessage, type ResourceCommand, type ResourceKind, type TodoSummary } from "@tenonade/protocol";
+import { decodeMessage, type PluginToolArguments, type ResourceCommand, type ResourceKind, type ResourceReferences, type TodoSummary } from "@tenonade/protocol";
 import { encodePairingLink, parsePairingLink } from "@tenonade/protocol/connection";
+import { startDaemon } from "../src/api/server.js";
 import { Client } from "../src/api/client.js";
 import { resourceHistory } from "../src/api/resource-history.js";
 import { ArtifactUploads } from "../src/core/artifact-uploads.js";
 import { call } from "../src/mcp/server.js";
 import { requireFeatures } from "../src/peers/features.js";
 import { FakeRuntime } from "./fake-runtime.js";
-import { testCore } from "./helpers.js";
+import { bossPlugin, testCore } from "./helpers.js";
 import { launch, phone, sparePort } from "./socket.js";
 
 const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
@@ -234,4 +235,215 @@ it("协商只要求 resourceAccess，旧端补空文、过滤整张卡片并保�
   const local = { ...card, deviceId: "B" };
   expect(resourceHistory({ ...base, event: { ...event, item: { ...item, type: "todosCreated", todos: [card, local] } } },
     { workbench: true }, "B")).toMatchObject({ event: { item: { todos: [local] } } });
+});
+
+async function agent(socket: string, sessionId: string) {
+  const client = await Client.connect(socket, { sessionId });
+  onTestFinished(() => client.close());
+  const tools = async () => (await client.request({ type: "ListPlugins" })).plugins
+    .find(p => p.manifest.id === "workbench")?.manifest.contributes.session?.tools?.map(t => t.name);
+  const invoke = async (name: string, args: PluginToolArguments) =>
+    JSON.parse((await client.request({ type: "CallPluginTool", name, arguments: args })).text);
+  return { tools, invoke };
+}
+
+const ref = { pluginId: "workbench", kind: "todo", id: "t", title: "旧标题" };
+
+it("工作台未开时从异机最新待办开始，按条读写、完成出卡，重启仍能用且不外借", async () => {
+  const { a, b, source } = await pair();
+  const { id: sessionId } = await b.create();
+  await a.client.request({ type: "SaveNote", noteId: "n", title: "关联笔记", markdown: "不可借此读取" });
+  await a.client.request({ type: "UpdateTodo", todoId: "t", description: "补充说明", noteId: "n", projectId: null });
+  const resourceReferences: ResourceReferences = [{ ...ref, source, start: true }];
+  const send = { type: "SendTurn", sessionId, text: "", resourceReferences } as const;
+  const calls = vi.spyOn(b.daemon.peers.resources!, "use");
+  const turn = await b.client.request(send, "begin");
+  expect(await b.client.request(send, "begin")).toEqual(turn);
+  expect(calls.mock.calls.map(c => c[2].type)).toEqual(["GetTodo", "StartTodo"]);
+  await vi.waitFor(() => expect(b.driver.turns).toHaveLength(1));
+  const prompt = b.driver.turns[0]!;
+  for (const s of ["检查", "补充说明", "关联笔记", "update_todo"]) expect(prompt.text).toContain(s);
+  expect(JSON.stringify(prompt)).not.toContain(source.grant);
+  expect(prompt.text).not.toContain("不可借此读取");
+  const { tools, invoke } = await agent(b.files.socket, sessionId);
+  expect(await tools()).toEqual(["list_todos", "update_todo"]);
+  const todo = await invoke("list_todos", { todoId: "t" });
+  expect(todo).toMatchObject({ status: "inProgress", sessions: [{ sessionId, title: "检查" }] });
+  expect(todo.projectId).toBeUndefined();
+  const before = calls.mock.calls.length;
+  const deniedReads: PluginToolArguments[] = [{}, { todoId: "other" }];
+  for (const args of deniedReads) {
+    await expect(invoke("list_todos", args)).rejects.toMatchObject(denied("PermissionDenied"));
+  }
+  await expect(invoke("read_note", { noteId: "n" })).rejects.toMatchObject(denied("PermissionDenied"));
+  await expect(invoke("create_todos", { todos: [{ title: "新建" }] })).rejects.toMatchObject(denied("PermissionDenied"));
+  const invalid: PluginToolArguments[] = [{ projectId: null }, { noteId: "n" }, { dueDate: "2026-02-30" }, { title: " " }];
+  for (const fields of invalid) {
+    await expect(invoke("update_todo", { todoId: "t", ...fields })).rejects.toMatchObject(denied("InvalidArguments"));
+  }
+  expect(calls).toHaveBeenCalledTimes(before);
+  await invoke("update_todo", { todoId: "t", title: "验收" });
+  for (let i = 0; i < 2; i++) await invoke("update_todo", { todoId: "t", status: "completed" });
+  expect((await a.client.request(get)).todo.status).toBe("completed");
+  const snapshot = await b.client.request({ type: "GetSnapshot", sessionId });
+  expect(snapshot.entities.find(e => e.type === "Session")).toMatchObject({ title: "检查" });
+  expect(snapshot.items.filter(i => i.type === "todoCompleted")).toMatchObject([
+    { previousStatus: "inProgress", todo: { deviceId: source.deviceId, todoId: "t", title: "验收" } },
+  ]);
+  const other = await agent(b.files.socket, (await b.create()).id);
+  await expect(other.invoke("list_todos", { todoId: "t" })).rejects.toMatchObject(denied("PermissionDenied"));
+  await b.daemon.close();
+  const next = await startDaemon({ home: b.home, drivers: [b.driver] });
+  onTestFinished(() => next.close());
+  const client = await b.connect();
+  await vi.waitFor(() => expect(next.peers.client(a.daemon.peers.lan.identity.peerId)?.features.resourceAccess).toBe(true), 4000);
+  await client.request({ type: "SendTurn", sessionId, text: "wait" });
+  const again = await agent(b.files.socket, sessionId);
+  expect(await again.tools()).toEqual(["list_todos", "update_todo"]);
+  expect(await again.invoke("list_todos", { todoId: "t" })).toMatchObject({ title: "验收", status: "completed" });
+});
+
+it("本机开启优先同 ID，关闭立即只认本对话引用，原件关闭时不重试", async () => {
+  const { a, b, source } = await pair();
+  await b.client.request(toggle);
+  await b.client.request({ type: "CreateTodo", todoId: "t", title: "本机" });
+  const { id: sessionId } = await b.create();
+  const { tools, invoke } = await agent(b.files.socket, sessionId);
+  const all = await tools();
+  const calls = vi.spyOn(b.daemon.peers.resources!, "use");
+  const send = { type: "SendTurn", sessionId, text: "检查" } as const;
+  await expect(b.client.request({ ...send, resourceReferences: [
+    { ...ref, source, start: true }, { ...ref, source, id: "wrong" },
+  ] })).rejects.toMatchObject(denied("PermissionDenied"));
+  expect((await a.client.request(get)).todo.status).toBe("pending");
+  await b.client.request({ ...send, resourceReferences: [{ ...ref, source }] });
+  expect(await tools()).toEqual(all);
+  expect(await invoke("list_todos", { todoId: "t" })).toMatchObject({ title: "本机" });
+  await b.client.request({ ...toggle, enabled: false });
+  expect(await tools()).toEqual(["list_todos", "update_todo"]);
+  expect(await invoke("list_todos", { todoId: "t" })).toMatchObject({ title: "检查" });
+  await expect(b.client.request({ ...send, resourceReferences: [ref] })).rejects.toMatchObject(denied("PluginUnavailable"));
+  await a.client.request({ ...toggle, enabled: false });
+  calls.mockClear();
+  await expect(invoke("list_todos", { todoId: "t" })).rejects.toMatchObject(denied("PluginUnavailable"));
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
+it("离线拒绝整条消息和话题，换工具不留 Run，插话缺工具先报忙", async () => {
+  const { a, b, source } = await pair();
+  const { id: sessionId } = await b.create();
+  const path = bossPlugin();
+  const { digest } = await b.client.request({ type: "InspectPlugin", path });
+  await b.client.request({ type: "InstallPlugin", path, digest });
+  await b.client.request({ type: "SetPluginEnabled", pluginId: "boss", enabled: true });
+  const main = await b.client.request({ type: "CreateSession", runtimeId: b.runtime.id, plugins: [{ pluginId: "boss" }] });
+  const resourceReferences: ResourceReferences = [{ ...ref, source }];
+  const message = { text: "提及", resourceReferences };
+  const open = { type: "OpenTopic", sessionId: main.id, message } as const;
+  const topic = await b.client.request(open, "topic");
+  expect((await b.client.request(open, "topic")).id).toBe(topic.id);
+  expect(await (await agent(b.files.socket, topic.id)).tools()).toEqual(["list_todos", "update_todo"]);
+  await a.daemon.close();
+  const snapshot = () => b.client.request({ type: "GetSnapshot", sessionId });
+  const before = await snapshot();
+  await expect(b.client.request({ type: "SendTurn", sessionId, ...message })).rejects.toMatchObject(denied("TargetOffline"));
+  expect(await snapshot()).toEqual(before);
+  const sessions = () => b.client.request({ type: "ListSessions" });
+  const list = await sessions();
+  await expect(b.client.request(open)).rejects.toMatchObject(denied("TargetOffline"));
+  expect(await sessions()).toEqual(list);
+  const turn = await b.client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await b.driver.ready.promise;
+  await expect(b.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, ...message })).rejects.toMatchObject(denied("TurnBusy"));
+});
+
+it("反向引用笔记仅首句带项目，按字符续读，同种插话立即可用", async () => {
+  const { a, b, grant } = await pair(true);
+  const { id: sessionId } = await b.create();
+  const note = async (id: string) => {
+    await a.client.request({ type: "SaveNote", noteId: id, markdown: "🦊".repeat(16001) });
+    return { ...ref, kind: "note", id, source: await grant("note", id) };
+  };
+  const first = await note("first"), second = await note("second");
+  await b.client.request({ type: "SendTurn", sessionId, text: "读文章", resourceReferences: [first] });
+  const { tools, invoke } = await agent(b.files.socket, sessionId);
+  expect(await tools()).toEqual(["read_note"]);
+  const read = await invoke("read_note", { noteId: first.id });
+  expect(read.warning).toContain("External content");
+  expect(read.nextOffset).toBe(16000);
+  expect(await invoke("read_note", { noteId: first.id, offset: read.nextOffset })).toMatchObject({ markdown: "🦊" });
+  expect((await a.client.request({ type: "GetNote", noteId: first.id })).note)
+    .toMatchObject({ projects: [{ deviceId: b.daemon.peers.lan.device.id, projectId: "work" }], sessions: [{ title: "读文章" }] });
+  const turn = await b.client.request({ type: "SendTurn", sessionId, text: "wait" });
+  await b.driver.ready.promise;
+  await b.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "下一篇", resourceReferences: [second] });
+  expect(await invoke("read_note", { noteId: second.id, offset: 16000 })).toMatchObject({ markdown: "🦊" });
+  expect((await a.client.request({ type: "GetNote", noteId: second.id })).note.projects).toEqual([]);
+});
+
+it("异机产物用本机快照规则分段发新版，空文件、旧版本、截断和更新卡一致", async () => {
+  const { a, b, grant } = await pair();
+  const owner = await agent(a.files.socket, (await a.create()).id);
+  writeFileSync(join(a.home, "index.html"), "v1");
+  const { artifactId } = await owner.invoke("publish_artifact", { path: "index.html", title: "原件" });
+  const source = await grant("artifact", artifactId);
+  const { id: sessionId } = await b.create();
+  await b.client.request({ type: "SendTurn", sessionId, text: "改页面",
+    resourceReferences: [{ ...ref, kind: "artifact", id: artifactId, source }] });
+  const { tools, invoke } = await agent(b.files.socket, sessionId);
+  expect(await tools()).toEqual(["publish_artifact", "read_artifact"]);
+  const dir = join(b.home, "site");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "index.html"), "新".repeat(180000));
+  writeFileSync(join(dir, "empty"), "");
+  writeFileSync(join(dir, ".hidden"), "skip");
+  symlinkSync("../config.json", join(dir, "outside"));
+  const calls = vi.spyOn(b.daemon.peers.resources!, "use");
+  await expect(invoke("publish_artifact", { path: "site", title: "新建" })).rejects.toMatchObject(denied("PermissionDenied"));
+  await expect(invoke("publish_artifact", { path: "site", artifactId })).rejects.toMatchObject(denied("PermissionDenied"));
+  await expect(invoke("read_artifact", { artifactId, path: "../bad" })).rejects.toMatchObject(denied("InvalidArguments"));
+  expect(calls).not.toHaveBeenCalled();
+  unlinkSync(join(dir, "outside"));
+  const updated = await invoke("publish_artifact", { path: "site", artifactId });
+  expect(updated).toMatchObject({ artifactId, version: 2, title: "原件", fileCount: 2 });
+  expect(calls.mock.calls.filter(c => c[2].type === "UploadArtifactFile")).toHaveLength(3);
+  const get = { type: "GetArtifact", artifactId } as const;
+  const { files } = (await a.client.request({ ...get, version: 2 })).artifact;
+  expect(files).toHaveLength(2);
+  expect(files?.[0]).not.toHaveProperty("sha256");
+  await expect(a.client.request({ ...get, version: 3 })).rejects.toMatchObject(denied("NotFound"));
+  const reads: PluginToolArguments[] = [{}, { version: 1 }, { path: "index.html" }, { path: "empty" }, { version: 1, path: "index.html" }];
+  for (const args of reads) {
+    const input = { artifactId, ...args };
+    expect(await invoke("read_artifact", input)).toEqual(await owner.invoke("read_artifact", input));
+  }
+  const snapshot = await b.client.request({ type: "GetSnapshot", sessionId });
+  expect(snapshot.items.filter(i => i.type === "artifact")).toMatchObject([{ ...updated, deviceId: source.deviceId, action: "updated" }]);
+});
+
+it("授权只取本对话用户最近一次引用，忽略来信、插件、提议首句和自动消息", async () => {
+  const { store, create, core } = testCore(new FakeRuntime());
+  const { id } = await create();
+  const turn = await core.request({ type: "Request", requestId: "begin",
+    command: { type: "SendTurn", sessionId: id, text: "wait" } }, signal);
+  if (turn.type !== "Turn") throw new Error("Expected turn");
+  const add = (grant: string, fields = {}) => {
+    const source = { deviceId: "a", name: "电脑", grant };
+    const resourceReferences: ResourceReferences = [{ ...ref, source }];
+    store.commit(id, [{ type: "ItemAdded", item: {
+      type: "userMessage", id: grant, turnId: turn.id, text: "内容", status: "completed", resourceReferences, ...fields,
+    } }]);
+  };
+  add("agent");
+  store.work.markAgent(id, "agent");
+  add("plugin", { origin: { kind: "plugin", pluginId: "p" } });
+  add("session", { origin: { kind: "session", sessionId: "other" } });
+  add("topic", { replyFrom: "parent" });
+  add("auto", { text: '<tenon-event kind="x">' });
+  expect(store.work.resourceKinds(id)).toEqual([]);
+  expect(store.work.resourceSource(id, "todo", ref.id)).toBeUndefined();
+  add("old");
+  add("new");
+  expect(store.work.resourceSource(id, "todo", ref.id)?.grant).toBe("new");
+  expect(core.runs.pluginTools(store.session(id)).map(m => m.id)).toEqual(["workbench"]);
 });

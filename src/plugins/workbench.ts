@@ -1,4 +1,4 @@
-import type { PluginManifest } from "@tenonade/protocol";
+import type { PluginManifest, ResourceReference } from "@tenonade/protocol";
 
 const text = { type: "string", minLength: 1 };
 const path = { ...text, maxLength: 4096 };
@@ -79,3 +79,34 @@ export const workbench: PluginManifest = {
     },
   ] } },
 };
+
+const byKind: Record<string, string[]> = {
+  todo: ["list_todos", "update_todo"],
+  note: ["read_note"],
+  artifact: ["read_artifact", "publish_artifact"],
+};
+
+export function remoteKinds(refs?: ResourceReference[]) {
+  return refs?.filter(ref => ref.pluginId === workbench.id && ref.source).map(ref => ref.kind) ?? [];
+}
+
+// Run 按清单对象判断工具是否变化。同一组种类共用一份，不缓存条目和授权。
+const subsets = new Map<string, PluginManifest>();
+
+export function remoteWorkbench(kinds: string[]) {
+  const names = Object.keys(byKind).filter(kind => kinds.includes(kind)).flatMap(kind => byKind[kind]!);
+  if (!names.length) return;
+  const key = names.join(",");
+  let manifest = subsets.get(key);
+  if (!manifest) {
+    const tools = workbench.contributes.session!.tools!.filter(tool => names.includes(tool.name));
+    manifest = { ...workbench, contributes: { session: { tools } } };
+    subsets.set(key, manifest);
+  }
+  return manifest;
+}
+
+export function hasResourceTools(plugins: PluginManifest[], kinds: string[]) {
+  const tools = plugins.find(p => p.id === workbench.id)?.contributes.session?.tools;
+  return kinds.every(kind => byKind[kind]?.every(name => tools?.some(t => t.name === name)));
+}

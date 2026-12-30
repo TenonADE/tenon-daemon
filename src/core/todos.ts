@@ -3,6 +3,7 @@ import type {
   CreateTodo, DeleteTodo, ImportTodo, Request, WorkbenchSession, Session, TodoCard, TodoCompletedItem, TodosCreatedItem, TodoStatus, TodoSummary, UpdateTodo,
 } from "@tenonade/protocol";
 import type { Core } from "./core.js";
+import { resourceSource, useResource } from "./remote-resources.js";
 import { fail } from "./errors.js";
 
 function project(core: Core, id: string) {
@@ -13,18 +14,22 @@ function current(session: Session) {
   return session.projectId.startsWith("scratch:") ? undefined : session.projectId;
 }
 
+function validate(input: CreateTodo | UpdateTodo) {
+  if (input.title !== undefined && !input.title.trim()) fail("InvalidArguments", "Expected a todo title");
+  if (input.dueDate) {
+    const date = new Date(input.dueDate);
+    if (isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== input.dueDate) fail("InvalidArguments", "Invalid due date");
+  }
+}
+
 function edit(core: Core, input: CreateTodo | UpdateTodo, before?: TodoSummary): TodoSummary {
   const now = Date.now();
   const todo: TodoSummary = before ? { ...before } : {
     id: input.todoId, title: "", status: "pending", sessions: [], createdAt: now, updatedAt: now,
   };
   if (input.projectId && !project(core, input.projectId)) fail("NotFound", "Unknown project");
-  if (input.dueDate) {
-    const date = new Date(input.dueDate);
-    if (isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== input.dueDate) fail("InvalidArguments", "Invalid due date");
-  }
+  validate(input);
   if (input.title !== undefined) todo.title = input.title.trim();
-  if (!todo.title) fail("InvalidArguments", "Expected a todo title");
   if (input.description !== undefined) todo.description = input.description ?? undefined;
   if (input.projectId !== undefined) todo.projectId = input.projectId ?? undefined;
   if (input.quadrant !== undefined) todo.quadrant = input.quadrant ?? undefined;
@@ -108,19 +113,20 @@ export function recordStart(core: Core, todo: TodoSummary, session: WorkbenchSes
   store.save(todo);
 }
 
-function card(core: Core, todo: TodoSummary): TodoCard {
-  const p = todo.projectId && project(core, todo.projectId);
-  return { todoId: todo.id, title: todo.title, quadrant: todo.quadrant,
+function card(core: Core, todo: TodoSummary, deviceId?: string): TodoCard {
+  const p = !deviceId && todo.projectId && project(core, todo.projectId);
+  return { ...(deviceId && { deviceId }), todoId: todo.id, title: todo.title, quadrant: todo.quadrant,
     ...(p && { project: { deviceId: core.deviceId, projectId: p.id, name: Array.from(p.name).slice(0, 200).join("") } }) };
 }
 
-export function todoTool(core: Core, session: Session, name: string, args: object) {
+export async function todoTool(core: Core, session: Session, name: string, args: object, signal: AbortSignal) {
   const { store } = core;
   const sessionId = session.id;
   const resolve = (id?: string | null) => id === "current" ? current(session) ?? null : id;
   if (name === "list_todos") {
     const { todoId, projectId, status, cursor } = args as { todoId?: string; projectId?: string; status?: TodoStatus; cursor?: string };
-    if (todoId) return store.workbench.get(todoId);
+    const source = resourceSource(core, sessionId, "todo", todoId);
+    if (todoId) return source ? (await useResource(core, source, { type: "GetTodo", todoId }, signal)).todo : store.workbench.get(todoId);
     const selected = resolve(projectId);
     if (selected && !project(core, selected)) fail("NotFound", "Unknown project");
     const page = store.workbench.list("", cursor, { projectId: selected, status });
@@ -139,12 +145,30 @@ export function todoTool(core: Core, session: Session, name: string, args: objec
     item = { ...base, type: "todosCreated", todos: [first!, ...rest] };
   } else if (name === "update_todo") {
     const input = args as Omit<UpdateTodo, "type">;
-    const before = store.workbench.get(input.todoId);
-    const todo = edit(core, { ...input, type: "UpdateTodo", projectId: resolve(input.projectId) }, before);
-    todos = [todo];
-    if (todo.status === "completed" && before.status !== "completed") {
-      item = { ...base, type: "todoCompleted", todo: card(core, todo), previousStatus: before.status };
+    const source = resourceSource(core, sessionId, "todo", input.todoId);
+    const command = { ...input, type: "UpdateTodo" } as const;
+    let todo: TodoSummary, previousStatus: TodoStatus;
+    if (source) {
+      if (input.projectId !== undefined || input.noteId !== undefined) {
+        fail("InvalidArguments", "Cannot change projectId or noteId on a todo stored on another computer");
+      }
+      validate(command);
+      const result = await useResource(core, source, command, signal);
+      todo = result.todo;
+      previousStatus = result.previousStatus!;
+    } else {
+      const before = store.workbench.get(input.todoId);
+      todo = edit(core, { ...command, projectId: resolve(input.projectId) }, before);
+      previousStatus = before.status;
     }
+    if (todo.status === "completed" && previousStatus !== "completed") {
+      item = { ...base, type: "todoCompleted", todo: card(core, todo, source?.deviceId), previousStatus };
+    }
+    if (source) {
+      if (item) store.commit(sessionId, [{ type: "ItemAdded", item }]);
+      return todo;
+    }
+    todos = [todo];
   } else fail("InvalidArguments", "Unknown todo tool");
   store.commitBatch(item ? [{ sessionId, drafts: [{ type: "ItemAdded", item }] }] : [], undefined, () => {
     for (const todo of todos) store.workbench.save(todo);

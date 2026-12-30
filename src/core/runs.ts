@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { clipText, delegationToolsEnabled } from "@tenonade/protocol";
 import type { Delegate, ManagedRemoteProject, PluginInfo, PluginManifest, Project, Run, Runtime, Session, SessionInjections } from "@tenonade/protocol";
 import { approvalPrompt, definitions, injections } from "../mcp/tools.js";
+import { remoteWorkbench, workbench } from "../plugins/workbench.js";
 import type { PluginHost } from "../plugins/host.js";
 import { checkTools, pluginInjections } from "../plugins/tools.js";
 import { baseInstructions, instructionSettings, paths, checkScratch, readDelegation, readPartners, setDelegation } from "../paths.js";
@@ -83,7 +84,7 @@ export interface LiveRun {
 
 type OpenOptions = {
   runtime?: Runtime; project?: Project; previous?: Run; preference?: boolean; replay?: Omit<Replay, "runId">;
-  requireTools?: boolean; references?: boolean;
+  requireTools?: boolean; references?: boolean; resourceKinds?: string[];
   /** 即将发出的消息里新 @ 的搭档 ID，还没有保存。 */
   partners?: string[];
   /** 即将发出的消息 @ 了本机会话，或本身就是另一个会话写来的。 */
@@ -104,7 +105,7 @@ export const isCommand = (text: string) => /^\/[\w:.-]+(?:\s|$)/.test(text);
 export class Runs {
   readonly live = new Map<string, LiveRun>();
   // 初始化期间 harness 可能已经请求 tools/list。只能读工具清单，尚不能执行。
-  readonly preparing = new Map<string, { catalog: () => SessionInjections; pluginTools: PluginManifest[]; ready: () => void }>();
+  readonly preparing = new Map<string, { catalog: () => SessionInjections; plugins: PluginInfo[]; ready: () => void }>();
 
   constructor(
     readonly store: Store,
@@ -171,10 +172,26 @@ export class Runs {
   }
 
   /** 会话能调用工具的插件。话题的记忆和任务清单以主对话的绑定为准。 */
-  toolPlugins(session: Session) {
+  toolPlugins(session: Session, added: string[] = []) {
     const own = this.plugins.enabled(session);
+    if (!session.readOnly && !own.some(p => p.manifest === workbench)) {
+      const manifest = remoteWorkbench([...this.store.work.resourceKinds(session.id), ...added]);
+      if (manifest) own.push({ type: "PluginInfo", manifest, builtin: true, enabled: true, status: "running" });
+    }
     if (!session.topicOf) return own;
     return [...own.filter(info => !shared(info)), ...this.plugins.enabled(this.store.session(session.topicOf)).filter(shared)];
+  }
+
+  // Run 打开后开关可能变化。只给当前仍可用、且这个 Run 注册过的工具。
+  runPlugins(session: Session, registered: PluginManifest[]) {
+    return this.toolPlugins(session).flatMap(info => {
+      if (registered.includes(info.manifest)) return [info];
+      if (info.manifest.id !== workbench.id) return [];
+      const original = registered.find(m => m.id === workbench.id);
+      if (original === workbench) return [info];
+      if (original && info.manifest === workbench) return [{ ...info, manifest: original }];
+      return [];
+    });
   }
 
   /** 以哪个会话的身份调用插件。话题只读主对话的数据。 */
@@ -184,8 +201,8 @@ export class Runs {
     return { source, scope: info.builtin ? { ...this.memoryScope(source), ...(borrowed && { readOnly: true }) } : undefined };
   }
 
-  pluginTools(session: Session) {
-    return this.toolPlugins(session).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
+  pluginTools(session: Session, added?: string[]) {
+    return this.toolPlugins(session, added).map(info => info.manifest).filter(m => m.contributes.session?.tools?.length);
   }
 
   /** 协作要不要用户审批。总管派活不用问用户，协作关闭时这个开关不生效。 */
@@ -198,8 +215,8 @@ export class Runs {
     return !!session.topicOf || !session.readOnly && !session.delegatedFrom && instructionSettings(this.config).questionCards;
   }
 
-  private toolsChanged(session: Session, live: LiveRun) {
-    const tools = this.pluginTools(session);
+  private toolsChanged(session: Session, live: LiveRun, added?: string[]) {
+    const tools = this.pluginTools(session, added);
     return (live.tools !== "unavailable" && live.questionCards !== this.questionCards(session)) ||
       live.coordinator !== this.scope(session).coordinator ||
       ((live.tools === "on" || live.tools === "partners" || live.messages) && live.asks !== this.asks(session)) ||
@@ -261,9 +278,9 @@ export class Runs {
   }
 
   /** 发送前要不要换一套工具。 */
-  outdated(session: Session, live: LiveRun, tools: DelegationMode, options: { references?: boolean; required?: boolean; addressed?: boolean; preference?: boolean } = {}) {
+  outdated(session: Session, live: LiveRun, tools: DelegationMode, options: { resourceKinds?: string[]; references?: boolean; required?: boolean; addressed?: boolean; preference?: boolean } = {}) {
     const { references, required, addressed, preference = this.preference(session.id) } = options;
-    return !!references && !live.references || this.toolsChanged(session, live) ||
+    return !!references && !live.references || this.toolsChanged(session, live, options.resourceKinds) ||
       (required || live.tools !== "unavailable") && (live.tools !== tools || live.messages !== this.messages(session, tools, preference, addressed));
   }
 
@@ -381,7 +398,7 @@ export class Runs {
     replay: Omit<Replay, "runId"> | undefined = this.replay(session.id)) {
     const { known } = live?.instructions ?? this.store.work.instructions(session.id) ?? { known: [] };
     if (live && live.native.alive !== false) {
-      return this.catalog(session, preference, live, known, replay, live.pluginTools, live.references, live.submits, live.questionCards);
+      return this.catalog(session, preference, live, known, replay, this.runPlugins(session, live.pluginTools), live.references, live.submits, live.questionCards);
     }
     const tools = this.delegation(session, preference);
     // 原生会话还没打开时，按下一条消息会注入的估算。
@@ -391,7 +408,7 @@ export class Runs {
   }
 
   private catalog(session: Session, preference: boolean, run: Pick<LiveRun, "tools" | "partners" | "messages">, known: Instruction[], replay?: Omit<Replay, "runId">,
-    pluginTools?: PluginManifest[], references = false, submits = false, questionCards = !!session.topicOf): SessionInjections {
+    plugins = this.toolPlugins(session), references = false, submits = false, questionCards = !!session.topicOf): SessionInjections {
     // 客户端按这一项判断会话有没有工具，总管不受总开关影响。
     const global = this.collaborates(session);
     const tools = this.available(session, run, preference);
@@ -400,12 +417,8 @@ export class Runs {
     const result = injections(session.id, enabled, !!replay?.omittedThrough, replay?.prompt,
       tools === "on" && this.remoteEnabled(), enabled && approval,
       this.scope(session).coordinator, references, submits, session.topicOf, questionCards, !enabled && run.messages);
-    for (const { manifest } of this.toolPlugins(session)) {
-      for (const item of pluginInjections(manifest)) {
-        // 启用发生在 Run 打开后时，新工具要等到下一次换 Run 才能调用。
-        if (item.kind !== "mcpTool" || pluginTools && !pluginTools.includes(manifest)) continue;
-        result.items.push(item);
-      }
+    for (const { manifest } of plugins) {
+      result.items.push(...pluginInjections(manifest).filter(item => item.kind === "mcpTool"));
     }
     for (const { source, name, text } of [...known, ...missing(this.currentInstructions(session, tools, approval, submits, questionCards, run.partners), known)]) {
       result.items.push({ source, name, kind: "prompt", estimatedTokens: estimate(text) });
@@ -440,7 +453,8 @@ export class Runs {
     session.workspace = workspace(project.path, project.id);
     const { topicOf } = session;
     const managed = this.scope(topicOf ? this.store.session(topicOf) : session);
-    const pluginTools = this.pluginTools(session);
+    const plugins = this.toolPlugins(session, options.resourceKinds).filter(p => p.manifest.contributes.session?.tools?.length);
+    const pluginTools = plugins.map(p => p.manifest);
     const { coordinator } = this.scope(session);
     const references = !!options.references;
     if (pluginTools.length) checkTools(pluginTools);
@@ -466,7 +480,7 @@ export class Runs {
       ...definitions(requested, !!replay?.omittedThrough, tools !== "partners" && this.remoteEnabled(), approval, coordinator, references, submits, coordinator, !!topicOf, questionCards, messages),
       ...pluginTools.flatMap(p => p.contributes.session!.tools!),
     ] : [];
-    const builtinPluginTools = this.toolPlugins(session).filter(info => info.builtin && pluginTools.includes(info.manifest))
+    const builtinPluginTools = plugins.filter(info => info.builtin)
       .flatMap(info => info.manifest.contributes.session!.tools!.map(t => t.name));
     const trusted = asks ? builtinPluginTools : [...builtinPluginTools, ...collaborationTools];
     const driver: RuntimeDriver = remote ? new RemoteDriver(remote, this.remotes!.peers,
@@ -482,8 +496,8 @@ export class Runs {
       ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}) };
     const listed = !remote && mcp && Promise.withResolvers<void>();
     if (listed) this.preparing.set(id, {
-      pluginTools, ready: listed.resolve,
-      catalog: () => this.catalog(session, preference, { tools, partners, messages }, instructions.known, replay, pluginTools, references, submits, questionCards),
+      plugins, ready: listed.resolve,
+      catalog: () => this.catalog(session, preference, { tools, partners, messages }, instructions.known, replay, plugins, references, submits, questionCards),
     });
     let native: RuntimeSession | undefined;
     try {

@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
+  type HistoryMessage, type ResourceSource, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -44,6 +44,10 @@ const unfinished = "json_extract(i.payload, '$.delegation.state') NOT IN ('compl
 const byUser = `session_id = ? AND json_extract(payload, '$.type') = 'userMessage' AND json_extract(payload, '$.replyFrom') IS NULL
   AND json_extract(payload, '$.text') NOT LIKE '<tenon-event %'
   AND NOT EXISTS (SELECT 1 FROM agent_messages WHERE session_id = items.session_id AND item_id = items.id)`;
+
+const mentionedResources = `FROM items, json_each(payload, '$.resourceReferences') ref
+  WHERE ${byUser} AND json_extract(payload, '$.origin') IS NULL
+  AND json_extract(ref.value, '$.pluginId') = 'workbench' AND json_extract(ref.value, '$.source') IS NOT NULL`;
 
 function card(row: { payload?: unknown }) {
   const item = decodeItem(JSON.parse(String(row.payload)));
@@ -283,6 +287,18 @@ export class CollaborationStore {
   mentionedPartners(sessionId: string) {
     return this.db.prepare(`SELECT DISTINCT json_extract(p.value, '$.id') AS partner FROM items, json_each(payload, '$.partners') p
       WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
+  }
+
+  resourceKinds(sessionId: string) {
+    return this.db.prepare(`SELECT DISTINCT json_extract(ref.value, '$.kind') AS kind ${mentionedResources}`)
+      .all(sessionId).map(row => String(row.kind));
+  }
+
+  resourceSource(sessionId: string, kind: string, id: string): ResourceSource | undefined {
+    const row = this.db.prepare(`SELECT json_extract(ref.value, '$.source') AS source ${mentionedResources}
+      AND json_extract(ref.value, '$.kind') = ? AND json_extract(ref.value, '$.id') = ?
+      ORDER BY items.rowid DESC, ref.key DESC LIMIT 1`).get(sessionId, kind, id);
+    return row && JSON.parse(String(row.source));
   }
 
   /** 用户在这里 @ 过的和给这里来过信的本机会话，含换 Agent 之前的。值是最近一次的位置。 */

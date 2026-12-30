@@ -3,6 +3,7 @@ import {
   resourceCommandTarget, type GrantResource, type ResourceGranted, type ResourceKind, type ResourceResult, type UseResource,
 } from "@tenonade/protocol";
 import type { PeerManager } from "../peers/manager.js";
+import { getArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { ArtifactUploads } from "./artifact-uploads.js";
 import type { Core } from "./core.js";
@@ -54,7 +55,7 @@ export class ResourceAccess {
       case "GetTodo": return { type, result: { type: "TodoResult", todo: store.workbench.get(command.todoId) } };
       case "UpdateTodo": return { type, result: updateTodo(core, command) };
       case "GetNote": return { type, result: { type: "NoteDetailResult", note: notes.detail(command.noteId) } };
-      case "GetArtifact": return { type, result: { type: "ArtifactDetailResult", artifact: store.artifacts.detail(command.artifactId) } };
+      case "GetArtifact": return { type, result: getArtifact(core, command) };
       case "ReadArtifactFile": return { type, result: await readArtifactFile(core, command) };
       case "StartTodo": {
         const todo = store.workbench.get(command.todoId);

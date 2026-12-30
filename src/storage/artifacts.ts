@@ -18,10 +18,12 @@ export class ArtifactStore {
     }) as unknown as ArtifactSummary[];
   }
 
+  find(id: string) {
+    return this.db.prepare(summary + " WHERE id = ?").get(id) as unknown as ArtifactSummary | undefined;
+  }
+
   get(id: string) {
-    const row = this.db.prepare(summary + " WHERE id = ?").get(id);
-    if (!row) fail("NotFound", "Unknown artifact");
-    return row as unknown as ArtifactSummary;
+    return this.find(id) ?? fail("NotFound", "Unknown artifact");
   }
 
   detail(id: string): ArtifactDetail {

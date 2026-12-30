@@ -12,6 +12,7 @@ import { privateDirectory } from "../paths.js";
 import type { Core } from "./core.js";
 import { checkCancelled, fail } from "./errors.js";
 import { bodySummary, fetchArticle, maxNoteBytes, noteUrl, shorten } from "./note-fetch.js";
+import { resourceSource, useResource } from "./remote-resources.js";
 import { notifyTodo } from "./todos.js";
 
 type Draft = Awaited<ReturnType<typeof fetchArticle>> & { url: string; timer: NodeJS.Timeout };
@@ -202,13 +203,18 @@ export class Notes {
     note.sessions = db.sessions("note", note.id);
   }
 
+  localProject(id: string): WorkbenchProject | undefined {
+    const p = this.core.runs.projects().find(p => p.id === id && p.kind !== "scratch");
+    return p && { deviceId: this.core.deviceId, projectId: p.id, name: shorten(p.name) };
+  }
+
   // 只在用户消息的 commitBatch 内调用。插话不传 turnId，不会给笔记加项目。
   used(session: Session, refs?: ResourceReferences, turnId?: string) {
     const db = this.core.store.workbench;
     const notes: NoteSummary[] = [];
     const ids = new Set(refs?.filter(r => !r.source && r.pluginId === "workbench" && r.kind === "note").map(r => r.id));
     if (!ids.size) return notes;
-    const project = turnId && db.firstTurn(session.id, turnId) && localProject(this.core, session.projectId);
+    const project = turnId && db.firstTurn(session.id, turnId) && this.localProject(session.projectId);
     for (const id of ids) {
       const note = db.findNote(id);
       if (!note) continue;
@@ -220,15 +226,12 @@ export class Notes {
   }
 }
 
-function localProject(core: Core, id: string): WorkbenchProject | undefined {
-  const p = core.runs.projects().find(p => p.id === id && p.kind !== "scratch");
-  return p && { deviceId: core.deviceId, projectId: p.id, name: shorten(p.name) };
-}
-
 export async function noteTool(core: Core, session: Session, name: string, args: object, signal: AbortSignal) {
   if (name === "read_note") {
     const { noteId, offset = 0 } = args as { noteId: string; offset?: number };
-    const { title, url, markdown } = core.notes.detail(noteId);
+    const source = resourceSource(core, session.id, "note", noteId);
+    const { title, url, markdown } = source
+      ? (await useResource(core, source, { type: "GetNote", noteId }, signal)).note : core.notes.detail(noteId);
     const chars = Array.from(markdown);
     if (offset > chars.length) fail("InvalidArguments", "Invalid note offset");
     const end = offset + 16000;
@@ -236,8 +239,8 @@ export async function noteTool(core: Core, session: Session, name: string, args:
       markdown: chars.slice(offset, end).join(""), nextOffset: end < chars.length ? end : undefined };
   }
   const { projectId } = args as { projectId?: string };
-  const project = projectId === "current" ? localProject(core, session.projectId) ?? null :
-    projectId ? localProject(core, projectId) ?? fail("NotFound", "Unknown project") : undefined;
+  const project = projectId === "current" ? core.notes.localProject(session.projectId) ?? null :
+    projectId ? core.notes.localProject(projectId) ?? fail("NotFound", "Unknown project") : undefined;
   if (name === "list_notes") {
     const { query, cursor } = args as { query?: string; cursor?: string };
     const page = core.store.workbench.listNotes("", cursor, query, project);

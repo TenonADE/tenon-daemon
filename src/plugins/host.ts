@@ -112,8 +112,12 @@ export class PluginHost extends EventEmitter<{
     }
   }
 
+  workbenchEnabled() {
+    return this.get(workbench.id).info.enabled;
+  }
+
   requireWorkbench() {
-    if (!this.get(workbench.id).info.enabled) fail("PluginUnavailable", "Workbench is disabled");
+    if (!this.workbenchEnabled()) fail("PluginUnavailable", "Workbench is disabled");
   }
 
   list() {

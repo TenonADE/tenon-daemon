@@ -5,7 +5,7 @@ import { ResourceChannel } from "../peers/resources.js";
 import { ResourceAccess } from "./resource-access.js";
 import { Notes } from "./notes.js";
 import { changeTodo, importTodo, notifyTodo, startTodo } from "./todos.js";
-import { deleteArtifact } from "./artifacts.js";
+import { deleteArtifact, getArtifact } from "./artifacts.js";
 import { readArtifactFile } from "./artifact-files.js";
 import { readSessionImage } from "./session-images.js";
 import { hash, randomUUID } from "node:crypto";
@@ -23,7 +23,8 @@ import type { PeerManager } from "../peers/manager.js";
 import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
-import { workbench } from "../plugins/workbench.js";
+import { checkResources } from "./remote-resources.js";
+import { hasResourceTools, remoteKinds, workbench } from "../plugins/workbench.js";
 import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
@@ -65,6 +66,7 @@ import { checkRequest, type Replay, type SessionMessage } from "../storage/colla
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 type SendOptions = {
+  checked?: { todo?: TodoSummary };
   /** 客户端命令，回执与 TurnStarted 一起提交。 */
   request?: Request;
   batch?: BatchReply;
@@ -176,7 +178,13 @@ export class Core {
         const coordinator = this.plugins.enabled(main).find(p => p.manifest.contributes.coordinator);
         if (coordinator?.status === "running") void this.notifyBound(coordinator.manifest.id, topic, main.id);
       },
-      send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
+      checkFirst: (session, command, signal) => {
+        this.mentions(command);
+        this.partnerMentions(command);
+        const attachments = this.attached(session.id, command.attachments);
+        return checkResources(this, session, command, signal, attachments?.[0].name);
+      },
+      send: (command, opener, checked) => this.send(command, this.shutdown.signal, { opener, checked }),
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
     if (peers) {
@@ -245,10 +253,7 @@ export class Core {
   private async dispatch(request: Request, signal: AbortSignal, caller?: string, device?: AnswerDevice): Promise<CommandResult> {
     const { command, requestId } = request;
     checkCancelled(signal);
-    const input = command.type === "OpenTopic" ? command.message :
-      command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
-    if (input?.resourceReferences?.some(ref => ref.pluginId === workbench.id) ||
-        command.type === "ReadArtifactFile" && command.source !== "file" ||
+    if (command.type === "ReadArtifactFile" && command.source !== "file" ||
         ["ListNotes", "GetNote", "FetchNote", "SaveNote", "UpdateNote", "DeleteNote",
           "ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo", "ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type)) {
       this.plugins.requireWorkbench();
@@ -343,7 +348,7 @@ export class Core {
       case "GetTodo": return { type: "TodoResult", todo: this.store.workbench.get(command.todoId) };
       case "ListTodos": return this.store.workbench.list(requestId, command.cursor);
       case "ListArtifacts": return { type: "ArtifactList", artifacts: this.store.artifacts.list(command) };
-      case "GetArtifact": return { type: "ArtifactDetailResult", artifact: this.store.artifacts.detail(command.artifactId) };
+      case "GetArtifact": return getArtifact(this, command);
       case "DeleteArtifact":
         deleteArtifact(this, command.artifactId);
         return { type: "Ok" };
@@ -376,6 +381,9 @@ export class Core {
       if (command.type === "DecideDelegation") return this.store.work.get(command.sessionId, command.delegationId).delegation;
       return command.type === "OpenTopic" && command.proposal && previous.type === "Session" ? this.store.session(previous.id) : previous;
     }
+    const input = command.type === "OpenTopic" ? command.message :
+      command.type === "SendTurn" || command.type === "SteerTurn" ? command : undefined;
+    if (input?.resourceReferences?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
     this.store.checkSteer(requestId, key);
     // 插话交给原生端后无法随客户端断线撤回。重连接续同一次确认，只有 daemon 关闭才中止。
     // 开始提议时别的客户端可能也在等同一次创建，同样不随一个客户端断线而中止。
@@ -864,6 +872,8 @@ export class Core {
       throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
     }
     if (partners && live.tools === "off") fail("TurnBusy", "This turn cannot delegate to partners. Send it as the next turn");
+    const kinds = remoteKinds(resourceReferences);
+    if (!hasResourceTools(live.pluginTools, kinds)) fail("TurnBusy", "This turn lacks the required workbench tools. Send it as the next turn");
     const attachments = this.attached(sessionId, command.attachments);
     const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
@@ -871,6 +881,10 @@ export class Core {
       mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
       partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
+    if (kinds.length) {
+      await checkResources(this, session, command, signal);
+      this.activeTurn(command);
+    }
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
     const { turn } = active;
     if (references) turn.references = [...turn.references ?? [], ...references] as typeof references;
@@ -1451,7 +1465,7 @@ export class Core {
 
   private resourcesEvent({ resourceReferences }: SendTurn | SteerTurn, live: LiveRun, started?: TodoSummary) {
     if (!resourceReferences) return;
-    const tools = live.pluginTools.includes(workbench);
+    const tools = live.pluginTools.some(m => m.id === workbench.id);
     const hints = new Set<string>();
     const resources = resourceReferences.map(ref => {
       if (ref.pluginId !== workbench.id) return ref;
@@ -1521,7 +1535,7 @@ export class Core {
     return { type: "Ok" as const };
   }
 
-  private send(command: SendTurn, signal: AbortSignal, { request, delivery, sender, opener, persist, batch }: SendOptions) {
+  private send(command: SendTurn, signal: AbortSignal, { request, delivery, sender, opener, persist, batch, checked }: SendOptions) {
     const byUser = !delivery && !sender && !opener;
     const receipts = delivery && "notices" in delivery ? delivery : undefined;
     const message = delivery && "messageId" in delivery ? delivery : undefined;
@@ -1537,17 +1551,27 @@ export class Core {
       const attachments = this.attached(sessionId, command.attachments);
       let config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
-      if (this.contextStatus(session).autoRefresh) {
+      const kinds = remoteKinds(command.resourceReferences);
+      let context: NewContext | undefined;
+      const refresh = this.contextStatus(session).autoRefresh;
+      if (kinds.length && refresh) {
+        context = await collectContext(this.runs, session, "auto", operation);
+      } else if (refresh) {
         // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
         await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
       }
       const tools = this.runs.delegation(session, undefined, added);
       let current = this.runs.live.get(sessionId);
-      if (current && this.runs.outdated(session, current, tools, { references: !!mentions, required: !!added, addressed })) {
+      const outdated = current && this.runs.outdated(session, current, tools, {
+        references: !!mentions, required: !!added, addressed, resourceKinds: kinds,
+      });
+      if (outdated && !kinds.length) {
         await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added, addressed);
         current = this.runs.live.get(sessionId);
       }
-      let live = current;
+      // 跨机核对可能失败，换工具和首条输入一起提交，失败时原 Run 继续可用。
+      const replace = !!context || outdated && kinds.length > 0;
+      let live = replace ? undefined : current;
       let replay = this.runs.replay(sessionId);
       try {
         const events: NewEvent[] = [];
@@ -1572,32 +1596,28 @@ export class Core {
           const previous = this.store.lastRun(sessionId);
           const saved = this.store.work.replay(sessionId);
           // 首次输入前退出的空会话可能还没有原生历史文件。
-          const untouched = !this.store.work.hasHistory(sessionId, previous.nativeSessionId) &&
+          const untouched = !!context || !this.store.work.hasHistory(sessionId, previous.nativeSessionId) &&
             ((saved?.runId === previous.id && !saved.sent) || current || session.remote ||
               this.registry.get(session.runtimeId).runtime.capabilities.resume);
-          if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
+          if (current) events.push(replace && current.native.alive !== false
+            ? { type: "RunEnded", runId: previous.id, status: "completed" }
+            : { type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
-          const context = saved?.runId === previous.id ? saved : undefined;
+          const history = context?.replay ?? (saved?.runId === previous.id ? saved : undefined);
           const opening = { ...session, config };
           live = await this.runs.open(opening, operation, {
-            previous: untouched ? undefined : previous, replay: context, references: !!mentions, partners: added, requireTools: !!added, addressed,
+            previous: untouched ? undefined : previous, replay: history, references: !!mentions, partners: added, requireTools: !!added, addressed, resourceKinds: kinds,
           });
           config = opening.config;
-          if (context) replay = { ...context, runId: live.run.id };
+          if (history) replay = { ...history, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
+          if (context) events.push({ type: "ItemAdded", item: context.item });
         }
         checkCancelled(operation);
         this.checkExecution({ ...session, config }, live);
         const turn = this.turn(live.run, text, config);
         if (command.references) turn.references = command.references;
         if (command.remoteReferences) turn.remoteReferences = command.remoteReferences;
-        if (command.resourceReferences?.some(ref => ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
-        const start = command.resourceReferences?.find(ref => !ref.source && ref.pluginId === workbench.id && ref.kind === "todo" && ref.start);
-        const todo = start && this.store.workbench.get(start.id);
-        if (command.resourceReferences) {
-          turn.resourceReferences = command.resourceReferences.map(ref =>
-            ref.start && todo ? { ...ref, title: todo.title } : ref) as Turn["resourceReferences"];
-        }
         if (partners) turn.partners = partners;
         if (opener) turn.replyFrom = opener.sessionId;
         if (delivery && "approvalId" in delivery && (!live.approval || !this.approvals.valid(delivery))) {
@@ -1608,6 +1628,16 @@ export class Core {
           if (!this.plugins.bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
+        const refs = command.resourceReferences;
+        if (refs?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
+        const start = refs?.find(ref => ref.start);
+        if (kinds.length && !checked) {
+          checked = await checkResources(this, this.store.session(sessionId), command, operation, attachments?.[0].name);
+        }
+        const localTodo = start && !start.source ? this.store.workbench.get(start.id) : undefined;
+        const todo = localTodo ?? checked?.todo;
+        if (refs) turn.resourceReferences = refs.map(ref =>
+          ref.start && todo ? { ...ref, title: todo.title } : ref) as Turn["resourceReferences"];
         const latest = this.store.session(sessionId);
         // 分叉的默认标题保留到自动命名完成，首句只触发一次命名。
         const first = byUser && !latest.titleSource && (!latest.title || !!latest.forkedFrom) && !latest.delegatedFrom;
@@ -1636,7 +1666,7 @@ export class Core {
         let notes: NoteSummary[] = [];
         this.store.commitBatch([{ sessionId, drafts: events }, ...running.groups], request && { request, result }, () => {
           running.persist();
-          if (todo) startTodo(this, todo, latest);
+          if (localTodo) startTodo(this, localTodo, latest);
           if (byUser && turn.resourceReferences) notes = this.notes.used(latest, turn.resourceReferences, turn.id);
           if (batch) this.store.work.trackQuestions(turn.id, batch.item.id);
           if (starting) this.store.work.markUnsent(turn.id);
@@ -1644,7 +1674,7 @@ export class Core {
           if (sender) this.store.work.markAgent(sessionId, itemId);
           persist?.();
         });
-        if (todo) notifyTodo(this, todo);
+        if (localTodo) notifyTodo(this, localTodo);
         for (const note of notes) this.notes.notify(note);
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
@@ -1846,6 +1876,10 @@ export class Core {
       }
       this.handOver(active);
       const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
+      // 授权只留在用户消息和回执中，原生驱动只需要引用的元信息。
+      if (input.resourceReferences?.some(ref => ref.source)) {
+        input.resourceReferences = input.resourceReferences.map(({ source: _source, ...ref }) => ref) as Turn["resourceReferences"];
+      }
       dialogs.callbacks.backgroundTool = item => timeline.backgroundTool(item);
       dialogs.callbacks.inputAccepted = accepted => {
         if (!accepted) {

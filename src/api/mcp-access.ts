@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CallPluginTool, CommandResult, McpContext, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
+import type { CallPluginTool, CommandResult, McpContext, PluginInfo, PluginManifest, PluginToolResult, ReadReference, Request, Session } from "@tenonade/protocol";
 import { readDelegation } from "../mcp/read-session.js";
 import type { Core } from "../core/core.js";
 import { checkCancelled, fail, RequestError } from "../core/errors.js";
@@ -23,23 +23,21 @@ export function bindMcp(core: Core, { sessionId, runId }: McpContext) {
 }
 
 // v4 的注入明细只含工具名。门面只取本 Run 的工具清单，不订阅安装目录。
-function pluginList(core: Core, tools: PluginManifest[]): CommandResult {
-  if (!tools.length) deny();
-  const plugins = core.plugins.list().filter(p => p.enabled && tools.includes(p.manifest));
+function pluginList(plugins: PluginInfo[]): CommandResult {
+  if (!plugins.length) deny();
   return { type: "PluginList", plugins };
 }
 
 async function callTool(core: Core, session: Session, tools: PluginManifest[], command: CallPluginTool, signal: AbortSignal) {
-  for (const info of core.runs.toolPlugins(session)) {
+  for (const info of core.runs.runPlugins(session, tools)) {
     const { manifest } = info;
-    if (!tools.includes(manifest)) continue;
     const tool = manifest.contributes.session?.tools?.find(tool => tool.name === command.name);
     if (!tool) continue;
     const wrong = argumentError(tool, command.arguments);
     if (wrong) fail("InvalidArguments", wrong);
-    if (manifest === workbench) {
+    if (manifest.id === workbench.id) {
       const result = ["create_todos", "list_todos", "update_todo"].includes(tool.name)
-        ? todoTool(core, session, tool.name, command.arguments)
+        ? await todoTool(core, session, tool.name, command.arguments, signal)
         : ["save_note", "list_notes", "read_note"].includes(tool.name)
         ? await noteTool(core, session, tool.name, command.arguments, signal)
         : await artifactTool(core, session.id, tool.name, command.arguments, signal);
@@ -93,7 +91,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   if (preparing) {
     const current = preparing.catalog();
     if (current.sessionId !== sessionId) deny();
-    if (list) return pluginList(core, preparing.pluginTools);
+    if (list) return pluginList(preparing.plugins);
     if (catalog) {
       preparing.ready();
       return current;
@@ -105,7 +103,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   const parent = store.session(sessionId);
   if (parent.readOnly) deny();
   if (catalog) return runs.injections(parent);
-  if (list) return pluginList(core, live.pluginTools);
+  if (list) return pluginList(runs.runPlugins(parent, live.pluginTools));
   if (command.type === "CallPluginTool") return callTool(core, parent, live.pluginTools, command, signal);
   if (command.type === "ReadHistory") {
     if (command.sessionId !== sessionId || runs.replay(sessionId)?.runId !== runId) deny();
