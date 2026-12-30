@@ -881,6 +881,7 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 - `turn/steer` 的成功响应仅表示受理。收到同线程、同轮次、相同 `userMessage.clientId` 才确认送达。RPC 成功后最多再等 30 秒回显，超时不打断原轮，不重发，也不补记迟到的回显。等待期间排队的其他回执继续投递。轮次先结束时仍等 RPC 响应。明确未提交时返回 `TurnNotActive` 或 `SessionBusy`，可以转为排队。内部错误、未知错误或成功后缺少回显时返回 `SteerUnconfirmed`，避免重复提交。
 - 阻塞问题逐题收集后一次回传 `item/tool/requestUserInput`，原生异步 `agentMessage.questions` 的选择和自填文字通过当前轮次的 `turn/steer` 回传。`humanCommand` 只提供一次性决定。
 - 同一思考只取一份原生来源。命令终稿可修正累计输出。文件级变更优先于整轮 diff。`turn/plan/updated` 和计划正文独立显示。`thread/tokenUsage/updated` 的 `total` 提供累计计数，`last.totalTokens` 和 `modelContextWindow` 描述当前窗口。
+- Codex 每次新用量结束当前计时，连续请求从上一条新用量接续。遇到工具或审批，在开始时截断计时，最后一个结束后重新开始；迟到的用量只取走截断时的记录。输出前收到异步回答，首字延迟从送达回显算起。
 
 ### ACP、Antigravity、Grok 和 Cursor
 

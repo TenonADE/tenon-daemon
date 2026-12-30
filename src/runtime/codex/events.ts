@@ -120,10 +120,15 @@ export class CodexTiming {
     this.current = new RequestTiming();
   }
 
+  // 异步提问可能等用户很久；输出中收到的插话不打断计时。
+  inputDelivered() {
+    this.current?.restartBeforeOutput();
+  }
+
   pause(id: string) {
     this.pending.add(id);
-    if (!this.current) return;
-    this.finished ??= this.current.finish();
+    // 起点未知也占住这次用量，免得它在工具结束后取走下一次的表。
+    this.finished ??= this.current?.finish() ?? {};
     this.current = undefined;
   }
 
@@ -139,7 +144,8 @@ export class CodexTiming {
         return timing;
       }
       const timing = this.current?.finish();
-      this.current = undefined;
+      // 连续的模型请求之间不一定有工具。未结束的工具仍由 resume 起表。
+      if (!this.pending.size) this.start();
       return timing;
     }
     if (["item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"]

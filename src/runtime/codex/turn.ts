@@ -239,7 +239,9 @@ export class CodexTurn {
   private echo(thread: string, item: Fields) {
     if (item.type !== "userMessage" || typeof item.clientId !== "string") return;
     const receipt = this.receipts.get(item.clientId);
-    if (receipt?.threadId === thread) receipt.resolve(true);
+    if (receipt?.threadId !== thread) return;
+    if (thread === this.threadId) this.timing.inputDelivered();
+    receipt.resolve(true);
   }
 
   // 回显和结束帧可能连续到达，须在子路由关闭之前提交问答结果。
