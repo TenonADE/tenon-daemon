@@ -39,8 +39,8 @@ function changed(): never {
   fail("ImageChanged", "Image has changed since it was read");
 }
 
-function checkVersion(command: ReadSessionImage, version: string, size: number) {
-  if (command.version !== undefined && command.version !== version) changed();
+function checkVersion(command: ReadSessionImage, version: string | undefined, size: number) {
+  if (version !== undefined && command.version !== undefined && command.version !== version) changed();
   if (!size || size > maxBytes) fail("ImageTooLarge", "Image must be at most 20 MiB");
   if ((command.offset ?? 0) >= size) fail("InvalidArguments", "Offset exceeds image size");
 }
@@ -79,9 +79,16 @@ function trustedView(core: Core, sessionId: string, tool: ToolItem) {
   return run && !run.peerId && core.registry.get(run.runtimeId).runtime.harness === "codex" ? run : undefined;
 }
 
-function imageBytes(bytes: Buffer, command: ReadSessionImage, signal: AbortSignal) {
+// 原生读图可能在分段传输中从磁盘切换到历史。按内容定版本，只记文件身份对应的摘要，避免每段都重读全图。
+const imageDigests = new Map<string, string>();
+
+function imageBytes(bytes: Buffer, command: ReadSessionImage, signal: AbortSignal, identity?: string) {
   const version = hash("sha256", bytes);
   checkVersion(command, version, bytes.length);
+  if (identity) {
+    if (imageDigests.size >= 256) imageDigests.clear();
+    imageDigests.set(identity, version);
+  }
   const offset = command.offset ?? 0;
   return command.version ? part(bytes.subarray(offset, offset + attachmentChunk), imageType(bytes), version, bytes.length, offset)
     : preview(bytes, version, signal);
@@ -97,12 +104,16 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
   const { sessionId, itemId, replyId, offset = 0 } = command;
   let owner = core.store.session(sessionId);
   while (owner.parentSessionId) owner = core.store.session(owner.parentSessionId);
-  const directory = itemId ? undefined : core.runs.projectRoot(owner);
   let path = command.path;
   let tool: ToolItem | undefined;
-  // 目录外的路径只作查找键。读盘时只用工具记录里的路径和版本。
-  const source = directory && replyId && path && isAbsolute(path) && outsideRoot(directory, path)
-    ? core.store.imageReadForReply(sessionId, replyId, path) : undefined;
+  // 绝对路径只作查找键，归档后仍能读已保存的图片。相对路径只在工作目录内展开。
+  let directory: string | undefined;
+  if (replyId && path && !isAbsolute(path)) {
+    directory = core.runs.projectRoot(owner);
+    path = resolve(directory, path);
+    if (outsideRoot(directory, path)) fail("PermissionDenied", "Image outside session directory");
+  }
+  const source = replyId && path ? core.store.imageReadForReply(sessionId, replyId, path) : undefined;
   if (itemId || source) {
     const item = source ?? core.store.item(sessionId, itemId!);
     if (item?.type !== "tool" || item.status !== "completed" || (itemId && path !== undefined)) {
@@ -127,8 +138,6 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     path = item.locations[0]!.path;
   }
   if (!path || path.includes("\0")) fail("InvalidArguments", "Missing path");
-  const cwd = directory ?? core.runs.projectRoot(owner);
-  const candidate = resolve(cwd, path);
   const native = tool && trustedView(core, sessionId, tool);
   const original = async () => {
     if (!native || !tool) return;
@@ -141,10 +150,12 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     const saved = await original();
     if (saved) return saved;
   }
-  if (outsideRoot(cwd, candidate) && (!native || !tool?.imageVersion)) {
-    fail("PermissionDenied", "Image outside session directory");
-  }
   try {
+    const cwd = directory ?? core.runs.projectRoot(owner);
+    const candidate = resolve(cwd, path);
+    if (outsideRoot(cwd, candidate) && (!native || !tool?.imageVersion)) {
+      fail("PermissionDenied", "Image outside session directory");
+    }
     const [root, target] = await Promise.all([realpath(cwd), realpath(candidate)]);
     const outside = outsideRoot(root, target);
     if (outside) {
@@ -158,23 +169,27 @@ async function read(core: Core, command: ReadSessionImage, signal: AbortSignal) 
     try {
       const stat = await file.stat({ bigint: true });
       if (!stat.isFile() || await realpath(candidate) !== target) fail("PermissionDenied", "Not a regular image file");
-      const size = Number(stat.size), version = versionOf(stat);
-      if (versionOf(await fileStat(target, { bigint: true })) !== version) changed();
-      if (native && tool?.imageVersion && tool.imageVersion !== version) changed();
+      const size = Number(stat.size), identity = versionOf(stat);
+      if (versionOf(await fileStat(target, { bigint: true })) !== identity) changed();
+      if (native && tool?.imageVersion && tool.imageVersion !== identity) changed();
+      const version = native && tool?.imageVersion ? imageDigests.get(identity) : identity;
       checkVersion(command, version, size);
-      const length = command.version ? Math.min(attachmentChunk, size - offset) : size;
+      const chunk = command.version && version;
+      const length = chunk ? Math.min(attachmentChunk, size - offset) : size;
       const bytes = Buffer.alloc(length);
-      const { bytesRead } = await file.read(bytes, 0, length, offset);
-      const head = offset ? (await file.read(Buffer.alloc(16), 0, 16, 0)).buffer : bytes;
-      if (bytesRead !== length || versionOf(await file.stat({ bigint: true })) !== version) changed();
+      const { bytesRead } = await file.read(bytes, 0, length, chunk ? offset : 0);
+      const head = chunk && offset ? (await file.read(Buffer.alloc(16), 0, 16, 0)).buffer : bytes;
+      if (bytesRead !== length || versionOf(await file.stat({ bigint: true })) !== identity) changed();
+      if (!version) return imageBytes(bytes, command, signal, identity);
       return command.version ? part(bytes, imageType(head), version, size, offset) : await preview(bytes, version, signal);
     } finally {
       await file.close();
     }
   } catch (error) {
     // 临时文件被清理或覆盖时，只能找回这次调用原本返回的图片。
-    const replaced = error instanceof RequestError && error.detail.type === "CommandError" && error.detail.code === "ImageChanged";
-    if (source && native && tool?.imageVersion && (replaced || (error as NodeJS.ErrnoException).code === "ENOENT")) {
+    const code = error instanceof RequestError && error.detail.type === "CommandError"
+      ? error.detail.code : (error as NodeJS.ErrnoException).code;
+    if (native && tool?.imageVersion && ["ImageChanged", "WorkspaceUnavailable", "ProjectNotFound", "ENOENT", "ENOTDIR"].includes(code ?? "")) {
       const saved = await original();
       if (saved) return saved;
     }
