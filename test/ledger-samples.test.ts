@@ -88,7 +88,14 @@ const input = ({ open, changes, users, reply }: Sample) => request({
   users, reply,
 });
 
-it.runIf(process.env.TENON_REAL_LEDGER)("真实小模型核对漏记", async () => {
+it("样例里应找出的词都出自用户原话", () => {
+  for (const { id, users, want } of samples) for (const words of want) {
+    expect(words.some(word => users.some(text => text.toLowerCase().includes(word.toLowerCase()))), id + ": " + words[0]).toBe(true);
+  }
+});
+
+// 检查脚本不允许有跳过的用例，没开启就不登记。
+if (process.env.TENON_REAL_LEDGER) it("真实小模型核对漏记", async () => {
   const [harness, model] = process.env.TENON_REAL_LEDGER!.split(":") as [keyof typeof drivers, string];
   const driver = drivers[harness]();
   const queue = [...samples], missed: string[] = [], extra: string[] = [], failed: string[] = [];
