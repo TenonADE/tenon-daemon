@@ -411,13 +411,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        sessionWorktree: !mcp,
+        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary,
         peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
-        features = { ...features, attachments: false, sessionImages: false, projectAvatars: false,
+        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, projectAvatars: false,
           pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
