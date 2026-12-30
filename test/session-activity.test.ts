@@ -235,6 +235,43 @@ it("取列表和发出响应之间的变化不漏，且排在响应之后", asyn
   expect(frames.findIndex(f => f.type === "Response")).toBeLessThan(frames.findIndex(f => f.type === "ActivityUpdated"));
 });
 
+it("按需订阅不读正文也能知道委派、缓存状态和实时待办，重读列表不重放提示", async () => {
+  const { store, put } = memory("a");
+  const output = new PassThrough();
+  const updates: Extract<Message, { type: "ActivityUpdated" }>[] = [];
+  const streams = new Subscriptions({ output, send: frame => {
+    if (frame.type === "ActivityUpdated") updates.push(frame);
+    return true;
+  } }, store);
+  onTestFinished(() => { output.destroy(); });
+  const begin = () => streams.watchList("sessions", true, true, undefined, true);
+  begin();
+  start(store, "a");
+  store.commit("a", [{ type: "UsageUpdated", runId: "a:run", inputTokens: 5, outputTokens: 4, lastRequestAt: 42,
+    request: { at: 42, inputTokens: 5, outputTokens: 4, model: "current" }, cacheTtlSeconds: 300 }]);
+  const delegation = { type: "delegation", id: "d", turnId: "aturn", status: "pending", task: "x", notification: "none",
+    delegation: { type: "Delegation", id: "d", rootSessionId: "a", parentSessionId: "a", depth: 1, deviceId: "test", runtimeId: "r", projectId: "work",
+      state: "queued", revision: 0, permissionRequest: { harness: "pi", parentMode: "auto", requestedMode: "full-access" } } } satisfies SessionItem;
+  put("a", delegation, "ItemAdded");
+  const seq = store.highWater("a");
+  begin();
+  await new Promise(setImmediate);
+  expect(updates).toMatchObject([{ activity: { delegating: true, waitingCount: 1, lastRequestAt: 42,
+    cacheTtlSeconds: 300, requestModel: "current" }, notices: [{ seq, itemId: "d" }] }]);
+  expect(store.activity("a")).not.toHaveProperty("delegating");
+  expect(store.activity("a", true)).not.toHaveProperty("notices");
+  put("a", { ...delegation, status: "cancelled", delegation: { ...delegation.delegation, state: "cancelled" } });
+  end(store, "a", "completed");
+  await new Promise(setImmediate);
+  expect(updates.at(-1)?.activity.delegating).toBeUndefined();
+  expect(updates.at(-1)?.notices).toEqual([{ seq: store.highWater("a") }]);
+  store.commit("a", [{ type: "RunEnded", runId: "a:run", status: "completed" },
+    { type: "RunStarted", run: { type: "Run", id: "next", sessionId: "a", runtimeId: "r", nativeSessionId: "other", status: "running" } }]);
+  await new Promise(setImmediate);
+  expect(updates.at(-1)?.activity.lastRequestAt).toBeUndefined();
+  expect(updates.at(-1)?.notices).toBeUndefined();
+});
+
 it("背压期间每个会话只留最新值", async () => {
   const { store } = memory("a", "b");
   const output = new PassThrough({ highWaterMark: 1 });
