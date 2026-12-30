@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type AgentMessageItem, type ToolItem,
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
   type HistoryMessage, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
@@ -186,6 +187,14 @@ export class CollaborationStore {
         (json_extract(s.payload, '$.forkedFrom.method') = 'native' AND
          r.rowid = (SELECT min(rowid) FROM runs WHERE session_id = s.id))
       ) LIMIT 1`).get(sessionId, nativeSessionId);
+  }
+
+  /** 这一轮里主线的回复和对账本的操作。 */
+  ledgerItems(turnId: string): (AgentMessageItem | ToolItem)[] {
+    return this.db.prepare(`SELECT payload FROM items WHERE turn_id = ? AND status = 'completed' AND json_extract(payload, '$.parentItemId') IS NULL
+      AND (json_extract(payload, '$.type') = 'agentMessage' OR json_extract(payload, '$.type') = 'tool' AND json_extract(payload, '$.title') LIKE '%task'
+        AND json_extract(payload, '$.rawInput.op') IN ('add', 'update', 'close', 'cancel')) ORDER BY rowid`).all(turnId)
+      .map(row => JSON.parse(String(row.payload)));
   }
 
   finalReply(turnId: string) {

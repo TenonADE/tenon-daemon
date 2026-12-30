@@ -9,8 +9,8 @@ import { untilAbort } from "../runtime/stdio.js";
 import type { Runs } from "./runs.js";
 
 // 正文中的标签和换行只作为 JSON 字符串的内容，不能改变消息边界。
-export function quote(text: string) {
-  return JSON.stringify(text).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
+export function quote(value: unknown) {
+  return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
     .replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
 }
 
@@ -23,7 +23,7 @@ function smallModel(driver: RuntimeDriver, runtime: Runtime, session: Session, n
 }
 
 interface Prompt {
-  kind: "title" | "suggestion";
+  kind: "title" | "suggestion" | "ledger";
   instructions: string;
   data: string;
   clean(text: string): string | undefined;
@@ -45,7 +45,7 @@ export async function generate(runs: Runs, session: Session, setting: AssistMode
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return;
     if (signal.aborted) kind = "timeout";
     if (prompt.kind === "title") logger.info({ harness: driver.harness, model, kind }, "Title generation failed");
-    else logger.info({ kind }, "Input suggestion generation failed");
+    else logger.info({ kind }, prompt.kind === "ledger" ? "Ledger check failed" : "Input suggestion generation failed");
   }
   let cwd: string | undefined;
   let result: Promise<AssistResult> | undefined;

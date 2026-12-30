@@ -562,6 +562,8 @@ tenon mcp --session "$ROOT"
 
 有对端开启出站时，`list_runtimes` 传 `includeRemote: true` 查询当前项目在在线对端的 Git 匹配结果。`delegate` 接受 `targetDeviceId` 或 `targetPeerId`，可选 `baseRef` 为 `branch:分支名` 或 `commit:完整提交ID`。只能选择匹配项目，不能要求拉取。Super Agent 的查询结果还有 `peers`（每台已登记电脑的连接状态，含离线）。目标离线时派发返回 `TargetOffline`，不排队，也不换电脑。跨机重试限当前 Run 派出的委派，查树和取消也允许接手的委派。结果通过直接上级的回执交付。Super Agent 派任务必须写明 `projectId` 或 `sourceProjectId`。
 
+Domo 主对话每轮正常结束且没有后台工作时，`core/ledger-check.ts` 用小模型核对还没查过的用户消息：对照协调插件 `context.collect` 给出的未完成任务、本轮对 `task` 的改动和本轮回复，找出漏记的原话。引用在原话里找不到的丢弃。找到时按插件消息的路径交给 Domo，空闲时开一轮，正在回复时插话。每轮多一次小模型调用，漏记或误报时再多一轮 Domo。失败只记日志，消息留到下一轮，只存在内存里。改提示词后用 `TENON_REAL_LEDGER=codex:gpt-6-luna npx vitest run --silent=false test/ledger-samples.test.ts` 在真实模型上重测，会用掉额度。
+
 `delegate` 的 `group` 在新任务的项目或它所在的项目分组里找同名的对话分组，有就加入，没有就新建，跨机时两台电脑用同一个 ID。不能进组时照常派出，返回的 `ungroupedReason` 写明原因。派出前会向已连接的电脑查询分组，最多等 5 秒。规则见[协议说明](../protocol/docs/delegation.md#指定对话分组)。
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
