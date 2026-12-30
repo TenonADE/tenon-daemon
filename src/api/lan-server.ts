@@ -12,6 +12,7 @@ import { fail } from "../core/errors.js";
 import { encodeFrame } from "../wire.js";
 import { serveConnection } from "./connection.js";
 import type { DirectChannels } from "./direct.js";
+import { privateAddress } from "./network.js";
 import { decodeFrame } from "./frames.js";
 import type { PeerManager } from "../peers/manager.js";
 import type { Updates } from "../update/index.js";
@@ -29,8 +30,8 @@ export interface MessageSocket {
 }
 
 /** 局域网、relay 和 WebRTC 直连共用。ws 已打开，调用前不能让出执行，否则会漏掉首包。 */
-export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels, user?: string,
-  path?: RelayTier | "signal", pinnedKey?: string) {
+export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: Logs, updates: Updates, direct: DirectChannels,
+  { user, path, pinnedKey, privateNetwork = false }: { user?: string; path?: RelayTier | "signal"; pinnedKey?: string; privateNetwork?: boolean }) {
   const access = peers.lan;
   // ws.send 的回调在密文写出后才完成。订阅与本机 socket 共用 Writable 的背压和 drain。
   const output = new Writable({
@@ -54,7 +55,7 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
   }, {
     role: "host", deviceId: access.device.id, name: access.device.name, staticSecretKey: access.secretKey,
     // DataChannel 只允许发起协商的那台已配对设备，不能借它提交新邀请。
-    pairing: user === undefined ? access.pairing : undefined,
+    pairing: user === undefined ? access.pairing(privateNetwork) : undefined,
     isTrusted: peer => pinnedKey !== undefined
       ? Buffer.from(peer.publicKey).toString("base64url") === pinnedKey && !!access.authenticate(peer)
       : user === undefined ? !!access.authenticate(peer) : access.matchesUser(peer, user),
@@ -128,13 +129,13 @@ export function accept(ws: MessageSocket, peers: PeerManager, core: Core, logs: 
 
 export type LanBind = { host: string; port: number };
 
-async function listen(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs, port: number, host?: string) {
+async function listen(peers: PeerManager, serve: (ws: MessageSocket, privateNetwork: boolean) => void, logs: Logs, port: number, host?: string) {
   const { peerId: pk, deviceId } = peers.lan.identity;
   const server = new WebSocketServer({
     host, port,
     maxPayload: protectedRecordByteLength(MAX_FRAME_BYTES), perMessageDeflate: false,
   });
-  server.on("connection", serve);
+  server.on("connection", (ws, { socket }) => serve(ws, privateAddress(socket.remoteAddress) && privateAddress(socket.localAddress)));
   await once(server, "listening");
   server.on("error", err => logs.logger.error({ err }, "LAN listener failed"));
   // 让实际监听器直接申请临时端口，状态、配对邀请和广播使用同一个端口。
@@ -174,7 +175,7 @@ async function listen(peers: PeerManager, serve: (ws: MessageSocket) => void, lo
   return { port, close };
 }
 
-export async function startLan(peers: PeerManager, serve: (ws: MessageSocket) => void, logs: Logs, bind?: LanBind) {
+export async function startLan(peers: PeerManager, serve: (ws: MessageSocket, privateNetwork: boolean) => void, logs: Logs, bind?: LanBind) {
   const access = peers.lan;
   let listener: Awaited<ReturnType<typeof listen>> | undefined;
   let initialPort = bind?.port;

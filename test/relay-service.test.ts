@@ -7,6 +7,7 @@ import { useCli } from "./cli.js";
 import { decodeMessage, type Command, type SessionItem, type ToolItem } from "@tenonade/protocol";
 import { generateKeyPair, parsePairingLink } from "@tenonade/protocol/connection";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import WebSocket from "ws";
 import { ordinaryChannel, ordinaryItem, ordinaryMessage } from "../src/api/ordinary.js";
 import { connectPeer } from "../src/peers/dial.js";
 import { clientFeatures } from "../src/peers/features.js";
@@ -162,6 +163,38 @@ async function environment() {
 }
 
 describe.runIf(relayBuilt)("真实多密钥服务", () => {
+  it("仅局域网邀请在中继入口不可使用，已有中继仍保持在线", async () => {
+    const { host, set, status, url } = await environment();
+    const { relay } = parsePairingLink(await set());
+    const { port } = await host.client.request({ type: "SetLanEnabled", enabled: true, port: await sparePort() });
+    const { link } = await host.client.request({ type: "CreatePairingOffer", crossNetwork: false });
+    expect(parsePairingLink(link).relay).toBeUndefined();
+    const socket = await openClient(url, relay!.routeId);
+    await expect(secureClient(socket, host.daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey))
+      .rejects.toThrow("Disconnected");
+    expect((await host.client.request({ type: "ListTrustedClients" })).clients).toHaveLength(0);
+    expect((await status()).state).toBe("online");
+    const direct = new WebSocket("ws://127.0.0.1:" + port);
+    await once(direct, "open");
+    const client = await secureClient(direct, host.daemon.peers.lan.device, { pairingLink: link }, generateKeyPair().secretKey);
+    client.close();
+    expect((await host.client.request({ type: "ListTrustedClients" })).clients).toHaveLength(1);
+  });
+
+  it("重新开放签发后，已在线的电脑可以主动再试，拿到密钥后不重复签发", async () => {
+    const { api, host, status, url } = await environment();
+    const retry = async () => {
+      await host.client.request({ type: "SetRelay", url, enabled: true, autoIssue: true });
+      await host.client.request({ type: "CreatePairingOffer", crossNetwork: true });
+      return (await status()).tier;
+    };
+    expect(await retry()).toBe("ordinary");
+    await api("/auto-issue", { enabled: true });
+    expect(await retry()).toBe("full");
+    expect(await retry()).toBe("full");
+    expect((await api()).keys).toHaveLength(1);
+  });
+
   it("首次跨网邀请等登记完成，自动领取、停发、仅本机备份和换机导入", async () => {
     const { api, host, status, url } = await environment();
     await api("/auto-issue", { enabled: true, monthly: null });

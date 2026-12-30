@@ -261,6 +261,24 @@ it("旧版目录第一次切到其他中继自动领取，不把已有密钥算�
   expect(readFileSync(files.relayToken, "utf8").trim()).toBe(accessToken);
 });
 
+it("换机导入密钥备份可离线保存，一次性领取必须经过运行中的后台", async () => {
+  const home = tempHome();
+  const cli = useCli(home);
+  const input = vi.spyOn(process, "stdin", "get");
+  const load = (kind: string) => {
+    const credential = "tenon-relay:" + kind + ":wss://relay.example.com#" + "z".repeat(32);
+    input.mockReturnValue(Readable.from([credential]) as typeof process.stdin);
+    return cli("relay", "enable", "--stdin");
+  };
+  try {
+    await expect(load("claim")).rejects.toThrow();
+    expect(existsSync(paths(home).config)).toBe(false);
+    expect(await load("backup")).toEqual({ enabled: true, url: "wss://relay.example.com", full: true });
+    expect(readFileSync(paths(home).relayToken, "utf8").trim()).toBe("z".repeat(32));
+    expect(statSync(paths(home).relayToken).mode & 0o777).toBe(0o600);
+  } finally { input.mockRestore(); }
+});
+
 it("CLI 只从 stdin 读令牌，daemon 没运行时改保存的配置", async () => {
   const relay = await fakeRelay();
   const home = tempHome();

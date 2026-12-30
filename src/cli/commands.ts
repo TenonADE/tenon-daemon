@@ -198,6 +198,7 @@ export function program() {
       if (token?.startsWith("tenon-relay:")) {
         if (url) throw new Error("The credential already contains a relay URL");
         const command = parseRelayCredential(token);
+        if (command.accessToken) return configureRelay(command);
         return withClient(client => client.request(command));
       }
       return configureRelay({ enabled: true, url, ...(auto ? { autoIssue: true } : ordinary || (url && !stdin) ? { full: false } : {}), accessToken: token });

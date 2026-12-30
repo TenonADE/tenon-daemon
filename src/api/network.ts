@@ -1,12 +1,32 @@
 import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
+import { BlockList } from "node:net";
 import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
 
 /** 198.18.0.0/15 是测试网段，代理软件用作 TUN 网卡地址和 Fake-IP，其他设备永远连不上。 */
 export function isProxyAddress(address: string) {
   return /^198\.1[89]\./.test(address);
+}
+
+// 包括环回、链路本地和 Tailscale 等私网。双栈监听的 IPv4 连接也会以 IPv6 映射地址出现。
+const privateNetworks = new BlockList();
+for (const [address, bits] of [
+  ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16],
+] as const) privateNetworks.addSubnet(address, bits);
+privateNetworks.addAddress("::1", "ipv6");
+privateNetworks.addSubnet("fc00::", 7, "ipv6");
+privateNetworks.addSubnet("fe80::", 10, "ipv6");
+
+export function privateAddress(ip?: string) {
+  return !!ip && privateNetworks.check(ip, ip.includes(":") ? "ipv6" : "ipv4");
+}
+
+export function lanAddresses(privateOnly: boolean, interfaces = networkInterfaces()) {
+  return Object.values(interfaces).flatMap(items => items ?? [])
+    .filter(item => !item.internal && item.family === "IPv4" && !isProxyAddress(item.address) &&
+      (!privateOnly || privateAddress(item.address))).map(item => item.address);
 }
 
 // macOS 的 utun 和 100.64/10 都可能属于其他 VPN。只接受本机 Tailscale 报告、且仍在网卡上的地址。

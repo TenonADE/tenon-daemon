@@ -8,6 +8,7 @@ import type { Core } from "../core/core.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import type { DirectChannels } from "./direct.js";
 import type { FrameSink } from "./frames.js";
+import { lanAddresses } from "./network.js";
 import type { LanCaller } from "./lan-access.js";
 import { pluginContext } from "../core/plugin-sessions.js";
 import { inspect } from "../plugins/install.js";
@@ -323,6 +324,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
               fail("RelayUnavailable", "Relay not online. Retry or choose local network only.");
             }
           } else {
+            if (!lanAddresses(true).length) fail("NoLanAddress", "No private LAN IPv4 address available");
             await caller.setLan({ type: "SetLanEnabled", enabled: true });
           }
           checkCancelled(signal);

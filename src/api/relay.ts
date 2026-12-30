@@ -212,8 +212,9 @@ export function startRelay(peers: PeerManager, serve: Serve, logs: Logs) {
       access.configureRelay(command);
       // 断开旧连接前先发出，经 relay 连接的设备才知道换到哪里。
       peers.emit("routes");
-      // 设置没变且仍在工作时保留现有连接，已经停下的重新尝试。
-      if (link && link.status.state !== "stopped" && command.enabled && access.relay.url === url && full === access.relay.full &&
+      // 未领到密钥时显式保存“自动领取”会重新登记。已领到的沿用原密钥和连接。
+      const retry = command.autoIssue && access.relay.autoIssue && link?.status.state === "online";
+      if (link && !retry && link.status.state !== "stopped" && command.enabled && access.relay.url === url && full === access.relay.full &&
         autoIssue === access.relay.autoIssue && command.accessToken === undefined) return status();
       void link?.close();
       open();

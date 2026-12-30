@@ -5,7 +5,7 @@ import { generateKeyPair } from "@tenonade/protocol/connection";
 import { expect, it, onTestFinished, vi } from "vitest";
 import WebSocket from "ws";
 import { Client } from "../src/api/client.js";
-import { detectTailscale, parseNetstat, parseProcRoute, physicalAddress, resolvesToProxy } from "../src/api/network.js";
+import { detectTailscale, lanAddresses, parseNetstat, parseProcRoute, physicalAddress, privateAddress, resolvesToProxy } from "../src/api/network.js";
 import { startDaemon } from "../src/api/server.js";
 import { paths, setLan } from "../src/paths.js";
 import { clientFeatures } from "../src/peers/features.js";
@@ -24,6 +24,14 @@ function interfaces(addresses: Record<string, string>) {
 }
 
 const lan = { lo0: "127.0.0.1", en0: "192.168.0.5", utun0: "100.98.160.76" };
+it("仅限局域网的邀请过滤公网和代理网卡，允许映射私网地址、环回和 VPN", () => {
+  const all = interfaces({ ...lan, en1: "203.0.113.2", tun: "198.19.0.1" });
+  expect(lanAddresses(true, all)).toEqual([lan.en0, lan.utun0]);
+  expect(lanAddresses(false, all)).toEqual([lan.en0, lan.utun0, "203.0.113.2"]);
+  for (const ip of ["::1", "::ffff:10.0.0.8", "172.31.0.1", "127.0.0.1", "fd00::2"]) expect(privateAddress(ip)).toBe(true);
+  for (const ip of ["::ffff:203.0.113.2", "172.32.0.1", "2001:db8::3", undefined]) expect(privateAddress(ip)).toBe(false);
+});
+
 it("只把 Tailscale 专用网卡或经本机确认的 utun 地址标为 Tailscale", async () => {
   const lookupIp = vi.fn(async () => lan.utun0);
   expect(await detectTailscale(interfaces({ en0: lan.utun0 }), lookupIp)).toBeUndefined();
