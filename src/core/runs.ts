@@ -491,6 +491,7 @@ export class Runs {
       tenonTools: trustedTools(registered, trusted),
       ...(!remote && managed.coordinator && { additionalDirectories: this.projects().filter(p => managed.projectIds.includes(p.id)).map(p => p.path) }),
       attachments: this.store.attachments.root,
+      ...(coordinator && { skipUserRules: true }),
       reportQuota: remote ? undefined : this.registry.quotaReporter(runtime.id),
       instructions: join(instructions.system) || undefined,
       ...(!remote && mcp ? { mcpServers: this.servers(["--session", session.id, "--run", id]) } : {}) };

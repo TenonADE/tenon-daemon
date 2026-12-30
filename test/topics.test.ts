@@ -255,6 +255,8 @@ it("从零开话题：沿用主对话的 Agent 和配置，共用目录和负责
   await expect(open({ title: "other" }, id)).rejects.toMatchObject(error("RequestConflict"));
   expect(await turns(topic.id)).toEqual([]);
   const { project, additionalDirectories, instructions } = driver.opened.at(-1)!;
+  // 只有主对话不加载用户的全局规则。
+  expect(driver.opened.map(input => input.skipUserRules)).toEqual([true, undefined]);
   expect(project.path).toBe(root);
   expect(additionalDirectories).toEqual([home]);
   expect(instructions).toMatch(/^You are in a topic: a side conversation of Domo, the user's Super Agent "发布"\. Your job/);

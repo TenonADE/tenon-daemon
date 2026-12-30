@@ -1161,6 +1161,10 @@ it("Claude 首条输入和引导附带图片，附件目录只放行读取", asy
   onTestFinished(() => session.close());
   expect(vi.mocked(query).mock.calls[0]![0].options!.additionalDirectories).toEqual(["/repo"]);
   expect(vi.mocked(query).mock.calls[0]![0].options!.allowedTools).toEqual(["Read(//data/attachments/**)"]);
+  expect(vi.mocked(query).mock.calls[0]![0].options).not.toHaveProperty("env");
+  const domo = await sdk.driver.startSession({ ...input, skipUserRules: true });
+  onTestFinished(() => domo.close());
+  expect(vi.mocked(query).mock.calls[1]![0].options).toMatchObject({ env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" }, settings: { autoMemoryEnabled: false } });
   const images = [{ path, mimeType: "image/png" }];
   const { signal } = input;
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected callback"); };

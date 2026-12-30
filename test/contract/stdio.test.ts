@@ -1218,9 +1218,11 @@ it("Pi 用 --append-system-prompt 送说明，保留用户的 APPEND_SYSTEM.md�
   writeFileSync(file, "User rule");
   await (await f.driver.resumeSession!(input, "native")).close();
   await (await f.driver.startSession(f.input)).close();
+  await (await f.driver.startSession({ ...f.input, skipUserRules: true })).close();
   const ours = ["--append-system-prompt", "Tenon rules"];
   expect(f.launches.map(l => l.args)).toEqual([
     ["--mode", "rpc", ...ours], ["--mode", "rpc", "--session", "native", "--append-system-prompt", file, ...ours], ["--mode", "rpc"],
+    ["--mode", "rpc", "--no-context-files"],
   ]);
 });
 
