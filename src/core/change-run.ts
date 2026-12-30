@@ -5,12 +5,12 @@ import type { NewEvent } from "../storage/store.js";
 import type { NewContext } from "./context.js";
 import { permission, transition, update, type Delegations } from "./delegation.js";
 import { checkCancelled, fail } from "./errors.js";
-import type { LiveRun, Runs } from "./runs.js";
+import type { LiveRun, Runs, TurnTools } from "./runs.js";
 
 // 原生端成功打开后才切换投影。旧会话在提交前一直可用。传 context 时开全新的原生会话，没有 item 就不留整理记录。
 export async function changeRun(
   runs: Runs, links: Delegations, origin: Session, command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins,
-  signal: AbortSignal, request?: Request, references = false, context?: Partial<NewContext>, partners?: string[], addressed?: boolean,
+  signal: AbortSignal, request?: Request, context?: Partial<NewContext>, turn: TurnTools = {},
 ) {
   const { store } = runs;
   const { id } = origin;
@@ -19,7 +19,7 @@ export async function changeRun(
   const handoff = command.type === "Handoff";
   const binding = command.type === "SetSessionPlugins";
   const preference = command.type === "SetDelegationTools" ? command.enabled : runs.preference(id);
-  const tools = runs.delegation(origin, preference, partners);
+  const tools = runs.delegation(origin, preference, turn.partners);
   const toRuntimeId = handoff ? command.toRuntimeId : origin.runtimeId;
   const remote = handoff ? command.remote : origin.remote;
   const session = { ...origin, runtimeId: toRuntimeId };
@@ -30,8 +30,8 @@ export async function changeRun(
   const target = await runs.discover(session, signal);
   requireConfig(target, session.config);
   // 全局开关变化也走此路径，只有用户本次显式开启会话开关或 @ 搭档才强制要求注入。
-  const requireTools = command.type === "SetDelegationTools" && !!request && tools === "on" || !!partners;
-  const refresh = current ? runs.outdated(session, current, tools, { references, required: requireTools, addressed, preference }) : requireTools;
+  const requireTools = command.type === "SetDelegationTools" && !!request && tools === "on" || !!turn.partners;
+  const refresh = current ? runs.outdated(session, current, tools, { ...turn, required: requireTools, preference }) : requireTools;
   if (requireTools) requireCapability(target, "sessionMcp", current?.native);
   const drafts: NewEvent[] = [];
   let live: LiveRun | undefined;
@@ -45,7 +45,7 @@ export async function changeRun(
       if (saved?.runId === previous.id) replay = saved;
       // 未发过输入的 Claude/Codex 可能没有原生历史文件，直接重开空会话。
       const resume = store.work.hasHistory(id, previous.nativeSessionId);
-      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, references, partners, addressed });
+      live = await runs.open(session, signal, { runtime: target, previous: resume ? previous : undefined, preference, replay, requireTools, ...turn });
     }
     checkCancelled(signal);
     if (store.session(id).unattended !== origin.unattended) fail("SessionBusy", "Unattended mode changed during Run setup");

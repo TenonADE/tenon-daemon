@@ -2,10 +2,9 @@ import { hash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { mkdtemp, opendir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import type { ArtifactDetail, ArtifactDetailResult, ArtifactFileInfo, ArtifactItem, ArtifactKind, ArtifactSummary, GetArtifact, ListArtifacts, ResourceSource } from "@tenonade/protocol";
+import type { ArtifactDetail, ArtifactDetailResult, ArtifactFileInfo, ArtifactItem, ArtifactKind, ArtifactSummary, GetArtifact, PeerTarget } from "@tenonade/protocol";
 import { privateDirectory, writePrivateJson } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
-import { resourceSource, useResource } from "./remote-resources.js";
 import { inside } from "../plugins/install.js";
 import {
   artifactDirectory, artifactManifest, artifactMimeType, artifactRoot, checkArtifactPath, fileError,
@@ -84,8 +83,9 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
   return { entry, files, totalBytes };
 }
 
-export async function publishArtifact(core: Core, input: Publish, signal?: AbortSignal) {
-  return (await publish(core, input, signal)).result;
+export async function publishArtifact(core: Core, input: Publish, signal?: AbortSignal, source?: Pick<PeerTarget, "peerId" | "deviceId">) {
+  if (source && !input.artifactId) fail("InvalidArguments", "Remote publication requires artifactId");
+  return (await publish(core, input, signal, source)).result;
 }
 
 export async function publishUpload(core: Core, input: Upload, signal: AbortSignal) {
@@ -96,7 +96,7 @@ function published({ id, latestVersion, title, kind, entry, fileCount, totalByte
   return { artifactId: id, version: latestVersion, title, kind, entry, fileCount, totalBytes };
 }
 
-async function upload(core: Core, source: ResourceSource, artifactId: string, stage: string,
+async function upload(core: Core, peerId: string, artifactId: string, stage: string,
   { files, entry }: Manifest, signal: AbortSignal, title?: string) {
   const uploadId = randomUUID();
   for (const { path, sha256, size } of files) {
@@ -104,14 +104,14 @@ async function upload(core: Core, source: ResourceSource, artifactId: string, st
     // 空文件也要发一次。
     for (let offset = 0; offset === 0 || offset < size; offset += attachmentChunk) {
       const data = bytes.toString("base64", offset, offset + attachmentChunk);
-      await useResource(core, source, { type: "UploadArtifactFile", artifactId, uploadId, path, size, offset, data }, signal);
+      await core.resources!.call(peerId, { type: "UploadArtifactFile", artifactId, uploadId, path, size, offset, data }, signal);
     }
   }
-  const result = await useResource(core, source, { type: "PublishArtifactVersion", artifactId, uploadId, entry, title }, signal);
+  const result = await core.resources!.call(peerId, { type: "PublishArtifactVersion", artifactId, uploadId, entry, title }, signal);
   return result.artifact;
 }
 
-async function publish(core: Core, input: Publish | Upload, signal?: AbortSignal, source?: ResourceSource) {
+async function publish(core: Core, input: Publish | Upload, signal?: AbortSignal, source?: Pick<PeerTarget, "peerId" | "deviceId">) {
   const { artifactId } = input;
   const local = "sessionId" in input ? input : undefined;
   const turnId = local && (local.turnId ?? core.runs.live.get(local.sessionId)?.active?.turn.id);
@@ -127,7 +127,7 @@ async function publish(core: Core, input: Publish | Upload, signal?: AbortSignal
     const manifest = await snapshot(input, directory, stage, signal).catch(fileError);
     if (signal) checkCancelled(signal);
     if (source && local) {
-      const summary = await upload(core, source, artifactId!, stage, manifest, signal!, title);
+      const summary = await upload(core, source.peerId, artifactId!, stage, manifest, signal!, title);
       const result = published(summary);
       const item: ArtifactItem = { type: "artifact", id: randomUUID(), status: "completed", ...result,
         deviceId: source.deviceId, turnId, action: "updated" };
@@ -223,55 +223,14 @@ function content(info: ArtifactFileInfo, bytes: Buffer) {
   }
 }
 
-async function readArtifact(core: Core, source: ResourceSource | undefined,
-  { artifactId, version: requested, path }: { artifactId: string; version?: number; path?: string }, signal: AbortSignal) {
+export async function readArtifact(core: Core,
+  { artifactId, version: requested, path }: { artifactId: string; version?: number; path?: string }) {
   if (path !== undefined) checkArtifactPath(path);
   if (requested !== undefined && !Number.isSafeInteger(requested)) fail("InvalidArguments", "Invalid artifact version");
-  if (!source) {
-    const { manifest, title, version } = artifactManifest(core, artifactId, requested);
-    if (path === undefined) return { artifactId, version, title, kind: kindOf(manifest.files), fileCount: manifest.files.length,
-      entry: manifest.entry, totalBytes: manifest.totalBytes, files: fileList(manifest) };
-    const { size, mimeType, sha256 } = manifestFile(manifest, path);
-    const { bytes } = await readLocalFile(join(artifactRoot(core), "blobs"), sha256, { limit: textLimit });
-    return content({ path, mimeType, size }, bytes);
-  }
-  const get = async (version?: number) =>
-    (await useResource(core, source, { type: "GetArtifact", artifactId, version }, signal)).artifact;
-  const version = requested ?? (await get()).latestVersion;
-  if (path === undefined) {
-    const { title, versions, files } = await get(version);
-    const info = versions.find(v => v.version === version);
-    if (!files || !info) fail("InvalidResponse", "Missing artifact version or files");
-    return { artifactId, version, title, kind: kindOf(files), fileCount: info.fileCount,
-      entry: info.entry, totalBytes: info.totalBytes, files };
-  }
-  const read = { type: "ReadArtifactFile", source: "artifact", artifactId, artifactVersion: version, path } as const;
-  const first = await useResource(core, source, read, signal);
-  const { size, mimeType } = first;
-  const bytes = Buffer.alloc(Math.min(size, textLimit));
-  let chunk = first;
-  for (;;) {
-    const offset = chunk.offset + bytes.write(chunk.data, chunk.offset, "base64");
-    if (offset === bytes.length) break;
-    if (offset === chunk.offset) fail("InvalidResponse", "Empty artifact chunk");
-    chunk = await useResource(core, source, { ...read, version: first.version, offset }, signal);
-  }
+  const { manifest, title, version } = artifactManifest(core, artifactId, requested);
+  if (path === undefined) return { artifactId, version, title, kind: kindOf(manifest.files), fileCount: manifest.files.length,
+    entry: manifest.entry, totalBytes: manifest.totalBytes, files: fileList(manifest) };
+  const { size, mimeType, sha256 } = manifestFile(manifest, path);
+  const { bytes } = await readLocalFile(join(artifactRoot(core), "blobs"), sha256, { limit: textLimit });
   return content({ path, mimeType, size }, bytes);
-}
-
-// 输入已经由内置工具的 JSON Schema 校验。
-export async function artifactTool(core: Core, sessionId: string, name: string, args: object, signal: AbortSignal) {
-  switch (name) {
-    case "publish_artifact": {
-      const input = { ...args as Omit<Publish, "sessionId" | "turnId">, sessionId };
-      const source = resourceSource(core, sessionId, "artifact", input.artifactId);
-      return (await publish(core, input, signal, source)).result;
-    }
-    case "list_artifacts": return core.store.artifacts.list(args as Omit<ListArtifacts, "type">);
-    case "read_artifact": {
-      const input = args as Parameters<typeof readArtifact>[2];
-      return readArtifact(core, resourceSource(core, sessionId, "artifact", input.artifactId), input, signal);
-    }
-    default: fail("InvalidArguments", "Unknown artifact tool");
-  }
 }

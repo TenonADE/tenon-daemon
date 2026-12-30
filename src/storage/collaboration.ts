@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   decodeItem, receiptSummary, type AcceptRemoteDelegation, type Delegate, type Delegation, type DelegationItem, type DelegationReceipt,
-  type HistoryMessage, type ResourceSource, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
+  type HistoryMessage, type Partner, type QuestionBatchItem, type ResultSummary, type TopicResultItem, type Turn, type UserMessageItem,
 } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 import type { Instructions } from "../core/instructions.js";
@@ -289,16 +289,8 @@ export class CollaborationStore {
       WHERE ${byUser}`).all(sessionId).map(row => String(row.partner));
   }
 
-  resourceKinds(sessionId: string) {
-    return this.db.prepare(`SELECT DISTINCT json_extract(ref.value, '$.kind') AS kind ${mentionedResources}`)
-      .all(sessionId).map(row => String(row.kind));
-  }
-
-  resourceSource(sessionId: string, kind: string, id: string): ResourceSource | undefined {
-    const row = this.db.prepare(`SELECT json_extract(ref.value, '$.source') AS source ${mentionedResources}
-      AND json_extract(ref.value, '$.kind') = ? AND json_extract(ref.value, '$.id') = ?
-      ORDER BY items.rowid DESC, ref.key DESC LIMIT 1`).get(sessionId, kind, id);
-    return row && JSON.parse(String(row.source));
+  mentionedWorkbench(sessionId: string) {
+    return !!this.db.prepare("SELECT 1 " + mentionedResources + " LIMIT 1").get(sessionId);
   }
 
   /** 用户在这里 @ 过的和给这里来过信的本机会话，含换 Agent 之前的。值是最近一次的位置。 */

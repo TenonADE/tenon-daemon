@@ -6,9 +6,7 @@ import { checkCancelled, fail, RequestError } from "../core/errors.js";
 import { listRemoteProjects, requireComputer } from "../core/remote-projects.js";
 import { remoteTargets } from "../core/remote-targets.js";
 import { readPartners } from "../paths.js";
-import { noteTool } from "../core/notes.js";
-import { todoTool } from "../core/todos.js";
-import { artifactTool } from "../core/artifacts.js";
+import { workbenchTool } from "../core/remote-resources.js";
 import { workbench } from "../plugins/workbench.js";
 import { argumentError } from "../plugins/tools.js";
 import { quotaPrefix, remoteIntent } from "../peers/features.js";
@@ -35,14 +33,7 @@ async function callTool(core: Core, session: Session, tools: PluginManifest[], c
     if (!tool) continue;
     const wrong = argumentError(tool, command.arguments);
     if (wrong) fail("InvalidArguments", wrong);
-    if (manifest.id === workbench.id) {
-      const result = ["create_todos", "list_todos", "update_todo"].includes(tool.name)
-        ? await todoTool(core, session, tool.name, command.arguments, signal)
-        : ["save_note", "list_notes", "read_note"].includes(tool.name)
-        ? await noteTool(core, session, tool.name, command.arguments, signal)
-        : await artifactTool(core, session.id, tool.name, command.arguments, signal);
-      return { type: "PluginToolResult", text: JSON.stringify(result) } satisfies PluginToolResult;
-    }
+    if (manifest === workbench) return workbenchTool(core, session, command, signal);
     const { rpc } = core.plugins.running(manifest.id);
     const { source, scope } = core.runs.pluginCaller(session, info);
     const params = { sessionId: source.id, projectRoot: core.runs.projectRoot(source), name: tool.name,
@@ -115,7 +106,7 @@ export function authorizeMcp(core: Core, caller: Required<McpContext>, request: 
   if (command.type === "ReadReference") {
     const tools = runs.available(parent, live);
     if ((live.references || tools !== "off") && mentioned(command.sessionId)) {
-      return core.reference(live, command);
+      return core.reference(live, command, signal);
     }
     if (tools !== "on") deny();
     return readManaged(core, parent, command, signal);

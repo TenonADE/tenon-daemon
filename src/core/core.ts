@@ -23,8 +23,8 @@ import type { PeerManager } from "../peers/manager.js";
 import { readSession, runHooks } from "./plugin-sessions.js";
 import { HostedRuns } from "./hosted-runs.js";
 import { PeerRuntimes } from "../peers/runtimes.js";
-import { checkResources } from "./remote-resources.js";
-import { hasResourceTools, remoteKinds, workbench } from "../plugins/workbench.js";
+import { recordRemoteUses } from "./remote-resources.js";
+import { workbench } from "../plugins/workbench.js";
 import { PluginHost } from "../plugins/host.js";
 import { archiveWorkspaces, workspaceRoot } from "../workspaces/archive.js";
 import { removeWorkspace } from "../workspaces/remove.js";
@@ -32,7 +32,7 @@ import { createWorkspace, workspaceInfo, workspaceResolver, type WorkspaceRecord
 import { projectList, repository, sessionList, withRepositoryKey, workspace } from "../workspaces/metadata.js";
 import { searchFiles } from "../workspaces/search.js";
 import { createSessionWorktree, listWorktreeBranches } from "../workspaces/session.js";
-import { listRemoteProjects, remoteProjectId, requireComputer, resolveBindings } from "./remote-projects.js";
+import { listRemoteProjects, remoteProjectId, resolveBindings } from "./remote-projects.js";
 import { remoteTargets } from "./remote-targets.js";
 import { RemoteDelegations } from "./remote-delegation.js";
 import { turnError } from "../runtime/failure.js";
@@ -59,14 +59,13 @@ import { forkSession } from "./fork.js";
 import { agentEvent, askParent, readHistory, readReference, tenonEvent, type Sender } from "./history.js";
 import { partnerPrompt, resultReminder, type Instruction } from "./instructions.js";
 import { changeRun } from "./change-run.js";
-import { isCommand, redacted, Runs, type ActiveTurn, type LiveRun } from "./runs.js";
+import { isCommand, redacted, Runs, type ActiveTurn, type LiveRun, type TurnTools } from "./runs.js";
 import { QuestionReplies, type BatchReply } from "./questions.js";
 import { Topics } from "./topics.js";
 import { checkRequest, type Replay, type SessionMessage } from "../storage/collaboration.js";
 
 type End = Extract<RuntimeEvent, { type: "TurnEnded" }>;
 type SendOptions = {
-  checked?: { todo?: TodoSummary };
   /** 客户端命令，回执与 TurnStarted 一起提交。 */
   request?: Request;
   batch?: BatchReply;
@@ -178,26 +177,18 @@ export class Core {
         const coordinator = this.plugins.enabled(main).find(p => p.manifest.contributes.coordinator);
         if (coordinator?.status === "running") void this.notifyBound(coordinator.manifest.id, topic, main.id);
       },
-      checkFirst: (session, command, signal) => {
-        this.mentions(command);
-        this.partnerMentions(command);
-        const attachments = this.attached(session.id, command.attachments);
-        return checkResources(this, session, command, signal, attachments?.[0].name);
-      },
-      send: (command, opener, checked) => this.send(command, this.shutdown.signal, { opener, checked }),
+      send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
     if (peers) {
-      this.resources = peers.resources = new ResourceChannel(peers, new ResourceAccess(this, peers));
+      this.resources = peers.resources = new ResourceChannel(peers, new ResourceAccess(this));
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>
         this.startChild(child, live, task), id => this.notify(id), this.links, this.approvals, (id, newer) => this.cancel(undefined, id, undefined, newer),
         (command, signal, options) => command.type === "SendTurn" ? this.send(command, signal, options) : this.steer(command, signal, options), this.groups);
       const hosted = this.hosted = new HostedRuns(this.runs, peers.lan);
       const remote = this.remote;
       peers.handleRequest = (...args) => {
-        const [caller, { command }, signal, sink] = args;
-        switch (command.type) {
-          case "UseResource": case "ResourceReply": return this.resources!.receive(caller.sourcePeerId, sink, command, signal);
+        switch (args[1].command.type) {
           case "ListRemoteRuntimes": case "ListRemoteCommands": case "WatchRemoteRun":
           case "RemoteHostReply": case "OpenRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback": return hosted.handle(...args);
           default: return remote.handleRequest(...args);
@@ -261,8 +252,11 @@ export class Core {
     switch (command.type) {
       case "ListRemoteRuntimes": return this.runs.remotes?.list(signal) ?? { type: "RemoteRuntimes", runtimes: [] };
       case "ListDelegationTargets": return remoteTargets(this, command, signal);
-      case "ListRemoteProjects": return listRemoteProjects(this.remote?.peers,
-        command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
+      case "ListRemoteProjects":
+        if (command.linked) return { type: "RemoteProjects", computers: (this.resources?.linked() ?? [])
+          .map(({ peerId, name }) => ({ peerId, name, state: "online", projects: [] })) };
+        return listRemoteProjects(this.remote?.peers,
+          command.sessionId ? this.runs.scope(this.store.session(command.sessionId)).remoteProjects : undefined);
       case "ListDirectory": return listDirectory(command.path);
       case "PreviewProject": {
         const { project, save } = this.prepareDirectory(command.path);
@@ -635,7 +629,7 @@ export class Core {
           }
           if (source.topicOf || this.runs.superAgent(source)) {
             const context = untouchedContext(this.runs, source.id) ?? await collectContext(this.runs, source, "manual", operation);
-            return this.change(command, operation, request, false, context);
+            return this.change(command, operation, request, context);
           }
           this.checkExecution(source);
           const session = await handoffSession(this.runs, this.approvals, request, source, command, operation);
@@ -872,8 +866,9 @@ export class Core {
       throw new RequestError({ type: "UnsupportedCapability", runtimeId: runtime.id, capability: "sessionMcp" });
     }
     if (partners && live.tools === "off") fail("TurnBusy", "This turn cannot delegate to partners. Send it as the next turn");
-    const kinds = remoteKinds(resourceReferences);
-    if (!hasResourceTools(live.pluginTools, kinds)) fail("TurnBusy", "This turn lacks the required workbench tools. Send it as the next turn");
+    if (resourceReferences?.some(r => r.source) && !live.pluginTools.includes(workbench)) {
+      fail("TurnBusy", "This turn lacks the required workbench tools. Send it as the next turn");
+    }
     const attachments = this.attached(sessionId, command.attachments);
     const input = sender ? this.incoming(session, live, sender, command.text)
       : this.store.attachments.describe(this.commands.expand(command.text), attachments);
@@ -881,8 +876,8 @@ export class Core {
       mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
       partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
     const images = this.images(live, attachments);
-    if (kinds.length) {
-      await checkResources(this, session, command, signal);
+    if (resourceReferences?.some(r => r.source && r.kind === "note")) {
+      await recordRemoteUses(this, session, command, signal);
       this.activeTurn(command);
     }
     // 模型可能在送达确认之前就来读取，先计入本轮。明确没送达时撤回。
@@ -1019,7 +1014,7 @@ export class Core {
     if (this.waiting(session.id)) fail("SessionBusy", "Waiting for an approval or a native subtask");
     const context = await collectContext(this.runs, session, trigger, signal);
     try {
-      return await this.change(command, signal, request, false, context);
+      return await this.change(command, signal, request, context);
     } catch (error) {
       checkCancelled(signal);
       const reason = (error instanceof RequestError ? error.message : "Runtime start failed").slice(0, 512);
@@ -1031,7 +1026,7 @@ export class Core {
   }
 
   private async change(command: Handoff | RefreshContext | SetDelegationTools | SetSessionPlugins, signal: AbortSignal, request?: Request,
-    references = false, context?: Partial<NewContext>, partners?: string[], addressed?: boolean) {
+    context?: Partial<NewContext>, turn?: TurnTools) {
     const session = this.store.session(command.sessionId);
     if (command.type === "SetSessionPlugins") {
       if (this.plugins.coordinates(command.plugins) && !this.runs.superAgent(session)) {
@@ -1041,7 +1036,7 @@ export class Core {
       command = { ...command, plugins: this.plugins.withProjects(
         await resolveBindings(this.remote?.peers, command.plugins, session), session.projectId) };
     }
-    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, references, context, partners, addressed);
+    const { result, replaced } = await changeRun(this.runs, this.links, session, command, signal, request, context, turn);
     this.approvals.recheck();
     if (result.type === "Session" && (command.type === "SetSessionPlugins" || result.remote)) {
       const topics = this.plugins.coordinates(result.plugins)
@@ -1407,14 +1402,14 @@ export class Core {
     return { type: "Turn", id: randomUUID(), runId: run.id, text, config, status: "running" };
   }
 
-  async reference(live: LiveRun, command: ReadReference) {
+  async reference(live: LiveRun, command: ReadReference, signal: AbortSignal) {
     const { sessionId } = command;
     const active = live.active!;
     const remote = !active.turn.references?.includes(sessionId) &&
       active.turn.remoteReferences?.find(ref => ref.sessionId === sessionId);
     if (remote) {
-      requireComputer(this.remote?.peers, remote.peerId);
-      return this.remote!.peers.request(remote.peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor });
+      const { peerId } = this.resources!.sessionPeer(remote.peerId);
+      return this.resources!.call(peerId, { type: "ReadPeerSession", sessionId, cursor: command.cursor }, signal);
     }
     // 游标只属于这次引用，分页回读主线原文，不包含工具输入、审批或隐藏推理。
     return readReference(this.store.work, sessionId, active.turn.id, command.cursor);
@@ -1469,21 +1464,23 @@ export class Core {
     const hints = new Set<string>();
     const resources = resourceReferences.map(ref => {
       if (ref.pluginId !== workbench.id) return ref;
-      const { pluginId, kind, id, title } = ref;
+      const { pluginId, kind, id, title, source } = ref;
+      const target = source && { computer: source.deviceId, computerName: source.name };
+      if (target) hints.add("Pass computer as shown.");
       if (kind === "artifact") {
         if (tools) hints.add("Use read_artifact as needed.");
-        return { pluginId, kind, artifactId: id, title };
+        return { pluginId, kind, ...target, artifactId: id, title };
       }
       if (kind === "note") {
         if (tools) hints.add("Use read_note as needed.");
-        return { pluginId, kind, noteId: id, title };
+        return { pluginId, kind, ...target, noteId: id, title };
       }
       if (kind === "todo" && ref.start && started) {
         hints.add("Work on this todo now. When actually done, mark it completed with update_todo.");
-        return { pluginId, kind, todoId: id, title: started.title, description: started.description, note: started.note, start: true };
+        return { pluginId, kind, ...target, todoId: id, title: started.title, description: started.description, note: started.note, start: true };
       }
       if (kind === "todo" && tools) hints.add("Use list_todos with todoId for details as needed.");
-      return { pluginId, kind, id, title };
+      return { pluginId, kind, ...target, id, title };
     });
     return tenonEvent("resources", JSON.stringify(resources), {
       reminder: ["The user mentioned these resources.", ...hints].join(" "),
@@ -1511,7 +1508,7 @@ export class Core {
         return { id, title: this.store.session(id).title };
       }) ?? [],
       ...remoteReferences?.map(({ peerId, sessionId: id, title }) =>
-        ({ id, title, computer: requireComputer(this.remote?.peers, peerId).name, readOnly: true })) ?? [],
+        ({ id, title, computer: this.resources?.sessionPeer(peerId).name ?? fail("TargetOffline", "This computer is not connected"), readOnly: true })) ?? [],
     ];
   }
 
@@ -1535,7 +1532,7 @@ export class Core {
     return { type: "Ok" as const };
   }
 
-  private send(command: SendTurn, signal: AbortSignal, { request, delivery, sender, opener, persist, batch, checked }: SendOptions) {
+  private send(command: SendTurn, signal: AbortSignal, { request, delivery, sender, opener, persist, batch }: SendOptions) {
     const byUser = !delivery && !sender && !opener;
     const receipts = delivery && "notices" in delivery ? delivery : undefined;
     const message = delivery && "messageId" in delivery ? delivery : undefined;
@@ -1551,27 +1548,19 @@ export class Core {
       const attachments = this.attached(sessionId, command.attachments);
       let config = command.config ?? session.config;
       if (command.config) this.checkExecution({ ...session, config }, undefined, true);
-      const kinds = remoteKinds(command.resourceReferences);
-      let context: NewContext | undefined;
-      const refresh = this.contextStatus(session).autoRefresh;
-      if (kinds.length && refresh) {
-        context = await collectContext(this.runs, session, "auto", operation);
-      } else if (refresh) {
+      if (this.contextStatus(session).autoRefresh) {
         // 失败原因已写入时间线，这条消息仍交给旧的原生会话。
         await this.refresh({ type: "RefreshContext", sessionId }, "auto", operation).catch(() => checkCancelled(operation));
       }
       const tools = this.runs.delegation(session, undefined, added);
+      const refs = command.resourceReferences;
+      const turnTools = { references: !!mentions, partners: added, addressed, withWorkbench: refs?.some(r => !!r.source) };
       let current = this.runs.live.get(sessionId);
-      const outdated = current && this.runs.outdated(session, current, tools, {
-        references: !!mentions, required: !!added, addressed, resourceKinds: kinds,
-      });
-      if (outdated && !kinds.length) {
-        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, !!mentions, undefined, added, addressed);
+      if (current && this.runs.outdated(session, current, tools, { ...turnTools, required: !!added })) {
+        await this.change({ type: "SetDelegationTools", sessionId, enabled: this.runs.preference(sessionId) }, operation, undefined, undefined, turnTools);
         current = this.runs.live.get(sessionId);
       }
-      // 跨机核对可能失败，换工具和首条输入一起提交，失败时原 Run 继续可用。
-      const replace = !!context || outdated && kinds.length > 0;
-      let live = replace ? undefined : current;
+      let live = current;
       let replay = this.runs.replay(sessionId);
       try {
         const events: NewEvent[] = [];
@@ -1596,22 +1585,19 @@ export class Core {
           const previous = this.store.lastRun(sessionId);
           const saved = this.store.work.replay(sessionId);
           // 首次输入前退出的空会话可能还没有原生历史文件。
-          const untouched = !!context || !this.store.work.hasHistory(sessionId, previous.nativeSessionId) &&
+          const untouched = !this.store.work.hasHistory(sessionId, previous.nativeSessionId) &&
             ((saved?.runId === previous.id && !saved.sent) || current || session.remote ||
               this.registry.get(session.runtimeId).runtime.capabilities.resume);
-          if (current) events.push(replace && current.native.alive !== false
-            ? { type: "RunEnded", runId: previous.id, status: "completed" }
-            : { type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
+          if (current) events.push({ type: "RunEnded", runId: previous.id, status: "failed", reason: "Runtime disconnected" });
           // 已发过的也要带到新 Run，只用来继续回读更早的历史，不会重发。
-          const history = context?.replay ?? (saved?.runId === previous.id ? saved : undefined);
+          const context = saved?.runId === previous.id ? saved : undefined;
           const opening = { ...session, config };
           live = await this.runs.open(opening, operation, {
-            previous: untouched ? undefined : previous, replay: history, references: !!mentions, partners: added, requireTools: !!added, addressed, resourceKinds: kinds,
+            previous: untouched ? undefined : previous, replay: context, ...turnTools, requireTools: !!added,
           });
           config = opening.config;
-          if (history) replay = { ...history, runId: live.run.id };
+          if (context) replay = { ...context, runId: live.run.id };
           events.push({ type: "RunStarted", run: live.run });
-          if (context) events.push({ type: "ItemAdded", item: context.item });
         }
         checkCancelled(operation);
         this.checkExecution({ ...session, config }, live);
@@ -1628,14 +1614,12 @@ export class Core {
           if (!this.plugins.bound(session, pluginId)) fail("PermissionDenied", "Session outside plugin scope");
           turn.origin = { kind: "plugin", pluginId };
         }
-        const refs = command.resourceReferences;
         if (refs?.some(ref => !ref.source && ref.pluginId === workbench.id)) this.plugins.requireWorkbench();
         const start = refs?.find(ref => ref.start);
-        if (kinds.length && !checked) {
-          checked = await checkResources(this, this.store.session(sessionId), command, operation, attachments?.[0].name);
-        }
+        const remoteTodo = refs?.some(r => r.source && (r.start || r.kind === "note"))
+          ? await recordRemoteUses(this, this.store.session(sessionId), command, operation, attachments?.[0].name) : undefined;
         const localTodo = start && !start.source ? this.store.workbench.get(start.id) : undefined;
-        const todo = localTodo ?? checked?.todo;
+        const todo = localTodo ?? remoteTodo;
         if (refs) turn.resourceReferences = refs.map(ref =>
           ref.start && todo ? { ...ref, title: todo.title } : ref) as Turn["resourceReferences"];
         const latest = this.store.session(sessionId);
@@ -1876,10 +1860,6 @@ export class Core {
       }
       this.handOver(active);
       const input = turn.continues ? turn : { ...turn, text: this.runs.withContext(live, turn.text) };
-      // 授权只留在用户消息和回执中，原生驱动只需要引用的元信息。
-      if (input.resourceReferences?.some(ref => ref.source)) {
-        input.resourceReferences = input.resourceReferences.map(({ source: _source, ...ref }) => ref) as Turn["resourceReferences"];
-      }
       dialogs.callbacks.backgroundTool = item => timeline.backgroundTool(item);
       dialogs.callbacks.inputAccepted = accepted => {
         if (!accepted) {

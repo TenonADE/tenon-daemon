@@ -90,12 +90,6 @@ export class PeerManager extends EventEmitter<{
     return [...peers.values()];
   }
 
-  resourcePeer(deviceId: string) {
-    const ids = new Set([...this.targets, ...this.lan.sources()].filter(p => p.deviceId === deviceId).map(p => p.peerId));
-    if (ids.size > 1) fail("PeerIdentityMismatch", "Conflicting daemon identities for this computer");
-    return ids.values().next().value;
-  }
-
   status(peerId: string) {
     return this.links.get(peerId)?.status;
   }
@@ -260,10 +254,10 @@ export class PeerManager extends EventEmitter<{
     }
   }
 
-  private dial({ peerId, deviceId }: Target, routes: Routes, signal: AbortSignal) {
+  private dial({ peerId }: Target, routes: Routes, signal: AbortSignal) {
     const trustedHost = { publicKey: Buffer.from(peerId, "base64url") };
     return connectPeer(routes, this.lan.secretKey, this.lan.device.name, { trustedHost }, signal,
-      client => this.resources?.attach(peerId, deviceId, client));
+      client => this.resources?.attach(peerId, client));
   }
 
   /** 经 relay 连着时继续试直连，成功后返回新连接，原连接断开后返回 undefined。 */

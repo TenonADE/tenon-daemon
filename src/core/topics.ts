@@ -2,9 +2,8 @@ import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type {
-  AskQuestions, OpenTopic, ProposeTopics, Request, SendTurn, Session, SubmitTopic, TodoSummary, TopicProposalItem, TopicProposalRef, TopicResultItem,
+  AskQuestions, OpenTopic, ProposeTopics, Request, SendTurn, Session, SubmitTopic, TopicProposalItem, TopicProposalRef, TopicResultItem,
 } from "@tenonade/protocol";
-import { remoteKinds } from "../plugins/workbench.js";
 import { requireConfig } from "../runtime/registry.js";
 import type { NewEvent } from "../storage/store.js";
 import { collectContext, contextBudget } from "./context.js";
@@ -20,8 +19,7 @@ interface Host {
   exclusive: <T>(id: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>, code: string) => Promise<T>;
   waiting: (id: string) => boolean;
   opened: (session: Session) => void;
-  checkFirst: (session: Session, command: SendTurn, signal: AbortSignal) => Promise<{ todo?: TodoSummary }>;
-  send: (command: SendTurn, opener?: ActiveTurn["opener"], checked?: { todo?: TodoSummary }) => Promise<unknown>;
+  send: (command: SendTurn, opener?: ActiveTurn["opener"]) => Promise<unknown>;
   release: (ids: string[]) => Promise<void>;
   notify: (id: string) => void;
 }
@@ -65,7 +63,7 @@ export class Topics {
 
   private async create(request: Request, command: OpenTopic, main: Session, signal: AbortSignal) {
     const { continueFrom, archivePrevious } = command;
-    let topic: { session: Session; checked?: { todo?: TodoSummary } };
+    let topic: Session;
     if (continueFrom) {
       const previous = this.runs.store.session(continueFrom);
       if (previous.topicOf !== main.id) fail("InvalidArguments", "continueFrom is not a topic of this Domo");
@@ -75,11 +73,11 @@ export class Topics {
       }, "SessionBusy");
       if (archivePrevious) await this.host.release([previous.id]);
     } else topic = await this.start(request, command, main, signal);
-    this.host.opened(topic.session);
-    return this.sendFirst(topic.session, command, topic.checked);
+    this.host.opened(topic);
+    return this.sendFirst(topic, command);
   }
 
-  private async sendFirst(topic: Session, { sessionId, proposal, message }: OpenTopic, checked?: { todo?: TodoSummary }) {
+  private async sendFirst(topic: Session, { sessionId, proposal, message }: OpenTopic) {
     const opener = proposal && { sessionId, settled: (accepted: boolean) => {
       const { item, topic } = this.proposed(sessionId, proposal);
       if (accepted) delete topic.firstMessageStatus;
@@ -88,7 +86,7 @@ export class Topics {
     } };
     if (proposal) message = { text: this.proposed(sessionId, proposal).topic.message };
     if (message) {
-      await this.host.send({ type: "SendTurn", sessionId: topic.id, ...message }, opener, checked).catch(error => {
+      await this.host.send({ type: "SendTurn", sessionId: topic.id, ...message }, opener).catch(error => {
         opener?.settled(false);
         this.runs.store.commit(topic.id, [{ type: "ItemAdded", item: { type: "error", id: randomUUID(), status: "failed", retryable: true,
           message: "First message not sent: " + (error instanceof RequestError ? error.message : "Runtime unavailable") } }]);
@@ -117,12 +115,6 @@ export class Topics {
       else if (permissionMode && runtime.capabilities.permissionModes.includes(permissionMode)) session.config = { permissionMode };
     }
     requireConfig(runtime, session.config);
-    const message = !proposal && command.message;
-    const resourceKinds = remoteKinds(command.message?.resourceReferences);
-    const options = message && resourceKinds.length ? {
-      resourceKinds, references: !!(message.references || message.remoteReferences), addressed: !!message.references,
-      partners: message.partners?.map(p => p.id), requireTools: !!message.partners,
-    } : {};
     const drafts: NewEvent[] = [];
     let opened: Opened;
     // 记忆和任务清单以话题的身份收集，和它平时读取时一样只读。
@@ -137,13 +129,13 @@ export class Topics {
             replayBudgetTokens: contextBudget, replayedTokens: item.estimatedTokens };
         }
         drafts.push({ type: "ItemAdded", item });
-        opened = { live: await runs.open(session, signal, { runtime, replay, ...options }), prefix, replay };
+        opened = { live: await runs.open(session, signal, { runtime, replay }), prefix, replay };
       } catch (error) {
         checkCancelled(signal);
         if (isNotLoggedIn(error)) throw error;
         fail("ContextRefreshFailed", error instanceof RequestError ? error.message : "Runtime start failed");
       }
-    } else opened = { live: await runs.open(session, signal, { runtime, ...options }) };
+    } else opened = { live: await runs.open(session, signal, { runtime }) };
     try {
       checkCancelled(signal);
       const others: { sessionId: string; drafts: NewEvent[] }[] = [];
@@ -157,10 +149,8 @@ export class Topics {
         topic.firstMessageStatus = "unconfirmed";
         others.push({ sessionId: main.id, drafts: [{ type: "ItemUpdated", item }] });
       }
-      const checked = message && resourceKinds.length
-        ? await this.host.checkFirst(session, { type: "SendTurn", sessionId: session.id, ...message }, signal) : undefined;
       saveOpened(runs, request, session, opened, drafts, others);
-      return { session, checked };
+      return session;
     } catch (error) {
       await opened.live.native.close();
       throw error;

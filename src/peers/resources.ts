@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-  decodeMessage, resourceCommandTarget, type ResourceCall, type ResourceCommand, type ResourceCommandResult, type ResourceReply,
-  type ResourceReplyData, type ResourceResult, type UseResource,
+  commandResultTypes, decodeMessage, type PeerCall, type PeerReply, type SharedCommand,
 } from "@tenonade/protocol";
-import type { Client } from "../api/client.js";
+import type { Client, Result } from "../api/client.js";
 import type { FrameSink } from "../api/frames.js";
 import { checkCancelled, fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import type { ResourceAccess } from "../core/resource-access.js";
@@ -14,26 +13,14 @@ import type { PeerManager } from "./manager.js";
 const timeout = 60_000;
 const uncertain = "Resource connection lost or timed out. The outcome is unknown. Check the result before retrying.";
 
-function matches(command: ResourceCommand, result: ResourceCommandResult) {
-  switch (command.type) {
-    case "GetTodo": case "UpdateTodo":
-      return result.type === "TodoResult" && command.todoId === result.todo.id &&
-        (command.type !== "UpdateTodo" || !!result.previousStatus);
-    case "GetNote": return result.type === "NoteDetailResult" && command.noteId === result.note.id;
-    case "GetArtifact": return result.type === "ArtifactDetailResult" && command.artifactId === result.artifact.id;
-    case "PublishArtifactVersion": return result.type === "ArtifactPublished" && command.artifactId === result.artifact.id;
-    case "ReadArtifactFile": return result.type === "ArtifactFileData" && result.offset === (command.offset ?? 0) &&
-      (command.version === undefined || command.version === result.version);
-    default: return result.type === "Ok";
-  }
-}
+type Reply = PeerReply["result"];
 
 type Inbound = {
   peerId: string;
-  deviceId: string;
+  shared: boolean;
   sink: FrameSink;
   closed: AbortController;
-  pending: Map<string, PromiseWithResolvers<ResourceReplyData>>;
+  pending: Map<string, PromiseWithResolvers<Reply>>;
 };
 
 export class ResourceChannel {
@@ -41,8 +28,41 @@ export class ResourceChannel {
 
   constructor(private readonly peers: PeerManager, readonly access: ResourceAccess) {}
 
-  accept(peerId: string, deviceId: string, sink: FrameSink) {
-    const link: Inbound = { peerId, deviceId, sink, closed: new AbortController(), pending: new Map() };
+  private inbound(peerId: string) {
+    return [...this.connections.values()].findLast(c => c.peerId === peerId && c.sink.output.writable);
+  }
+
+  linked() {
+    return this.peers.list().filter(p => this.peers.client(p.peerId) || this.inbound(p.peerId));
+  }
+
+  sessionPeer(peerId: string) {
+    const client = this.peers.client(peerId);
+    const inbound = !client && this.inbound(peerId);
+    const peer = this.peers.list().find(p => p.peerId === peerId);
+    if (!peer || !client && !inbound) fail(peer?.error ?? "TargetOffline", "This computer is not connected");
+    if (!client?.features.remoteProjects && !(inbound && inbound.shared)) {
+      fail("PeerUnsupported", "Update Tenon on " + peer.name + " to read its sessions");
+    }
+    return peer;
+  }
+
+  resolve(computer: string, includeSelf = false) {
+    const linked = this.linked();
+    const candidates = includeSelf ? [this.peers.lan.identity, ...linked] : linked;
+    const byId = (p: { peerId: string; deviceId: string }) => p.deviceId === computer || p.peerId === computer;
+    const id = candidates.find(byId);
+    if (id) return id;
+    const named = candidates.filter(p => p.name === computer);
+    if (named.length > 1) fail("InvalidArguments", "Choose a computer by ID: " + named.map(p => p.deviceId).join(", "));
+    if (named.length) return named[0]!;
+    const known = this.peers.list().some(p => byId(p) || p.name === computer);
+    fail(known ? "TargetOffline" : "PeerNotLinked",
+      computer + (known ? " is offline" : " is not linked") + ". Connected: " + (linked.map(p => p.name).join(", ") || "none"));
+  }
+
+  accept(peerId: string, sink: FrameSink, shared: boolean) {
+    const link: Inbound = { peerId, shared, sink, closed: new AbortController(), pending: new Map() };
     this.connections.set(sink, link);
     sink.output.once("close", () => {
       this.connections.delete(sink);
@@ -52,40 +72,40 @@ export class ResourceChannel {
     });
   }
 
-  async receive(peerId: string, sink: FrameSink, command: UseResource | ResourceReply, signal: AbortSignal) {
+  async receive(peerId: string, sink: FrameSink, command: SharedCommand | PeerReply, signal: AbortSignal) {
     const link = this.connections.get(sink);
     if (!link || link.peerId !== peerId) fail("PermissionDenied", "Unexpected resource connection");
-    if (command.type === "UseResource") {
-      return this.access.execute(peerId, link.deviceId, link.closed.signal, command, signal);
+    if (command.type !== "PeerReply") {
+      return this.access.execute(peerId, link.closed.signal, command, signal);
     }
     const call = link.pending.get(command.callId);
     if (!call) fail("PermissionDenied", "Unexpected resource reply");
     link.pending.delete(command.callId);
-    call.resolve(command.data);
+    call.resolve(command.result);
     return { type: "Ok" } as const;
   }
 
   // 先挂监听再发 Hello，避免 Welcome 后紧跟的反向调用丢失。
-  attach(peerId: string, deviceId: string, client: Client) {
+  attach(peerId: string, client: Client) {
     const closed = new AbortController();
     client.once("close", () => closed.abort());
-    client.on("resourceCall", call => {
+    client.on("peerCall", call => {
       // 换到直连时旧连接仍要等执行和答复都完成，不能把答复发到新连接。
       const release = client.hold();
-      void this.reply(client, peerId, deviceId, closed.signal, call).catch(() => client.close()).finally(release);
+      void this.reply(client, peerId, closed.signal, call).catch(() => client.close()).finally(release);
     });
   }
 
-  private async reply(client: Client, peerId: string, deviceId: string, signal: AbortSignal, { callId, input }: ResourceCall) {
-    let data: ResourceReplyData;
+  private async reply(client: Client, peerId: string, signal: AbortSignal, { callId, command }: PeerCall) {
+    let data: Reply;
     try {
-      data = await this.access.execute(peerId, deviceId, signal, input, signal);
+      data = await this.access.execute(peerId, signal, command, signal);
     } catch (error) {
       data = error instanceof RequestError && error.detail.type === "CommandError" ? error.detail :
         { type: "CommandError", code: "InternalError", message: "Resource request failed" };
     }
     if (signal.aborted) return;
-    const send = (data: ResourceReplyData) => client.request({ type: "ResourceReply", callId, data }, undefined, AbortSignal.timeout(timeout));
+    const send = (result: Reply) => client.request({ type: "PeerReply", callId, result }, undefined, AbortSignal.timeout(timeout));
     try {
       await send(data);
     } catch (error) {
@@ -95,36 +115,32 @@ export class ResourceChannel {
     }
   }
 
-  private async reverse(peerId: string, input: UseResource, signal: AbortSignal): Promise<ResourceResult> {
-    const link = [...this.connections.values()].findLast(c => c.peerId === peerId && c.sink.output.writable);
-    if (!link) fail("TargetOffline", "Resource computer is offline");
+  private async reverse(peerId: string, command: SharedCommand, signal: AbortSignal) {
+    const link = this.inbound(peerId) ?? fail("TargetOffline", "Resource computer is offline");
+    if (!link.shared) fail("PeerUnsupported", "Upgrade Tenon on the other computer");
     const callId = randomUUID();
-    const frame: ResourceCall = { type: "ResourceCall", callId, input };
-    if (!decodeMessage(frame)) fail("InvalidArguments", "Invalid resource call");
-    const call = Promise.withResolvers<ResourceReplyData>();
+    const frame: PeerCall = { type: "PeerCall", callId, command };
+    if (!decodeMessage(frame)) fail("InvalidArguments", "Invalid peer call");
+    const call = Promise.withResolvers<Reply>();
     link.pending.set(callId, call);
     try {
       link.sink.send(frame);
-      const data = await untilAbort(call.promise, signal);
-      if (data.type === "CommandError") throw new RequestError(data);
-      return data;
+      const result = await untilAbort(call.promise, signal);
+      if (result.type === "CommandError") throw new RequestError(result);
+      if (result.type !== commandResultTypes[command.type]) fail("InvalidResponse", "Unexpected peer result");
+      return result;
     } finally {
       link.pending.delete(callId);
     }
   }
 
-  async use(deviceId: string, grant: string, command: ResourceCommand, signal: AbortSignal): Promise<ResourceCommandResult> {
+  async call<C extends SharedCommand>(peerId: string, command: C, signal: AbortSignal): Promise<Result<C>> {
     checkCancelled(signal);
-    if (!resourceCommandTarget(command)) fail("PermissionDenied", "Invalid resource target");
-    const peerId = this.peers.resourcePeer(deviceId) ?? fail("TargetOffline", "Resource computer is offline");
     const client = this.peers.client(peerId);
-    const input: UseResource = { type: "UseResource", grant, command };
     const operation = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
     try {
-      const { result } = client?.features.resourceAccess ? await client.request(input, undefined, operation) :
-        await this.reverse(peerId, input, operation);
-      if (!matches(command, result)) fail("InvalidResponse", "Unexpected resource result");
-      return result;
+      if (client) return await client.request(command, undefined, operation);
+      return await this.reverse(peerId, command, operation) as Result<C>;
     } catch (error) {
       checkCancelled(signal);
       if (error instanceof RequestError && !(error instanceof DialError)) throw error;

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
+  isSharedCommand, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
   type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
@@ -187,12 +187,15 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     ordinary?.restrict(command);
     if ("sourcePeerId" in caller) {
       const { sourcePeerId } = caller;
-      requireFeatures(command, features, core.deviceId);
+      requireFeatures(command, features, core.deviceId, true);
       if (command.type === "Unsubscribe") {
         streams.end(command.streamId);
         return { type: "Ok" };
       }
       lan.authorize(sourcePeerId, command);
+      if (isSharedCommand(command) || command.type === "PeerReply") {
+        return core.resources!.receive(sourcePeerId, sink, command, signal);
+      }
       if (!peers.handleRequest) fail("PeerUnsupported", "Remote handler unavailable");
       return peers.handleRequest({ sourcePeerId, agentApproval: features.agentApproval, backgroundTasks: features.backgroundTasks }, request, signal, sink, streams);
     }
@@ -246,7 +249,6 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       case "DecideAgentApproval":
       case "SubmitResult":
       case "CallPluginTool": fail("PermissionDenied", "Requires an MCP connection");
-      case "GrantResource": return core.resources!.access.grant(command);
       case "BindDelegationPeer":
         if (local) fail("Forbidden", "Requires a paired user");
         return lan.bind(caller.clientId, command);
@@ -476,9 +478,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
       if ("sourcePeerId" in caller) {
-        if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.resourceAccess) return reject("PeerUnsupported");
+        if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.resourceAccess && !features.remoteProjects) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
-        if (features.resourceAccess) core.resources!.accept(caller.sourcePeerId, lan.sourceDeviceId(caller.sourcePeerId), sink);
+        core.resources!.accept(caller.sourcePeerId, sink, features.resourceAccess);
         // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
         try {
           lan.renameSource(caller.sourcePeerId, caller.name);

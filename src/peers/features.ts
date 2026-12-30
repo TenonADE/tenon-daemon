@@ -1,4 +1,4 @@
-import { supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
+import { isSharedCommand, supportsRemoteDelegation, type Command, type PeerFeatures } from "@tenonade/protocol";
 import { fail } from "../core/errors.js";
 
 // 仅给 Agent 查目录时的请求 ID 加前缀。旧端照常回传 ID 和已有额度，授权仍按原命令检查。
@@ -32,18 +32,28 @@ export function remoteIntent(command: Command, deviceId?: string) {
 }
 
 export function peerCommand(command: Command) {
+  if (isSharedCommand(command)) return command.type !== "UpdateTodo";
   switch (command.type) {
-    case "UseResource": case "ResourceReply":
+    case "PeerReply":
     case "ListRemoteCommands": case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback":
     case "ResolveDelegationTarget": case "AcceptRemoteDelegation": case "WatchRemoteDelegation":
     case "GetRemoteDelegation": case "AckRemoteReceipt": case "CancelRemoteDelegation":
     case "DecideRemoteApproval": case "GetRemoteDelegationTree": case "SendRemoteMessage":
-    case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": case "ListPeerGroups": return true;
+    case "ListPeerProjects": case "ListPeerSessions": case "ListPeerGroups": return true;
     default: return false;
   }
 }
 
-export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string) {
+export function requireFeatures(command: Command, features: PeerFeatures, deviceId?: string, peer = false) {
+  if (command.type === "ReadPeerSession") {
+    if (!features.remoteProjects) fail("PeerUnsupported", "Remote sessions unavailable");
+    return;
+  }
+  if (command.type === "PeerReply" || isSharedCommand(command) && (peer || command.type !== "UpdateTodo") ||
+      command.type === "ListRemoteProjects" && command.linked) {
+    if (!features.resourceAccess) fail("PeerUnsupported", "Resource access unavailable");
+    return;
+  }
   if (!features.sessionWorktree && (command.type === "ListWorktreeBranches" || command.type === "CreateSession" && command.worktree)) {
     fail("PeerUnsupported", "Upgrade the daemon to start a session in a new worktree");
   }
@@ -141,16 +151,15 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     command.type === "AcceptRemoteDelegation" && command.parentContext.authorizedMode
   )) fail("PeerUnsupported", "Upgrade the daemon to support session collaboration");
   if (!features.remoteProjects && (
-    ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions", "ReadPeerSession"].includes(command.type) ||
+    ["ListRemoteProjects", "ListPeerProjects", "ListPeerSessions"].includes(command.type) ||
     message?.remoteReferences || command.type === "ListDelegationTargets" && command.projectId ||
     command.type === "ResolveDelegationTarget" && command.head ||
     (command.type === "CreateSession" || command.type === "SetSessionPlugins") && command.plugins?.some(p => p.remoteProjects)
   )) fail("PeerUnsupported", "Upgrade the daemon to use projects and tasks on other computers");
   const resources = command.type === "RemoteRunInput" && command.input.type === "send"
     ? command.input.turn.resourceReferences : message?.resourceReferences;
-  if (!features.resourceAccess && (["GrantResource", "UseResource", "ResourceReply", "GetTodo", "ImportTodo"].includes(command.type) ||
+  if (!features.resourceAccess && (["GetTodo", "ImportTodo"].includes(command.type) ||
       resources?.some(ref => ref.source))) fail("PeerUnsupported", "Resource access unavailable");
-  if (command.type === "UseResource" || command.type === "ResourceReply") return;
   if (!features.artifacts && (["ListArtifacts", "GetArtifact", "DeleteArtifact"].includes(command.type) ||
       command.type === "ReadArtifactFile" && command.source === "artifact" ||
       resources?.some(ref => !ref.source && ref.pluginId === "workbench" && ref.kind === "artifact"))) fail("PeerUnsupported", "Artifacts unavailable");

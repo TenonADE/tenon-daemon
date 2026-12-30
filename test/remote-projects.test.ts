@@ -54,7 +54,7 @@ async function setup() {
   return { ...pair, solo, secret, path, bind, boss, tool, talk, revoke, id };
 }
 
-it("已知无项目会话的 ID 也不能跨机列出或读取", async () => {
+it("无项目会话可通过 ID 回看，不在可管理项目内", async () => {
   const { a, b, runtimeId, peerId } = await setup();
   const { id: sessionId, projectId } = await b.request({ type: "CreateSession", runtimeId });
   await b.request({ type: "SendTurn", sessionId, text: "private" });
@@ -62,7 +62,8 @@ it("已知无项目会话的 ID 也不能跨机列出或读取", async () => {
   const { projects } = await peers.request(peerId, { type: "ListPeerProjects" });
   expect(projects.some(p => p.id === projectId)).toBe(false);
   await expect(peers.request(peerId, { type: "ListPeerSessions", projectId })).rejects.toMatchObject(error("NotFound"));
-  await expect(peers.request(peerId, { type: "ReadPeerSession", sessionId })).rejects.toMatchObject(error("NotFound"));
+  peers.online(peerId).features.resourceAccess = false;
+  expect(await peers.request(peerId, { type: "ReadPeerSession", sessionId })).toMatchObject({ messages: [{ text: "private" }, { role: "assistant" }] });
   await expect(peers.request(peerId, { type: "ReadPeerSession", sessionId, projectIds: [projectId] })).rejects.toMatchObject(error("NotFound"));
 });
 

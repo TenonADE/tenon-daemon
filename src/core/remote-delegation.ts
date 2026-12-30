@@ -7,7 +7,7 @@ import {
   defaultPermission, higherPermission, remoteDelegationPathError, resolveDelegate, type AcceptRemoteDelegation, type Delegate, type DelegationItem,
   type DelegationTarget, type ParentContext, type RemoteDelegationStatus, type ResolveDelegationTarget,
   type ResolvedTarget, type Session, type SessionRef,
-  type CommandResult, type ListPeerProjects, type ListPeerSessions, type Ok, type ReadPeerSession, type SendRemoteMessage,
+  type CommandResult, type ListPeerProjects, type ListPeerSessions, type Ok, type SendRemoteMessage,
   type SendTurn, type SteerTurn,
 } from "@tenonade/protocol";
 import { authorizeInbound, requireMode } from "../peers/authorization.js";
@@ -19,7 +19,7 @@ import { createWorkspace, matchProjects, projectRepositoryKey, resolveBase } fro
 import { git, repositoryFormat } from "../workspaces/git.js";
 import { type Delegations, checkCard, delegatedTitle, openDelegated, permission } from "./delegation.js";
 import { checkCancelled, fail, RequestError } from "./errors.js";
-import { readForPeer, type Sender } from "./history.js";
+import type { Sender } from "./history.js";
 import { requireComputer } from "./remote-projects.js";
 import type { Approvals } from "./approvals.js";
 import type { LiveRun, Runs } from "./runs.js";
@@ -519,7 +519,7 @@ export class RemoteDelegations {
   readonly handleRequest: PeerHandler = async ({ sourcePeerId, agentApproval }, { command, requestId }, signal, _sink, streams) => {
     switch (command.type) {
       case "ResolveDelegationTarget": return this.resolve(sourcePeerId, command, requestId.startsWith(quotaPrefix));
-      case "ListPeerProjects": case "ListPeerSessions": case "ReadPeerSession": return this.browse(command);
+      case "ListPeerProjects": case "ListPeerSessions": return this.browse(command);
       case "ListPeerGroups": return localGroups(this.runs);
       case "AcceptRemoteDelegation": {
         const operation = this.accept(sourcePeerId, command, signal);
@@ -579,24 +579,17 @@ export class RemoteDelegations {
   };
 
   // 只读。已移除的项目和其中的会话都不可见。
-  private browse(command: ListPeerProjects | ListPeerSessions | ReadPeerSession): CommandResult {
+  private browse(command: ListPeerProjects | ListPeerSessions): CommandResult {
     const { store } = this.runs;
     const projects = this.runs.projects().filter(p => p.kind !== "scratch");
     if (command.type === "ListPeerProjects") {
       return { type: "ListProjectsResult", projects };
     }
-    if (command.type === "ListPeerSessions") {
-      if (!projects.some(p => p.id === command.projectId)) fail("NotFound", "Unknown project");
-      const sessions = store.listSessions(command.projectId).filter(session => session.kind === "main")
-        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-      const limit = 50;
-      return { type: "ListSessionsResult", sessions: sessions.slice(0, limit), ...(sessions.length > limit && { truncated: true }) };
-    }
-    const { sessionId, projectIds, cursor } = command;
-    const session = store.find(sessionId);
-    if (!session || projectIds && !projectIds.includes(session.projectId) ||
-        !projects.some(p => p.id === session.projectId)) fail("NotFound", "Unknown session");
-    return readForPeer(store.work, sessionId, cursor);
+    if (!projects.some(p => p.id === command.projectId)) fail("NotFound", "Unknown project");
+    const sessions = store.listSessions(command.projectId).filter(session => session.kind === "main")
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const limit = 50;
+    return { type: "ListSessionsResult", sessions: sessions.slice(0, limit), ...(sessions.length > limit && { truncated: true }) };
   }
 
   private async resolve(source: string, command: ResolveDelegationTarget, refreshQuota: boolean): Promise<ResolvedTarget> {

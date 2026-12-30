@@ -1,7 +1,8 @@
-import type { PluginManifest, ResourceReference } from "@tenonade/protocol";
+import type { PluginManifest } from "@tenonade/protocol";
 
 const text = { type: "string", minLength: 1 };
 const path = { ...text, maxLength: 4096 };
+const computer = { ...text, description: "Computer name or ID" };
 const positive = { type: "integer", minimum: 1 };
 
 const id = { ...text, maxLength: 128 };
@@ -22,21 +23,21 @@ export const workbench: PluginManifest = {
   contributes: { session: { tools: [
     {
       name: "publish_artifact",
-      description: "Publish HTML or a canvas. Supply title for a new artifact or artifactId to append a version. Directory entry defaults to index.html. Pass a local file or directory path; bytes are copied by Tenon into an immutable snapshot. Do not rely on localStorage in sandboxed HTML.",
+      description: "Publish HTML or a canvas. Supply title for a new artifact or artifactId to append a version (required remotely). Directory entry defaults to index.html. Pass a local file or directory path; bytes are copied by Tenon into an immutable snapshot. Do not rely on localStorage in sandboxed HTML.",
       inputSchema: { type: "object", required: ["path"], additionalProperties: false,
-        properties: { path, title, entry: path, artifactId: id, projectId: text } },
+        properties: { computer, path, title, entry: path, artifactId: id, projectId: text } },
     },
     {
       name: "list_artifacts",
-      description: "Find local artifacts across projects by title or project, newest first.",
+      description: "Find artifacts across projects by title or project, newest first.",
       inputSchema: { type: "object", required: [], additionalProperties: false,
-        properties: { query: { type: "string" }, projectId: text, limit: positive } },
+        properties: { computer, query: { type: "string" }, projectId: text, limit: positive } },
     },
     {
       name: "read_artifact",
       description: "List files in a version (latest by default), or pass a path to read UTF-8 text or binary metadata.",
       inputSchema: { type: "object", required: ["artifactId"], additionalProperties: false,
-        properties: { artifactId: id, version: positive, path } },
+        properties: { computer, artifactId: id, version: positive, path } },
     },
     {
       name: "create_todos",
@@ -51,13 +52,13 @@ export const workbench: PluginManifest = {
       name: "list_todos",
       description: "List unfinished todos by default. Pass todoId for details.",
       inputSchema: { type: "object", additionalProperties: false,
-        properties: { todoId: id, projectId: id, status, cursor: text } },
+        properties: { computer, todoId: id, projectId: id, status, cursor: text } },
     },
     {
       name: "update_todo",
       description: "Edit on request. Mark completed only when actually done. Null clears a field.",
       inputSchema: { type: "object", required: ["todoId"], minProperties: 2, additionalProperties: false,
-        properties: { todoId: id, title, status, description: nullable(description), projectId: nullable(id),
+        properties: { computer, todoId: id, title, status, description: nullable(description), projectId: nullable(id),
           quadrant: nullable(quadrant), dueDate: nullable(dueDate), noteId: nullable(id) } },
     },
     {
@@ -69,44 +70,13 @@ export const workbench: PluginManifest = {
     {
       name: "list_notes",
       description: "Find notes by title or project.",
-      inputSchema: { type: "object", additionalProperties: false, properties: { query: text, projectId: id, cursor: id } },
+      inputSchema: { type: "object", additionalProperties: false, properties: { computer, query: text, projectId: id, cursor: id } },
     },
     {
       name: "read_note",
       description: "Read external reference material. Continue at nextOffset.",
       inputSchema: { type: "object", additionalProperties: false, required: ["noteId"],
-        properties: { noteId: id, offset: { type: "integer", minimum: 0 } } },
+        properties: { computer, noteId: id, offset: { type: "integer", minimum: 0 } } },
     },
   ] } },
 };
-
-const byKind: Record<string, string[]> = {
-  todo: ["list_todos", "update_todo"],
-  note: ["read_note"],
-  artifact: ["read_artifact", "publish_artifact"],
-};
-
-export function remoteKinds(refs?: ResourceReference[]) {
-  return refs?.filter(ref => ref.pluginId === workbench.id && ref.source).map(ref => ref.kind) ?? [];
-}
-
-// Run 按清单对象判断工具是否变化。同一组种类共用一份，不缓存条目和授权。
-const subsets = new Map<string, PluginManifest>();
-
-export function remoteWorkbench(kinds: string[]) {
-  const names = Object.keys(byKind).filter(kind => kinds.includes(kind)).flatMap(kind => byKind[kind]!);
-  if (!names.length) return;
-  const key = names.join(",");
-  let manifest = subsets.get(key);
-  if (!manifest) {
-    const tools = workbench.contributes.session!.tools!.filter(tool => names.includes(tool.name));
-    manifest = { ...workbench, contributes: { session: { tools } } };
-    subsets.set(key, manifest);
-  }
-  return manifest;
-}
-
-export function hasResourceTools(plugins: PluginManifest[], kinds: string[]) {
-  const tools = plugins.find(p => p.id === workbench.id)?.contributes.session?.tools;
-  return kinds.every(kind => byKind[kind]?.every(name => tools?.some(t => t.name === name)));
-}

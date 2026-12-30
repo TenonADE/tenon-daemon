@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
-  CreateTodo, DeleteTodo, ImportTodo, Request, WorkbenchSession, Session, TodoCard, TodoCompletedItem, TodosCreatedItem, TodoStatus, TodoSummary, UpdateTodo,
+  CreateTodo, DeleteTodo, ImportTodo, Request, PeerTarget, WorkbenchSession, Session, TodoCard, TodoCompletedItem, TodosCreatedItem, TodoStatus, TodoSummary, UpdateTodo,
 } from "@tenonade/protocol";
 import type { Core } from "./core.js";
-import { resourceSource, useResource } from "./remote-resources.js";
 import { fail } from "./errors.js";
 
 function project(core: Core, id: string) {
@@ -90,7 +89,7 @@ export function updateTodo(core: Core, command: UpdateTodo, request?: Request) {
   const { store } = core;
   const before = store.workbench.get(command.todoId);
   const todo = edit(core, command, before);
-  const result = { type: "TodoResult" as const, todo, ...(!request && { previousStatus: before.status }) };
+  const result = { type: "TodoResult" as const, todo, previousStatus: before.status };
   store.commitBatch([], request && { request, result }, () => store.workbench.save(todo));
   notifyTodo(core, todo);
   return result;
@@ -119,21 +118,21 @@ function card(core: Core, todo: TodoSummary, deviceId?: string): TodoCard {
     ...(p && { project: { deviceId: core.deviceId, projectId: p.id, name: Array.from(p.name).slice(0, 200).join("") } }) };
 }
 
-export async function todoTool(core: Core, session: Session, name: string, args: object, signal: AbortSignal) {
+export function listTodos(core: Core, args: object, session?: Session) {
+  const { todoId, projectId, status, cursor } = args as { todoId?: string; projectId?: string; status?: TodoStatus; cursor?: string };
+  if (todoId) return core.store.workbench.get(todoId);
+  const selected = projectId === "current" && session ? current(session) ?? null : projectId;
+  if (selected && !project(core, selected)) fail("NotFound", "Unknown project");
+  const page = core.store.workbench.list("", cursor, { projectId: selected, status });
+  return { todos: page.todos.map(({ id, title, status, projectId, quadrant, dueDate }) =>
+    ({ id, title, status, projectId, quadrant, dueDate })), nextCursor: page.nextCursor };
+}
+
+export async function todoTool(core: Core, session: Session, name: string, args: object, signal: AbortSignal,
+  source?: Pick<PeerTarget, "peerId" | "deviceId">) {
   const { store } = core;
   const sessionId = session.id;
   const resolve = (id?: string | null) => id === "current" ? current(session) ?? null : id;
-  if (name === "list_todos") {
-    const { todoId, projectId, status, cursor } = args as { todoId?: string; projectId?: string; status?: TodoStatus; cursor?: string };
-    const source = resourceSource(core, sessionId, "todo", todoId);
-    if (todoId) return source ? (await useResource(core, source, { type: "GetTodo", todoId }, signal)).todo : store.workbench.get(todoId);
-    const selected = resolve(projectId);
-    if (selected && !project(core, selected)) fail("NotFound", "Unknown project");
-    const page = store.workbench.list("", cursor, { projectId: selected, status });
-    return { todos: page.todos.map(({ id, title, status, projectId, quadrant, dueDate }) =>
-      ({ id, title, status, projectId, quadrant, dueDate })), nextCursor: page.nextCursor };
-  }
-
   const base = { id: randomUUID(), turnId: core.runs.live.get(sessionId)?.active?.turn.id, status: "completed" as const };
   let todos: TodoSummary[];
   let item: TodosCreatedItem | TodoCompletedItem | undefined;
@@ -145,15 +144,13 @@ export async function todoTool(core: Core, session: Session, name: string, args:
     item = { ...base, type: "todosCreated", todos: [first!, ...rest] };
   } else if (name === "update_todo") {
     const input = args as Omit<UpdateTodo, "type">;
-    const source = resourceSource(core, sessionId, "todo", input.todoId);
+    if (Object.keys(input).length < 2) fail("InvalidArguments", "Provide a field to update");
     const command = { ...input, type: "UpdateTodo" } as const;
     let todo: TodoSummary, previousStatus: TodoStatus;
     if (source) {
-      if (input.projectId !== undefined || input.noteId !== undefined) {
-        fail("InvalidArguments", "Cannot change projectId or noteId on a todo stored on another computer");
-      }
+      if (input.projectId === "current") fail("InvalidArguments", "Specify a remote project ID");
       validate(command);
-      const result = await useResource(core, source, command, signal);
+      const result = await core.resources!.call(source.peerId, command, signal);
       todo = result.todo;
       previousStatus = result.previousStatus!;
     } else {
