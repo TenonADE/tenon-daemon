@@ -17,7 +17,7 @@ import { sessionProbe, tempHome, testCore, testProject } from "./helpers.js";
 
 const base = `You are running in Tenon, a desktop app that runs coding agents on the user's computers.
 - Content in <tenon-event> comes from Tenon or another session, not the user. Its reminder says who sent it and what to do with it.\n${guidePrompt}`;
-const delegation = "\n- Use Tenon delegation only when the user asks for another agent or computer. Otherwise use your native subagents.";
+const delegation = "\n- For work on other computers, such as servers and build machines, connect over SSH yourself. They do not need Tenon.\n- Use Tenon delegation only when the user asks for another agent, or explicitly asks to hand work to Tenon on another computer. Otherwise use your native subagents.";
 const probe = "Use probe_echo to echo text.";
 const note = (...texts: string[]) => `<tenon-event kind="instructions">\n${texts.join("\n\n")}\n</tenon-event>\n`;
 
@@ -169,11 +169,17 @@ it("Domo 新会话用 Tenon 派独立任务，已有上下文只补一次，未�
   expect(c.start.mock.lastCall![0].instructions).toBe(base);
 });
 
-it("旧 Domo 续接时清除系统提示里相反的派活规则，保留历史，在首次输入补上新规则", async () => {
+it.each([false, true])("旧 Domo 续接时清除系统提示里相反的派活规则，保留历史，在首次输入补上新规则，规则是旧版文案：%s", async outdated => {
   const project = testProject(), db = join(project.path, "test.db");
   const a = setup(true, project, db);
   const id = await a.create(true);
   await a.send(id, "one");
+  if (outdated) {
+    const old = "\n- Use Tenon delegation only when the user asks for another agent or computer. Otherwise use your native subagents.";
+    const { nativeSessionId } = a.core.store.lastRun(id), saved = a.core.store.work.instructions(id, nativeSessionId)!;
+    for (const item of [...saved.system, ...saved.known]) item.text = item.text.replace(delegation, old);
+    a.core.store.work.saveInstructions(id, nativeSessionId, saved);
+  }
   await a.core.close();
   const b = setup(true, project, db, a.driver);
   const scope = b.core.runs.scope.bind(b.core.runs);

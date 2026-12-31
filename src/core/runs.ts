@@ -354,7 +354,7 @@ export class Runs {
     const saved = previous && this.store.work.instructions(session.id, previous.nativeSessionId);
     if (saved) {
       // 旧 Domo 的系统提示含有与派活职责冲突的普通会话规则。只替换该版本，保留其他层和原生历史。
-      const old = (item: Instruction) => item.source === "tenon" && item.name === "base" && (item.text === basePrompt(true) || item.text === basePrompt(true, false));
+      const old = (item: Instruction) => item.source === "tenon" && item.name === "base" && item.text.includes("Use Tenon delegation only when");
       if (tools === "on" && !session.topicOf && this.scope(session).coordinator && saved.system.some(old)) {
         for (const item of [...saved.system, ...saved.known]) if (old(item)) item.text = basePrompt(false, guide);
         saved.system.push({ source: "tenon", name: "domoDelegation", text: domoDelegation });
