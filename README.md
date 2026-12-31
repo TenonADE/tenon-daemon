@@ -918,7 +918,7 @@ daemon 的三处请求都经过 `src/runtime/proxy.ts` 的 `proxyFetch`，每次
 
 - 每次 `turn/start` 都显式发送 `approvalPolicy`、`approvalsReviewer` 和 `sandboxPolicy`。更新配置失败时废弃当前连接，下次提交前重新打开并核对权限。取消时按原生轮次跟踪命令，调用 `thread/backgroundTerminals/terminate` 定向结束仍可能运行的进程，限时等待，不清理整个线程。
 - 只对 `model/list` 声明了 `serviceTiers` 的模型提供 `serviceTier` 选项。省略选项沿用本机速度。显式选择时每轮用 `serviceTierForTurn` 传递，`default` 表示标准速度。Fast、Flex 的可用性和 ID 以模型目录为准，例如支持 Fast 的模型可用 `--model "$MODEL_ID" --option serviceTier=priority`。快速档可能增加用量。
-- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。每个原生会话独占一个 `codex app-server --stdio` 进程。0.179.0 的线程只能由一个进程写入，取消订阅不释放，进程退出才释放，所以续接同一线程前先等旧进程退出，否则报 `already has an active writer`。续接失败时会话保留，下一条消息重新续接。账号路由和权限、模式查询并行，整次探测限时 12 秒。探测环境与会话环境相同时，就绪进程最多空闲保留 30 秒供下一个会话使用。刷新始终重新探测，不打断现有线程。
+- 按 `codex-cli 0.177.4` 的 `codex app-server generate-ts --experimental` 绑定实现。每个原生会话独占一个 `codex app-server --stdio` 进程。本机会话通过启动参数停用依赖 Codex App 渲染的 `visualize@openai-bundled`，不改用户配置。0.179.0 的线程只能由一个进程写入，取消订阅不释放，进程退出才释放，所以续接同一线程前先等旧进程退出，否则报 `already has an active writer`。续接失败时会话保留，下一条消息重新续接。账号路由和权限、模式查询并行，整次探测限时 12 秒。探测环境与会话环境相同时，就绪进程最多空闲保留 30 秒供下一个会话使用。刷新始终重新探测，不打断现有线程。
 - macOS 上的 0.177.4 会同步注册技能目录监听。daemon 先以空环境列表建线程，再用项目目录选回默认环境。回读确认线程 ID 和工作目录后才接受输入。该版本新建的线程可能要重新打开才能发现中途新增的技能。
 - 该版本的 `thread/resume` 不能延后选择环境。续接 30 秒未返回时，daemon 用 `thread/loaded/list` 在 2 秒内核对进度。仅当目标线程已载入才继续等同一回执，最多再等 30 秒。不重复续接，仍须核对原生 ID 和权限后才发送输入。
 - 启动和续接核对实际权限，切换用 `thread/settings/update`。清空显式配置时，必要时打开无输入的临时线程读取同项目默认值。最后一个会话关闭时退出进程。
