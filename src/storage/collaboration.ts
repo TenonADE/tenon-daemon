@@ -292,6 +292,17 @@ export class CollaborationStore {
     return !!this.db.prepare(`SELECT 1 FROM items WHERE ${byUser} LIMIT 1`).get(sessionId);
   }
 
+  /** 插件开轮时只在 Turn 上标来源，第一条之后仍可能有用户插话。 */
+  lastUserMessageAt(sessionId: string) {
+    const row = this.db.prepare(`SELECT json_extract(payload, '$.startedAt') AS at FROM items
+      WHERE ${byUser} AND json_extract(payload, '$.origin') IS NULL AND json_extract(payload, '$.parentItemId') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = items.turn_id AND json_extract(t.payload, '$.origin') IS NOT NULL
+        AND items.rowid = (SELECT i.rowid FROM items i WHERE i.session_id = items.session_id AND i.turn_id = t.id
+          AND json_extract(i.payload, '$.type') = 'userMessage' ORDER BY i.rowid LIMIT 1))
+      ORDER BY rowid DESC LIMIT 1`).get(sessionId);
+    return typeof row?.at === "number" ? row.at : undefined;
+  }
+
   /** 用户在这个会话里亲自 @ 过的搭档 ID，按搭档派活的授权只认它。 */
   mentionedPartners(sessionId: string) {
     return this.db.prepare(`SELECT DISTINCT json_extract(p.value, '$.id') AS partner FROM items, json_each(payload, '$.partners') p

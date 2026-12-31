@@ -106,9 +106,12 @@ it("选了自动档也沿用 A 的联网设置", async () => {
 it("额外技能目录只列 A 项目启用的技能，保留项目说明", async () => {
   const f = fixture();
   f.marker("skills");
-  expect(await f.driver.listRemoteCommands!(f.a, signal, vi.fn())).toEqual([
+  const query = () => f.driver.listHostedCommands!([], signal);
+  expect(await f.driver.listRemoteCommands!(f.a, signal, query)).toEqual([
+    { source: "runtime", name: "compact", text: "/compact" },
     { source: "skill", name: "apple", text: "$apple", description: "test" },
   ]);
+  expect(await f.driver.listRemoteCommands!(undefined, signal, async () => [])).toEqual([]);
   await f.open();
   const text = f.requests("thread/start")[0].config.developer_instructions;
   expect(text).toMatch(/^A\n/);

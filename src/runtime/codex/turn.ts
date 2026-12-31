@@ -41,6 +41,8 @@ function steerError(error: unknown): never {
 
 export class CodexTurn {
   private readonly started: Promise<string>;
+  private readonly reviewing: boolean;
+  private compactStart?: PromiseWithResolvers<Fields>;
   private readonly receipts = new Map<string, PromiseWithResolvers<boolean> & { threadId: string }>();
   private readonly answers = new Map<string, { lane: CodexItems; delivery: Promise<RuntimeEvent> }>();
   private readonly root = new CodexItems();
@@ -72,27 +74,60 @@ export class CodexTurn {
     private host?: RemoteHost,
   ) {
     this.children = new Children(server, threadId);
+    // review/start 不能指定远程执行环境。
+    this.reviewing = !continuation && !host && /^\/review(?:\s|$)/.test(turn.text);
     this.started = continuation ? Promise.resolve(continuation) : untilAbort(this.start(options), this.deadline.signal);
   }
 
   private async start(options: Fields) {
     await this.commands.drain();
-    const content = await input(this.turn.text, this.turn.images, this.host);
+    const { text, images } = this.turn;
+    const compact = /^\/compact(?:\s|$)/.test(text);
+    if (compact && (text.trimEnd() !== "/compact" || images?.length)) {
+      throw new Error("Codex /compact does not accept instructions or attachments. Send /compact on its own.");
+    }
+    if (this.reviewing && images?.length) throw new Error("Codex /review does not accept images.");
+    const content = compact || this.reviewing ? undefined : await input(text, images, this.host);
     if (this.deadline.requested) throw new Error("Codex turn cancelled before start");
     this.timing.start();
-    const result = await this.server.request("turn/start", {
-      threadId: this.threadId, clientUserMessageId: this.turn.id, input: content, ...options,
-    }).catch(error => {
+    const threadId = this.threadId;
+    try {
+      let result: Fields;
+      if (compact) {
+        // 压缩的应答只有 {}。启动通知可能先于应答到达，两者都收到才确认原生轮次。
+        this.compactStart = Promise.withResolvers<Fields>();
+        [result] = await Promise.all([
+          untilAbort(this.compactStart.promise, AbortSignal.timeout(30_000)),
+          this.server.request("thread/compact/start", { threadId }),
+        ]);
+      } else if (this.reviewing) {
+        const instructions = text.slice("/review".length).trim();
+        const target = instructions ? { type: "custom", instructions } : { type: "uncommittedChanges" };
+        result = await this.server.request("review/start", { threadId, target, delivery: "inline" });
+      } else {
+        result = await this.server.request("turn/start", { threadId, clientUserMessageId: this.turn.id, input: content, ...options });
+      }
+      const turnId = idOf(fields(result.turn).id);
+      this.callbacks.inputAccepted?.(true);
+      return turnId;
+    } catch (error) {
       // 只认 app-server 返回的 RPC 错误。超时或缺少回包不能证明拒收。
-      if (error.cause instanceof Error && typeof object(error.cause.cause).code === "number") this.callbacks.inputAccepted?.(false);
+      if (error instanceof Error && error.cause instanceof Error && typeof object(error.cause.cause).code === "number") this.callbacks.inputAccepted?.(false);
+      else if (compact) this.retire();
       throw error;
-    });
-    const turnId = idOf(fields(result.turn).id);
-    this.callbacks.inputAccepted?.(true);
-    return turnId;
+    } finally {
+      this.compactStart = undefined;
+    }
   }
 
   receive(message: Incoming | Error) {
+    if (this.compactStart) {
+      if (message instanceof Error) this.compactStart.reject(message);
+      else if (message.params.threadId === this.threadId) {
+        if (message.method === "turn/started") this.compactStart.resolve(message.params);
+        if (message.method === "thread/closed") this.compactStart.reject(new Error("Codex thread closed"));
+      }
+    }
     if (this.ended) this.late.push(message);
     else this.controller.enqueue(message);
   }
@@ -339,6 +374,8 @@ export class CodexTurn {
         }
         if (method === "item/started" || method === "item/completed") {
           const item = fields(params.item);
+          // 原生审查可能单独开一条没有终稿的空消息。有正文时由增量或终稿创建条目。
+          if (this.reviewing && !child && method === "item/started" && item.type === "agentMessage" && !item.text) continue;
           // 0.179 需审批的命令只发一次 agent 启动通知，没有 processId。完成时仍按条目 ID 配对。
           if (!child && item.type === "commandExecution") {
             if (method === "item/completed") this.terminals.delete(idOf(item.id));

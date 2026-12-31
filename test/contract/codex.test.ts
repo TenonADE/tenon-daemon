@@ -1455,15 +1455,65 @@ it("Codex 新建和续接都带说明，保留用户自己的 developer_instruct
     Array(3).fill({ cwd: f.input.project.path, includeLayers: false }));
 });
 
-it("列出已启用的技能，同名时带上路径", async () => {
+it("列出 Codex 原生命令和启用的技能，同名技能带上路径", async () => {
   const f = fixture();
   expect(await f.driver.listCommands!("/work", f.input.signal)).toEqual([
+    { source: "runtime", name: "compact", text: "/compact" },
+    { source: "runtime", name: "review", text: "/review", argumentHint: "[instructions]" },
     { source: "skill", name: "docs", text: "$docs", description: "Write docs" },
     { source: "skill", name: "same", text: "[$same](/a/same/SKILL.md)", description: "Repo" },
     { source: "skill", name: "same", text: "[$same](/b/same/SKILL.md)", description: "User" },
   ]);
   expect(f.requests("skills/list")[0]!.params).toEqual({ cwds: ["/work"] });
   expect(f.requests("thread/start")).toEqual([]);
+});
+
+it("Codex 原生压缩可中断，参数和附件不会被丢弃或当成普通消息发给模型", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const threadId = session.nativeSessionId;
+  const accepted = vi.fn();
+  const { turn, events } = run(session, "/compact ", { inputAccepted: accepted });
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledWith(true));
+  expect(f.requests("thread/compact/start").map(r => r.params)).toEqual([{ threadId }]);
+  await session.cancelTurn(turn.id, f.input.signal);
+  expect((await events).at(-1)).toMatchObject({ type: "TurnEnded", status: "cancelled" });
+  expect(f.requests("turn/interrupt")[0]?.params).toEqual({ threadId, turnId: "compact-turn" });
+  expect((await run(session, "/compact keep names").events).at(-1)).toMatchObject({ status: "failed" });
+  expect((await run(session, "/compact", {}, [{ path: "/photo.png", mimeType: "image/png" }]).events).at(-1)).toMatchObject({ status: "failed" });
+  expect(f.requests("thread/compact/start")).toHaveLength(1);
+  expect(f.requests("turn/start")).toHaveLength(0);
+  expect((await run(session, "/compact-notes").events).at(-1)).toMatchObject({ status: "completed", finalText: "/compact-notes" });
+});
+
+it("Codex 拒绝压缩时结束本轮，不重发成聊天消息，下一轮可继续", async () => {
+  const f = fixture();
+  const session = await f.driver.resumeSession!(f.input, "refuse-compact");
+  onTestFinished(() => session.close());
+  const accepted = vi.fn();
+  const events = await run(session, "/compact", { inputAccepted: accepted }).events;
+  expect(events.at(-1)).toMatchObject({ status: "failed", reason: expect.stringContaining("Compact refused") });
+  expect(accepted).toHaveBeenCalledWith(false);
+  expect(f.requests("turn/start")).toHaveLength(0);
+  expect((await run(session, "正常消息").events).at(-1)).toMatchObject({ status: "completed" });
+});
+
+it("Codex /review 在当前线程审查未提交改动或自定义要求", async () => {
+  const f = fixture();
+  const session = await f.driver.startSession(f.input);
+  onTestFinished(() => session.close());
+  const threadId = session.nativeSessionId;
+  for (const text of ["/review", "/review 检查导入"]) {
+    const events = await run(session, text).events;
+    expect(events.at(-1)).toMatchObject({ status: "completed", finalText: "Review complete" });
+    expect(events.filter(e => e.type === "ItemAdded" && e.item.type === "agentMessage")).toHaveLength(1);
+  }
+  expect(f.requests("review/start").map(r => r.params)).toEqual([
+    { threadId, delivery: "inline", target: { type: "uncommittedChanges" } },
+    { threadId, delivery: "inline", target: { type: "custom", instructions: "检查导入" } },
+  ]);
+  expect(f.requests("turn/start")).toHaveLength(0);
 });
 
 it("会话开着时切换工具，先等旧进程释放线程再续接", async () => {

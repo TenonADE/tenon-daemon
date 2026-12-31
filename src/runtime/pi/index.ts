@@ -23,6 +23,7 @@ import { projectSkills } from "./skills.js";
 import { serveHost } from "./remote.js";
 
 const extension = (name: string) => ["--extension", fileURLToPath(new URL(`./${name}.js`, import.meta.url))];
+const compact = { source: "runtime", name: "compact", text: "/compact", argumentHint: "[instructions]" } as const;
 
 /** 远程会话记录的目录，也是 Pi 的工作目录。Pi 续接时要求记录里的工作目录还在，占位目录会随 Run 删除，不能用。 */
 const remoteSessions = () => join(agentDir(), "sessions", "--tenon-remote--");
@@ -170,23 +171,25 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
       try {
         const { commands } = await untilAbort(rpc.request("get_commands", {}, 30_000), signal);
         // 扩展命令大多依赖终端界面，RPC 也不说明哪些能用，只列会展开成消息的技能和模板。
-        return (commands as { name: string; description?: string; source: string }[])
-          .filter(command => command.source === "skill" || command.source === "prompt")
+        const skills = (commands as { name: string; description?: string; source: string }[])
+          .filter(command => (command.source === "skill" || command.source === "prompt") && command.name !== compact.name)
           .map(({ name, description }) => ({ source: "skill" as const, name, text: "/" + name, description }));
+        return [compact, ...skills];
       } finally {
         await rpc.close();
       }
     },
     async listRemoteCommands(cwd, signal, query) {
-      if (!cwd) return [];
+      if (!cwd) return query([]);
       const { entries } = await projectSkills(cwd, async (rules, skillDirs) => ({ files: await projectFiles(cwd, { rules, skillDirs }, signal) }));
       const headers = entries.flatMap(({ path, text }) => {
         const header = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").match(/^---\n[^]*?\n---/)?.[0];
         return header ? [{ name: basename(dirname(path)), header }] : [];
       });
-      return headers.length ? query(headers) : [];
+      return query(headers);
     },
     async listHostedCommands(skills, signal) {
+      if (!skills.length) return [compact];
       const cwd = await mkdtemp(join(tmpdir(), "tenon-pi-"));
       let rpc: Stdio | undefined;
       try {
@@ -201,9 +204,9 @@ export function createPiDriver(command = "pi", launch?: Launch): RuntimeDriver {
         });
         rpc.disconnected = () => listed.reject(new Error("Pi failed to list skills"));
         const commands = await untilAbort(listed.promise, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
-        return commands.filter(({ name }) => /^\S+$/.test(name)).map(({ name, description }) => ({
-          source: "skill", name: "skill:" + name, text: "/skill:" + name, description,
-        }));
+        return [compact, ...commands.filter(({ name }) => /^\S+$/.test(name)).map(({ name, description }) => ({
+          source: "skill" as const, name: "skill:" + name, text: "/skill:" + name, description,
+        }))];
       } finally {
         await rpc?.close();
         await rm(cwd, { recursive: true, force: true });
@@ -247,6 +250,7 @@ class PiSession implements RuntimeSession {
   private leaf?: string;
   private readonly next = new Continuations<Fields>();
   private settled = false;
+  private compacting = false;
   onBackgroundChange?: () => void;
 
   get backgroundTasks() { return this.children?.backgroundTasks; }
@@ -267,7 +271,7 @@ class PiSession implements RuntimeSession {
       if (this.next.pending) this.next.pending.frames.push(frame);
       else if (this.active && !this.settled) this.active.push(frame);
       else idle(frame);
-      if (frame.type === "agent_settled") this.settled = true;
+      if (frame.type === "agent_settled" || this.compacting && frame.type === "compaction_end") this.settled = true;
     };
     rpc.disconnected = error => {
       this.next.close();
@@ -331,13 +335,19 @@ class PiSession implements RuntimeSession {
     const active = this.active = new TurnInbox(turn.id);
     const items = new PiItems(this.cwd, this.usage, this.settings.limit);
     const next = this.next.take(turn.continues);
+    this.compacting = !next && /^\/compact(?:\s|$)/.test(turn.text);
     let initial = !turn.continues;
     let failure: string | undefined;
     try {
+      if (!next) this.settled = false;
       if (next) {
         for (const frame of next.frames) active.push(frame);
+      } else if (this.compacting) {
+        if (turn.images?.length) throw new Error("Pi /compact does not accept images.");
+        // 手动压缩只有 compaction_start/end 和 RPC 回执，没有 agent_settled。
+        const customInstructions = turn.text.slice(compact.text.length).trim() || undefined;
+        void this.rpc.request("compact", { customInstructions }, 0).then(() => active.push({ type: "agent_settled" }), active.push);
       } else {
-        this.settled = false;
         const images = await this.images(turn.images, active.interrupt.signal);
         active.interrupt.signal.throwIfAborted();
         void this.rpc.request("prompt", { message: turn.text, images }, 0).then(result => {
@@ -351,6 +361,11 @@ class PiSession implements RuntimeSession {
           if (initial && response.command === "prompt" && response.success === false) callbacks.inputAccepted?.(false);
           throw frame;
         }
+        if (this.compacting && frame.type === "compaction_start") {
+          callbacks.inputAccepted?.(true);
+          initial = false;
+        }
+        if (this.compacting && frame.type === "compaction_end" && frame.aborted) active.interrupt.abort();
         if (frame.type === "agent_settled") {
           if (frame.aborted || items.aborted) active.interrupt.abort();
           failure = items.failure;
@@ -384,6 +399,7 @@ class PiSession implements RuntimeSession {
       active.stop();
       await this.cancelling;
       this.cancelling = undefined;
+      this.compacting = false;
       this.active = undefined;
       for (const message of this.pending) message.receipt.resolve(false);
       this.pending.clear();
@@ -409,6 +425,8 @@ class PiSession implements RuntimeSession {
 
   async steerTurn(turnId: string, text: string, signal: AbortSignal, images?: RuntimeImage[], queued?: () => void) {
     signal.throwIfAborted();
+    // 手动压缩不消费 steer 队列，让客户端留到下一轮再发。
+    if (this.compacting) fail("SessionBusy", "Cannot steer a compact turn");
     const encoded = await this.images(images, signal);
     if (this.current(turnId).cancelled) fail("TurnNotActive", "Pi turn is stopping");
     const message = { text, receipt: Promise.withResolvers<boolean>() };

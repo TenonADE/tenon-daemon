@@ -24,6 +24,10 @@ import { externalSessions, externalTurns } from "./external.js";
 type SkillsList = { skills: { name: string; description: string; shortDescription?: string | null; path: string; enabled: boolean;
   interface?: { shortDescription?: string | null } | null }[] }[];
 
+// skills/list 不含由 app-server 单独启动的命令。
+const compact = { source: "runtime", name: "compact", text: "/compact" } as const;
+const review = { source: "runtime", name: "review", text: "/review", argumentHint: "[instructions]" } as const;
+
 interface Options {
   binary?: string;
   launch?: (env?: NodeJS.ProcessEnv, cwd?: string) => ChildProcessWithoutNullStreams;
@@ -130,11 +134,11 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
         await untilAbort(server.ready, signal);
         const result = await untilAbort(server.request("skills/list", { cwds: [cwd] }), signal);
         const skills = (result.data as SkillsList).flatMap(entry => entry.skills).filter(skill => skill.enabled);
-        return skills.map(({ name, description, shortDescription, interface: ui, path }) => ({
+        return [compact, review, ...skills.map(({ name, description, shortDescription, interface: ui, path }) => ({
           source: "skill" as const, name, description: ui?.shortDescription ?? shortDescription ?? description,
           // 同名技能只写名字时 Codex 都不会加载，须带上路径。
           text: skills.filter(skill => skill.name === name).length > 1 ? `[$${name}](${path})` : "$" + name,
-        }));
+        }))];
       } finally {
         await server.close();
       }
@@ -144,9 +148,12 @@ export function createCodexDriver(options: Options = {}): RuntimeDriver {
       return session && register(session);
     },
     hostProgram: codexProgram(options.binary),
-    async listRemoteCommands(cwd, signal) {
-      return cwd ? remoteCommands(options.binary ?? "codex", cwd, signal) : [];
+    async listRemoteCommands(cwd, signal, query) {
+      // 让实际运行 Codex 的电脑报告它支持的命令，技能仍只取项目所在电脑的。
+      const [commands, skills] = await Promise.all([query([]), cwd ? remoteCommands(options.binary ?? "codex", cwd, signal) : []]);
+      return [...commands, ...skills];
     },
+    async listHostedCommands() { return [compact]; },
     async openRemote(input, host, threadId) {
       if (threadId) await sessions.get(threadId)?.close();
       const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);

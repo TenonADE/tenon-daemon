@@ -51,7 +51,10 @@ function turn(threadId, text, id) {
   // 刻意混入之前轮次和其他 thread 的通知，且在 RPC 返回前发送消息。
   notify("item/agentMessage/delta", { itemId: "other", delta: "stale", turnId: "stale" });
   notify("item/agentMessage/delta", { itemId: "other", delta: "foreign", threadId: "foreign" });
-  delta(text);
+  if (text === "Review complete") {
+    // Codex 0.180 的原生审查先启动一条空消息，正式结论另用一个 ID。
+    item("started", { type: "agentMessage", id: "placeholder", text: "" });
+  } else delta(text);
   if (text === "approval") {
     ask("item/commandExecution/requestApproval", { command: "touch marker", reason: "Create marker" });
   }
@@ -366,6 +369,15 @@ function receive(frame) {
       return reply({ thread: { id: p.threadId === "changed" ? "another" : p.threadId }, ...settings });
     case "thread/unsubscribe":
       return reply({ status: "unsubscribed" });
+    case "thread/compact/start": {
+      if (p.threadId === "refuse-compact") return fail("Compact refused");
+      const threadId = p.threadId, turnId = "compact-turn";
+      turns.set(threadId, { turnId, end: status => send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status } } }) });
+      send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+      return reply({});
+    }
+    case "review/start":
+      return turn(p.threadId, "Review complete", id);
     case "turn/start":
       if (p.input[0].text.endsWith("\n\nreject-start")) return fail("turn refused");
       if (p.input[0].text.endsWith("\n\nfail-after-start")) {

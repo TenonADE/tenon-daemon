@@ -1301,9 +1301,38 @@ it("agy 首条输入在原生记录里被截短时仍能确认插话", async () 
   expect(await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "log-only" })).toEqual({ type: "Ok" });
 });
 
+it("Pi 手动压缩走 compact RPC，保留附加要求，失败后仍能发消息", async () => {
+  const f = fixture("pi");
+  const session = await f.open();
+  await run(session, "先讨论方案").finished;
+  expect(await run(session, "/compact 保留进度\n尤其是测试结果").finished).toMatchObject([
+    { type: "ItemAdded", item: { type: "compaction", status: "running" } },
+    { type: "ItemUpdated", item: { type: "compaction", status: "completed", summary: "Summary", afterTokens: 30 } },
+    { type: "TurnEnded", status: "completed" },
+  ]);
+  expect((await run(session, "/compact ").finished).at(-1)).toMatchObject({ status: "completed" });
+  expect((await run(session, "/compact fail").finished).at(-1)).toMatchObject({ status: "failed", reason: expect.stringContaining("Nothing to compact") });
+  expect(f.sent("compact").map(frame => frame.customInstructions)).toEqual(["保留进度\n尤其是测试结果", undefined, "fail"]);
+  expect((await run(session, "/compact-notes").finished).at(-1)).toMatchObject({ status: "completed" });
+  expect(f.sent("prompt")).toMatchObject([{ message: "先讨论方案" }, { message: "/compact-notes" }]);
+});
+
+it("Pi 手动压缩时插话退回排队，取消后可以继续发送", async () => {
+  const f = fixture("pi");
+  const session = await f.open();
+  const turn = run(session, "/compact wait");
+  await vi.waitFor(() => expect(f.sent("compact")).toHaveLength(1));
+  await expect(session.steerTurn!(turn.id, "more", turn.signal)).rejects.toMatchObject({ detail: { code: "SessionBusy" } });
+  expect(f.sent("steer")).toHaveLength(0);
+  await session.cancelTurn(turn.id, turn.signal);
+  expect((await turn.finished).at(-1)).toMatchObject({ status: "cancelled" });
+  expect((await run(session, "more").finished).at(-1)).toMatchObject({ status: "completed", finalText: "more" });
+});
+
 it("只列非终端环境可用的命令，不发送消息", async () => {
   const pi = fixture("pi");
   expect(await pi.driver.listCommands!(pi.input.project.path, pi.input.signal)).toEqual([
+    { source: "runtime", name: "compact", text: "/compact", argumentHint: "[instructions]" },
     { source: "skill", name: "skill:docs", text: "/skill:docs", description: "Write docs" },
     { source: "skill", name: "review", text: "/review" },
   ]);

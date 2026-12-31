@@ -4,6 +4,7 @@ import { taskText } from "./task.ts";
 const model = { id: "a", name: "A", provider: "one", reasoning: true, contextWindow: 8000 };
 const models = [model, { id: "b", name: "B", provider: "two", reasoning: true, thinkingLevelMap: { low: null, max: "max" } }];
 const state = { sessionId: "native", model, thinkingLevel: "medium" };
+let compactId;
 if (process.argv[2] === "pi-fork" || process.argv[2] === "pi-children") state.sessionFile = process.cwd() + "/session.jsonl";
 const send = event => process.stdout.write(JSON.stringify(event) + "\n");
 const start = () => send({ type: "message_start", message: { role: "assistant" } });
@@ -70,6 +71,17 @@ for await (const frame of frames(process.stdin)) {
   } else if (type === "set_thinking_level") {
     state.thinkingLevel = frame.level;
     reply();
+  } else if (type === "compact") {
+    send({ type: "compaction_start", reason: "manual" });
+    if (frame.customInstructions === "wait") compactId = id;
+    else if (frame.customInstructions === "fail") {
+      send({ type: "compaction_end", reason: "manual", errorMessage: "Nothing to compact" });
+      send({ type: "response", id, command: type, success: false, error: "Nothing to compact" });
+    } else {
+      const result = { summary: "Summary", tokensBefore: 100, estimatedTokensAfter: 30 };
+      send({ type: "compaction_end", reason: "manual", result });
+      reply(result);
+    }
   } else if (type === "prompt") {
     if (process.argv[2] === "receipt-rejected" && message.startsWith('<tenon-event kind="receipt"')) {
       send({ type: "response", id, command: type, success: false, error: "No model selected" });
@@ -158,7 +170,11 @@ for await (const frame of frames(process.stdin)) {
   }
   else if (type === "abort") {
     if (process.argv[2] === "hung") continue;
-    finish("stopped", true);
+    if (compactId) {
+      send({ type: "compaction_end", reason: "manual", aborted: true });
+      send({ type: "response", id: compactId, command: "compact", success: false, error: "Compaction aborted" });
+      compactId = undefined;
+    } else finish("stopped", true);
     reply();
   }
 }

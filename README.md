@@ -321,16 +321,16 @@ Codex 用空的 `CODEX_HOME` 启动一次不发请求的 app-server，初始化�
 
 - `tenon`：`new`、`handoff`、`stop`，由客户端执行，没有 `text`。
 - `plugin`：已启用插件在清单 `contributes.commands` 里声明的用户命令，写作 `/<插件 ID>:<命令名>`。发送时 daemon 把它换成清单里的 `prompt`，后面的参数另起一段。历史保留用户输入的原文，不常驻注入。所有内置 Runtime 都能用。
-- `runtime` 和 `skill`：Runtime 自己的命令和用户技能，`text` 是原生写法，原样发给 Runtime。
+- `runtime` 和 `skill`：Runtime 自己的命令和用户技能。`text` 是填入输入框的原生写法，驱动按命令选择原生接口。
 
 | Runtime | 来源 |
 | --- | --- |
 | Claude | SDK 初始化结果的 `commands`。自带命令只保留 `compact`、`context`、`usage`、`init`、`code-review`、`security-review`、`simplify`，其余要在终端里用 |
-| Codex | app-server `skills/list`，写作 `$name`，同名技能带路径。终端里的 `/` 命令没有对应接口，不列出 |
-| Pi | RPC `get_commands` 里的技能和提示词模板。扩展命令可能需要终端界面，不列出 |
+| Codex | `/compact` 用 `thread/compact/start` 压缩当前线程，只能单独发送。回复为空，轮次 ID 取自 `turn/started`。本机 `/review` 用 `review/start` 审查未提交的改动，带参数时按指定要求审查。技能由 `skills/list` 列出，写作 `$name`，同名技能带路径 |
+| Pi | `/compact` 调用 `compact` RPC，后面的文字作为 `customInstructions`。技能和提示词模板来自 `get_commands`。扩展命令可能需要终端界面，不列出 |
 | agy、Grok、Cursor | 已打开会话收到的 ACP `available_commands_update`，去掉只对终端有意义的命令。协议不区分自带命令和技能，都归在 `runtime` |
 
-列举不发消息，不产生模型调用。Claude、Codex 和 Pi 要启动一次 Runtime，同一 Runtime 和目录的结果复用 60 秒。agy、Grok 和 Cursor 通过会话推送命令，为了不留下空会话，只读同一目录里已打开会话的清单，没有时只列前两种。10 秒内没有结果或失败时返回其余命令，并标 `incomplete`。远端会话的 Runtime 在另一台电脑上，只列前两种。
+列举不发消息，不产生模型调用。Claude、Codex 和 Pi 要启动一次 Runtime，同一 Runtime 和目录的结果复用 60 秒。agy、Grok 和 Cursor 通过会话推送命令，为了不留下空会话，只读同一目录里已打开会话的清单，没有时只列前两种。10 秒内没有结果或失败时返回其余命令，并标 `incomplete`。远程执行时按实际运行 Agent 的电脑报告的能力列命令，项目技能来自项目所在的电脑。Codex 的 `review/start` 无法指定远端环境，因此远程执行时只提供原生压缩和项目技能。
 
 ## MCP 表单与链接
 
@@ -637,7 +637,7 @@ tenon instructions set --base off
 
 `tenon session rename "$SESSION_ID" "新名字"`、`pin`、`unpin`、`archive`、`unarchive` 整理会话列表。归档把会话和它在本机的下级从列表收起，并退出它们空闲的原生进程，再发消息时按原生 ID 续接。历史、引用和回执不受影响，`session list --archived` 列出全部。自身或下级仍有活动时拒绝归档，重新开始一轮会自动恢复。若只剩原生后台命令或 Codex、Grok 的后台子任务，返回 `BackgroundRunning`。客户端经用户确认后可用 `UpdateSession { archived: true, stopBackground: true }` 停止后台工作再归档。移除项目仍会被运行中的命令或子任务阻止。
 
-本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、结束事件序号、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，总管的摘要还带一句短文字，依次取要用户决定的事、正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
+本机和已配对的用户客户端协商 `sessionActivity` 后，`ListSessions` 的结果带每个会话的活动摘要（最近一轮状态、结束事件序号、等用户处理的条目数、最近活动时间），订阅后只推有变化的会话。同时协商 `sessionOrganization` 时，Domo 主对话的 `lastUserMessageAt` 取自最近的用户消息，包含插话，排除插件唤醒和会话来信。摘要还带一句短文字，依次取要用户决定的事、正在做什么、最近的回复或出错原因，只有文字变化时每个会话每秒最多推一次。摘要直接查 SQLite，不读整段历史。CLI、MCP 和委派连接不使用。规则见[协议说明](../protocol/docs/v4.md#活动摘要)。
 
 本机、直连和完整中继的用户客户端还可协商 `sessionOverview`。摘要补充未结束的委派、当前原生会话的主线请求时间、模型和缓存时长。`ActivityUpdated.notices` 只在发生新待办、完成或失败时带事件位置，客户端追平正文后再核对是否通知。列表重读不重放通知。摘要不推进正文游标，基础中继和旧端保持原有字段和权限。
 
@@ -964,7 +964,7 @@ Grok 1.0.116 在新建和续接时通过 `_meta.autoMode` 与 `_meta.yoloMode` �
 
 使用 `pi --mode rpc`，每个会话一个进程。模型 ID 是 `provider/id`，`thinking` 可选值来自该模型的推理能力。通过 `set_model` 和 `set_thinking_level` 切换并用 `get_state` 复核。Pi 1.10 在整轮结束时记住 `get_entries.leafId`。分叉从独立进程沿当前分支核对边界，下一条是用户消息时以它的 ID 调用 `fork`，位于末尾时调用 `clone`。核对新 ID 和截止点，找不到精确边界时回放。续接用 `--session <id>`，不使用会自动新建缺失记录的 `--session-id`。
 
-Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束本轮，避免重试时提前收尾。
+Pi 1.10.0 的工具按进程权限执行，只声明 `full-access`。`--approve` 仅控制项目资源信任。Tenon 不安装或加载审批扩展，用户已有扩展的原生 UI 表单作为问答处理。`steer` 的排队回执不代表送达，等待本轮匹配的用户消息。中断先 `clear_queue` 再 `abort`。原生 `message_end` 校正增量，`compaction_start/end` 投影压缩条目，`agent_settled` 结束普通轮次，避免重试时提前收尾。手动压缩以 `compact` RPC 的回执结束，期间的插话交回客户端排队。
 
 Pi 1.11.0 在入队前明确拒绝扩展斜杠命令时，Tenon 返回 `SessionBusy`，桌面端可转为排队。输入处理器已消费的 `handled` 不自动重发，模型没收到这次插话，随附的引用也从当轮撤回。
 
