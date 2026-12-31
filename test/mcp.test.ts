@@ -813,11 +813,30 @@ it("协作关闭时 @ 的会话只能当轮读原文，不能发消息", async (
   expect(read.messages).toMatchObject([{ role: "user", text: "选择哪一项？" }, { role: "assistant", text: "选择哪一项？" }]);
   expect(await mcp.call(tool, { sessionId: other.id }, true)).toMatchObject({ code: "PermissionDenied" });
   expect(await mcp.call("send_message", { sessionId: id, text: "按第二项继续" }, true)).toMatchObject({ code: "PermissionDenied" });
-  expect((await client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({ references: [id], text: "wait" });
+  await client.request({ type: "UpdateSession", sessionId: id, title: "配置已改名" });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items[0]).toMatchObject({
+    references: [id], referenceTitles: { [id]: "配置确认" }, text: "wait",
+  });
   await client.request({ type: "SteerTurn", sessionId, turnId: active.id, text: "done" });
   await vi.waitFor(async () => expect((await client.request({ type: "GetSnapshot", sessionId })).items).toHaveLength(3));
   expect(await mcp.call(tool, { sessionId: id }, true)).toMatchObject({ code: "PermissionDenied" });
   expect((await client.request({ type: "GetDelegationTree", sessionId })).delegations).toEqual([]);
+});
+
+it("排队期间或发送后改名，模型和消息都保留选中的标题，引用按 ID 回读", async () => {
+  const { client, sessionId, driver, create } = await fixture();
+  const { id } = await create();
+  await client.request({ type: "UpdateSession", sessionId: id, title: "标题 B" });
+  const text = "把 @标题 A 改成 @标题 B";
+  const ref = { references: [id] as [string], referenceTitles: { [id]: "标题 A" } };
+  await client.request({ type: "SendTurn", sessionId, text, ...ref });
+  await vi.waitFor(() => expect(driver.turns).toHaveLength(1));
+  const input = driver.turns[0]!.text;
+  expect(input).toContain(`<tenon-event kind="references"`);
+  expect(input.endsWith(`\n[{"id":"${id}","title":"标题 A"}]\n</tenon-event>\n\n${text}`)).toBe(true);
+  await client.request({ type: "UpdateSession", sessionId: id, title: "标题 C" });
+  const snapshot = await client.request({ type: "GetSnapshot", sessionId });
+  expect(snapshot.items[0]).toMatchObject({ type: "userMessage", text, ...ref });
 });
 
 it("引导时 @ 的会话当轮可读，送达后能一直发消息，明确没送达时撤回授权", async () => {
@@ -834,11 +853,14 @@ it("引导时 @ 的会话当轮可读，送达后能一直发消息，明确没�
   const mention = (id: string) => client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "参考", references: [id] });
   await mention(old.id);
   const text = steer.mock.lastCall![1] as string;
-  expect(text).toMatch(/^参考\n\n<tenon-event kind="references" reminder="[^"]*read_session\.[^"]*send_message/);
+  expect(text).toMatch(/^<tenon-event kind="references" reminder="[^"]*read_session\.[^"]*send_message/);
+  expect(text.endsWith("</tenon-event>\n\n参考")).toBe(true);
   expect(text).toContain(old.id);
   expect(text).toContain("read_session");
   expect(text).not.toContain("选择哪一项");
-  expect((await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)).toMatchObject({ type: "userMessage", text: "参考", references: [old.id] });
+  expect((await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)).toMatchObject({
+    type: "userMessage", text: "参考", references: [old.id], referenceTitles: { [old.id]: "配置确认" },
+  });
   const page = await mcp.call("read_session", { sessionId: old.id });
   expect(page).toMatchObject({ messages: [{ role: "user", text: "选择哪一项？" }, { role: "assistant" }] });
   expect(page).not.toHaveProperty("readOnly");

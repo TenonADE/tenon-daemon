@@ -202,7 +202,8 @@ it("SendTurn 和 OpenTopic 首条消息保留通用资源引用，只把元信�
     { pluginId: "workbench", kind: "artifact", id: "art_demo", title: "Example" },
     { pluginId: "notes", kind: "note", id: "note_1", title: "Notes" },
   ];
-  const message = { text: "Look", resourceReferences };
+  const { id: ref } = await create();
+  const message = { text: "Look @标题 A\n下一行", resourceReferences, references: [ref] as [string], referenceTitles: { [ref]: "标题 A" } };
   const { id } = await create();
   await client.request({ type: "SendTurn", sessionId: id, ...message });
   const topic = await client.request({ type: "OpenTopic", sessionId: main.id, message });
@@ -212,7 +213,9 @@ it("SendTurn 和 OpenTopic 首条消息保留通用资源引用，只把元信�
   }
   await vi.waitFor(() => expect(driver.turns).toHaveLength(2));
   for (const { text } of driver.turns) {
-    expect(text).toContain('Look\n\n<tenon-event kind="resources"');
+    expect(text).toContain('<tenon-event kind="references"');
+    expect(text).toContain('"title":"标题 A"}]\n</tenon-event>\n\n<tenon-event kind="resources"');
+    expect(text.split(message.text)).toEqual([expect.stringMatching(/<\/tenon-event>\n\n$/), ""]);
     expect(text).toContain("read_artifact");
     expect(text).toContain('"artifactId":"art_demo"');
     expect(text).toContain('"title":"Example"');

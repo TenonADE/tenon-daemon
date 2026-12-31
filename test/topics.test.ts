@@ -20,13 +20,9 @@ import { launch, subscribe } from "./socket.js";
 const error = (code: string, message?: string) => ({ detail: { type: "CommandError", code, ...(message && { message }) } });
 const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10, timeout: 4000 });
 
-const withoutNote = (text: string) => text.replace(/\n\n<tenon-event kind="ledger"[^]*?<\/tenon-event>/, "");
-
 class TopicRuntime extends FakeRuntime {
   readonly opened: OpenSession[] = [];
   readonly steered: string[] = [];
-  /** 交给原生端的完整输入。FakeRuntime 按整句触发行为，只收到去掉记账提醒的部分。 */
-  readonly sent: string[] = [];
   native!: Awaited<ReturnType<FakeRuntime["startSession"]>>;
   steerError?: Error;
   /** 每轮报告的用量，默认用 FakeRuntime 的。 */
@@ -63,13 +59,11 @@ class TopicRuntime extends FakeRuntime {
     session.steerTurn = async (id, text) => {
       if (this.steerError) throw this.steerError;
       this.steered.push(text);
-      await steer(id, withoutNote(text));
+      await steer(id, text);
     };
     const wake = () => this.wake;
     const usage = () => this.usage;
-    const { sent } = this;
     session.sendTurn = async function* (turn, callbacks) {
-      sent.push(turn.text);
       const gate = wake();
       if (gate && /kind="topic(_result)?"/.test(turn.text)) {
         yield { type: "ItemAdded", item: { type: "notice", id: "retry", status: "completed", text: "Native retry" } };
@@ -82,7 +76,7 @@ class TopicRuntime extends FakeRuntime {
         }
       }
       if (callbacks.forkPoint) callbacks.forkPoint("point:" + turn.id);
-      for await (const event of send({ ...turn, text: withoutNote(turn.text) }, callbacks)) yield event.type === "UsageUpdated" ? { ...event, ...usage() } : event;
+      for await (const event of send(turn, callbacks)) yield event.type === "UsageUpdated" ? { ...event, ...usage() } : event;
     };
     this.native = session;
     return session;
@@ -824,7 +818,7 @@ it("话题里 @ 搭档后只能派给它，回执归话题，主对话也能列�
   const turn = await client.request({ type: "SendTurn", sessionId: topic.id, text: "wait", partners });
   expect(turn.partners).toEqual([{ id: "p", name: "审查" }]);
   expect((await items("userMessage", topic.id)).at(-1)!.partners).toEqual(turn.partners);
-  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\n[\s\S]*When the user asks a mentioned partner[\s\S]*wait\n\n<tenon-event kind="partners" reminder="[^"]+">\n\[\{"name":"审查"/);
+  expect(driver.turns.at(-1)!.text).toMatch(/^<tenon-event kind="instructions">\n[\s\S]*When the user asks a mentioned partner[\s\S]*<tenon-event kind="partners" reminder="[^"]+">\n\[\{"name":"审查".*\n<\/tenon-event>\n\nwait$/);
   const after = await injections();
   expect(after).toMatchObject({ delegationToolsEnabled: false, partnerToolsEnabled: true });
   expect(after.items.filter(i => i.kind === "mcpTool" && i.source.startsWith("tenon")).map(i => i.name)).toEqual(["delegate", "list_runtimes", "list_sessions",
@@ -1453,14 +1447,14 @@ it("Domo 主对话的每条用户消息都附记账提醒，插话也一样；�
   await start(main.id, "wait");
   await client.request({ type: "SteerTurn", sessionId: main.id, turnId: (await turns()).at(-1)!.id, text: "done" });
   await idle();
-  expect(driver.sent[0]).not.toContain(note);
-  expect(driver.sent[1]).toContain("wait\n\n" + note);
-  expect(driver.steered).toEqual([expect.stringContaining("done\n\n" + note)]);
+  expect(driver.turns[0]!.text).not.toContain(note);
+  expect(driver.turns[1]!.text).toMatch(/^<tenon-event kind="ledger"[^]*<\/tenon-event>\n\nwait$/);
+  expect(driver.steered).toEqual([expect.stringMatching(/^<tenon-event kind="ledger"[^]*<\/tenon-event>\n\ndone$/)]);
   expect(JSON.stringify((await snap()).items)).not.toContain(note);
   const topic = await open({ message: { text: "聊聊" } });
   await idle(topic.id);
-  expect(driver.sent.at(-1)).not.toContain(note);
+  expect(driver.turns.at(-1)!.text).not.toContain(note);
   const plain = await setup();
   await plain.send(plain.main.id, "第一件事");
-  expect(plain.driver.sent[0]).not.toContain(note);
+  expect(plain.driver.turns[0]!.text).not.toContain(note);
 });

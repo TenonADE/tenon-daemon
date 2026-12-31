@@ -83,7 +83,7 @@ class FakeSession implements RuntimeSession {
       return;
     }
     if (driver.holdApprovals && text.includes('<tenon-event kind="approval"')) text = "wait";
-    if (text === "wait" || ((turn.references || turn.remoteReferences || turn.partners) && text.startsWith("wait\n"))) {
+    if (text === "wait") {
       this.waiting = Promise.withResolvers<string | null>();
       driver.ready.resolve();
       const result = await this.waiting.promise;

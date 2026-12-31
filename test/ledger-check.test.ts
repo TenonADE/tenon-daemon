@@ -13,7 +13,7 @@ const wait = <T>(test: () => T | Promise<T>) => vi.waitFor(test, { interval: 10,
 const settled = () => new Promise(resolve => setTimeout(resolve, 50));
 const reply = (...entries: [quote: string, state: string][]) => JSON.stringify(entries.map(([quote, state]) => ({ quote, state })));
 
-/** 交给原生端的输入去掉附加内容，FakeRuntime 按整句触发行为。 */
+/** 同时记录新一轮和插话的完整输入。 */
 class Domo extends FakeRuntime {
   readonly sent: string[] = [];
   readonly generateAssist = vi.fn<(input: AssistInput) => Promise<AssistResult>>(async () => "[]");
@@ -27,15 +27,14 @@ class Domo extends FakeRuntime {
   override async startSession(...args: Parameters<FakeRuntime["startSession"]>) {
     const session = await super.startSession(...args);
     const { sent } = this;
-    const plain = (text: string) => text.replace(/\n\n<tenon-event kind="ledger"[^]*$/, "");
     const send = session.sendTurn.bind(session), steer = session.steerTurn.bind(session);
     session.sendTurn = (turn, callbacks) => {
       sent.push(turn.text);
-      return send({ ...turn, text: plain(turn.text) }, callbacks);
+      return send(turn, callbacks);
     };
     session.steerTurn = async (id, text) => {
       sent.push(text);
-      await steer(id, plain(text));
+      await steer(id, text);
     };
     return session;
   }
@@ -60,7 +59,7 @@ async function setup() {
   const idle = () => wait(async () => expect((await turns()).at(-1)!.status).not.toBe("running"));
   const steer = async (text: string) => client.request({ type: "SteerTurn", sessionId, turnId: (await turns()).at(-1)!.id, text });
   const checked = (times: number) => wait(() => expect(driver.generateAssist).toHaveBeenCalledTimes(times));
-  const wakes = () => driver.sent.filter(text => text.startsWith("<tenon-event"));
+  const wakes = () => driver.sent.filter(text => text.startsWith('<tenon-event kind="ledger"') && text.endsWith("</tenon-event>"));
   return { driver, client, sessionId, turns, start, idle, steer, checked, wakes };
 }
 
