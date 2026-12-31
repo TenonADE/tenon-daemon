@@ -89,7 +89,8 @@ it("本地主机名、保留 IP 和映射地址在抓取前拒绝", async () => 
   const { call } = await setup();
   const send = vi.spyOn(proxy, "proxyFetch").mockRejectedValue(new Error("Unexpected request"));
   for (const host of ["localhost", "LOCALHOST.", "app.localhost", "printer.local.", "127.1", "0.0.0.0",
-    "10.0.0.1", "172.16.1.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "198.18.0.1", "224.0.0.1",
+    "10.0.0.1", "172.16.1.1", "172.31.255.254", "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.0.1",
+    "169.254.169.254", "100.64.0.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1",
     "[::]", "[::1]", "[fe80::1]", "[fc00::1]", "[2001:db8::1]", "[2001:0:1234::1]", "[3fff::1]", "[::ffff:127.0.0.1]", "[::ffff:c0a8:1]"]) {
     await expect(call({ type: "FetchNote", url: "http://" + host + ":8080/" })).rejects.toMatchObject(denied("NoteUnreachable"));
   }

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
 import type { FetchNote, NotePreview } from "@tenonade/protocol";
+import { privateAddress } from "../api/network.js";
 import { agentEnv, run } from "../runtime/discovery.js";
 import { proxyFetch } from "../runtime/proxy.js";
 import { executable, windowsPath } from "../runtime/stdio.js";
@@ -11,10 +12,10 @@ import { checkCancelled, fail, RequestError } from "./errors.js";
 
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const maxPage = 8 * 1024 * 1024;
-const privateV4 = new BlockList();
-for (const [ip, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16],
-  ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]] as const) privateV4.addSubnet(ip, prefix);
+// 私网段复用 network.ts 的 privateAddress，这里只补其余保留网段。
+const reservedV4 = new BlockList();
+for (const [ip, prefix] of [["0.0.0.0", 8], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24],
+  ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]] as const) reservedV4.addSubnet(ip, prefix);
 const publicV6 = new BlockList();
 publicV6.addSubnet("2000::", 3, "ipv6");
 const reservedV6 = new BlockList();
@@ -27,7 +28,7 @@ function checkTarget(url: URL) {
   const host = url.hostname.replace(/^\[|\]$|\.+$/g, "");
   const family = isIP(host);
   if (/(^|\.)localhost$|\.local$/i.test(host) ||
-      family === 4 && privateV4.check(host) ||
+      family === 4 && (privateAddress(host) || reservedV4.check(host)) ||
       family === 6 && (!publicV6.check(host, "ipv6") || reservedV6.check(host, "ipv6"))) {
     fail("NoteUnreachable", "Expected a public web address");
   }
