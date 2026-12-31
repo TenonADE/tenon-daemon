@@ -872,11 +872,10 @@ export class Core {
       fail("TurnBusy", "This turn lacks the required workbench tools. Send it as the next turn");
     }
     const attachments = this.attached(sessionId, command.attachments);
-    const input = sender ? this.incoming(session, live, sender, command.text)
-      : this.store.attachments.describe(this.commands.expand(command.text), attachments);
-    const text = [input, sender ? undefined : this.ledgerNote(session, input),
-      mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live),
-      partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt })].filter(part => part !== undefined).join("\n\n");
+    const input = sender ? this.incoming(session, live, sender, command.text) : this.commands.expand(command.text);
+    const text = this.modelInput(input, attachments, sender ? undefined : this.ledgerNote(session, input, attachments),
+      mentions && this.referencesEvent(session, live, mentions.sessions), this.resourcesEvent(command, live),
+      partners && tenonEvent("partners", details, { reminder: "The user mentioned these partners in this message. " + partnerPrompt }));
     const images = this.images(live, attachments);
     if (resourceReferences?.some(r => r.source && r.kind === "artifact")) {
       await recordRemoteUses(this, session, command, signal);
@@ -901,6 +900,7 @@ export class Core {
       drafts.push({ type: "ItemAdded", item: { type: "userMessage", id, turnId,
         ...(sender && { origin: { kind: "session", ...sender } }),
         status: "completed", text: command.text, ...(references && { references }), ...(remoteReferences && { remoteReferences }),
+        ...(mentions?.titles && { referenceTitles: mentions.titles }),
         ...(resourceReferences && { resourceReferences }), ...(partners && { partners }),
         ...(batch?.answersTo && { answersTo: batch.answersTo }), ...(attachments && { attachments }) } });
       if (request && !sender) drafts.push(...this.store.unsnooze(sessionId));
@@ -1453,9 +1453,9 @@ export class Core {
   }
 
   /** 用户给 Domo 的每条消息都附上，插话也一样，结束后再核对有没有漏记。插话直接交给模型，不经过轮次开头。 */
-  private ledgerNote(session: Session, text: string) {
+  private ledgerNote(session: Session, text: string, attachments?: Attachment[]) {
     if (isCommand(text) || !this.ledger(session)) return;
-    this.ledgerCheck.said(session.id, text);
+    this.ledgerCheck.said(session.id, this.store.attachments.describe(text, attachments));
     return tenonEvent("ledger", "If this message adds, changes or drops a request, update the task ledger first.");
   }
 
@@ -1470,7 +1470,7 @@ export class Core {
     if (!resourceReferences) return;
     const tools = live.pluginTools.some(m => m.id === workbench.id);
     const hints = new Set<string>();
-    const resources = resourceReferences.map(ref => {
+    const resources = resourceReferences.map(({ card: _card, ...ref }) => {
       if (ref.pluginId !== workbench.id) return ref;
       const { pluginId, kind, id, title, source } = ref;
       const target = source && { computer: source.deviceId, computerName: source.name };
@@ -1504,16 +1504,25 @@ export class Core {
     if (speaker && this.links.relation(session, speaker) === "parent") return askParent(this.links.silent(session));
   }
 
-  private mentions({ sessionId, references, remoteReferences }: SendTurn | SteerTurn) {
+  /** 普通输入最后放用户原话。原生斜杠命令必须占据开头，附加信息只能跟在参数后面。 */
+  private modelInput(text: string, attachments: Attachment[] | undefined, ...events: (string | undefined)[]) {
+    const files = this.store.attachments.describe("", attachments);
+    return (isCommand(text) ? [text, files, ...events] : [...events, files, text]).filter(Boolean).join("\n\n");
+  }
+
+  private mentions({ sessionId, references, referenceTitles, remoteReferences }: SendTurn | SteerTurn) {
     if (!references && !remoteReferences) return;
-    return [
-      ...references?.map(id => {
-        if (id === sessionId) fail("InvalidArguments", "Cannot reference this session");
-        return { id, title: this.store.session(id).title };
-      }) ?? [],
-      ...remoteReferences?.map(({ peerId, sessionId: id, title }) =>
-        ({ id, title, computer: this.resources?.sessionPeer(peerId).name ?? fail("TargetOffline", "This computer is not connected"), readOnly: true })) ?? [],
-    ];
+    const local = (references ?? []).map(id => {
+      if (id === sessionId) fail("InvalidArguments", "Cannot reference this session");
+      // 即使传了标题也要按 ID 核对会话。已排队的引用保留选中时的名字。
+      const session = this.store.session(id);
+      return { id, title: referenceTitles?.[id] ?? session.title };
+    });
+    const titles = Object.fromEntries(local.flatMap(({ id, title }) => title ? [[id, title]] : []));
+    const remote = (remoteReferences ?? []).map(({ peerId, sessionId: id, title }) => ({
+      id, title, computer: this.resources?.sessionPeer(peerId).name ?? fail("TargetOffline", "This computer is not connected"), readOnly: true,
+    }));
+    return { sessions: [...local, ...remote], titles: Object.keys(titles).length ? titles : undefined };
   }
 
   /** 名字以本机保存的为准，不采用客户端传来的。 */
@@ -1645,7 +1654,7 @@ export class Core {
           const origin: UserMessageItem["origin"] = delivery && "approvalId" in delivery
             ? { kind: "delegation", delegationId: delivery.delegationId }
             : sender && { kind: "session", ...sender };
-          events.push(...startTurn(turn, attachments, itemId, batch?.answersTo, origin));
+          events.push(...startTurn(turn, attachments, itemId, batch?.answersTo, origin, mentions?.titles));
         }
         const running = this.delegateRunning(session, permission(live.runtime, config, live.native));
         const plugins = this.plugins.enabled(session).map(p => p.manifest);
@@ -1668,10 +1677,10 @@ export class Core {
         if (partners) live.partners = this.store.work.mentionedPartners(sessionId);
         const input = opener ? this.incoming(session, live, { sessionId: opener.sessionId }, text, "topic")
           : sender ? this.incoming(session, live, sender, text)
-          : this.store.attachments.describe(byUser ? this.commands.expand(text) : text, attachments);
-        // 引用只对当轮有效，不能推迟。放在正文后面，开头的命令照常生效。
-        const prompt = [input, byUser ? this.ledgerNote(session, input) : undefined, mentions && this.referencesEvent(session, live, mentions), this.resourcesEvent(command, live, todo),
-          partners && tenonEvent("partners", details)].filter(part => part !== undefined).join("\n\n");
+          : byUser ? this.commands.expand(text) : text;
+        const prompt = this.modelInput(input, attachments, byUser ? this.ledgerNote(session, input, attachments) : undefined,
+          mentions && this.referencesEvent(session, live, mentions.sessions), this.resourcesEvent(command, live, todo),
+          partners && tenonEvent("partners", details));
         if (delivery && "approvalId" in delivery) delivery.turnId = turn.id;
         this.begin(live, { ...turn, text: prompt, images: this.images(live, attachments) }, plugins, first ? todo?.title ?? text : undefined,
           peer || byUser, receipts ?? message, opener);
