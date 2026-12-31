@@ -23,7 +23,7 @@ export const workbench: PluginManifest = {
   contributes: { session: { tools: [
     {
       name: "publish_artifact",
-      description: "Make or demo an artifact. Use path for a local HTML page, directory (entry defaults to index.html) or Markdown file. Use markdown for a note (up to 131072 characters), url alone to fetch a public page as a note, or both to record the source without fetching. New pages need title. Omit artifactId to create, supply it to append a version (required remotely). Snapshots are offline, up to 256 files, 20 MiB each and 64 MiB total. No localStorage.",
+      description: "Make or demo an artifact. Use path for a local HTML page, directory (entry defaults to index.html) or Markdown file. For a view-only canvas, pass the directory path, title and entry canvas.json (see tenon_guide topic artifacts). Use markdown for a note (up to 131072 characters), url alone to fetch a public page as a note, or both to record the source without fetching. New pages need title. Omit artifactId to create, supply it to append a version (required remotely). Snapshots are offline, up to 256 files, 20 MiB each and 64 MiB total. No localStorage.",
       inputSchema: { type: "object", required: [], additionalProperties: false,
         properties: { computer, path, markdown: { ...text, maxLength: 131072 }, url: path, title, entry: path, artifactId: id, projectId: id } },
     },

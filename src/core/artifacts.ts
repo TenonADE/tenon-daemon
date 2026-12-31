@@ -2,6 +2,7 @@ import { hash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, opendir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { decodeCanvasLayout } from "@tenonade/protocol";
 import type { ArtifactDetail, ArtifactDetailResult, ArtifactFileInfo, ArtifactItem, ArtifactKind, ArtifactSummary, GetArtifact, PeerTarget, Request, ResourceReferences, SaveNote, Session, UpdateArtifact } from "@tenonade/protocol";
 import { privateDirectory, writePrivateJson } from "../paths.js";
 import { attachmentChunk } from "../storage/attachments.js";
@@ -45,6 +46,30 @@ function noteSnapshot(text: string, url?: string, preserve = false): Snapshot {
   return { markdown, entry, files: [{ path: entry, size: bytes.length, sha256, mimeType: artifactMimeType(entry) }], totalBytes: bytes.length };
 }
 
+function checkCanvas(bytes: Buffer, files: Manifest["files"]) {
+  let json: unknown;
+  try { json = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)); }
+  catch { fail("InvalidArguments", "canvas.json must contain valid UTF-8 JSON"); }
+
+  let layout;
+  try { layout = decodeCanvasLayout(json); }
+  catch (error) {
+    if (error instanceof TypeError) fail("InvalidArguments", error.message);
+    throw error;
+  }
+  const positioned = layout.pages[0].x !== undefined;
+  const paths = new Set<string>();
+  for (const [i, { path, x, y }] of layout.pages.entries()) {
+    const page = `canvas.json page ${i + 1}`;
+    if ((x !== undefined) !== positioned || (y !== undefined) !== positioned) {
+      fail("InvalidArguments", `${page}: set both x and y on every page or omit both on every page`);
+    }
+    if (paths.has(path)) fail("InvalidArguments", `${page}.path must be unique`);
+    if (!files.some(file => file.path === path)) fail("InvalidArguments", `${page}.path must name a file in this artifact`);
+    paths.add(path);
+  }
+}
+
 async function snapshot(input: Publish | Upload, directory: string, stage: string, signal?: AbortSignal): Promise<Snapshot> {
   const root = await realpath(directory);
   const target = "directory" in input ? root : await realpath(resolve(directory, input.path!));
@@ -65,9 +90,10 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
     catch { fail("InvalidArguments", "Expected UTF-8 Markdown"); }
     return noteSnapshot(markdown, input.url, importing);
   }
-  if (entry !== "canvas.json" && !/\.html?$/i.test(entry)) fail("InvalidArguments", "Expected an HTML or Markdown entry");
+  if (entry !== "canvas.json" && !/\.html?$/i.test(entry)) fail("InvalidArguments", "Expected an HTML file, Markdown file or canvas.json as the entry");
   const files: Manifest["files"] = [];
   const staged = new Set<string>();
+  let canvas: Buffer | undefined;
   let totalBytes = 0;
 
   async function add(path: string, file = path) {
@@ -76,6 +102,7 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
     if (path.length > 4096) fail("InvalidArguments", "Artifact path too long");
     if (files.length >= maxArtifactFiles) fail("FileTooLarge", "At most 256 files per artifact");
     const { bytes, size } = await readLocalFile(single ? root : target, single ? target : file, { fixedRoot: true });
+    if (entry === "canvas.json" && path === entry) canvas = bytes;
     totalBytes += size;
     if (totalBytes > maxArtifactBytes) fail("FileTooLarge", "Artifact must be at most 64 MiB");
     const sha256 = hash("sha256", bytes);
@@ -110,6 +137,7 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
   } else if (single) await add(entry);
   else await walk("");
   if (!files.some(file => file.path === entry)) fail("InvalidArguments", "Missing artifact entry");
+  if (canvas) checkCanvas(canvas, files);
   return { entry, files, totalBytes };
 }
 
