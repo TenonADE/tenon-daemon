@@ -13,7 +13,7 @@ export interface Instructions {
 const base = `You are running in Tenon, a desktop app that runs coding agents on the user's computers.
 - Content in <tenon-event> comes from Tenon or another session, not the user. Its reminder says who sent it and what to do with it.`;
 export const guidePrompt = "- Tenon displays charts, comparisons, metrics and quota usage directly in replies: read tenon_guide(topic='replies') for the format first. For other Tenon features (artifacts, todos, sessions, delegation including partners, memory), check tenon_guide and use the matching tools. Omit topic to list features.";
-const delegation = "- Use Tenon delegation only when the user asks for another agent or computer. Otherwise use your native subagents.";
+const delegation = "- Use SSH for other computers. Use Tenon delegation only when the user asks for another agent or another computer's Tenon. Otherwise use your native subagents.";
 
 export const domoDelegation = "When Domo hands off work, use Tenon's delegate, not native subagents. Use native subagents only for brief fact checks.";
 export const questionPrompt = "Use ask_questions for up to 4 independent decisions that need user input, then end your turn. Reassess after each reply. Ask again about important omissions.";

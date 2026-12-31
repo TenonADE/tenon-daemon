@@ -608,7 +608,7 @@ tenon instructions set --base off
 
 | 层 | `source` / `name` | 条件 |
 | --- | --- | --- |
-| 基础说明 | `tenon` / `base` | 默认开启，含委派说明约 144 tokens，没有委派工具时约 115 tokens，无会话 MCP 时约 55 tokens。开关存于 `config.json` 的 `instructions.base` |
+| 基础说明 | `tenon` / `base` | 默认开启，含委派说明约 172 tokens，没有委派工具时约 132 tokens，无会话 MCP 时约 55 tokens。开关存于 `config.json` 的 `instructions.base` |
 | Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，需要派活时用 Tenon 委派，原生子 Agent 只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 30 tokens |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
