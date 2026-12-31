@@ -14,11 +14,12 @@ const staged = (dir: string) => readdirSync(dir).filter(name => /^\.(upload|publ
 it.each([
   ["note", "note.md", Buffer.from("\uFEFF# 标题\r\n[链接](relative)\r\n")],
   ["html", "site/index.htm", Buffer.from("<p>页面</p>")],
-  ["canvas", "canvas.json", Buffer.from("{}")],
+  ["canvas", "canvas.json", Buffer.from('{ "version": 1, "pages": [{ "title": "首页", "path": "home.html" }] }\n')],
 ] as const)("导入 %s 后按版本逐字节读回", async (kind, entry, bytes) => {
   const { client, files } = await launch();
   await client.request(toggle);
   const contents = new Map([[entry as string, bytes]]);
+  if (kind === "canvas") contents.set("home.html", Buffer.from("<p>首页</p>"));
   if (kind !== "note") {
     contents.set("assets/空.css", Buffer.alloc(0));
     contents.set("assets/data", Buffer.from([0, 255, 128]));
@@ -41,6 +42,19 @@ it.each([
     expect(Buffer.from(read.data, "base64")).toEqual(value);
   }
   expect(staged(files.artifacts)).toEqual([]);
+});
+
+it("导入画布时检查页面是否在本次上传中，失败后清理暂存", async () => {
+  const { client, files } = await launch();
+  await client.request(toggle);
+  const entry = "canvas.json";
+  const bytes = Buffer.from(JSON.stringify({ version: 1, pages: [{ title: "首页", path: "home.html" }] }));
+  await client.request({ ...chunk, path: entry, size: bytes.length, data: bytes.toString("base64") });
+  await expect(client.request({ ...submit, entry })).rejects.toMatchObject({
+    detail: { code: "InvalidArguments", message: expect.stringMatching(/page 1\.path.*file/) },
+  });
+  expect(staged(files.artifacts)).toEqual([]);
+  expect((await client.request({ type: "ListArtifacts" })).artifacts).toEqual([]);
 });
 
 it("同一次导入重发或重传返回已有结果，重启后仍能重试，拒绝改参数或文件", async () => {
