@@ -199,7 +199,7 @@ tenon session plugins "$SESSION_ID" --clear
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 内置会话工具插件（记忆、工作台）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。不会在开场或后续提示中自动注入记忆或工作台正文。
 - 工作台（`workbench`）统一管理待办和产物。每台电脑独立保存，关闭后保留数据，拒绝访问本机工作台。用户客户端协商 `unifiedWorkbench` 后可以管理工作台，读取产物快照还需 `artifactFiles`。基础中继和 MCP 不提供这些协议命令。会话里的 Agent 通过以下六个免审批工具操作。
-  - `publish_artifact` 用 `path` 发布会话目录或授权项目内的文件和目录，目录默认入口为 `index.html`。按入口识别种类，`canvas.json` 为画布，Markdown 为单文件笔记（统一成 `note.md`），HTML 为页面。也可用 `markdown` 直接写笔记，或只传 `url` 按 `FetchNote` 的默认规则抓取。两者同传只记录来源。省略 `projectId` 新建全局产物，填 `current` 选当前项目。传 `artifactId` 发布新版本，原件保留项目、来源对话和未修改的来源网址。对话卡片指向发布时的版本。文件按内容 hash 去重，保存在 `$TENON_HOME/artifacts/`。
+  - `publish_artifact` 用 `path` 发布会话目录或授权项目内的文件和目录，目录默认入口为 `index.html`。按入口识别种类，根目录的 `canvas.json` 为只读画布（[清单格式和排版规则](../protocol/docs/v4.md#画布清单)，发布和导入时在快照中校验，不改写清单），Markdown 为单文件笔记（统一成 `note.md`），HTML 为页面。也可用 `markdown` 直接写笔记，或只传 `url` 按 `FetchNote` 的默认规则抓取。两者同传只记录来源。省略 `projectId` 新建全局产物，填 `current` 选当前项目。传 `artifactId` 发布新版本，原件保留项目、来源对话和未修改的来源网址。对话卡片指向发布时的版本。文件按内容 hash 去重，保存在 `$TENON_HOME/artifacts/`。
   - `list_artifacts` 可按项目、关键词和种类查找，`read_artifact` 默认列出最新版本的文件。传 `path` 读取文件，笔记用 `note.md`，每次最多读 16000 个码点，有 `nextOffset` 就传入 `offset` 续读。
   - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。新建和修改时用 `artifactId` 关联本机产物。
   - 客户端用 `ListTodos` 和 `ListArtifacts` 分页读取，每页最多 200 条且不超过 1 MiB。有 `nextCursor` 时带原筛选条件和 `cursor` 续读。`CreateTodo` 按 ID 去重，`UpdateTodo` 返回 `previousStatus`，用 `null` 清空可选字段。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
@@ -570,7 +570,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 `tenon_guide` 是内核的只读工具，跟随基础说明开关，支持会话 MCP 时默认提供。关闭后立即拒绝调用，已有会话不清除历史说明。省略 `topic` 列出当前会话可用的主题，指定后按需返回英文用法。普通会话关闭工作台后仍可使用指南，目录不再列出产物和待办。指南中的 `replies` 主题始终列出数字卡、图表、用量条和方案对比的写法。客户端直接渲染回复和笔记里的 `ui` 代码块，不依赖工作台或基础说明。
 
-按每四个 Unicode 码点向上取整估算，指南定义 61 tokens，六个工作台工具定义合计 1134 tokens（`publish_artifact` 267、`list_artifacts` 131、`read_artifact` 150、`create_todos` 200、`list_todos` 125、`update_todo` 261）。指南正文按需返回，`overview` 52、`artifacts` 316、`todos` 141、`sessions` 随会话能力变化（普通委派会话 91，含历史和引用 114）、`delegation` 113、`memory` 64 tokens。
+按每四个 Unicode 码点向上取整估算，指南定义 61 tokens，六个工作台工具定义合计 1162 tokens（`publish_artifact` 295、`list_artifacts` 131、`read_artifact` 150、`create_todos` 200、`list_todos` 125、`update_todo` 261）。指南正文按需返回，`overview` 52、`artifacts` 535、`todos` 141、`sessions` 随会话能力变化（普通委派会话 91，含历史和引用 114）、`delegation` 113、`memory` 64 tokens。
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 

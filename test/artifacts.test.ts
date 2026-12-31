@@ -38,12 +38,14 @@ it("单文件与画布版本共享 blob，删除只回收所有版本均未引�
   expect(first).toEqual({ artifactId, version: 1, title: "Page", kind: "html", entry: "home.htm", fileCount: 1, totalBytes: 2 });
   const other = await publish("page/home.htm", { title: "Shared" });
   writeFileSync(join(dir, "home.htm"), "v2");
-  writeFileSync(join(dir, "canvas.json"), "{}");
+  const canvas = JSON.stringify({ version: 1, pages: [{ title: "首页", path: "home.htm" }] });
+  writeFileSync(join(dir, "canvas.json"), canvas);
   mkdirSync(join(dir, ".git"));
   writeFileSync(join(dir, ".git/config"), "skip");
   symlinkSync("gone", join(dir, "broken"));
   const next = await publish("page", { entry: "canvas.json", artifactId, title: "Canvas" });
-  expect(next).toEqual({ ...first, entry: "canvas.json", title: "Canvas", kind: "canvas", version: 2, fileCount: 2, totalBytes: 4 });
+  expect(next).toEqual({ ...first, entry: "canvas.json", title: "Canvas", kind: "canvas", version: 2, fileCount: 2,
+    totalBytes: Buffer.byteLength(canvas) + 2 });
   const sha = hash("sha256", "v1");
   expect(readdirSync(blobs)).toHaveLength(3);
   expect(statSync(join(blobs, sha)).mode & 0o777).toBe(0o600);
@@ -65,6 +67,36 @@ it("单文件与画布版本共享 blob，删除只回收所有版本均未引�
   expect(existsSync(manifests)).toBe(false);
   expect(readdirSync(blobs)).toEqual([]);
   expect(() => store.artifacts.get(artifactId)).toThrow("Unknown artifact");
+});
+
+it("发布画布时校验编码、页面字段和本次快照中的路径与坐标", async () => {
+  const { publish, work } = await setup();
+  const dir = join(work, "site");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a.html"), "A");
+  writeFileSync(join(dir, "b.htm"), "B");
+  const entry = "canvas.json";
+  const first = { title: "A", path: "a.html" };
+  const second = { title: "B", path: "b.htm" };
+  const manifest = (...pages: object[]) => JSON.stringify({ version: 1, pages });
+  const invalid = async (data: string | Buffer, message: RegExp) => {
+    writeFileSync(join(dir, entry), data);
+    await expect(publish("site", { title: "Canvas", entry })).rejects.toMatchObject({
+      detail: { code: "InvalidArguments", message: expect.stringMatching(message) },
+    });
+  };
+  await invalid("{", /UTF-8 JSON/);
+  const bytes = Buffer.from(manifest(first));
+  bytes[bytes.indexOf("A")] = 0xff;
+  await invalid(bytes, /UTF-8 JSON/);
+  await invalid(manifest(first, { ...second, width: 159 }), /page 2\.width.*160/);
+  await invalid(manifest(first, { ...second, extra: true }), /page 2.*remove.*extra/);
+  await invalid(manifest(first, { ...second, path: "missing.html" }), /page 2\.path.*file/);
+  await invalid(manifest(first, first), /page 2\.path.*unique/);
+  await invalid(manifest({ ...first, x: 0 }), /page 1.*x and y/);
+  await invalid(manifest(first, { ...second, x: 0, y: 0 }), /page 2.*x and y/);
+  writeFileSync(join(dir, entry), manifest({ ...first, x: -80, y: 0 }, { ...second, x: 1280, y: 0 }));
+  expect(await publish("site", { title: "Canvas", entry })).toMatchObject({ kind: "canvas", fileCount: 3 });
 });
 
 it("原目录删除后仍可按 hash 分片或读取空文件，不能跨版本、跨目录", async () => {
