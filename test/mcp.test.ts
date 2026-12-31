@@ -850,16 +850,18 @@ it("引导时 @ 的会话当轮可读，送达后能一直发消息，明确没�
   const denied = { code: "PermissionDenied" };
   expect(await mcp.call("read_session", { sessionId: old.id }, true)).toMatchObject(denied);
   const steer = vi.spyOn(await start.mock.results[0]!.value, "steerTurn").mockResolvedValue(undefined);
-  const mention = (id: string) => client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "参考", references: [id] });
+  const mention = (id: string) => client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "参考", references: [id],
+    referenceTitles: { [id]: "原始标题" } });
   await mention(old.id);
   const text = steer.mock.lastCall![1] as string;
   expect(text).toMatch(/^<tenon-event kind="references" reminder="[^"]*read_session\.[^"]*send_message/);
   expect(text.endsWith("</tenon-event>\n\n参考")).toBe(true);
+  expect(text).toContain('"title":"原始标题"');
   expect(text).toContain(old.id);
   expect(text).toContain("read_session");
   expect(text).not.toContain("选择哪一项");
   expect((await client.request({ type: "GetSnapshot", sessionId })).items.at(-1)).toMatchObject({
-    type: "userMessage", text: "参考", references: [old.id], referenceTitles: { [old.id]: "配置确认" },
+    type: "userMessage", text: "参考", references: [old.id], referenceTitles: { [old.id]: "原始标题" },
   });
   const page = await mcp.call("read_session", { sessionId: old.id });
   expect(page).toMatchObject({ messages: [{ role: "user", text: "选择哪一项？" }, { role: "assistant" }] });
