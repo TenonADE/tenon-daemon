@@ -807,13 +807,14 @@ export class Core {
     }
   }
 
-  /** 给总管的摘要补上短文字，其他会话原样返回。 */
+  /** Domo 侧栏的排序时间和短文字，其他会话原样返回。 */
   describe(activity: ActivitySummary): ActivitySummary {
     const { sessionId, status } = activity;
     if (!this.plugins.coordinates(this.store.session(sessionId).plugins)) return activity;
     const waiting = activity.waitingCount ? this.store.waitingItem(sessionId) : undefined;
     const text = this.itemText(sessionId, waiting) || this.itemText(sessionId, this.latestItem(sessionId, status));
-    return text ? { ...activity, text } : activity;
+    const lastUserMessageAt = this.store.lastUserMessageAt(sessionId);
+    return { ...activity, ...(text && { text }), ...(lastUserMessageAt !== undefined && { lastUserMessageAt }) };
   }
 
   private latestItem(sessionId: string, status: ActivitySummary["status"]) {

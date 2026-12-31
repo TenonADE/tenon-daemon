@@ -94,6 +94,7 @@ export class Store {
   private readonly logs = logging.getStore();
   private readonly db;
   private readonly lastTurnEnded;
+  private readonly userMessageTimes = new Map<string, number | undefined>();
   readonly artifacts: ArtifactStore;
   readonly workbench: WorkbenchStore;
   readonly attachments: Attachments;
@@ -283,10 +284,17 @@ export class Store {
     return row && decodeItem(JSON.parse(String(row.payload)));
   }
 
+  /** Domo 的进度每秒都可能刷新，只有新增消息后才需要重新查时间。 */
+  lastUserMessageAt(sessionId: string) {
+    if (!this.userMessageTimes.has(sessionId)) this.userMessageTimes.set(sessionId, this.work.lastUserMessageAt(sessionId));
+    return this.userMessageTimes.get(sessionId);
+  }
+
   private changesActivity(sessionId: string, event: SessionEvent) {
     switch (event.type) {
       case "TurnStarted": case "TurnEnded": return true;
-      case "ItemAdded": return awaitsUser(event.item);
+      case "ItemAdded": return awaitsUser(event.item) ||
+        event.item.type === "userMessage" && !event.item.origin && !event.item.replyFrom && !event.item.parentItemId;
       case "ItemUpdated": return ["approval", "question", "questionBatch", "delegation"].includes(event.item.type) &&
         awaitsUser(event.item) !== awaitsUser(this.item(sessionId, event.item.id));
       default: return false;
@@ -504,6 +512,7 @@ export class Store {
     this.attachments.remove(deletedAttachments);
     // 唤醒并清理所有被删会话的事件监听（如内置协调插件的订阅）。
     for (const id of result.sessionIds) {
+      this.userMessageTimes.delete(id);
       const listeners = this.listeners.get(id);
       this.listeners.delete(id);
       listeners?.forEach(notify => notify(Number.MAX_SAFE_INTEGER));
@@ -1132,7 +1141,10 @@ export class Store {
           const tool = this.item(sessionId, item.parentItemId);
           if (tool?.type !== "tool" || tool.turnId !== item.turnId) fail("InvalidItem", "Missing parent tool");
         }
-        if (item.type === "userMessage") this.attachments.markSent(item.attachments);
+        if (item.type === "userMessage") {
+          this.userMessageTimes.delete(sessionId);
+          this.attachments.markSent(item.attachments);
+        }
         db.prepare("INSERT INTO items(session_id, id, turn_id, status, payload) VALUES (?, ?, ?, ?, ?)")
           .run(sessionId, item.id, item.turnId ?? null, item.status, JSON.stringify(item));
         return item.status === "pending" && ["approval", "question", "tool"].includes(item.type);

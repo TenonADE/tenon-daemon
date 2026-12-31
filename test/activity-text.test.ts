@@ -53,6 +53,36 @@ it("工具标题和出错原因保留原文", () => {
   expect(activityText("rg '**' `src`\n--files", false)).toBe("rg '**' `src` --files");
 });
 
+it("Domo 按用户发言时间更新列表，插件唤醒、来信和回复不改变它，唤醒期间的插话计入", async () => {
+  const { id, send, phone, liveStore } = await setup();
+  const store = await liveStore();
+  const { pushes, list } = await phone();
+  expect(await list()).not.toHaveProperty("lastUserMessageAt");
+  const first = await send("看看进度");
+  await vi.waitFor(() => expect(pushes().at(-1)?.status).toBe("completed"));
+  const firstAt = store.snapshot(id).items.find(i => i.type === "userMessage")!.startedAt!;
+  expect(pushes().at(-1)?.lastUserMessageAt).toBe(firstAt);
+  const turnId = "plugin-wake";
+  const message = { type: "userMessage", turnId, text: "进度", status: "completed" } as const;
+  store.commit(id, [
+    { type: "TurnStarted", turn: { ...first, id: turnId, status: "running", text: message.text, origin: { kind: "plugin", pluginId: "boss" } } },
+    { type: "ItemAdded", item: { ...message, id: "wake" } },
+    { type: "ItemAdded", item: { ...message, id: "from-peer", origin: { kind: "session", sessionId: "other" } } },
+    { type: "ItemAdded", item: { ...message, id: "from-plugin", origin: { kind: "plugin", pluginId: "boss" } } },
+  ]);
+  expect((await list())?.lastUserMessageAt).toBe(firstAt);
+  store.commit(id, [{ type: "ItemAdded", item: { ...message, id: "steer" } }]);
+  const sentAt = store.item(id, "steer")!.startedAt!;
+  expect(sentAt).toBeGreaterThan(firstAt);
+  await vi.waitFor(() => expect(pushes().at(-1)?.lastUserMessageAt).toBe(sentAt));
+  store.commit(id, [
+    { type: "ItemAdded", item: { type: "agentMessage", turnId, id: "reply", status: "completed", text: "收到" } },
+    { type: "TurnEnded", turnId, status: "completed" },
+  ]);
+  expect(await (await phone()).list()).toMatchObject({ text: "收到", lastUserMessageAt: sentAt });
+  expect(await (await phone(false)).list()).not.toHaveProperty("lastUserMessageAt");
+});
+
 it("总管等审批时是要批准的事，跑完是最近的回复，普通会话没有", async () => {
   const { id, create, client, phone, send, driver } = await setup();
   const { id: normal } = await create();
