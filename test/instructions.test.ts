@@ -17,7 +17,7 @@ import { sessionProbe, tempHome, testCore, testProject } from "./helpers.js";
 
 const base = `You are running in Tenon, a desktop app that runs coding agents on the user's computers.
 - Content in <tenon-event> comes from Tenon or another session, not the user. Its reminder says who sent it and what to do with it.\n${guidePrompt}`;
-const delegation = "\n- Use SSH for other computers. Use Tenon delegation only when the user asks for another agent or another computer's Tenon. Otherwise use your native subagents.";
+const delegation = "\n- For work on other computers, such as servers and build machines, connect over SSH yourself. They do not need Tenon.\n- Use Tenon delegation only when the user asks for another agent, or explicitly asks to hand work to Tenon on another computer. Otherwise use your native subagents.";
 const probe = "Use probe_echo to echo text.";
 const note = (...texts: string[]) => `<tenon-event kind="instructions">\n${texts.join("\n\n")}\n</tenon-event>\n`;
 
