@@ -30,7 +30,8 @@ interface Options {
 }
 
 function launchCodex(env?: NodeJS.ProcessEnv, cwd?: string, binary = "codex") {
-  const args = ["app-server", "--stdio"];
+  // visualize 的私有标记只能在 Codex App 里渲染。只覆盖本进程，不改用户配置。
+  const args = ["app-server", "--stdio", "-c", "plugins.visualize@openai-bundled.enabled=false"];
   if (cwd) {
     // 用户配置里的 sqlite_home 优先于环境变量，建空索引和实际调用都要显式覆盖。
     args.push("--disable", "hooks", "-c", "mcp_servers={}", "-c", "project_root_markers=[]",
