@@ -141,6 +141,23 @@ it("反向取消后不收迟到的答复，发出后断线报结果不明，重�
   expect(calls.mock.calls.map(c => c[2].type)).toEqual(["UpdateTodo", "ReadPeerWorkbench"]);
 });
 
+it("daemon 间上传必须双向协商工作台和资源权限，只能向现有产物发布版本", async () => {
+  const { a, connection } = await pair();
+  const ids = { artifactId: "new", uploadId: "u" };
+  const chunk = { type: "UploadArtifactFile", ...ids, path: "note.md", offset: 0, size: 1, data: "YQ==" } as const;
+  for (const features of [{ unifiedWorkbench: true }, { resourceAccess: true }]) {
+    expect(() => requireFeatures(chunk, features, undefined, true)).toThrow();
+  }
+  await a.client.request(chunk);
+  await expect(connection.request(chunk)).rejects.toMatchObject(denied("NotFound"));
+  const command = { type: "ImportArtifact", ...ids, title: "A", entry: "note.md" } as const;
+  await expect(connection.request(command)).rejects.toMatchObject(denied("PermissionDenied"));
+  await a.client.request(command);
+  await a.client.request(chunk);
+  await expect(connection.request({ type: "PublishArtifactVersion", ...ids, entry: "note.md" }))
+    .rejects.toMatchObject(denied("InvalidArguments"));
+});
+
 it("反向分段发布产物，保留版本和归属，只通知 A，不在 A 写卡片", async () => {
   const { a, use, connection } = await pair(true);
   const { id: sessionId } = await a.create();

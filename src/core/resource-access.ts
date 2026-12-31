@@ -1,17 +1,12 @@
 import type { SharedCommand } from "@tenonade/protocol";
 import { readForPeer } from "./history.js";
 import { readWorkbench } from "./remote-resources.js";
-import { ArtifactUploads } from "./artifact-uploads.js";
 import type { Core } from "./core.js";
 import { checkCancelled, fail } from "./errors.js";
 import { notifyTodo, recordStart, updateTodo } from "./todos.js";
 
 export class ResourceAccess {
-  private readonly uploads: ArtifactUploads;
-
-  constructor(private readonly core: Core) {
-    this.uploads = new ArtifactUploads(core);
-  }
+  constructor(private readonly core: Core) {}
 
   async execute(peerId: string, connection: AbortSignal, command: SharedCommand, signal: AbortSignal) {
     checkCancelled(signal);
@@ -48,11 +43,11 @@ export class ResourceAccess {
       }
       case "UploadArtifactFile":
         store.artifacts.get(command.artifactId);
-        this.uploads.append(peerId, connection, command);
+        core.uploads.append(peerId, connection, command);
         break;
       case "PublishArtifactVersion":
         store.artifacts.get(command.artifactId);
-        return { type: "ArtifactPublished", artifact: await this.uploads.publish(peerId, command, signal) } as const;
+        return { type: "ArtifactPublished", artifact: await core.uploads.publish(peerId, connection, command, signal) } as const;
     }
     return { type: "Ok" } as const;
   }

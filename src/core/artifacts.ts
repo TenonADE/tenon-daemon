@@ -23,7 +23,10 @@ type Publish = {
   title?: string; entry?: string; artifactId?: string; projectId?: string;
 };
 
-type Upload = { directory: string; artifactId: string; title?: string; entry: string; paths: string[]; url?: string };
+type Upload = {
+  directory: string; artifactId: string; title?: string; entry: string; paths: string[]; url?: string;
+  projectId?: string; importKey?: string;
+};
 type Input = Publish | Upload | SaveNote | UpdateArtifact;
 type Snapshot = Manifest & { markdown?: string };
 
@@ -31,9 +34,9 @@ function kindOf(entry: string): ArtifactKind {
   return entry === "canvas.json" ? "canvas" : /\.md$/i.test(entry) ? "note" : "html";
 }
 
-function noteSnapshot(text: string, url?: string): Snapshot {
+function noteSnapshot(text: string, url?: string, preserve = false): Snapshot {
   if (text.length > 262144 || Array.from(text).length > 131072) fail("FileTooLarge", "Note exceeds 131072 characters");
-  const markdown = absoluteLinks(text, url);
+  const markdown = preserve ? text : absoluteLinks(text, url);
   if (!markdown.trim()) fail("InvalidArguments", "Provide nonblank Markdown");
   if (Array.from(markdown).length > 131072) fail("FileTooLarge", "Note exceeds 131072 characters");
   const entry = "note.md";
@@ -53,12 +56,14 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
   checkArtifactPath(entry);
   if (kindOf(entry) === "note") {
     if ("paths" in input && (input.paths.length !== 1 || input.paths[0] !== entry)) fail("InvalidArguments", "Notes require one file");
+    const importing = "paths" in input && !!input.importKey;
+    if (importing && entry !== "note.md") fail("InvalidArguments", "Expected note.md");
     const file = "paths" in input ? "0" : single ? target : entry;
     const { bytes } = await readLocalFile(single ? root : target, file, { fixedRoot: true });
     let markdown: string;
-    try { markdown = new TextDecoder("utf8", { fatal: true }).decode(bytes); }
+    try { markdown = new TextDecoder("utf8", { fatal: true, ignoreBOM: importing }).decode(bytes); }
     catch { fail("InvalidArguments", "Expected UTF-8 Markdown"); }
-    return noteSnapshot(markdown, input.url);
+    return noteSnapshot(markdown, input.url, importing);
   }
   if (entry !== "canvas.json" && !/\.html?$/i.test(entry)) fail("InvalidArguments", "Expected an HTML or Markdown entry");
   const files: Manifest["files"] = [];
@@ -131,6 +136,18 @@ export async function publishArtifact(core: Core, input: Publish, signal?: Abort
     input = { ...input, projectId: projectId.startsWith("scratch:") ? undefined : projectId };
   }
   return published(await publish(core, input, signal, source));
+}
+
+// 首版清单随产物一起删除。重试可只发提交命令，重传文件时还要核对内容。
+export function existingImport(core: Core, id: string, importKey: string, files?: Manifest["files"]) {
+  const previous = core.store.artifacts.find(id);
+  if (!previous) return;
+  const first = readManifest(artifactRoot(core), id, 1);
+  if (first.importKey !== importKey || files && (files.length !== first.files.length ||
+      files.some(file => !first.files.some(f => f.path === file.path && f.sha256 === file.sha256)))) {
+    fail("ArtifactExists", "Artifact already exists");
+  }
+  return previous;
 }
 
 export async function publishUpload(core: Core, input: Upload, signal: AbortSignal) {
@@ -241,9 +258,12 @@ async function publish(core: Core, input: Input, signal?: AbortSignal, source?: 
     core.plugins.requireWorkbench();
     // 校验、分配版本号和提交之间不让出事件循环。笔记在校验通过后才写文件。
     const { store } = core;
-    const previous = artifactId === undefined ? undefined : store.artifacts.find(artifactId);
-    const create = "type" in input && input.type === "SaveNote";
+    const importKey = "directory" in input ? input.importKey : undefined;
+    const previous = artifactId === undefined ? undefined : importKey
+      ? existingImport(core, artifactId, importKey, manifest.files) : store.artifacts.find(artifactId);
+    const create = !!importKey || "type" in input && input.type === "SaveNote";
     if (create && previous) return previous;
+    if (importKey) manifest.importKey = importKey;
     if (artifactId && !previous && !create) fail("NotFound", "Unknown artifact");
     if ("type" in input && input.type === "UpdateArtifact") {
       checkVersion(input, previous!);

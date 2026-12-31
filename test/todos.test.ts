@@ -77,6 +77,20 @@ it("按单帧字节和条数分页，跨页无遗漏，使用记录按电脑和�
   expect(db.sessions("artifact", "1")).toEqual([]);
 });
 
+it("普通引用做成页面不启动待办，存笔记重试只创建一份且关联不改变状态", async () => {
+  const { create, call, store } = await setup();
+  const { id: sessionId } = await create();
+  await call({ ...createTodo, projectId: "work" });
+  await call({ type: "SendTurn", sessionId, text: "做成页面", resourceReferences: [ref] });
+  expect(store.workbench.get(todoId)).toMatchObject({ status: "pending", sessions: [] });
+  const note = { type: "SaveNote", artifactId: "note", title: createTodo.title, markdown: createTodo.description, projectId: "work" } as const;
+  const saved = await call(note);
+  expect(await call(note)).toEqual(saved);
+  await call({ ...update, artifactId: note.artifactId });
+  expect(store.workbench.get(todoId)).toMatchObject({ status: "pending", artifact: { id: "note", title: note.title } });
+  expect(store.artifacts.detail("note")).toMatchObject({ projectId: "work", latestVersion: 1 });
+});
+
 it("开始做随轮次原子提交，失败回滚，重发和重读历史不重复改变待办", async () => {
   const { create, call, store, driver } = await setup();
   const { id: sessionId } = await create();
