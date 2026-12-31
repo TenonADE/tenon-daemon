@@ -159,7 +159,12 @@ it("基础中继、MCP、其他 daemon 和未协商的客户端不能读取", as
   const artifactId = "art_example";
   const read = { type: "ReadArtifactFile", source: "artifact", artifactId, artifactVersion: 1, path: "index.html" } as const;
   for (const features of [{ unifiedWorkbench: true }, { artifactFiles: true }]) expect(() => requireFeatures(read, features)).toThrow();
-  for (const request of [command, read, { type: "ListTodos" }, { type: "ListArtifacts" }, { type: "GetArtifact", artifactId },
+  const imports = [
+    { type: "UploadArtifactFile", artifactId, uploadId: "u", path: "note.md", offset: 0, size: 1, data: "YQ==" },
+    { type: "ImportArtifact", artifactId, uploadId: "u", entry: "note.md", title: "A" },
+  ] as const;
+  for (const request of imports) await expect(mcp.call(request)).rejects.toThrow("PeerUnsupported");
+  for (const request of [command, read, ...imports, { type: "ListTodos" }, { type: "ListArtifacts" }, { type: "GetArtifact", artifactId },
     { type: "DeleteArtifact", artifactId }] as const) {
     expect(await remote.call(request)).toMatchObject({ error: { code: "PeerUnsupported" } });
   }

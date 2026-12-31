@@ -205,6 +205,8 @@ tenon session plugins "$SESSION_ID" --clear
   - 客户端用 `ListTodos` 和 `ListArtifacts` 分页读取，每页最多 200 条且不超过 1 MiB。有 `nextCursor` 时带原筛选条件和 `cursor` 续读。`CreateTodo` 按 ID 去重，`UpdateTodo` 返回 `previousStatus`，用 `null` 清空可选字段。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
   - `FetchNote` 只返回标题、Markdown 和提取方式。本机抓取逐跳拒绝 localhost、以 .localhost 或 .local 结尾的主机名和内网、回环、链路本地等保留 IP 字面量（含 IPv4 映射的 IPv6）。允许非标准端口，域名交给代理或系统解析，不预查 DNS 或固定 IP，因此不拦截域名解析到的内网地址。最多跳转 5 次，禁止 HTTPS 降级，不执行脚本或携带 Cookie。网页限制 8 MiB，下载限时 15 秒，独立线程解析限时 10 秒。X、Twitter 默认用 Firecrawl，其他网址仅在显式选择时交给它。需自行安装并登录 `firecrawl`，daemon 检查登录状态，不读取密钥。Firecrawl CLI 1.32.0 会在最近抓取记录中保留网址和抓取 ID。本机抓取失败不会自动切换服务。
   - `SaveNote` 用客户端提供的 `artifactId` 去重，`UpdateArtifact` 修改标题和项目，传 `projectId: null` 改为全局。仅笔记可传 `markdown` 更新正文，必须带读取时的 `expectedVersion`（正整数），成功后生成新版本。仅改标题或项目可省略版本号，不生成新版本。传入版本与 `latestVersion` 不一致时返回 `ArtifactChanged`，不写文件、不修改产物。客户端保留本地编辑并重新读取最新版。同一请求重发命中回执时返回原结果。两条命令都返回 `ArtifactPublished`。正文最多 131072 个码点，自动提取最多 300 字摘要，图片只保留绝对网址。旧库保留待办和已发布页面，去掉旧笔记表和笔记关联，不访问旧的 `$TENON_HOME/notes/` 目录。
+  - [导入产物](../protocol/docs/v4.md#导入与导出)仅限本机和有控制权的 App。桌面验证并解开 `.tenon` 后，在同一连接用 `UploadArtifactFile` 分段上传，再发 `ImportArtifact`。后台校验路径、分片、文件数量、大小和入口，保留原字节。断线清理暂存。提交结果未知时先沿用原 `artifactId`、`uploadId` 和参数重试，成功过就返回已有产物，其他已有 ID 报 `ArtifactExists`。导入只建首版，电脑间的上传仍只允许为已有产物发新版本。
+  - 转换新建一份，保留原件。待办直接存笔记时用 `SaveNote` 创建，`UpdateTodo` 关联新 ID，重试沿用原 ID。待办做成页面用普通引用，不传 `start`，不改状态。
   - `GetArtifact` 返回摘要和版本，指定 `version` 还会列出文件。`ReadArtifactFile` 用 `source: "artifact"`、`artifactId`、`artifactVersion` 和 `path` 分段读取。摘要和详情均带 `sessions`，没有关联时为 `[]`。变更推送 `ArtifactUpdated`，改标题或删除时还推送关联的 `TodoUpdated`。
   - 引用使用 `pluginId: "workbench"`，`kind` 为 `todo` 或 `artifact`。引用产物记录关联对话，不改项目。给一条待办带 `start: true` 可发空正文，开始时记对话、改为正在做，本机全局待办随本次所选项目归属。
   - [跨电脑命令](../protocol/docs/v4.md#跨电脑使用工作台)每段连接须同时协商 `unifiedWorkbench` 和 `resourceAccess`。已认证的 daemon 优先走出站连接，只有入站时用 `PeerCall` 和 `PeerReply`。只读会话回看正向仅需 `remoteProjects`，反向仅需 `resourceAccess`。旧客户端回放和推送省略不支持的引用、异机卡片和异机关联。
@@ -568,7 +570,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 `tenon_guide` 是内核的只读工具，跟随基础说明开关，支持会话 MCP 时默认提供。关闭后立即拒绝调用，已有会话不清除历史说明。省略 `topic` 列出当前会话可用的主题，指定后按需返回英文用法。普通会话关闭工作台后仍可使用指南，目录不再列出产物和待办。
 
-按每四个 Unicode 码点向上取整估算，指南定义 61 tokens，六个工作台工具定义合计 1134 tokens（`publish_artifact` 267、`list_artifacts` 131、`read_artifact` 150、`create_todos` 200、`list_todos` 125、`update_todo` 261）。指南正文按需返回，`overview` 52、`artifacts` 295、`todos` 97、`sessions` 随会话能力变化（普通委派会话 91，含历史和引用 114）、`delegation` 113、`memory` 64 tokens。
+按每四个 Unicode 码点向上取整估算，指南定义 61 tokens，六个工作台工具定义合计 1134 tokens（`publish_artifact` 267、`list_artifacts` 131、`read_artifact` 150、`create_todos` 200、`list_todos` 125、`update_todo` 261）。指南正文按需返回，`overview` 52、`artifacts` 316、`todos` 141、`sessions` 随会话能力变化（普通委派会话 91，含历史和引用 114）、`delegation` 113、`memory` 64 tokens。
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 

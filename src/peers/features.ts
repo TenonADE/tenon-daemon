@@ -32,7 +32,7 @@ export function remoteIntent(command: Command, deviceId?: string) {
 }
 
 export function peerCommand(command: Command) {
-  if (isSharedCommand(command)) return command.type !== "UpdateTodo";
+  if (isSharedCommand(command)) return command.type !== "UpdateTodo" && command.type !== "UploadArtifactFile";
   switch (command.type) {
     case "PeerReply":
     case "ListRemoteCommands": case "RemoteHostReply": case "OpenRemoteRun": case "WatchRemoteRun": case "RemoteRunInput": case "ResolveRemoteCallback":
@@ -49,7 +49,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     if (!features.remoteProjects) fail("PeerUnsupported", "Remote sessions unavailable");
     return;
   }
-  if (command.type === "PeerReply" || isSharedCommand(command) && (peer || command.type !== "UpdateTodo") ||
+  if (command.type === "PeerReply" || isSharedCommand(command) && (peer || peerCommand(command)) ||
       command.type === "ListRemoteProjects" && command.linked) {
     if (isSharedCommand(command) && !features.unifiedWorkbench) fail("PeerUnsupported", "Workbench unavailable");
     if (!features.resourceAccess) fail("PeerUnsupported", "Resource access unavailable");
@@ -162,7 +162,7 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
   if (!features.resourceAccess && (["GetTodo", "ImportTodo"].includes(command.type) ||
       resources?.some(ref => ref.source))) fail("PeerUnsupported", "Resource access unavailable");
   if (!features.unifiedWorkbench && (["ListTodos", "GetTodo", "ImportTodo", "CreateTodo", "UpdateTodo", "DeleteTodo",
-      "ListArtifacts", "GetArtifact", "UpdateArtifact", "DeleteArtifact", "FetchNote", "SaveNote"].includes(command.type) ||
+      "ListArtifacts", "GetArtifact", "UploadArtifactFile", "ImportArtifact", "UpdateArtifact", "DeleteArtifact", "FetchNote", "SaveNote"].includes(command.type) ||
       command.type === "ReadArtifactFile" && command.source === "artifact" ||
       resources?.some(ref => ref.pluginId === "workbench"))) {
     fail("PeerUnsupported", "Workbench unavailable");

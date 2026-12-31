@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { importSession, listImportableSessions } from "./session-import.js";
 import { ResourceChannel } from "../peers/resources.js";
+import { ArtifactUploads } from "./artifact-uploads.js";
 import { ResourceAccess } from "./resource-access.js";
 import { fetchArticle } from "./note-fetch.js";
 import { changeTodo, importTodo, notifyTodo, startTodo } from "./todos.js";
@@ -99,6 +100,7 @@ export class Core {
   private readonly questions: QuestionReplies;
   private readonly groups: TaskGroups;
   readonly remote?: RemoteDelegations;
+  readonly uploads: ArtifactUploads;
   readonly resources?: ResourceChannel;
   readonly hosted?: HostedRuns;
   get deviceId() { return this.registry.deviceId; }
@@ -184,6 +186,7 @@ export class Core {
       send: (command, opener) => this.send(command, this.shutdown.signal, { opener }),
       release: ids => this.release(ids), notify: id => this.notify(id),
     });
+    this.uploads = new ArtifactUploads(this);
     if (peers) {
       this.resources = peers.resources = new ResourceChannel(peers, new ResourceAccess(this));
       this.remote = new RemoteDelegations(this.runs, peers, this.shutdown.signal, (child, live, task) =>

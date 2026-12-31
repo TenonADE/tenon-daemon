@@ -61,6 +61,7 @@ export function checkArtifactPath(path: string) {
 }
 
 export interface Manifest {
+  importKey?: string;
   entry: string;
   files: { path: string; sha256: string; size: number; mimeType: string }[];
   totalBytes: number;

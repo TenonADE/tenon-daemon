@@ -53,6 +53,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const sink = { send, output };
   const streams = new Subscriptions(sink, core.store);
   const requests = new Map<string, AbortController>();
+  const closed = new AbortController();
   let ready = false;
   let silence: NodeJS.Timeout | undefined;
   let mcp: ReturnType<typeof bindMcp> | undefined;
@@ -169,6 +170,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
     clearInterval(routesTimer);
+    closed.abort();
     for (const controller of requests.values()) controller.abort();
   });
 
@@ -205,6 +207,13 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (result) return result;
     }
     switch (command.type) {
+      case "UploadArtifactFile":
+        core.plugins.requireWorkbench();
+        core.uploads.append(undefined, closed.signal, command);
+        return { type: "Ok" };
+      case "ImportArtifact":
+        core.plugins.requireWorkbench();
+        return { type: "ArtifactPublished", artifact: await core.uploads.publish(undefined, closed.signal, command, signal) };
       case "InspectPlugin": case "InstallPlugin": case "SetPluginEnabled": case "RemovePlugin":
       case "ListPlugins": case "GetPluginView": case "InvokePluginAction":
       case "GetPluginAsset": case "OpenPluginPanel": case "PluginPanelMessage": case "ClosePluginPanel":

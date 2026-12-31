@@ -999,6 +999,21 @@ it("配对用户独立协商总管设置，旧连接只能读取", async () => {
   expect(await old.call({ type: "ListSessions" })).toMatchObject({ result: { sessions: [session] } });
 });
 
+it("有控制权的配对 App 只需协商 unifiedWorkbench 即可导入", async () => {
+  const { local, dial, pair } = await launchLan();
+  await local.request({ type: "SetPluginEnabled", pluginId: "workbench", enabled: true });
+  const user = await dial((await pair()).link);
+  expect(await user.hello({ unifiedWorkbench: true })).toMatchObject({ features: { unifiedWorkbench: true, resourceAccess: false } });
+  const ids = { artifactId: "new", uploadId: "u" };
+  expect(await user.call({ type: "UploadArtifactFile", ...ids, path: "note.md", offset: 0, size: 1, data: "YQ==" }))
+    .toMatchObject({ result: { type: "Ok" } });
+  user.send(request({ type: "ImportArtifact", ...ids, title: "A", entry: "note.md" }));
+  expect([await user.next(), await user.next()]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: "ArtifactUpdated", artifactId: "new" }),
+    expect.objectContaining({ type: "Response", result: expect.objectContaining({ type: "ArtifactPublished" }) }),
+  ]));
+});
+
 it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机命令", async () => {
   const { dial, pair } = await launchLan();
   const { link } = await pair();
@@ -1025,7 +1040,7 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     paired: ["OpenDirectChannel", "BindDelegationPeer"],
     agent: ["ProposeTopics", "SubmitTopic", "AskQuestions", "ReadReference", "ReadDelegation", "SendSessionMessage", "DecideAgentApproval",
       "SubmitResult", "CallPluginTool"],
-    peer: ["PeerReply", "ReadPeerWorkbench", "StartTodo", "UseArtifact", "UploadArtifactFile", "PublishArtifactVersion", "ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "GetRemoteDelegation",
+    peer: ["PeerReply", "ReadPeerWorkbench", "StartTodo", "UseArtifact", "PublishArtifactVersion", "ResolveDelegationTarget", "AcceptRemoteDelegation", "WatchRemoteDelegation", "GetRemoteDelegation",
       "AckRemoteReceipt", "DecideRemoteApproval", "CancelRemoteDelegation", "GetRemoteDelegationTree", "ListRemoteCommands", "OpenRemoteRun",
       "WatchRemoteRun", "RemoteHostReply", "RemoteRunInput", "ResolveRemoteCallback", "ListPeerProjects", "ReadPeerSession", "ListPeerGroups"],
     peerAgent: ["ListPeerSessions", "SendRemoteMessage"],
@@ -1033,8 +1048,8 @@ it("命令权限清单覆盖整个协议，已配对用户不能执行仅本机�
     localPairedAgent: ["ListProjects", "ListRuntimes", "ListSessions", "SendTurn", "SteerTurn", "CancelSession", "ReadHistory",
       "Subscribe", "GetSnapshot", "Delegate", "CancelDelegation", "GetDelegationTree", "GetSessionInjections",
       "ListDelegationTargets", "ListRemoteProjects", "ListPlugins", "ListPartners"],
-    localPairedPeer: ["UpdateTodo"],
-    localPaired: [ "GetTodo", "ImportTodo", "GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
+    localPairedPeer: ["UpdateTodo", "UploadArtifactFile"],
+    localPaired: ["ImportArtifact", "GetTodo", "ImportTodo", "GetLogStatus", "SetTestLogging", "ClearLogs", "ReadLogs", "UpdateDevice", "GetUpdateStatus", "StartUpdate",
       "ListDirectory", "CreateDirectory", "PreviewProject", "AddProject", "UpdateProject", "RemoveProject", "UpdateGroup", "SearchFiles", "SearchMessages",
       "RefreshRuntime", "SetFavoriteModels", "RefreshQuota", "CheckRuntimeUpdate", "UpdateRuntime", "CreateSession", "ListWorktreeBranches", "ListImportableSessions", "ImportSession", "ForkSession", "OpenTopic",
       "SetUnattended", "UpdateSession", "DeleteSession", "UploadAttachment", "ReadAttachment", "ReadSessionImage", "ReadArtifactFile", "ListArtifacts", "GetArtifact", "DeleteArtifact",
