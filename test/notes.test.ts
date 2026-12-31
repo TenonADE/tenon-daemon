@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -231,9 +231,9 @@ it("保存、并发重发、改标题和正文、待办关联与删除共用产�
     type: "ArtifactPublished", artifact: { title: "新标题", latestVersion: 1 } });
   expect(store.workbench.get("t").artifact).toEqual({ id: artifactId, title: "新标题" });
   await expect(call({ ...update, projectId: "missing" })).rejects.toMatchObject(denied("NotFound"));
-  const changed = await call({ ...update, markdown: "第二段" }, "edit");
+  const changed = await call({ ...update, expectedVersion: 1, markdown: "第二段" }, "edit");
   expect(changed).toMatchObject({ type: "ArtifactPublished", artifact: { latestVersion: 2, summary: "第二段", url: input.url } });
-  expect(await call({ ...update, markdown: "第二段" }, "edit")).toEqual(changed);
+  expect(await call({ ...update, expectedVersion: 1, markdown: "第二段" }, "edit")).toEqual(changed);
   expect(await call(input, "once")).toEqual(changed);
   expect(await call({ ...save, markdown: "旧数据" })).toEqual(changed);
   expect(store.artifacts.get(artifactId).projectId).toBeUndefined();
@@ -243,6 +243,33 @@ it("保存、并发重发、改标题和正文、待办关联与删除共用产�
   await call({ type: "DeleteArtifact", artifactId });
   expect(store.workbench.get("t").artifact).toBeUndefined();
   expect(todos).toHaveBeenCalledTimes(2);
+});
+
+it("两端基于同一版本保存只接受一次，旧版本不改文件、标题或项目，重发命中原回执", async () => {
+  const { call, store, home } = await setup();
+  await call({ ...save, title: "原题", markdown: "初稿", projectId: "work" });
+  const notify = vi.fn();
+  store.lists.on("artifacts", notify);
+  const edits = ["桌面", "手机"].map(markdown => ({ ...update, expectedVersion: 1, markdown }));
+  const results = await Promise.allSettled(edits.map(edit => call(edit, edit.markdown)));
+  const winner = results.findIndex(r => r.status === "fulfilled");
+  expect(winner).not.toBe(-1);
+  expect(results[1 - winner]).toMatchObject({ status: "rejected", reason: denied("ArtifactChanged") });
+  const accepted = edits[winner]!;
+  expect(results[winner]).toMatchObject({ value: { type: "ArtifactPublished", artifact: { latestVersion: 2 } } });
+  await expect(call({ ...update, expectedVersion: 1, title: "覆盖", projectId: null })).rejects.toMatchObject(denied("ArtifactChanged"));
+  await expect(call({ ...update, expectedVersion: 1, markdown: "覆盖", title: "覆盖" })).rejects.toMatchObject(denied("ArtifactChanged"));
+  expect(store.artifacts.detail(artifactId)).toMatchObject({
+    latestVersion: 2, title: "原题", projectId: "work", versions: [{ version: 2 }, { version: 1 }],
+  });
+  expect(readdirSync(join(home, "artifacts", "blobs")).sort()).toEqual(
+    ["初稿", accepted.markdown].map(text => hash("sha256", text)).sort());
+  expect(notify).toHaveBeenCalledTimes(1);
+  await call({ ...update, expectedVersion: 2, title: "新题" });
+  await call({ ...update, expectedVersion: 2, markdown: "定稿" });
+  expect(results[winner]).toEqual({ status: "fulfilled", value: await call(accepted, accepted.markdown) });
+  expect(store.artifacts.get(artifactId)).toMatchObject({ latestVersion: 3, title: "新题" });
+  expect(notify).toHaveBeenCalledTimes(3);
 });
 
 it("网址抓取失败提供后续做法，正文加网址不抓取，按来源、项目、种类和关键字分页", async () => {
@@ -262,7 +289,7 @@ it("网址抓取失败提供后续做法，正文加网址不抓取，按来源�
   expect(await publishArtifact(core, { sessionId, path: "readme.md" })).toMatchObject({ kind: "note", entry: "note.md" });
   writeFileSync(join(home, "index.html"), "<p>Hello</p>");
   const html = await publishArtifact(core, { sessionId, path: "index.html", title: "说明" });
-  await expect(call({ ...update, artifactId: html.artifactId, markdown: "x" })).rejects.toMatchObject(denied("InvalidArguments"));
+  await expect(call({ ...update, artifactId: html.artifactId, expectedVersion: 1, markdown: "x" })).rejects.toMatchObject(denied("InvalidArguments"));
   const list = { type: "ListArtifacts", kind: "note", sessionId, query: "EXAMPLE", limit: 1 } as const;
   expect(await call(list)).toMatchObject({ artifacts: [{ id: b.artifactId }], nextCursor: b.artifactId });
   expect(await call({ ...list, cursor: b.artifactId })).toMatchObject({ artifacts: [{ id: a.artifactId }] });

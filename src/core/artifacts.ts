@@ -1,5 +1,5 @@
 import { hash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, opendir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { ArtifactDetail, ArtifactDetailResult, ArtifactFileInfo, ArtifactItem, ArtifactKind, ArtifactSummary, GetArtifact, PeerTarget, Request, ResourceReferences, SaveNote, Session, UpdateArtifact } from "@tenonade/protocol";
@@ -31,7 +31,7 @@ function kindOf(entry: string): ArtifactKind {
   return entry === "canvas.json" ? "canvas" : /\.md$/i.test(entry) ? "note" : "html";
 }
 
-async function noteSnapshot(text: string, stage: string, url?: string): Promise<Snapshot> {
+function noteSnapshot(text: string, url?: string): Snapshot {
   if (text.length > 262144 || Array.from(text).length > 131072) fail("FileTooLarge", "Note exceeds 131072 characters");
   const markdown = absoluteLinks(text, url);
   if (!markdown.trim()) fail("InvalidArguments", "Provide nonblank Markdown");
@@ -39,7 +39,6 @@ async function noteSnapshot(text: string, stage: string, url?: string): Promise<
   const entry = "note.md";
   const bytes = Buffer.from(markdown);
   const sha256 = hash("sha256", bytes);
-  await writeFile(join(stage, sha256), bytes, { mode: 0o600, flag: "wx" });
   return { markdown, entry, files: [{ path: entry, size: bytes.length, sha256, mimeType: artifactMimeType(entry) }], totalBytes: bytes.length };
 }
 
@@ -59,7 +58,7 @@ async function snapshot(input: Publish | Upload, directory: string, stage: strin
     let markdown: string;
     try { markdown = new TextDecoder("utf8", { fatal: true }).decode(bytes); }
     catch { fail("InvalidArguments", "Expected UTF-8 Markdown"); }
-    return noteSnapshot(markdown, stage, input.url);
+    return noteSnapshot(markdown, input.url);
   }
   if (entry !== "canvas.json" && !/\.html?$/i.test(entry)) fail("InvalidArguments", "Expected an HTML or Markdown entry");
   const files: Manifest["files"] = [];
@@ -143,10 +142,10 @@ function published({ id, latestVersion, title, kind, entry, fileCount, totalByte
 }
 
 async function upload(core: Core, peerId: string, artifactId: string, stage: string,
-  { files, entry }: Manifest, signal: AbortSignal, title?: string, url?: string) {
+  { files, entry, markdown }: Snapshot, signal: AbortSignal, title?: string, url?: string) {
   const uploadId = randomUUID();
   for (const { path, sha256, size } of files) {
-    const bytes = await readFile(join(stage, sha256));
+    const bytes = markdown === undefined ? await readFile(join(stage, sha256)) : Buffer.from(markdown);
     // 空文件也要发一次。
     for (let offset = 0; offset === 0 || offset < size; offset += attachmentChunk) {
       const data = bytes.toString("base64", offset, offset + attachmentChunk);
@@ -181,12 +180,21 @@ function checkProject(core: Core, id?: string | null) {
   if (id && !core.runs.projects().some(p => p.kind !== "scratch" && p.id === id)) fail("NotFound", "Unknown project");
 }
 
+function checkVersion(input: UpdateArtifact, current: ArtifactSummary) {
+  if (input.markdown !== undefined && input.expectedVersion === undefined) fail("InvalidArguments", "Expected a note version");
+  if (input.expectedVersion !== undefined && input.expectedVersion !== current.latestVersion) {
+    fail("ArtifactChanged", "Artifact changed. Reload before saving.");
+  }
+}
+
 export async function changeArtifact(core: Core, input: SaveNote | UpdateArtifact, request: Request, signal: AbortSignal) {
   const { store } = core;
-  const previous = store.artifacts.find(input.artifactId);
-  if (input.type === "SaveNote" && previous) return { type: "ArtifactPublished" as const, artifact: previous };
-  if (input.type === "UpdateArtifact" && input.markdown === undefined) {
-    if (!previous) fail("NotFound", "Unknown artifact");
+  if (input.type === "SaveNote") {
+    const previous = store.artifacts.find(input.artifactId);
+    if (previous) return { type: "ArtifactPublished" as const, artifact: previous };
+  } else if (input.markdown === undefined) {
+    const previous = store.artifacts.get(input.artifactId);
+    checkVersion(input, previous);
     checkProject(core, input.projectId);
     const title = input.title?.trim() ?? previous.title;
     if (!title) fail("InvalidArguments", "Provide a nonblank title");
@@ -212,9 +220,10 @@ async function publish(core: Core, input: Input, signal?: AbortSignal, source?: 
   const stage = await mkdtemp(join(root, ".publish-"));
   try {
     const base = url ?? (artifactId && !source ? core.store.artifacts.find(artifactId)?.url : undefined);
-    const { markdown, ...manifest } = directory && !("type" in input)
+    const prepared = directory && !("type" in input)
       ? await snapshot(input, directory, stage, signal).catch(fileError)
-      : await noteSnapshot(("markdown" in input && input.markdown) || "", stage, base);
+      : noteSnapshot(("markdown" in input && input.markdown) || "", base);
+    const { markdown, ...manifest } = prepared;
     const title = input.title?.trim() ?? (markdown && (!artifactId || "type" in input && input.type === "SaveNote")
       ? shorten(markdown.trimStart().split("\n", 1)[0]!.replace(/^#+\s*/, "")) || "Note" : undefined);
     if ((!artifactId && !title) || title === "" || (title && Array.from(title).length > 200)) {
@@ -222,7 +231,7 @@ async function publish(core: Core, input: Input, signal?: AbortSignal, source?: 
     }
     if (signal) checkCancelled(signal);
     if (source && local) {
-      const summary = await upload(core, source.peerId, artifactId!, stage, manifest, signal!, title, url);
+      const summary = await upload(core, source.peerId, artifactId!, stage, prepared, signal!, title, url);
       const result = published(summary);
       const item: ArtifactItem = { type: "artifact", id: randomUUID(), status: "completed", ...result,
         deviceId: source.deviceId, turnId, action: "updated" };
@@ -230,14 +239,15 @@ async function publish(core: Core, input: Input, signal?: AbortSignal, source?: 
       return summary;
     }
     core.plugins.requireWorkbench();
-    // 从分配版本号到提交不让出事件循环，避免并发发布覆盖同一版或与回收交错。
+    // 校验、分配版本号和提交之间不让出事件循环。笔记在校验通过后才写文件。
     const { store } = core;
     const previous = artifactId === undefined ? undefined : store.artifacts.find(artifactId);
     const create = "type" in input && input.type === "SaveNote";
     if (create && previous) return previous;
     if (artifactId && !previous && !create) fail("NotFound", "Unknown artifact");
-    if ("type" in input && input.type === "UpdateArtifact" && previous?.kind !== "note") {
-      fail("InvalidArguments", "Only notes accept Markdown edits");
+    if ("type" in input && input.type === "UpdateArtifact") {
+      checkVersion(input, previous!);
+      if (previous!.kind !== "note") fail("InvalidArguments", "Only notes accept Markdown edits");
     }
     const projectId = "projectId" in input && (!previous || "type" in input) && input.projectId !== undefined
       ? input.projectId ?? undefined : previous?.projectId;
@@ -267,6 +277,7 @@ async function publish(core: Core, input: Input, signal?: AbortSignal, source?: 
       for (const { sha256 } of files) {
         const blob = join(blobs, sha256);
         if (existsSync(blob)) continue;
+        if (markdown !== undefined) writeFileSync(join(stage, sha256), markdown, { mode: 0o600, flag: "wx" });
         renameSync(join(stage, sha256), blob);
         added.push(blob);
       }
