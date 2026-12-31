@@ -6,7 +6,10 @@ const oneLine = (text: string) => clipText(text.replace(/[\s\p{Cc}]+/gu, " ").tr
 
 /** 去掉回复开头常见的 Markdown 标记，只留文字。 */
 export function plainMarkdown(text: string) {
+  // 活动和笔记摘要可能截在围栏中间，只保留标题或种类。
   return text
+    .replace(/^[ \t>]*(\x60{3,}|~{3,})[ \t]*ui[ \t]+(stats|chart|usage|compare)[ \t]*\r?$([\s\S]*?)(?:^[ \t>]*\1[\x60~]*[ \t]*\r?$|(?![\s\S]))/gm,
+      (_, _marker, kind, body: string) => /^[ \t>]*title[ \t]*:[ \t]*(.*)$/m.exec(body)?.[1]?.trim() || kind)
     .replace(/^\s*(?:```|~~~).*$/gm, "")
     .replace(/^\s*(?:[-*_]\s*){3,}$/gm, "")
     .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?)+/gm, "")

@@ -263,15 +263,17 @@ it("指南独立于委派和工作台，仅列当前会话工具，基础说明�
   };
   const plain = await open(false);
   expect(started.mock.lastCall![0].tenonTools).toEqual(["tenon_guide"]);
-  expect(await plain()).toEqual({ topics: ["overview"] });
+  expect(await plain()).toEqual({ topics: ["overview", "replies"] });
+  const replies = await plain("replies") as { text: string };
+  for (const kind of ["stats", "chart", "usage", "compare"]) expect(replies.text).toContain("```ui " + kind);
   await expect(plain("artifacts")).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
   const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
   await client.request(toggle);
   const guide = await open(true);
-  expect(await guide()).toEqual({ topics: ["overview", "artifacts", "todos", "sessions", "delegation"] });
+  expect(await guide()).toEqual({ topics: ["overview", "replies", "artifacts", "todos", "sessions", "delegation"] });
   expect(await guide("artifacts")).toMatchObject({ text: expect.stringContaining("publish_artifact") });
   await client.request({ ...toggle, enabled: false });
-  expect(await guide()).toEqual({ topics: ["overview", "sessions", "delegation"] });
+  expect(await guide()).toEqual({ topics: ["overview", "replies", "sessions", "delegation"] });
   await client.request({ type: "SetInstructionSettings", base: false });
   await expect(guide()).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
   await open(false);
@@ -282,7 +284,7 @@ it("指南独立于委派和工作台，仅列当前会话工具，基础说明�
 it("只有回信工具时不教读取其他对话，记忆随内置工具出现", () => {
   const tools = [{ name: "send_message" }];
   const memory = ["memory_list", "memory_search", "memory_item"].map(name => ({ name, source: "plugin:memory" }));
-  expect(tenonGuide(undefined, tools, memory)).toEqual({ topics: ["overview", "sessions", "memory"] });
+  expect(tenonGuide(undefined, tools, memory)).toEqual({ topics: ["overview", "replies", "sessions", "memory"] });
   expect(tenonGuide("sessions", tools, [])).toMatchObject({ text: expect.not.stringContaining("read_session") });
-  expect(() => tenonGuide("replies", tools, [])).toThrow();
+  expect(() => tenonGuide("unknown", tools, [])).toThrow();
 });
