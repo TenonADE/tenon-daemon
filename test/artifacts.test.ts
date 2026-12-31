@@ -33,7 +33,7 @@ it("单文件与画布版本共享 blob，删除只回收所有版本均未引�
   const dir = join(work, "page");
   mkdirSync(dir);
   writeFileSync(join(dir, "home.htm"), "v1");
-  const first = await publish(join(dir, "home.htm"), { title: "Page" });
+  const first = await publish(join(dir, "home.htm"), { title: "Page", projectId: "work" });
   const { artifactId } = first;
   expect(first).toEqual({ artifactId, version: 1, title: "Page", kind: "html", entry: "home.htm", fileCount: 1, totalBytes: 2 });
   const other = await publish("page/home.htm", { title: "Shared" });
@@ -42,8 +42,8 @@ it("单文件与画布版本共享 blob，删除只回收所有版本均未引�
   mkdirSync(join(dir, ".git"));
   writeFileSync(join(dir, ".git/config"), "skip");
   symlinkSync("gone", join(dir, "broken"));
-  const next = await publish("page", { entry: "home.htm", artifactId, title: "Canvas" });
-  expect(next).toEqual({ ...first, title: "Canvas", kind: "canvas", version: 2, fileCount: 2, totalBytes: 4 });
+  const next = await publish("page", { entry: "canvas.json", artifactId, title: "Canvas" });
+  expect(next).toEqual({ ...first, entry: "canvas.json", title: "Canvas", kind: "canvas", version: 2, fileCount: 2, totalBytes: 4 });
   const sha = hash("sha256", "v1");
   expect(readdirSync(blobs)).toHaveLength(3);
   expect(statSync(join(blobs, sha)).mode & 0o777).toBe(0o600);
@@ -122,7 +122,7 @@ it("发布拒绝越权项目和链接、缺少入口或标题、超出文件与�
   truncateSync(file, 0);
   for (let i = 0; i < 252; i++) writeFileSync(join(dir, String(i)), "");
   await expect(run()).rejects.toThrow("256 files");
-  expect(store.artifacts.list({})).toEqual([]);
+  expect(store.artifacts.list({}).artifacts).toEqual([]);
   expect(readdirSync(join(work, "artifacts"))).toEqual([]);
 });
 
@@ -131,7 +131,7 @@ it("全局开关控制免审批 MCP 工具，发布写入当前轮次，协商�
   const opened = vi.spyOn(driver, "startSession");
   const listener = await connect();
   const old = await phone(files.socket, { artifactFiles: true });
-  expect(client.features.artifacts).toBe(true);
+  expect(client.features.unifiedWorkbench).toBe(true);
   expect((await client.request({ type: "ListPlugins" })).plugins).toMatchObject([
     { builtin: true, manifest: { id: "workbench" }, enabled: false, autoBind: false, status: "disabled" },
   ]);
@@ -158,7 +158,7 @@ it("全局开关控制免审批 MCP 工具，发布写入当前轮次，协商�
   await expect(invoke("publish_artifact", { path: "page", title: "Example", sessionId: "forged" }))
     .rejects.toMatchObject(required("InvalidArguments"));
   const added = once(listener, "artifact");
-  const { artifactId } = await invoke("publish_artifact", { path: "page", title: "Example" });
+  const { artifactId } = await invoke("publish_artifact", { path: "page", title: "Example", projectId: "current" });
   expect(await added).toMatchObject([{ type: "ArtifactUpdated", artifactId, artifact: { id: artifactId, latestVersion: 1 } }]);
   writeFileSync(join(dir, "index.html"), "新".repeat(30000));
   const updated = once(listener, "artifact");
@@ -170,7 +170,7 @@ it("全局开关控制免审批 MCP 工具，发布写入当前轮次，协商�
   const project = await client.request({ type: "AddProject", path: tempHome() });
   const other = await client.request({ type: "CreateSession", projectId: project.id, runtimeId: runtime.id });
   const read = await agent(other.id);
-  expect(await read("list_artifacts", { query: "example", projectId: "work" })).toMatchObject([{ id: artifactId }]);
+  expect(await read("list_artifacts", { query: "example", projectId: "work" })).toMatchObject({ artifacts: [{ id: artifactId }] });
   expect(await read("read_artifact", { artifactId })).toMatchObject({ version: 2, entry: "index.html", fileCount: 3 });
   expect(await read("read_artifact", { artifactId, version: 1, path: "index.html" })).toMatchObject({ text: "private HTML" });
   expect(await read("read_artifact", { artifactId, path: "index.html" })).toMatchObject({ truncated: true, text: "新".repeat(21845) });

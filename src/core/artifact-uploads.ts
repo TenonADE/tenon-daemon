@@ -85,7 +85,7 @@ export class ArtifactUploads {
     this.batches.delete(key);
     batch.connection.removeEventListener("abort", batch.discard);
     try {
-      return await publishUpload(this.core, { directory: batch.directory, paths: [...batch.files.keys()], artifactId, entry, title }, signal);
+      return await publishUpload(this.core, { directory: batch.directory, paths: [...batch.files.keys()], artifactId, entry, title, url: command.url }, signal);
     } finally {
       rmSync(batch.directory, { recursive: true, force: true });
     }

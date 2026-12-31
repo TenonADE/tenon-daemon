@@ -9,6 +9,7 @@ import { Client } from "../api/client.js";
 import { fail, isFrameTooLarge, RequestError } from "../core/errors.js";
 import { findPartner } from "../core/partners.js";
 import { parseRemoteProject, remoteProjectId } from "../core/remote-projects.js";
+import { tenonGuide } from "./guide.js";
 import { mainline, sessionEntries, sessionPage } from "./read-session.js";
 import { definitions, mainSource, questionLimits, remoteSource, wrongNames } from "./tools.js";
 
@@ -70,7 +71,8 @@ async function catalog(client: Client, sessionId: string) {
     client.features.resultSubmission && items.some(item => item.source === "tenon" && item.name === "submit_result"),
     topics && items.some(item => item.source === "tenon" && item.name === "propose_topics"), !!main,
     client.features.questionBatches && items.some(item => item.source === "tenon" && item.name === "ask_questions"),
-    items.some(item => item.source === "tenon" && item.name === "send_message"));
+    items.some(item => item.source === "tenon" && item.name === "send_message"),
+    items.some(item => item.source === "tenon" && item.kind === "mcpTool" && item.name === "tenon_guide"));
   const tools = items.filter(item => item.kind === "mcpTool" && item.source.startsWith("plugin:"));
   return { builtins, tools, main };
 }
@@ -101,6 +103,7 @@ export async function call(client: Client, sessionId: string, name: string, args
     return client.request(command);
   }
   switch (name) {
+    case "tenon_guide": return tenonGuide(args.topic, builtins, tools);
     case "approve":
     case "escalate":
       if (typeof args.approvalId !== "string" || !args.approvalId ||

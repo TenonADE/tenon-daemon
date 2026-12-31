@@ -30,6 +30,7 @@ export function argumentError(tool: PluginTool, args: Record<string, unknown>) {
 
 export function checkTools(manifests: PluginManifest[]) {
   const names = new Set(definitions(true, true, false, true, true, true, true, true, true).map(tool => tool.name));
+  names.add("tenon_guide");
   for (const manifest of manifests) {
     for (const tool of manifest.contributes.session?.tools ?? []) {
       if (names.has(tool.name)) fail("InvalidPlugin", "Duplicate tool name: " + tool.name);

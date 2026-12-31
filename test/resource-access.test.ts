@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { once } from "node:events";
 import { mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -60,7 +61,7 @@ it.each([false, true])("单条连接双向读写，重复开始保留完成状�
   expect(await changed).toMatchObject([{ todo: { status: "inProgress", projectId: "work", sessions: [session] } }]);
   await b.client.request(toggle);
   const { invoke } = await agent(b.files.socket, (await b.create()).id);
-  for (const name of ["list_todos", "list_notes", "list_artifacts"]) {
+  for (const name of ["list_todos", "list_artifacts"]) {
     expect(await invoke(name, {})).toMatchObject({ computers: [source.name] });
   }
   await b.client.request({ type: "CreateTodo", todoId: "t", title: "本机" });
@@ -206,16 +207,16 @@ it("按调用者、产物和批次隔离文件，限制单段、单文件、总�
 it("搬家保留对话和异机笔记，先按 ID 查重，旧端看不到异机关联", async () => {
   const { client, files } = await launch();
   await client.request(toggle);
-  const old = await phone(files.socket, { workbench: true });
+  const old = await phone(files.socket, { unifiedWorkbench: true });
   const todo: TodoSummary = { id: "t", title: "检查", status: "completed", createdAt: 1, updatedAt: 3, completedAt: 3,
     sessions: [{ deviceId: "A", sessionId: "s", title: "记录", usedAt: 2 }], projectId: "work",
-    note: { deviceId: "A", id: "note", title: "原件" } };
+    artifact: { deviceId: "A", id: "note", title: "原件" } };
   const command = { type: "ImportTodo", todo } as const;
   const wrong = { ...command, todo: { ...todo, projectId: "missing" } };
   await expect(client.request(wrong)).rejects.toMatchObject(denied("NotFound"));
   expect(await client.request(command)).toEqual({ type: "TodoResult", todo });
-  await client.request({ type: "SaveNote", noteId: "note", markdown: "本机" });
-  await client.request({ type: "DeleteNote", noteId: "note" });
+  await client.request({ type: "SaveNote", artifactId: "note", markdown: "本机" });
+  await client.request({ type: "DeleteArtifact", artifactId: "note" });
   expect(await client.request(get)).toEqual({ type: "TodoResult", todo });
   const changed = await client.request({ type: "UpdateTodo", todoId: "t", title: "新标题" });
   expect(await client.request(wrong)).toEqual({ type: "TodoResult", todo: changed.todo });
@@ -224,28 +225,36 @@ it("搬家保留对话和异机笔记，先按 ID 查重，旧端看不到异机
   await expect(old.call(get)).rejects.toThrow("PeerUnsupported");
 });
 
-it("协商只要求 resourceAccess，旧端补空文、过滤整张卡片并保留序号", () => {
+it("跨机工作台要求两项能力，旧端补空文、过滤整张卡片并保留序号", () => {
   const source = { deviceId: "A", name: "来源" };
   const ref = { pluginId: "workbench", kind: "todo", id: "t", title: "检查" };
   const start = { ...ref, source, start: true };
   const command = read;
   expect(() => requireFeatures(command, {})).toThrow();
-  requireFeatures(command, { resourceAccess: true });
-  requireFeatures({ type: "SendTurn", text: "", sessionId: "s", resourceReferences: [start] }, { resourceAccess: true });
+  const send = { type: "SendTurn", text: "", sessionId: "s", resourceReferences: [start] } as const;
+  for (const features of [{ resourceAccess: true }, { unifiedWorkbench: true }]) {
+    expect(() => requireFeatures(command, features)).toThrow();
+    expect(() => requireFeatures({ type: "UpdateTodo", todoId: "t", artifactId: "a" }, features, undefined, true)).toThrow();
+    expect(() => requireFeatures({ ...send, resourceReferences: [start] }, features)).toThrow();
+    expect(() => requireFeatures(get, features)).toThrow();
+  }
+  requireFeatures(command, { resourceAccess: true, unifiedWorkbench: true });
+  requireFeatures({ ...send, resourceReferences: [start] }, { resourceAccess: true, unifiedWorkbench: true });
+  requireFeatures({ type: "ReadPeerSession", sessionId: "s" }, { remoteProjects: true });
   const base = { type: "StreamData", streamId: "live" } as const;
   const event = { type: "ItemAdded", sessionId: "s", seq: 4 } as const;
   const item = { id: "i", status: "completed", turnId: "turn" } as const;
   const message = resourceHistory({ ...base, event: { ...event, item: { ...item, type: "userMessage",
-    text: "", resourceReferences: [start, ref] } } }, { workbench: true }, "B");
+    text: "", resourceReferences: [start, ref] } } }, { unifiedWorkbench: true }, "B");
   expect(message).toMatchObject({ event: { item: { text: "检查", resourceReferences: [ref] } } });
   expect(JSON.stringify(message)).not.toContain("来源");
   const card = { deviceId: "A", todoId: "t", title: "检查" };
   const hidden = resourceHistory({ ...base, event: { ...event, item: { ...item, type: "todoCompleted", todo: card, previousStatus: "pending" } } },
-    { workbench: true }, "B");
+    { resourceAccess: true }, "B");
   expect(decodeMessage(hidden)).toMatchObject({ event: { type: "unknown-event", seq: 4 } });
   const local = { ...card, deviceId: "B" };
   expect(resourceHistory({ ...base, event: { ...event, item: { ...item, type: "todosCreated", todos: [card, local] } } },
-    { workbench: true }, "B")).toMatchObject({ event: { item: { todos: [local] } } });
+    { unifiedWorkbench: true }, "B")).toMatchObject({ event: { item: { todos: [local] } } });
 });
 
 async function agent(socket: string, sessionId: string) {
@@ -263,8 +272,8 @@ const ref = { pluginId: "workbench", kind: "todo", id: "t", title: "旧标题" }
 it("工作台未开时从异机最新待办开始，完整工具、完成出卡，重启后仍能用", async () => {
   const { a, b, source } = await pair();
   const { id: sessionId } = await b.create();
-  await a.client.request({ type: "SaveNote", noteId: "n", title: "关联笔记", markdown: "笔记正文" });
-  await a.client.request({ type: "UpdateTodo", todoId: "t", description: "补充说明", noteId: "n", projectId: null });
+  await a.client.request({ type: "SaveNote", artifactId: "n", title: "关联笔记", markdown: "笔记正文" });
+  await a.client.request({ type: "UpdateTodo", todoId: "t", description: "补充说明", artifactId: "n", projectId: null });
   const resourceReferences: ResourceReferences = [{ ...ref, source, start: true }];
   const send = { type: "SendTurn", sessionId, text: "", resourceReferences } as const;
   const calls = vi.spyOn(b.daemon.peers.resources!, "call");
@@ -275,7 +284,7 @@ it("工作台未开时从异机最新待办开始，完整工具、完成出卡�
     configure: async () => { early.push(await (await agent(b.files.socket, sessionId)).tools()); },
   }));
   const turn = await b.client.request(send, "begin");
-  expect(early).toMatchObject([{ length: 9 }]);
+  expect(early).toMatchObject([{ length: 6 }]);
   expect(await b.client.request(send, "begin")).toEqual(turn);
   expect(calls.mock.calls.map(c => c[1].type)).toEqual(["StartTodo"]);
   await vi.waitFor(() => expect(b.driver.turns).toHaveLength(1));
@@ -286,12 +295,12 @@ it("工作台未开时从异机最新待办开始，完整工具、完成出卡�
   expect(prompt.text).not.toContain("笔记正文");
   const { tools, invoke } = await agent(b.files.socket, sessionId);
   const registered = await tools();
-  expect(registered).toHaveLength(9);
+  expect(registered).toHaveLength(6);
   const computer = source.deviceId;
   const todo = await invoke("list_todos", { computer, todoId: "t" });
   expect(todo).toMatchObject({ status: "inProgress", sessions: [{ sessionId }] });
   expect(todo.projectId).toBeUndefined();
-  expect(await invoke("read_note", { computer, noteId: "n" })).toMatchObject({ markdown: "笔记正文" });
+  expect(await invoke("read_artifact", { computer, artifactId: "n", path: "note.md" })).toMatchObject({ text: "笔记正文" });
   await expect(invoke("list_todos", {})).rejects.toMatchObject(denied("PluginUnavailable"));
   await expect(invoke("create_todos", { todos: [{ title: "新建" }] })).rejects.toMatchObject(denied("PluginUnavailable"));
   await invoke("update_todo", { computer, todoId: "t", title: "验收" });
@@ -328,11 +337,11 @@ it("普通提及不预查，离线时拒收开始待办和关联笔记，缺工�
   const open = { type: "OpenTopic", sessionId: main.id, message } as const;
   const topic = await b.client.request(open, "topic");
   expect((await b.client.request(open, "topic")).id).toBe(topic.id);
-  expect(await (await agent(b.files.socket, topic.id)).tools()).toContain("read_note");
+  expect(await (await agent(b.files.socket, topic.id)).tools()).toContain("read_artifact");
   await a.daemon.close();
   await vi.waitFor(() => expect(b.daemon.peers.client(peerId)).toBeUndefined());
   const opened = b.driver.started.length;
-  for (const resource of [{ ...ref, source, start: true }, { ...ref, source, kind: "note" }]) {
+  for (const resource of [{ ...ref, source, start: true }, { ...ref, source, kind: "artifact" }]) {
     await expect(b.client.request({ type: "SendTurn", sessionId, text: "做", resourceReferences: [resource] }))
       .rejects.toMatchObject(denied("TargetOffline"));
   }
@@ -345,30 +354,34 @@ it("普通提及不预查，离线时拒收开始待办和关联笔记，缺工�
   await expect(b.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, ...message })).rejects.toMatchObject(denied("TurnBusy"));
 });
 
-it("反向引用笔记仅首句带项目，按字符续读，同种插话立即可用", async () => {
+it("反向引用笔记不改变项目，更新保留来源，同种插话立即可用", async () => {
   const { a, b, source } = await pair(true);
   const { id: sessionId } = await b.create();
   const note = async (id: string) => {
-    await a.client.request({ type: "SaveNote", noteId: id, markdown: "🦊".repeat(16001) });
-    return { ...ref, kind: "note", id, source };
+    await a.client.request({ type: "SaveNote", artifactId: id, markdown: "🦊".repeat(16001) });
+    return { ...ref, kind: "artifact", id, source };
   };
   const first = await note("first"), second = await note("second");
   await b.client.request({ type: "SendTurn", sessionId, text: "读文章", resourceReferences: [first] });
   const { tools, invoke } = await agent(b.files.socket, sessionId);
-  expect(await tools()).toContain("read_note");
+  expect(await tools()).toContain("read_artifact");
   const computer = source.name;
-  expect(await invoke("list_notes", { computer })).toMatchObject({ notes: [{ id: first.id }, { id: second.id }] });
-  const read = await invoke("read_note", { computer, noteId: first.id });
-  expect(read.warning).toContain("External content");
+  expect(await invoke("list_artifacts", { computer })).toMatchObject({ artifacts: [{ id: second.id }, { id: first.id }] });
+  const read = await invoke("read_artifact", { computer, artifactId: first.id, path: "note.md" });
+  expect(read.text).toBe("🦊".repeat(16000));
   expect(read.nextOffset).toBe(16000);
-  expect(await invoke("read_note", { computer, noteId: first.id, offset: read.nextOffset })).toMatchObject({ markdown: "🦊" });
-  expect((await a.client.request({ type: "GetNote", noteId: first.id })).note)
-    .toMatchObject({ projects: [{ deviceId: b.daemon.peers.lan.device.id, projectId: "work" }], sessions: [{ title: "读文章" }] });
+  expect(await invoke("read_artifact", { computer, artifactId: first.id, path: "note.md", offset: read.nextOffset }))
+    .toMatchObject({ text: "🦊", truncated: false });
+  const url = "https://example.org/";
+  await invoke("publish_artifact", { computer, artifactId: first.id, url, markdown: "Changed" });
+  await invoke("publish_artifact", { computer, artifactId: first.id, markdown: "Changed again" });
+  const detail = (await a.client.request({ type: "GetArtifact", artifactId: first.id })).artifact;
+  expect(detail).toMatchObject({ url, latestVersion: 3, sessions: [{ sessionId, title: "读文章" }] });
+  expect(detail.projectId).toBeUndefined();
   const turn = await b.client.request({ type: "SendTurn", sessionId, text: "wait" });
   await b.driver.ready.promise;
   await b.client.request({ type: "SteerTurn", sessionId, turnId: turn.id, text: "下一篇", resourceReferences: [second] });
-  expect(await invoke("read_note", { computer, noteId: second.id, offset: 16000 })).toMatchObject({ markdown: "🦊" });
-  expect((await a.client.request({ type: "GetNote", noteId: second.id })).note.projects).toEqual([]);
+  expect((await a.client.request({ type: "GetArtifact", artifactId: second.id })).artifact.sessions).toMatchObject([{ sessionId }]);
 });
 
 it("异机产物用本机快照规则分段发新版，空文件、旧版本、截断和更新卡一致", async () => {
@@ -382,7 +395,7 @@ it("异机产物用本机快照规则分段发新版，空文件、旧版本、�
     resourceReferences: [{ ...ref, kind: "artifact", id: artifactId, source }] });
   const { tools, invoke } = await agent(b.files.socket, sessionId);
   expect(await tools()).toContain("publish_artifact");
-  expect(await invoke("list_artifacts", { computer })).toMatchObject([{ id: artifactId }]);
+  expect(await invoke("list_artifacts", { computer })).toMatchObject({ artifacts: [{ id: artifactId }] });
   const dir = join(b.home, "site");
   mkdirSync(dir);
   writeFileSync(join(dir, "index.html"), "新".repeat(180000));
@@ -410,4 +423,21 @@ it("异机产物用本机快照规则分段发新版，空文件、旧版本、�
   }
   const snapshot = await b.client.request({ type: "GetSnapshot", sessionId });
   expect(snapshot.items.filter(i => i.type === "artifact")).toMatchObject([{ ...updated, deviceId: source.deviceId, action: "updated" }]);
+});
+
+it("仅声明 resourceAccess 的旧端收不到反向工作台命令，仍能反向回看", async () => {
+  const { daemon } = await launch();
+  const resources = daemon.peers.resources!;
+  const output = new PassThrough();
+  const send = vi.fn();
+  const sink = { output, send };
+  resources.accept("old", sink, { resourceAccess: true });
+  await expect(resources.call("old", read, signal)).rejects.toMatchObject(denied("PeerUnsupported"));
+  expect(send).not.toHaveBeenCalled();
+  const pending = resources.call("old", { type: "ReadPeerSession", sessionId: "s" }, signal);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "PeerCall", command: { type: "ReadPeerSession", sessionId: "s" } }));
+  await resources.receive("old", sink, { type: "PeerReply", callId: send.mock.calls[0]![0].callId,
+    result: { type: "CommandError", code: "NotFound", message: "Missing" } }, signal);
+  await expect(pending).rejects.toMatchObject(denied("NotFound"));
+  output.destroy();
 });

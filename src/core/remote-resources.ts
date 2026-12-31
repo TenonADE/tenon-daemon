@@ -7,7 +7,6 @@ import { publishArtifact, readArtifact } from "./artifacts.js";
 import type { Core } from "./core.js";
 import { fail } from "./errors.js";
 import { shorten } from "./note-fetch.js";
-import { readNotes, saveNote } from "./notes.js";
 import { promptTitle } from "./titles.js";
 import { listTodos, todoTool } from "./todos.js";
 
@@ -23,15 +22,14 @@ export async function readWorkbench(core: Core, { tool, arguments: args }: ReadP
     if (wrong) fail("InvalidArguments", wrong);
     if (args.projectId === "current") fail("InvalidArguments", "Specify a remote project ID");
   }
-  const computers = session && tool.startsWith("list_") && !args.computer ? core.resources?.linked().map(p => p.name) : undefined;
+  const computers = session && tool.startsWith("list_") && !args.computer ? core.resources?.linked(true).map(p => p.name) : undefined;
   const extra = computers?.length ? { computers } : undefined;
   switch (tool) {
     case "list_todos": return text({ ...listTodos(core, args, session), ...extra });
-    case "list_notes": return text({ ...readNotes(core, tool, args, session), ...extra });
-    case "read_note": return text(readNotes(core, tool, args));
     case "list_artifacts": {
-      const artifacts = core.store.artifacts.list(args);
-      return text(extra ? { artifacts, ...extra } : artifacts);
+      const { artifacts, nextCursor } = core.store.artifacts.list({ ...args,
+        projectId: args.projectId === "current" ? session?.projectId : args.projectId as string | undefined });
+      return text({ artifacts, nextCursor, ...extra });
     }
     case "read_artifact": return text(await readArtifact(core, args as Parameters<typeof readArtifact>[1]));
   }
@@ -44,13 +42,12 @@ export async function workbenchTool(core: Core, session: Session, { name, argume
   const source = target?.deviceId === core.deviceId ? undefined : target;
   if (!source) core.plugins.requireWorkbench();
   switch (name) {
-    case "list_todos": case "list_notes": case "read_note": case "list_artifacts": case "read_artifact": {
+    case "list_todos": case "list_artifacts": case "read_artifact": {
       const command: ReadPeerWorkbench = { type: "ReadPeerWorkbench", tool: name, arguments: input };
       return source ? core.resources!.call(source.peerId, command, signal) : readWorkbench(core, command, session);
     }
     case "update_todo": case "create_todos": return text(await todoTool(core, session, name, args, signal, source));
-    case "save_note": return text(await saveNote(core, session, args, signal));
-    case "publish_artifact": return text(await publishArtifact(core, { ...args as { path: string }, sessionId: session.id }, signal, source));
+    case "publish_artifact": return text(await publishArtifact(core, { ...args, sessionId: session.id }, signal, source));
     default: fail("InvalidArguments", "Unknown workbench tool");
   }
 }
@@ -59,17 +56,19 @@ export async function recordRemoteUses(core: Core, session: Session, command: Se
   signal: AbortSignal, attachment?: string) {
   const refs = command.resourceReferences!;
   const start = refs.find(r => r.start);
-  const first = command.type === "SendTurn" && core.store.workbench.firstTurn(session.id);
   const naming = command.type === "SendTurn" && !session.delegatedFrom && !session.titleSource;
   const title = session.title || start?.title || (naming && (promptTitle(command.text) || attachment));
   const usage = (fallback: string): WorkbenchSession => ({
     deviceId: core.deviceId, sessionId: session.id, title: shorten(title || fallback), usedAt: Date.now(),
   });
   const channel = core.resources ?? fail("PeerNotLinked", "No computers connected");
+  const used = new Set<string>();
   for (const { source, kind, id, title } of refs) {
-    if (!source || kind !== "note") continue;
-    const project = first ? core.notes.localProject(session.projectId) : undefined;
-    await channel.call(channel.resolve(source.deviceId).peerId, { type: "UseNote", noteId: id, session: usage(title), project }, signal);
+    if (!source || kind !== "artifact") continue;
+    const key = JSON.stringify([source.deviceId, id]);
+    if (used.has(key)) continue;
+    used.add(key);
+    await channel.call(channel.resolve(source.deviceId).peerId, { type: "UseArtifact", artifactId: id, session: usage(title) }, signal);
   }
   if (start?.source) {
     const { peerId } = channel.resolve(start.source.deviceId);

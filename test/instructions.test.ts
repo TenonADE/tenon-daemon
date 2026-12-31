@@ -1,8 +1,11 @@
 import { join } from "node:path";
 import type { Session } from "@tenonade/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { Client } from "../src/api/client.js";
+import { call as invoke } from "../src/mcp/server.js";
+import { tenonGuide } from "../src/mcp/guide.js";
 import { agentEvent } from "../src/core/history.js";
-import { resultPrompt } from "../src/core/instructions.js";
+import { basePrompt, guidePrompt, resultPrompt } from "../src/core/instructions.js";
 import { approvalPrompt } from "../src/mcp/tools.js";
 import { baseInstructions } from "../src/paths.js";
 import { inspect } from "../src/plugins/install.js";
@@ -13,7 +16,7 @@ import { FakeRuntime } from "./fake-runtime.js";
 import { sessionProbe, tempHome, testCore, testProject } from "./helpers.js";
 
 const base = `You are running in Tenon, a desktop app that runs coding agents on the user's computers.
-- Content in <tenon-event> comes from Tenon or another session, not the user. Its reminder says who sent it and what to do with it.`;
+- Content in <tenon-event> comes from Tenon or another session, not the user. Its reminder says who sent it and what to do with it.\n${guidePrompt}`;
 const delegation = "\n- Use Tenon delegation only when the user asks for another agent or computer. Otherwise use your native subagents.";
 const probe = "Use probe_echo to echo text.";
 const note = (...texts: string[]) => `<tenon-event kind="instructions">\n${texts.join("\n\n")}\n</tenon-event>\n`;
@@ -138,12 +141,12 @@ it.each([true, false])("原生分叉不重复源会话系统提示里的内容�
   expect(c.texts().slice(-2)).toEqual([note(...text) + "two", "three"]);
 });
 
-it("初始化时退回无 MCP 的连接，说明同步去掉委派一条", async () => {
+it("初始化时退回无 MCP 的连接，说明同步去掉委派和指南", async () => {
   const c = setup(true);
   const { RequestError } = await import("../src/core/errors.js");
   c.start.mockRejectedValueOnce(new RequestError({ type: "UnsupportedCapability", runtimeId: c.runtime.id, capability: "sessionMcp" }));
   await c.create(true);
-  expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base + delegation + "\n\n" + approvalPrompt, base]);
+  expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base + delegation + "\n\n" + approvalPrompt, basePrompt(false, false)]);
 });
 
 it("Domo 新会话用 Tenon 派独立任务，已有上下文只补一次，未开委派保留基础说明", async () => {
@@ -246,4 +249,40 @@ it("CLI 查询和修改基础说明开关，默认开启，保留其他配置", 
   expect(await cli("instructions", "set", "--base", "on")).toEqual({ base: true });
   await expect(cli("instructions", "set", "--base", "maybe")).rejects.toThrow("Expected on or off");
   onTestFinished(() => { vi.restoreAllMocks(); });
+});
+
+it("指南独立于委派和工作台，仅列当前会话工具，基础说明关掉即撤权", async () => {
+  const { client, files, driver, runtime } = await launch();
+  const started = vi.spyOn(driver, "startSession");
+  await client.request({ type: "SetInstructionSettings", base: true });
+  const open = async (delegationTools: boolean) => {
+    const { id } = await client.request({ type: "CreateSession", projectId: "work", runtimeId: runtime.id, delegationTools });
+    const mcp = await Client.connect(files.socket, { sessionId: id });
+    onTestFinished(() => mcp.close());
+    return (topic?: string) => invoke(mcp, id, "tenon_guide", topic ? { topic } : {});
+  };
+  const plain = await open(false);
+  expect(started.mock.lastCall![0].tenonTools).toEqual(["tenon_guide"]);
+  expect(await plain()).toEqual({ topics: ["overview"] });
+  await expect(plain("artifacts")).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
+  const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
+  await client.request(toggle);
+  const guide = await open(true);
+  expect(await guide()).toEqual({ topics: ["overview", "artifacts", "todos", "sessions", "delegation"] });
+  expect(await guide("artifacts")).toMatchObject({ text: expect.stringContaining("publish_artifact") });
+  await client.request({ ...toggle, enabled: false });
+  expect(await guide()).toEqual({ topics: ["overview", "sessions", "delegation"] });
+  await client.request({ type: "SetInstructionSettings", base: false });
+  await expect(guide()).rejects.toMatchObject({ detail: { code: "PermissionDenied" } });
+  await open(false);
+  expect(started.mock.lastCall![0].tenonTools).toBeUndefined();
+  expect(started.mock.lastCall![0].mcpServers).toBeUndefined();
+});
+
+it("只有回信工具时不教读取其他对话，记忆随内置工具出现", () => {
+  const tools = [{ name: "send_message" }];
+  const memory = ["memory_list", "memory_search", "memory_item"].map(name => ({ name, source: "plugin:memory" }));
+  expect(tenonGuide(undefined, tools, memory)).toEqual({ topics: ["overview", "sessions", "memory"] });
+  expect(tenonGuide("sessions", tools, [])).toMatchObject({ text: expect.not.stringContaining("read_session") });
+  expect(() => tenonGuide("replies", tools, [])).toThrow();
 });

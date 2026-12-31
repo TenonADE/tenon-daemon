@@ -16,7 +16,7 @@ export class ResourceAccess {
   async execute(peerId: string, connection: AbortSignal, command: SharedCommand, signal: AbortSignal) {
     checkCancelled(signal);
     const { core } = this;
-    const { store, notes } = core;
+    const { store } = core;
     if (command.type === "ReadPeerSession") {
       const { sessionId, projectIds, cursor } = command;
       const session = store.find(sessionId);
@@ -37,13 +37,13 @@ export class ResourceAccess {
         }
         return { type: "TodoResult", todo } as const;
       }
-      case "UseNote": {
-        const { noteId, session, project } = command;
-        const note = store.workbench.getNote(noteId);
-        if (note.sessions.some(s => s.deviceId === session.deviceId && s.sessionId === session.sessionId) &&
-            (!project || note.projects.some(p => p.deviceId === project.deviceId && p.projectId === project.projectId))) break;
-        store.commitBatch([], undefined, () => notes.recordUse(note, session, project));
-        notes.notify(note);
+      case "UseArtifact": {
+        const { artifactId, session } = command;
+        const artifact = store.artifacts.get(artifactId);
+        if (artifact.sessions.some(s => s.deviceId === session.deviceId && s.sessionId === session.sessionId)) break;
+        store.commitBatch([], undefined, () => store.workbench.used("artifact", artifactId, session));
+        artifact.sessions = store.workbench.sessions("artifact", artifactId);
+        store.lists.emit("artifacts", { type: "ArtifactUpdated", artifactId, artifact });
         break;
       }
       case "UploadArtifactFile":

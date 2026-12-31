@@ -1252,8 +1252,14 @@ it("agy 首条消息带说明，原生记录出现 CHECKPOINT 后下一条补发
   const file = join(dir, "transcript.jsonl");
   mkdirSync(dir, { recursive: true });
   writeFileSync(file, "");
-  const { create, call, store } = testCore(f.driver, f.input.project, ":memory:", true);
-  const { id: sessionId } = await create();
+  // 假 ACP 端不启动 MCP 进程，在这里模拟首次读取指南工具清单。
+  const { create, call, store, core } = testCore(f.driver, f.input.project, ":memory:", true);
+  const opening = create();
+  await vi.waitFor(() => expect(core.runs.preparing.size).toBe(1));
+  const pending = [...core.runs.preparing.values()][0]!;
+  expect(pending.catalog().items.some(item => item.name === "tenon_guide")).toBe(true);
+  pending.ready();
+  const { id: sessionId } = await opening;
   const send = async (text: string) => {
     const turn = await call({ type: "SendTurn", sessionId, text });
     if (turn.type !== "Turn") throw new Error();
