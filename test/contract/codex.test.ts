@@ -182,6 +182,7 @@ it("Codex 独立调用在各自目录初始化空索引，日志分开，不加�
     for (const call of calls) {
       const [index, ...args] = call.split("\n");
       expect(index).toBe(cwd);
+      expect(args[args.indexOf("plugins.visualize@openai-bundled.enabled=false") - 1]).toBe("-c");
       expect(args[args.indexOf("sqlite_home=" + JSON.stringify(cwd)) - 1]).toBe("-c");
       expect(args).toContain("project_root_markers=[]");
       expect(args[args.indexOf("--log-dir") + 1]).toBe(cwd);
