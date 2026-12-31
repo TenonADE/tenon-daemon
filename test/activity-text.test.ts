@@ -40,6 +40,8 @@ it.each([
   ["## 结论\n\n**已修好**，见 [说明](https://a.test/x) 和 `core.ts`。", "结论 已修好，见 说明 和 core.ts。"],
   ["- [x] 第一项\n- *第二项*\n> 引用", "第一项 第二项 引用"],
   ["```ts\nconst snake_case_name = 2 * 3 * 4;\n```", "const snake_case_name = 2 * 3 * 4;"],
+  ["```ui chart\ntitle: 每日提交\n\n| 日 | 次 |\n```\n已完成", "每日提交 已完成"],
+  ["~~~ui usage\n| 名称 | 已用 | 总量 |", "usage"],
   ["---\n  \t多个\r\n\n空白\u0007 ", "多个 空白"],
   ["x".repeat(121), "x".repeat(119) + "…"],
   ["🦊".repeat(200), "🦊".repeat(119) + "…"],
