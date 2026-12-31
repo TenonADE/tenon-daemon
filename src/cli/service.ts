@@ -40,6 +40,7 @@ export function serviceInstalled() {
   return (process.platform === "darwin" || process.platform === "linux") && installed(location(environment()));
 }
 
+// 代理和 API key 等不写进服务文件，两个平台都由 daemon 启动时从登录 shell 读取，PATH 也以那时为准。
 function unit({ node, cli, path, home, nodeEnv }: Environment) {
   const quote = (value: string) => JSON.stringify(value.replaceAll("%", "%%"));
   // ':' 禁止 systemd 对参数里的 $ 做变量替换。
@@ -47,7 +48,7 @@ function unit({ node, cli, path, home, nodeEnv }: Environment) {
 Description=Tenon daemon
 
 [Service]
-ExecStart=${quote(`:${node}`)} ${quote(cli)} daemon start
+ExecStart=${quote(`:${node}`)} ${quote(cli)} daemon start --shell-env
 Environment=${quote(`PATH=${path}`)}
 Environment=${quote(`TENON_HOME=${home}`)}
 ${Object.entries(nodeEnv).map(([key, value]) => `Environment=${quote(`${key}=${value}`)}\n`).join("")}Restart=on-failure
@@ -63,7 +64,6 @@ export const plistString = (value: string) =>
 function plist({ node, cli, path, home, userHome, nodeEnv }: Environment, name: string) {
   // 默认目录不写出来，否则会话里从源码运行桌面端时，会被当成用户指定了数据目录。
   const env = { PATH: path, ...(home === join(userHome, ".tenon") ? {} : { TENON_HOME: home }), ...nodeEnv };
-  // 代理和 API key 等不写进文件，由 daemon 启动时从登录 shell 读取。
   return `<plist version="1.0"><dict>
   <key>Label</key>${plistString(name)}
   <key>ProgramArguments</key><array>${[node, cli, "daemon", "start", "--shell-env"].map(plistString).join("")}</array>

@@ -32,7 +32,7 @@ it("更新 systemd 用户服务，未启用 linger 时仅提示", async () => {
   const { file } = await service("install", env);
   expect(file).toBe(join(env.userHome, ".config/systemd/user/tenon-daemon.service"));
   const content = readFileSync(file, "utf8");
-  expect(content).toContain('ExecStart=":/my node/bin/node" "/a&b/$cli.js" daemon start');
+  expect(content).toContain('ExecStart=":/my node/bin/node" "/a&b/$cli.js" daemon start --shell-env\n');
   expect(content).toContain('Environment="PATH=/a%%:/bin"');
   expect(content).toContain(`Environment="TENON_HOME=${env.home}"`);
   expect(content).toContain("Restart=on-failure");
