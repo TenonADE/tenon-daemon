@@ -678,6 +678,8 @@ curl -q -fsSL --proto '=https' https://github.com/TenonADE/tenon-releases/releas
 
 安装脚本核对私有 Node 24 和对应平台的压缩包，启动服务，显示电脑名、Agent 状态和邀请命令。无需预装 Node 或 npm。默认入口在 `~/.tenon/bin/tenon`，可用时链接到 `~/.local/bin/tenon`。重跑会保留配置、身份、配对与对话，阻止降级。若该目录由桌面版管理，请在桌面版内更新。安装不生成邀请，准备好接入设备后运行 `tenon pair`。
 
+如果当前 `PATH` 找不到 `tenon`，安装器会显示一行配置命令。以 macOS 默认的 zsh 为例，复制执行后会把命令目录加入当前终端的 `PATH` 并写入 `.zshrc`，重复执行不会重复写入。也可以跳过，直接运行 `~/.tenon/bin/tenon pair`。若已有其他程序占用 `tenon`，请使用安装器显示的完整路径。
+
 macOS 在用户登录后启动。Linux 使用 systemd 用户服务，需要开机自启且退出 SSH 后继续运行时按提示启用 linger。缺少用户级 systemd 时仅临时启动，仍可在下次登录后用 `tenon daemon start --detach` 启动。服务管理不支持 root 和 Windows。若同一目录已有手动启动的 daemon，先运行 `tenon daemon stop`。
 
 ```sh
