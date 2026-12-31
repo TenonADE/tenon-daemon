@@ -136,7 +136,7 @@ describe.skipIf(!binary)("Pi 远程执行", { timeout: 60_000 }, () => {
       expect(JSON.stringify(headers)).not.toContain("body");
       return driver.listHostedCommands!(headers, signal);
     });
-    expect(commands.map(c => c.text)).toEqual(["/skill:one", "/skill:shared"]);
+    expect(commands.map(c => c.text)).toEqual(["/compact", "/skill:one", "/skill:shared"]);
     expect(requests).toHaveLength(0);
     expect(existsSync(marker)).toBe(false);
   });

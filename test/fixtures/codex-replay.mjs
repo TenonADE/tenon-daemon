@@ -11,19 +11,17 @@ let steerId;
 function replay(request) {
   const next = rows.shift();
   if (!next || next.type !== "expect_outbound") throw new Error("Unexpected outbound frame");
-  const compact = next.label === "thread/compact/start";
+  if (request.method !== next.frame.method) throw new Error("Expected " + next.label + ", got " + request.method);
   if (request.method === "turn/steer") {
     if (request.params.input[0].text !== next.frame.params.input[0].text) throw new Error("Unexpected answer");
     steerId = request.params.clientUserMessageId;
-  } else if (request.method !== "turn/start" && request.id !== next.frame.id) throw new Error("Wrong response ID");
+  } else if (request.method === "thread/compact/start") {
+    if (request.params.threadId !== root) throw new Error("Wrong compact thread");
+  } else if (!request.method && request.id !== next.frame.id) throw new Error("Wrong response ID");
 
   while (rows[0]?.type === "emit_inbound") {
     const { frame } = rows.shift();
-    if (!frame.method) {
-      frame.id = request.id;
-      // 压缩由原生控制命令启动，回放时接入同一个轮次消费者。
-      if (compact) frame.result = { turn: rows.find(row => row.label === "turn/started").frame.params.turn };
-    }
+    if (!frame.method) frame.id = request.id;
     if (frame.params?.item?.type === "userMessage" && frame.params.item.clientId && steerId) {
       frame.params.item.clientId = steerId;
     }
