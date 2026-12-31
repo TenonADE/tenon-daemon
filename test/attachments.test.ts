@@ -102,12 +102,12 @@ it("插话带附件，Agent 不支持图片时只给路径", async () => {
   const line = `[Attached: shot.png, saved at ${path(image.id, "shot.png")}]`;
   await call({ type: "SendTurn", sessionId: other, text: "look", attachments: [image.id] });
   await vi.waitFor(() => expect(driver.turns).toHaveLength(1));
-  expect(driver.turns[0]).toMatchObject({ text: "look\n\n" + line, images: undefined });
+  expect(driver.turns[0]).toMatchObject({ text: line + "\n\nlook", images: undefined });
   const turn = await call({ type: "SendTurn", sessionId, text: "wait" });
   if (turn.type !== "Turn") throw new Error("Expected turn");
   await driver.ready.promise;
   await call({ type: "SteerTurn", sessionId, turnId: turn.id, text: "more", attachments: [image.id] });
-  expect(steer).toHaveBeenLastCalledWith(turn.id, "more\n\n" + line, expect.anything(), undefined);
+  expect(steer).toHaveBeenLastCalledWith(turn.id, line + "\n\nmore", expect.anything(), undefined);
   expect(store.snapshot(sessionId).items).toContainEqual(expect.objectContaining({ type: "userMessage", text: "more", attachments: [image] }));
 });
 
@@ -208,7 +208,7 @@ it("CLI 发送附件，会话 MCP 和旧端不能使用", async () => {
   writeFileSync(file, "hello");
   await useCli(home)("send", session.id, "read", "--attach", file);
   await vi.waitFor(() => expect(driver.turns).toHaveLength(1));
-  const saved = /saved at (.+)\]$/.exec(driver.turns[0]!.text)![1]!;
+  const saved = /saved at (.+)\]\n\nread$/.exec(driver.turns[0]!.text)![1]!;
   expect(saved.startsWith(join(files.data, "attachments"))).toBe(true);
   expect(readFileSync(saved, "utf8")).toBe("hello");
 

@@ -340,7 +340,7 @@ it("首句关联随轮次回滚和重试，引用去重，满 64 项不再加项
   await call({ ...save, noteId: "full", markdown: "满", projects: full });
   const changed = vi.fn();
   store.lists.on("notes", changed);
-  const resourceReferences: ResourceReferences = [ref, ref, { ...ref, id: "full" }];
+  const resourceReferences: ResourceReferences = [{ ...ref, card: true }, ref, { ...ref, id: "full" }];
   const send = { type: "SendTurn", sessionId, text: "聊聊", resourceReferences } as const;
   const seq = store.highWater(sessionId);
   vi.spyOn(store.workbench, "addNoteProject").mockImplementationOnce(() => { throw new Error("DB full"); });
@@ -349,13 +349,14 @@ it("首句关联随轮次回滚和重试，引用去重，满 64 项不再加项
   expect(store.workbench.getNote(noteId)).toMatchObject({ projects: [], sessions: [] });
   const turn = await call(send, "send");
   expect(await call(send, "send")).toEqual(turn);
-  store.snapshot(sessionId);
+  expect(store.snapshot(sessionId).items[0]).toMatchObject({ type: "userMessage", resourceReferences });
   expect(changed).toHaveBeenCalledTimes(2);
   expect(store.workbench.getNote(noteId)).toMatchObject({ projects: [project], sessions: [{ sessionId, title: "聊聊" }] });
   expect(store.workbench.getNote("full").projects).toEqual(full);
   await vi.waitFor(() => expect(driver.turns).toHaveLength(1));
   const text = driver.turns[0]!.text;
   for (const part of [noteId, ref.title, "read_note"]) expect(text).toContain(part);
+  expect(text).not.toContain('"card"');
   expect(text).not.toContain("不得自动带入正文");
 });
 

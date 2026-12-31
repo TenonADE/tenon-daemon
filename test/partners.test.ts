@@ -231,7 +231,7 @@ it("正在回复且没有委派工具时引导返回 TurnBusy，已有工具时�
   await expect(c.tool("delegate", { ...c.job, partner: "测试" })).rejects.toMatchObject(denied("NotFound"));
   lost.mockResolvedValueOnce(undefined);
   await steer(id, { partners: q });
-  expect(lost.mock.lastCall![1]).toMatch(/^x\n\n<tenon-event kind="partners" reminder="[^"]*When the user asks a mentioned partner[^"]*">\n\[\{"name":"测试","description":"跑测试","instructions":"[^\n]+"\}\]\n<\/tenon-event>$/);
+  expect(lost.mock.lastCall![1]).toMatch(/^<tenon-event kind="partners" reminder="[^"]*When the user asks a mentioned partner[^"]*">\n\[\{"name":"测试","description":"跑测试","instructions":"[^\n]+"\}\]\n<\/tenon-event>\n\nx$/);
   expect(await c.tool("delegate", { ...c.job, partner: "测试" })).toMatchObject({ partner: { name: "测试" } });
   const { items } = await c.client.request({ type: "GetSnapshot", sessionId: c.sessionId });
   expect(items.filter(i => i.type === "userMessage").at(-1)).toMatchObject({ text: "x", partners: q });
