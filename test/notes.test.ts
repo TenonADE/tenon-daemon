@@ -9,7 +9,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { hash } from "node:crypto";
 import type { ResourceReferences } from "@tenonade/protocol";
 import { openDatabase } from "../src/storage/database.js";
-import { absoluteLinks } from "../src/core/note-fetch.js";
+import { absoluteLinks, bodySummary } from "../src/core/note-fetch.js";
 import { parseArticle } from "../src/core/note-parser.js";
 import { publishArtifact, readArtifact } from "../src/core/artifacts.js";
 import * as proxy from "../src/runtime/proxy.js";
@@ -211,6 +211,11 @@ it("Firecrawl 未装或未登录不发网址，X 和 Twitter 默认走 CLI，使
   await expect(call({ ...fetch, url: url + "/empty" })).rejects.toMatchObject(denied("NoteNoContent"));
   expect(readFileSync(log, "utf8")).not.toContain(url);
   expect(existsSync(join(home, ".firecrawl"))).toBe(false);
+});
+
+it("笔记列表预览只保留图表标题", () => {
+  const text = "# 报告\n\n```ui stats\ntitle: 每日统计\n\n|项目|数值|\n|-|-|\n|新增|12|\n```";
+  expect(bodySummary(text, "报告")).toBe("每日统计");
 });
 
 it("保存、并发重发、改标题和正文、待办关联与删除共用产物，正文只进快照", async () => {
