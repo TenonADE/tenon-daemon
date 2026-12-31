@@ -574,7 +574,7 @@ daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放
 
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
-同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 319 和说明 645 tokens，每条用户消息另附约 40 tokens 的记账提醒。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 293、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
+同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 319 和说明 764 tokens，每条用户消息另附约 40 tokens 的记账提醒。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 293、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
 
 提问卡给每个话题增加约 280 tokens。工具定义 220，话题说明增加 60（不计总管名称，普通话题从 158 到 218，从消息分出时从 176 到 237，合计增加 281）。普通对话和 Super Agent 主对话默认增加 0，启用后约增加 260 tokens（工具 220，说明 40）。本机和跨机委派的子对话始终增加 0，有问题仍先交给上级。实际问答按消息另计。
 
@@ -609,7 +609,7 @@ tenon instructions set --base off
 | 层 | `source` / `name` | 条件 |
 | --- | --- | --- |
 | 基础说明 | `tenon` / `base` | 默认开启，含委派说明约 144 tokens，没有委派工具时约 115 tokens，无会话 MCP 时约 55 tokens。开关存于 `config.json` 的 `instructions.base` |
-| Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，用 Tenon 派可独立交付的工作，原生子 Agent 只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 41 tokens |
+| Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，需要派活时用 Tenon 委派，原生子 Agent 只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 30 tokens |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |
 | 话题说明 | `tenon` / `topic` | 话题，约 218 tokens，从消息分出时约 237 tokens |

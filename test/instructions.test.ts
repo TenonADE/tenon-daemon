@@ -158,7 +158,7 @@ it("Domo 新会话用 Tenon 派独立任务，已有上下文只补一次，未�
   await c.create(true);
   const prompt = c.start.mock.lastCall![0].instructions!;
   expect(prompt).toContain("Tenon's delegate");
-  expect(prompt).toContain("independently deliverable");
+  expect(prompt).toContain("When Domo hands off work");
   expect(prompt).toContain("only for brief fact checks");
   expect(prompt).not.toContain("only when the user asks");
   await c.send(previous, "two", "three");
