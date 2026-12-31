@@ -39,17 +39,8 @@ const schema = `
 const workbench = `
   CREATE TABLE IF NOT EXISTS todos (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, project_id TEXT, quadrant TEXT,
-    due_date TEXT, note_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+    due_date TEXT, artifact_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL, completed_at INTEGER
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS notes (
-    id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, site TEXT, author TEXT,
-    published_date TEXT, summary TEXT, cover_path TEXT, image_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
-    file_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS note_projects (
-    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
-    project_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (note_id, device_id, project_id)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS workbench_sessions (
     kind TEXT NOT NULL, resource_id TEXT NOT NULL, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -61,7 +52,7 @@ const artifacts = `
   CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, latest_version INTEGER NOT NULL,
     entry TEXT NOT NULL, file_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, source_session_id TEXT,
-    project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    project_id TEXT, url TEXT, summary TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS artifact_versions (
     artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE, version INTEGER NOT NULL,
@@ -249,6 +240,16 @@ export function openDatabase(path: string): DatabaseSync {
       db.exec(collaboration);
       db.exec(artifacts);
       db.exec(workbench);
+      if (db.prepare("SELECT 1 FROM pragma_table_info('todos') WHERE name='note_id'").get()) {
+        db.exec(`ALTER TABLE todos DROP COLUMN note_id;
+          ALTER TABLE todos ADD COLUMN artifact_id TEXT;
+          DROP TABLE IF EXISTS note_projects;
+          DROP TABLE IF EXISTS notes;
+          DELETE FROM workbench_sessions WHERE kind = 'note';`);
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('artifacts') WHERE name='url'").get()) {
+        db.exec("ALTER TABLE artifacts ADD COLUMN url TEXT; ALTER TABLE artifacts ADD COLUMN summary TEXT");
+      }
     });
     return db;
   } catch (error) {

@@ -2,12 +2,12 @@ import type { Message, PeerFeatures, SessionItem, TodoSummary, Turn, UserMessage
 
 // 只改发给这条连接的副本，保留原始事件供新端回放。
 export function resourceHistory(frame: Message, features: PeerFeatures, deviceId: string): Message {
-  const hidden = (id?: string) => !features.resourceAccess && id !== undefined && id !== deviceId;
+  const hidden = (id?: string) => (!features.unifiedWorkbench || !features.resourceAccess) && id !== undefined && id !== deviceId;
   function filter<T extends Turn | UserMessageItem>(value: T): T {
     const { resourceReferences: refs } = value;
     if (!refs) return value;
-    const kept = refs.filter(ref => ref.source ? features.resourceAccess : ref.pluginId !== "workbench" ||
-      (ref.kind === "artifact" ? features.artifacts : features.workbench));
+    const kept = refs.filter(ref => (!ref.source || features.resourceAccess) &&
+      (ref.pluginId !== "workbench" || features.unifiedWorkbench));
     if (kept.length === refs.length) return value;
     const start = refs.find(ref => ref.start);
     const copy = { ...value };
@@ -17,8 +17,8 @@ export function resourceHistory(frame: Message, features: PeerFeatures, deviceId
     return copy;
   }
   function todo(value: TodoSummary) {
-    if (!hidden(value.note?.deviceId)) return value;
-    const { note: _note, ...rest } = value;
+    if (!hidden(value.artifact?.deviceId)) return value;
+    const { artifact: _artifact, ...rest } = value;
     return rest;
   }
   function item(value: SessionItem): SessionItem | undefined {

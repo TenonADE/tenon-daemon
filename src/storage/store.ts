@@ -11,7 +11,7 @@ import {
   applyItemDelta, decodeEntity, decodeEvent, decodeMessage, decodeItem, type SessionItem, type Command,
   type CommandResult, type OpenRemoteRun, type RemoteRun, type PermissionMode, type Project, type QuotaSnapshot, type Request, type Run, type Session, type SessionEvent, type Snapshot,
   type AgentMessageItem, type MessageMatches, type QuestionBatchItem, type SearchMessages, type UserMessageItem,
-  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
+  type ActivityNotice, type ActivitySummary, type ArtifactUpdated, type TodoUpdated, type Group, type ListChanged, type SavedGroup, type ListUsageRequests, type SessionDeleted, type UpdateGroup, type UpdateSession, type UsageRequestPage, type UsageUpdated, type Partner,
 } from "@tenonade/protocol";
 import { checkCancelled, fail } from "../core/errors.js";
 import { checkEventSize, maxFrameBytes } from "../wire.js";
@@ -103,7 +103,7 @@ export class Store {
   readonly avatars: Avatars;
   readonly projectAvatars: Avatars;
   /** 列表内容、某个会话的活动摘要或它的回复和工具有变化，只作提示，由连接重新读取。 */
-  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; todos: [TodoUpdated]; notes: [NoteUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
+  readonly lists = new EventEmitter<{ changed: [ListChanged["list"]]; activity: [sessionId: string, notices?: ActivityNotice[]]; overview: [sessionId: string]; progress: [sessionId: string]; artifacts: [ArtifactUpdated]; todos: [TodoUpdated]; partners: [partners: Partner[]]; deleted: [sessionIds: string[]] }>().setMaxListeners(0);
   private readonly listeners = new Map<string, Set<Listener>>();
   private recovering = false;
 
@@ -112,8 +112,8 @@ export class Store {
     // 快照和列表共用，按 (session_id, seq) 主键倒查到第一条就停。
     this.lastTurnEnded = this.db.prepare(`SELECT seq FROM events WHERE session_id = ? AND json_extract(payload, '$.type') = 'TurnEnded'
       ORDER BY seq DESC LIMIT 1`);
-    this.artifacts = new ArtifactStore(this.db);
     this.workbench = new WorkbenchStore(this.db);
+    this.artifacts = new ArtifactStore(this.db, this.workbench);
     this.attachments = new Attachments(this.db, join(dirname(path), "attachments"));
     this.work = new CollaborationStore(this.db, this.attachments);
     this.remote = new RemoteStore(this.db, this);
@@ -810,7 +810,7 @@ export class Store {
   // 密文问题只能核对会话和题目 ID。回执不保存答案、摘要或可离线猜测的散列。
   // 头像只留内容标识，换掉的图片不会留在回执里。
   commandKey(command: Command) {
-    if ((command.type === "SaveNote" || command.type === "UpdateNote") && command.markdown !== undefined) {
+    if ((command.type === "SaveNote" || command.type === "UpdateArtifact") && command.markdown !== undefined) {
       return JSON.stringify({ ...command, markdown: hash("sha256", command.markdown) });
     }
     if (command.type === "SetSuperAgentSettings" && command.avatar?.type === "image") {
@@ -1002,7 +1002,7 @@ export class Store {
       const item = decodeItem(JSON.parse(String(row.payload)))!;
       if (status === "completed" && item.type === "tool" && this.backgroundTools.has(item.id)) continue;
       if (item.type === "delegation" || item.type === "handoff" || item.type === "handoffTo" || item.type === "contextRefresh" ||
-          item.type === "artifact" || item.type === "todosCreated" || item.type === "todoCompleted" || item.type === "noteSaved" ||
+          item.type === "artifact" || item.type === "todosCreated" || item.type === "todoCompleted" ||
           item.type === "questionBatch" || item.type === "topicProposal" || item.type === "topicResult") continue; // 生命周期独立于发起轮次。
       if (item.type === "approval" || item.type === "question") {
         append({ type: "ItemUpdated", item: { ...item, status: "expired", ...(item.type === "approval" && { reviewingSession: undefined }) } });

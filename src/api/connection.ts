@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   isSharedCommand, negotiatePeerFeatures, negotiateVersion, PROTOCOL_VERSIONS, supportsRemoteDelegation,
-  type ArtifactUpdated, type TodoUpdated, type NoteUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
+  type ArtifactUpdated, type TodoUpdated, type RelayTier, type CommandResult, type Device, type LanStatus, type Message, type PeerTarget, type PluginContext, type RelayStatus, type Request, type SetLanEnabled, type SetRelay, type Partner,
 } from "@tenonade/protocol";
 import type { Logs } from "../logging/index.js";
 import type { Core } from "../core/core.js";
@@ -43,7 +43,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
   const connectionId = logs.nextConnection();
   const { output } = transport;
   const send = (message: Message) => {
-    if (!features.workbench || !features.artifacts || !features.resourceAccess) message = resourceHistory(message, features, core.deviceId);
+    if (!features.unifiedWorkbench || !features.resourceAccess) message = resourceHistory(message, features, core.deviceId);
     if (features.sessionImages) message = imageReferences(message);
     if (!mcp && !("sourcePeerId" in caller)) message = childHistory(message, core);
     if (ordinary) message = ordinary.message(message);
@@ -66,13 +66,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     pendingDevice = sender === sink ? undefined : device;
     if (pendingDevice) flushPeers();
   }
-  const pendingResources = new Map<string, ArtifactUpdated | TodoUpdated | NoteUpdated>();
+  const pendingResources = new Map<string, ArtifactUpdated | TodoUpdated>();
   function artifactChanged(update: ArtifactUpdated) {
     pendingResources.set("artifact:" + update.artifactId, update);
-    flushPeers();
-  }
-  function noteChanged(update: NoteUpdated) {
-    pendingResources.set("note:" + update.noteId, update);
     flushPeers();
   }
   function todoChanged(update: TodoUpdated) {
@@ -169,7 +165,6 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
     peers.off("device", deviceChanged);
     core.store.lists.off("artifacts", artifactChanged);
     core.store.lists.off("todos", todoChanged);
-    core.store.lists.off("notes", noteChanged);
     core.store.lists.off("partners", partnersChanged);
     core.store.lists.off("deleted", sessionsDeleted);
     peers.off("routes", sendRoutes);
@@ -467,20 +462,20 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
         backgroundTasks: !mcp, sessionImport: !mcp, sessionActivity: !mcp, sessionOverview: !mcp && !ordinary, sessionImages: !mcp, snapshotPaging: !mcp, heartbeat: !local, relayControl: local && !mcp, hostRoutes: !local, directChannel: !local, remoteUpdate: !mcp,
         directAssist: !mcp && (local || message.features?.directChannel === true),
-        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, artifacts: !mcp && !ordinary, workbench: !mcp && !ordinary, resourceAccess: !mcp && !ordinary,
+        sessionWorktree: !mcp, artifactFiles: !mcp && !ordinary, unifiedWorkbench: !mcp && !ordinary, resourceAccess: !mcp && !ordinary,
         peerRelay: local && !mcp, sessionOrganization: !mcp, readSync: !mcp, projectAvatars: !mcp, favoriteModels: !mcp, projectPlugins: !mcp, proxySettings: !mcp && process.platform === "darwin", sessionDeletion: !mcp,
       };
       features = negotiatePeerFeatures(offered, message.features);
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
-        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, artifacts: false, workbench: false, resourceAccess: false, projectAvatars: false,
+        features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, unifiedWorkbench: false, resourceAccess: false, projectAvatars: false,
           pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
       if ("sourcePeerId" in caller) {
         if (!supportsRemoteDelegation(features) && !features.remoteRun && !features.resourceAccess && !features.remoteProjects) return reject("PeerUnsupported");
         if (!lan.grant(caller.sourcePeerId).enabled) return reject("RemoteDelegationDisabled");
-        core.resources!.accept(caller.sourcePeerId, sink, features.resourceAccess);
+        core.resources!.accept(caller.sourcePeerId, sink, features);
         // 等受保护的 Hello，不能仅凭可重放的连接首包改目录。
         try {
           lan.renameSource(caller.sourcePeerId, caller.name);
@@ -489,10 +484,9 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       if (features.displaySettings) peers.on("device", deviceChanged);
-      if (features.artifacts) core.store.lists.on("artifacts", artifactChanged);
-      if (features.workbench) {
+      if (features.unifiedWorkbench && !("sourcePeerId" in caller)) {
+        core.store.lists.on("artifacts", artifactChanged);
         core.store.lists.on("todos", todoChanged);
-        core.store.lists.on("notes", noteChanged);
       }
       if (features.partners && !mcp) core.store.lists.on("partners", partnersChanged);
       if (features.sessionDeletion && !mcp) core.store.lists.on("deleted", sessionsDeleted);

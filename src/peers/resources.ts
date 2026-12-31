@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  commandResultTypes, decodeMessage, type PeerCall, type PeerReply, type SharedCommand,
+  commandResultTypes, decodeMessage, type PeerFeatures, type PeerCall, type PeerReply, type SharedCommand,
 } from "@tenonade/protocol";
 import type { Client, Result } from "../api/client.js";
 import type { FrameSink } from "../api/frames.js";
@@ -17,7 +17,7 @@ type Reply = PeerReply["result"];
 
 type Inbound = {
   peerId: string;
-  shared: boolean;
+  features: PeerFeatures;
   sink: FrameSink;
   closed: AbortController;
   pending: Map<string, PromiseWithResolvers<Reply>>;
@@ -32,8 +32,11 @@ export class ResourceChannel {
     return [...this.connections.values()].findLast(c => c.peerId === peerId && c.sink.output.writable);
   }
 
-  linked() {
-    return this.peers.list().filter(p => this.peers.client(p.peerId) || this.inbound(p.peerId));
+  linked(workbench = false) {
+    return this.peers.list().filter(p => {
+      const link = this.peers.client(p.peerId) ?? this.inbound(p.peerId);
+      return link && (!workbench || link.features.resourceAccess && link.features.unifiedWorkbench);
+    });
   }
 
   sessionPeer(peerId: string) {
@@ -41,7 +44,7 @@ export class ResourceChannel {
     const inbound = !client && this.inbound(peerId);
     const peer = this.peers.list().find(p => p.peerId === peerId);
     if (!peer || !client && !inbound) fail(peer?.error ?? "TargetOffline", "This computer is not connected");
-    if (!client?.features.remoteProjects && !(inbound && inbound.shared)) {
+    if (!client?.features.remoteProjects && !(inbound && inbound.features.resourceAccess)) {
       fail("PeerUnsupported", "Update Tenon on " + peer.name + " to read its sessions");
     }
     return peer;
@@ -61,8 +64,8 @@ export class ResourceChannel {
       computer + (known ? " is offline" : " is not linked") + ". Connected: " + (linked.map(p => p.name).join(", ") || "none"));
   }
 
-  accept(peerId: string, sink: FrameSink, shared: boolean) {
-    const link: Inbound = { peerId, shared, sink, closed: new AbortController(), pending: new Map() };
+  accept(peerId: string, sink: FrameSink, features: PeerFeatures) {
+    const link: Inbound = { peerId, features, sink, closed: new AbortController(), pending: new Map() };
     this.connections.set(sink, link);
     sink.output.once("close", () => {
       this.connections.delete(sink);
@@ -117,7 +120,9 @@ export class ResourceChannel {
 
   private async reverse(peerId: string, command: SharedCommand, signal: AbortSignal) {
     const link = this.inbound(peerId) ?? fail("TargetOffline", "Resource computer is offline");
-    if (!link.shared) fail("PeerUnsupported", "Upgrade Tenon on the other computer");
+    if (!link.features.resourceAccess || command.type !== "ReadPeerSession" && !link.features.unifiedWorkbench) {
+      fail("PeerUnsupported", "Upgrade Tenon on the other computer");
+    }
     const callId = randomUUID();
     const frame: PeerCall = { type: "PeerCall", callId, command };
     if (!decodeMessage(frame)) fail("InvalidArguments", "Invalid peer call");

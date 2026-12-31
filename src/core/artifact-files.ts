@@ -1,6 +1,7 @@
+import { hash } from "node:crypto";
 import { constants, readFileSync } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve, win32 } from "node:path";
+import { dirname, extname, join, resolve, win32 } from "node:path";
 import type { ArtifactFileData, ReadArtifactFile } from "@tenonade/protocol";
 import { paths } from "../paths.js";
 import { inside } from "../plugins/install.js";
@@ -67,9 +68,14 @@ export interface Manifest {
 
 export const artifactRoot = (core: Core) => paths(dirname(core.runs.config)).artifacts;
 
-// 只有数据库中已发布的 ID 能传到这里，不把用户给的 ID 直接拼进路径。
+// 兼容原来由后台生成的目录。客户端指定的任意 ID 都不能直接作为路径。
+export function manifestDirectory(root: string, id: string) {
+  const name = /^art_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? id : hash("sha256", JSON.stringify(id));
+  return join(root, "manifests", name);
+}
+
 export function readManifest(root: string, id: string, version: number): Manifest {
-  return JSON.parse(readFileSync(join(root, "manifests", id, `v${version}.json`), "utf8"));
+  return JSON.parse(readFileSync(join(manifestDirectory(root, id), `v${version}.json`), "utf8"));
 }
 
 export function artifactManifest(core: Core, id: string, version?: number) {
@@ -136,12 +142,8 @@ export async function readArtifactFile(core: Core, command: ReadArtifactFile): P
     return { type: "ArtifactFileData", version: sha256, size, offset, mimeType, data: bytes.toString("base64") };
   }
   checkArtifactPath(path);
-  const note = command.source === "note";
-  if (!note && !command.sessionId) fail("InvalidArguments", "Expected session ID");
-  const root = note ? core.notes.imageRoot(path, command.noteId, command.draftId)
-    : artifactDirectory(core, { sessionId: command.sessionId!, projectId: command.projectId });
-  const { bytes, size, version } = await readLocalFile(root, note ? basename(path) : path, {
-    offset, expected: command.version, limit: attachmentChunk, fixedRoot: note,
-  });
+  if (!command.sessionId) fail("InvalidArguments", "Expected session ID");
+  const root = artifactDirectory(core, { sessionId: command.sessionId, projectId: command.projectId });
+  const { bytes, size, version } = await readLocalFile(root, path, { offset, expected: command.version, limit: attachmentChunk });
   return { type: "ArtifactFileData", version, size, offset, mimeType: artifactMimeType(path), data: bytes.toString("base64") };
 }

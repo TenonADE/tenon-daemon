@@ -198,19 +198,17 @@ tenon session plugins "$SESSION_ID" --clear
 
 - 每次创建都得到独立的 Super Agent，有自己的工作目录 `$TENON_HOME/agents/<会话 ID>`，权限 0700，不属于任何项目，不能传 `--project`。用可重复的 `--managed-project` 选负责的已登记项目，传入此选项会绑定 Super Agent。只有创建时绑定的会话才是 Super Agent，已有的普通会话不能改成。`--remote-project <peerId:projectId>` 添加只在已连接电脑上的项目，也可重复，规则见[其他电脑的项目和会话](#其他电脑的项目和会话)。其他会话插件用可重复的 `--plugin` 选择。`session plugins` 整体替换绑定，单独传 `--managed-project` 或 `--remote-project` 时只替换对应一类项目，保留另一类项目和其他插件绑定，`--clear` 清除显式绑定。
 - 内置会话工具插件（记忆、工作台）统一采用单一全局开关：启用即同步开启 `autoBind` 对本机全部对话与 Super Agent 生效，停用即全部关闭（不再保留项目设置或 Super Agent 单独例外）。普通会话默认读写项目记忆，Super Agent 默认读写自己的私有记忆，指定 `projectId` 可访问负责的项目，存储位置为 `$TENON_HOME/plugin-data/memory/`。不会在开场或后续提示中自动注入记忆或工作台正文。
-- 工作台（`workbench`）把产物、待办和笔记放在同一个开关下。每台电脑独立保存，关闭后保留数据，拒绝访问本机工作台的条目。用户客户端的产物按 `artifacts` 协商，待办和笔记按 `workbench` 协商，两者都只向本机和已配对的用户客户端提供，基础中继、MCP 和 daemon 间连接不开放这些命令。会话里的 Agent 通过以下免审批工具操作。
-  - `publish_artifact`、`list_artifacts`、`read_artifact` 管理版本快照，按内容 hash 去重保存在 `$TENON_HOME/artifacts/`。
-  - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，支持按项目和状态筛选，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。批量新建和勾选各在对话中留一张卡片。
-  - 客户端用 `ListTodos` 分页读取，`CreateTodo` 按 ID 去重，`UpdateTodo` 返回 `previousStatus`，用 `null` 清空可选字段，`DeleteTodo` 删除。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
-  - 搬待办需要两端同时协商 `workbench` 和 `resourceAccess`。客户端先 `GetTodo`，换成目标项目后向目标电脑发 `ImportTodo`，核对返回的摘要再删除原件。已有 ID 不覆盖。笔记留在原电脑时带上 `note.deviceId`。
-  - 两台已认证且启用的 daemon 之间有一条连接就能互访，单独协商 `resourceAccess`。只需存放内容的电脑开启工作台。双方能列出、读取工作台，修改待办，给已有产物发布新版本，不能删除。基础中继和 MCP 连接不直接开放这些跨机命令。
-  - `list_todos`、`update_todo`、`list_notes`、`read_note`、`list_artifacts`、`read_artifact`、`publish_artifact` 可传 `computer`（设备 ID、peerId 或名称），省略时操作本机。有其他电脑连接时，本机列表附带 `computers` 名称列表。异机待办的项目和关联笔记 ID 指原电脑上的条目。异机发布必须提供 `artifactId`，快照在对话电脑收集后分段上传。完成待办和更新产物只在发起对话写卡片，带原电脑的设备 ID。
-  - `@` 异机条目用 `resourceReferences[].source` 标明电脑。当前会话即使关闭了本机工作台也能获得完整工具清单，本机数据仍不可访问。普通提及待办和产物不预查。接受消息前，开始待办调用一次 `StartTodo` 并保留原项目，引用笔记调用 `UseNote`。调用失败就拒收消息。
-  - [跨电脑命令](../protocol/docs/v4.md#跨电脑使用工作台)优先走出站连接，只有入站连接时用 `PeerCall` 和 `PeerReply`。每帧上限 1 MiB。发出后断线或超时，结果不明，不自动重发。旧客户端回放和推送省略异机引用、卡片和笔记关联。
-  - 笔记通过 `ListNotes` 分页、`GetNote` 读详情。`FetchNote` 生成 30 分钟有效的本机草稿，重启清理。默认用通用桌面浏览器标识请求网页、跳转和正文图片，遵守代理设置，不执行脚本或携带 Cookie。按响应头、网页开头的编码声明、UTF-8 的顺序解码。defuddle 和 linkedom 在本机独立线程提取 Markdown，取消或超过 10 秒即停止解析。X、Twitter 默认用 Firecrawl，其他网址仅在显式选择时交给它。需用户自行安装并登录 `firecrawl`，daemon 先检查登录状态，不读取密钥。Firecrawl CLI 1.32.0 会在自己的最近抓取记录中保留网址和抓取 ID。本机抓取失败不会自动切换服务。
-  - `SaveNote` 按笔记 ID 去重，可保存草稿、正文（可附网址）或纯链接。`UpdateNote` 替换标题、正文或关联项目，`DeleteNote` 连同文件删除，关联待办保留。变更推送 `NoteUpdated`，改标题或删除时还推送关联的 `TodoUpdated`。列表优先显示网页描述，没有描述时从正文提取最多 300 字的纯文本摘要，修改正文只会重算自动摘要。正文和图片存放在 `$TENON_HOME/notes/`。正文最多 131072 字符，图片最多 256 张，合计不超过 64 MiB。读取图片或草稿封面另需 `artifactFiles`，用 `ReadArtifactFile` 的 `source: "note"` 分段读。
-  - `save_note` 仅按用户要求保存，传 `markdown` 直接存，只传 `url` 始终本机抓取。`projectId` 与待办一致，成功后留下 `noteSaved` 卡片。`list_notes` 按标题和项目查找，`read_note` 用 `noteId` 读取外部资料，长文用返回的 `nextOffset` 继续。引用笔记向模型提供标题、ID 和异机来源，发言或插话时记录对话，首句还会关联当前项目。聊笔记不改变内容更新时间。
-  - 跨项目引用用 `resourceReferences` 的 `pluginId: "workbench"` 和 `kind` 区分资源。普通提及只带元信息。`SendTurn` 和 `OpenTopic.message` 给一条待办加 `start: true` 时允许空正文，保存轮次时一起改为正在做、记下对话，并把本机的全局待办归到所选项目。模型收到标题、说明和关联笔记信息。旧端回放省略未协商的引用，空正文补待办标题。
+- 工作台（`workbench`）统一管理待办和产物。每台电脑独立保存，关闭后保留数据，拒绝访问本机工作台。用户客户端协商 `unifiedWorkbench` 后可以管理工作台，读取产物快照还需 `artifactFiles`。基础中继和 MCP 不提供这些协议命令。会话里的 Agent 通过以下六个免审批工具操作。
+  - `publish_artifact` 用 `path` 发布会话目录或授权项目内的文件和目录，目录默认入口为 `index.html`。按入口识别种类，`canvas.json` 为画布，Markdown 为单文件笔记（统一成 `note.md`），HTML 为页面。也可用 `markdown` 直接写笔记，或只传 `url` 按 `FetchNote` 的默认规则抓取。两者同传只记录来源。省略 `projectId` 新建全局产物，填 `current` 选当前项目。传 `artifactId` 发布新版本，原件保留项目、来源对话和未修改的来源网址。对话卡片指向发布时的版本。文件按内容 hash 去重，保存在 `$TENON_HOME/artifacts/`。
+  - `list_artifacts` 可按项目、关键词和种类查找，`read_artifact` 默认列出最新版本的文件。传 `path` 读取文件，笔记用 `note.md`，每次最多读 16000 个码点，有 `nextOffset` 就传入 `offset` 续读。
+  - `create_todos` 按用户要求一次记 1 到 50 条，`projectId` 可填 `current` 或本机项目 ID，省略为全局。`list_todos` 默认列未完成事项，传 `todoId` 读详情。`update_todo` 修改字段和状态，实际做完才勾选。新建和修改时用 `artifactId` 关联本机产物。
+  - 客户端用 `ListTodos` 和 `ListArtifacts` 分页读取，每页最多 200 条且不超过 1 MiB。有 `nextCursor` 时带原筛选条件和 `cursor` 续读。`CreateTodo` 按 ID 去重，`UpdateTodo` 返回 `previousStatus`，用 `null` 清空可选字段。变更推送 `TodoUpdated`。移除项目保留待办和原项目 ID。待办与 Domo 任务账本互不影响。
+  - `FetchNote` 只返回标题、Markdown 和提取方式。本机抓取逐跳拒绝 localhost、以 .localhost 或 .local 结尾的主机名和内网、回环、链路本地等保留 IP 字面量（含 IPv4 映射的 IPv6）。允许非标准端口，域名交给代理或系统解析，不预查 DNS 或固定 IP，因此不拦截域名解析到的内网地址。最多跳转 5 次，禁止 HTTPS 降级，不执行脚本或携带 Cookie。网页限制 8 MiB，下载限时 15 秒，独立线程解析限时 10 秒。X、Twitter 默认用 Firecrawl，其他网址仅在显式选择时交给它。需自行安装并登录 `firecrawl`，daemon 检查登录状态，不读取密钥。Firecrawl CLI 1.32.0 会在最近抓取记录中保留网址和抓取 ID。本机抓取失败不会自动切换服务。
+  - `SaveNote` 用客户端提供的 `artifactId` 去重，`UpdateArtifact` 修改标题和项目，传 `projectId: null` 改为全局。仅笔记可传 `markdown` 更新正文，必须带读取时的 `expectedVersion`（正整数），成功后生成新版本。仅改标题或项目可省略版本号，不生成新版本。传入版本与 `latestVersion` 不一致时返回 `ArtifactChanged`，不写文件、不修改产物。客户端保留本地编辑并重新读取最新版。同一请求重发命中回执时返回原结果。两条命令都返回 `ArtifactPublished`。正文最多 131072 个码点，自动提取最多 300 字摘要，图片只保留绝对网址。旧库保留待办和已发布页面，去掉旧笔记表和笔记关联，不访问旧的 `$TENON_HOME/notes/` 目录。
+  - `GetArtifact` 返回摘要和版本，指定 `version` 还会列出文件。`ReadArtifactFile` 用 `source: "artifact"`、`artifactId`、`artifactVersion` 和 `path` 分段读取。摘要和详情均带 `sessions`，没有关联时为 `[]`。变更推送 `ArtifactUpdated`，改标题或删除时还推送关联的 `TodoUpdated`。
+  - 引用使用 `pluginId: "workbench"`，`kind` 为 `todo` 或 `artifact`。引用产物记录关联对话，不改项目。给一条待办带 `start: true` 可发空正文，开始时记对话、改为正在做，本机全局待办随本次所选项目归属。
+  - [跨电脑命令](../protocol/docs/v4.md#跨电脑使用工作台)每段连接须同时协商 `unifiedWorkbench` 和 `resourceAccess`。已认证的 daemon 优先走出站连接，只有入站时用 `PeerCall` 和 `PeerReply`。只读会话回看正向仅需 `remoteProjects`，反向仅需 `resourceAccess`。旧客户端回放和推送省略不支持的引用、异机卡片和异机关联。
+  - 异机引用带 `source`，只需存放内容的电脑开启工作台。普通提及待办不预查，开始待办用 `StartTodo`，引用产物用 `UseArtifact`，均保留原项目，失败就拒收消息。除新建待办外，其余工具可传 `computer`，异机仅能给已有产物发布新版本，不能删除。搬待办用 `GetTodo`、`ImportTodo`，确认目标副本后再删除原件。关联产物留在原电脑时带上 `artifact.deviceId`。
 - 原生子 Agent 卡片按子会话的工具条目计数，流式更新不重复计入。Codex 记录任务名称和原生用时。旧卡回放仅在父子关系匹配时补统计，名称从已登记的本机原生线程读取，用时只在原生末段终稿与卡片一致时补齐，不修改历史。
 - 已协商 `sessionImages` 的本机或配对用户客户端可以读取对话图片，MCP 和其他 daemon 不能使用。只允许会话实际工作目录内的图片或本会话已成功读图的记录。回复预览带 `replyId` 时，只查本会话中回复前的单路径读图。优先用同轮最近一次成功的记录。目录外的绝对路径只作查找键，本轮没有成功记录时允许跨轮复用，最近一次读取失败时不跨轮查找更早的同名图片。可预览工具唯一的内嵌图，读取目录外的文件只认本机 Codex imageView 完成时绑定的文件版本，拒绝链接或其他替换。临时文件已清理或覆盖、工作区已归档或旧记录没有文件版本时，按需核对 Codex 线程、工具编号、路径与原始返回记录。原生图片以内容摘要作为传输版本，来源切换时仍须逐字节一致。工具内嵌图留在源端，超过单帧容量的图保存在私有附件区，事件和快照只给引用。先在工作线程生成最长边 340 像素的缩略图，再按版本分段读取原图。支持 PNG、JPEG、WebP 和 GIF，单图最多 20 MiB、3200 万像素。见[对话图片](../protocol/docs/events.md#对话图片)。
 - 图片和文件用 `--attach` 附加，可重复，例如 `tenon send "$SESSION_ID" "看这张截图" --attach shot.png`。附件保存在 `$TENON_HOME/data/attachments/`，已发送的一直保留。规则见 [protocol 附件](../protocol/docs/events.md#附件)。
@@ -568,6 +566,10 @@ Domo 主对话每轮正常结束且没有后台工作时，`core/ledger-check.ts
 
 daemon 的 CLI、错误、通知、审批说明、工具定义、回执和回放模板统一用英文。用户任务、消息及原生工具返回的内容原样转交。插件也应使用英文编写工具说明、首轮提示和唤醒模板。
 
+`tenon_guide` 是内核的只读工具，跟随基础说明开关，支持会话 MCP 时默认提供。关闭后立即拒绝调用，已有会话不清除历史说明。省略 `topic` 列出当前会话可用的主题，指定后按需返回英文用法。普通会话关闭工作台后仍可使用指南，目录不再列出产物和待办。
+
+按每四个 Unicode 码点向上取整估算，指南定义 61 tokens，六个工作台工具定义合计 1134 tokens（`publish_artifact` 267、`list_artifacts` 131、`read_artifact` 150、`create_todos` 200、`list_todos` 125、`update_todo` 261）。指南正文按需返回，`overview` 52、`artifacts` 295、`todos` 97、`sessions` 随会话能力变化（普通委派会话 91，含历史和引用 114）、`delegation` 113、`memory` 64 tokens。
+
 七个委派工具按各自 `tools/list` 定义的紧凑 JSON 每四个 Unicode 码点向上取整后合计，关闭出站时估算 892 tokens，开启时 999 tokens。协作不需要审批时另加 175 tokens。关闭委派工具注入时为 0。`read_history` 单独计 71 tokens，回放按实际内容另计。目录和回执内容不计入工具定义。
 
 同一算法下，受 Super Agent 委派的子会话增加 174 tokens，其中 `submit_result` 135，说明 39。`session_reference` 在有引用的 Run 增加约 81 tokens。Super Agent 的项目目录、来源项目参数和话题管理说明本机增加 113 tokens，开启跨机后增加 226 tokens，`propose_topics` 154 tokens，另计插件的 `task` 319 和说明 645 tokens，每条用户消息另附约 40 tokens 的记账提醒。话题默认没有委派工具，增加 `ask_questions` 220、`submit_topic` 293、`read_session` 79 和话题说明约 220 tokens（从消息分出时约 238，带过去的内容另计），总管启用的 `task` 和记忆工具照计。话题 `@搭档` 后再增加约 1167 tokens，其中工具 1016，说明 151。内置记忆在绑定它的会话中增加约 279 tokens，未绑定时为 0。以上均为定义估算，实际加载取决于 harness。
@@ -604,7 +606,7 @@ tenon instructions set --base off
 
 | 层 | `source` / `name` | 条件 |
 | --- | --- | --- |
-| 基础说明 | `tenon` / `base` | 默认开启，约 85 tokens，没有委派工具时约 56 tokens。开关存于 `config.json` 的 `instructions.base` |
+| 基础说明 | `tenon` / `base` | 默认开启，含委派说明约 144 tokens，没有委派工具时约 115 tokens，无会话 MCP 时约 55 tokens。开关存于 `config.json` 的 `instructions.base` |
 | Domo 派活说明 | `tenon` / `domoDelegation` | 协调插件启用且主对话具备委派工具时，用 Tenon 派可独立交付的工作，原生子 Agent 只做简短查证。续接旧主对话时只替换冲突的普通委派规则，保留其他提示并随下一条输入补发一次。约 41 tokens |
 | 结果提交说明 | `tenon` / `submitResult` | Super Agent 直接派出且实际注入 `submit_result` 的子会话，约 39 tokens |
 | 审批说明 | `tenon` / `agentApproval` | 实际注入 `approve`、`escalate` 时，约 30 tokens |

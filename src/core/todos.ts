@@ -33,8 +33,8 @@ function edit(core: Core, input: CreateTodo | UpdateTodo, before?: TodoSummary):
   if (input.projectId !== undefined) todo.projectId = input.projectId ?? undefined;
   if (input.quadrant !== undefined) todo.quadrant = input.quadrant ?? undefined;
   if (input.dueDate !== undefined) todo.dueDate = input.dueDate ?? undefined;
-  if (input.noteId === null) delete todo.note;
-  else if (input.noteId) todo.note = core.store.workbench.note(input.noteId) ?? fail("NotFound", "Unknown note");
+  if (input.artifactId === null) delete todo.artifact;
+  else if (input.artifactId) todo.artifact = core.store.workbench.artifact(input.artifactId) ?? fail("NotFound", "Unknown artifact");
   if (input.type === "UpdateTodo" && input.status) todo.status = input.status;
   if (todo.status === "completed") todo.completedAt ??= now;
   else delete todo.completedAt;
@@ -53,8 +53,8 @@ export function importTodo(core: Core, request: Request, input: ImportTodo["todo
   if (before) return { type: "TodoResult" as const, todo: before };
   if (input.projectId && !project(core, input.projectId)) fail("NotFound", "Unknown project");
   const todo = { ...input };
-  if (todo.note && (!todo.note.deviceId || todo.note.deviceId === core.deviceId)) {
-    todo.note = db.note(todo.note.id) ?? fail("NotFound", "Unknown note");
+  if (todo.artifact && (!todo.artifact.deviceId || todo.artifact.deviceId === core.deviceId)) {
+    todo.artifact = db.artifact(todo.artifact.id) ?? fail("NotFound", "Unknown artifact");
   }
   const result = { type: "TodoResult" as const, todo };
   store.commitBatch([], { request, result }, () => {

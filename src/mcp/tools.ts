@@ -107,19 +107,21 @@ const topicTools = [
 /** 话题的 read_session 只读主对话，来源后面带主对话的 ID。 */
 export const mainSource = "tenon.main:";
 
+const guideTool = tool("tenon_guide", "Read Tenon usage tips. Omit topic for the available topics in this session.", { topic: string });
+
 export function definitions(enabled: boolean, readHistory: boolean, remote = false, approval = false,
-  coordinator = false, references = false, submits = false, proposes = false, topic = false, questions = topic, messages = false) {
+  coordinator = false, references = false, submits = false, proposes = false, topic = false, questions = topic, messages = false, guide = false) {
   // 话题派活也须指明项目。它的 read_session 并入委派工具里的那个。
   const names = coordinator || enabled && topic;
-  return [...(enabled ? delegation(remote, names, topic) : messages ? [message] : []),
+  return [...(guide ? [guideTool] : []), ...(enabled ? delegation(remote, names, topic) : messages ? [message] : []),
     ...(enabled && approval ? approvalTools : []), ...(readHistory ? [history] : []),
     ...(names ? [projects(remote)] : []), ...(references ? [reference] : []),
     ...(submits ? [result] : []), ...(proposes ? [propose] : []), ...(questions ? [ask] : []), ...(topic ? topicTools.filter(t => !enabled || t.name !== "read_session") : [])];
 }
 
 export function injections(sessionId: string, enabled: boolean, readHistory: boolean, prompt = "", remote = false, approval = false,
-  coordinator = false, references = false, submits = false, main?: string, questions = !!main, messages = false): SessionInjections {
-  const items = definitions(enabled, readHistory, remote, approval, coordinator, references, submits, coordinator, !!main, questions, messages).map(definition => ({
+  coordinator = false, references = false, submits = false, main?: string, questions = !!main, messages = false, guide = false): SessionInjections {
+  const items = definitions(enabled, readHistory, remote, approval, coordinator, references, submits, coordinator, !!main, questions, messages, guide).map(definition => ({
     // 门面从同一次清单识别工具版本，不用 token 数反推开关。
     source: remote && (definition.name === "delegate" || definition.name === "list_runtimes") ? remoteSource
       : main && definition.name === "read_session" ? mainSource + main : "tenon",

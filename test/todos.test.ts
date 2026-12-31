@@ -29,9 +29,9 @@ it("离线重发先按 ID 查重，保留修改，完成时间只在进入完成
   const changed = vi.fn();
   store.lists.on("todos", changed);
   await expect(call({ ...createTodo, projectId: "missing" })).rejects.toMatchObject(denied("NotFound"));
-  await expect(call({ ...createTodo, noteId: "missing" })).rejects.toMatchObject(denied("NotFound"));
-  vi.spyOn(store.workbench, "note").mockReturnValue({ id: "n1", title: "指南" });
-  const initial = { ...createTodo, projectId: "work", noteId: "n1", quadrant: "importantUrgent", dueDate: "2027-01-01" } as const;
+  await expect(call({ ...createTodo, artifactId: "missing" })).rejects.toMatchObject(denied("NotFound"));
+  vi.spyOn(store.workbench, "artifact").mockReturnValue({ id: "n1", title: "指南" });
+  const initial = { ...createTodo, projectId: "work", artifactId: "n1", quadrant: "importantUrgent", dueDate: "2027-01-01" } as const;
   await call(initial, "create");
   await expect(call({ ...update, projectId: "missing" })).rejects.toMatchObject(denied("NotFound"));
   await call({ ...update, title: "已检查", status: "completed" }, "finish");
@@ -40,7 +40,7 @@ it("离线重发先按 ID 查重，保留修改，完成时间只在进入完成
   expect(await call(initial, "create")).toEqual({ type: "TodoResult", todo: done });
   expect(await call({ ...createTodo, projectId: "missing" })).toEqual({ type: "TodoResult", todo: done });
   expect(changed).toHaveBeenCalledTimes(2);
-  await call({ ...update, description: null, projectId: null, quadrant: null, dueDate: null, noteId: null });
+  await call({ ...update, description: null, projectId: null, quadrant: null, dueDate: null, artifactId: null });
   expect(store.workbench.get(todoId)).toEqual({ id: todoId, title: "已检查", status: "completed", sessions: [],
     createdAt: done.createdAt, updatedAt: expect.any(Number), completedAt: done.completedAt });
   await call({ ...update, status: "pending" });
@@ -74,14 +74,14 @@ it("按单帧字节和条数分页，跨页无遗漏，使用记录按电脑和�
   db.used("todo", "1", { deviceId: "b", sessionId: "1", title: "另一个", usedAt: 131 });
   expect(db.get("1").sessions).toHaveLength(128);
   expect(db.get("1").sessions.slice(0, 2).map(s => s.title)).toEqual(["另一个", "改名"]);
-  expect(db.sessions("note", "1")).toEqual([]);
+  expect(db.sessions("artifact", "1")).toEqual([]);
 });
 
 it("开始做随轮次原子提交，失败回滚，重发和重读历史不重复改变待办", async () => {
   const { create, call, store, driver } = await setup();
   const { id: sessionId } = await create();
-  vi.spyOn(store.workbench, "note").mockReturnValue({ id: "n1", title: "离线指南" });
-  await call({ ...createTodo, noteId: "n1" });
+  vi.spyOn(store.workbench, "artifact").mockReturnValue({ id: "n1", title: "离线指南" });
+  await call({ ...createTodo, artifactId: "n1" });
   const changed = vi.fn();
   store.lists.on("todos", changed);
   const command = { type: "SendTurn", sessionId, text: "", resourceReferences: start } as const;
@@ -105,21 +105,21 @@ it("开始做随轮次原子提交，失败回滚，重发和重读历史不重�
   for (const s of [createTodo.title, createTodo.description, "离线指南", "n1", "update_todo"]) expect(driver.turns[0]!.text).toContain(s);
 });
 
-it("普通提及只传元信息，未协商不能发送待办，产物能力独立", async () => {
+it("普通提及只传元信息，未协商不能发送待办，产物共用同一能力", async () => {
   const { create, call, driver, store } = await setup();
   await call(createTodo);
   const { id: sessionId } = await create();
   const refs: ResourceReferences = [ref];
   const send = { type: "SendTurn", sessionId, text: "查看", resourceReferences: refs } as const;
-  for (const features of [peerFeatures, { artifacts: true }]) {
+  for (const features of [{}, { resourceAccess: true }]) {
     expect(() => requireFeatures(send, features)).toThrow("Workbench unavailable");
     expect(() => requireFeatures(createTodo, features)).toThrow("Workbench unavailable");
   }
   expect(() => requireFeatures({ type: "RemoteRunInput", runId: "run", input: { type: "send", turn: {
     type: "Turn", id: "turn", runId: "run", text: "", resourceReferences: start, config: {}, status: "running",
-  } } }, peerFeatures)).toThrow("Workbench unavailable");
-  expect(() => requireFeatures({ ...send, resourceReferences: [{ ...ref, kind: "artifact" }] }, { workbench: true }))
-    .toThrow("Artifacts unavailable");
+  } } }, { ...peerFeatures, unifiedWorkbench: false })).toThrow("Workbench unavailable");
+  expect(() => requireFeatures({ ...send, resourceReferences: [{ ...ref, kind: "artifact" }] }, { resourceAccess: true }))
+    .toThrow("Workbench unavailable");
   await call(send);
   await vi.waitFor(() => expect(driver.turns).toHaveLength(1));
   const text = driver.turns[0]!.text;
@@ -140,7 +140,7 @@ it("移除项目保留待办及归属，可再清空项目", async () => {
 
 it("话题首句无正文时保持全局，旧端快照和回放用标题，不会再次执行", async () => {
   const { client, files, runtime } = await launch();
-  const old = await phone(files.socket, { artifacts: true });
+  const old = await phone(files.socket, { resourceAccess: true });
   await client.request(toggle);
   const path = bossPlugin();
   const { digest } = await client.request({ type: "InspectPlugin", path });
@@ -172,7 +172,7 @@ it("话题首句无正文时保持全局，旧端快照和回放用标题，不�
 it("开关、MCP 权限、批量原子写入、筛选、完成卡片和通知", async () => {
   const { client, create, files, driver } = await launch();
   const opened = vi.spyOn(driver, "startSession");
-  expect(client.features.workbench).toBe(true);
+  expect(client.features.unifiedWorkbench).toBe(true);
   await expect(client.request(createTodo)).rejects.toMatchObject(denied("PluginUnavailable"));
   await client.request(toggle);
   const { id: sessionId } = await create();
@@ -180,7 +180,7 @@ it("开关、MCP 权限、批量原子写入、筛选、完成卡片和通知", 
   expect(allowedNames(opened.mock.calls[0]![0].tenonTools)).toEqual(expect.arrayContaining(names));
   const mcp = await Client.connect(files.socket, { sessionId });
   onTestFinished(() => mcp.close());
-  expect(mcp.features.workbench).toBe(false);
+  expect(mcp.features.unifiedWorkbench).toBe(false);
   await expect(mcp.request(createTodo)).rejects.toMatchObject(denied("PeerUnsupported"));
   const tool = async (name: string, args: PluginToolArguments) =>
     JSON.parse((await mcp.request({ type: "CallPluginTool", name, arguments: args })).text);

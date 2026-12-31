@@ -1,10 +1,7 @@
 import { createRequire } from "node:module";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
-export type Article = {
-  markdown: string; base: string; title?: string; site?: string; author?: string;
-  published?: string; summary?: string; image?: string; imageUrls?: Set<string>;
-};
+export type Article = { markdown: string; base: string; title?: string };
 
 function decode(bytes: Uint8Array, contentType: string | null) {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 4096));
@@ -18,6 +15,7 @@ function decode(bytes: Uint8Array, contentType: string | null) {
 }
 
 async function extract(bytes: Uint8Array, base: string, contentType: string | null): Promise<Article | null> {
+  if (/^text\/(?:markdown|plain)\b/i.test(contentType ?? "")) return { base, markdown: decode(bytes, contentType) };
   const { hostname } = new URL(base);
   // linkedom 的声明与全局 DOM 类型冲突，只加载实际需要的 HTML 解析入口。
   const { parseHTML }: { parseHTML(html: string): { document: Document } } = createRequire(import.meta.url)("linkedom");
@@ -34,17 +32,7 @@ async function extract(bytes: Uint8Array, base: string, contentType: string | nu
   const { Defuddle } = await import("defuddle/node");
   const result = await Defuddle(document, base, { useAsync: false, separateMarkdown: true,
     removeSmallImages: false, contentSelector: wechat ? "#js_content" : undefined });
-  // Defuddle 也会把视频等嵌入转成 ![](...)。只允许正文 img 的地址进入下载队列。
-  const imageUrls = new Set<string>();
-  for (const img of parseHTML(result.content).document.querySelectorAll("img")) {
-    const sources = img.getAttribute("srcset")?.split(/,\s+/).map(s => s.split(/\s+/)[0]) ?? [];
-    for (const src of [img.getAttribute("src"), ...sources]) {
-      const resolved = src && URL.parse(src, base);
-      if (resolved) imageUrls.add(resolved.href);
-    }
-  }
-  return { base, imageUrls, markdown: result.contentMarkdown ?? "", title: result.title, site: result.site,
-    author: result.author, published: result.published, summary: result.description, image: result.image };
+  return { base, markdown: result.contentMarkdown ?? "", title: result.title };
 }
 
 if (!isMainThread && workerData?.kind === "noteArticle") {
