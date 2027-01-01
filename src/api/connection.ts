@@ -465,7 +465,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
         }
       }
       const offered = "sourcePeerId" in caller ? peerFeatures : {
-        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, projectSetup: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
+        ...clientFeatures, lanControl: local && !mcp, projectDirectories: !mcp, projectSetup: !mcp, avatarNoBackground: !mcp, assistSettings: !mcp, inputSuggestions: !mcp,
         builtinPlugins: !mcp, usageHistory: !mcp, contextRefresh: !mcp, instructionSettings: !mcp, questionCards: !mcp, questionSkipping: !mcp, steerReferences: !mcp,
         inputCommands: !mcp, fileSearch: !mcp, messageSearch: !mcp, projectRemoval: !mcp, daemonControl: local && !mcp,
         displaySettings: !mcp, logManagement: !mcp, logExport: !mcp, superAgentSettings: !mcp, remoteMessages: !!mcp,
@@ -478,7 +478,7 @@ export function serveConnection(transport: FrameSink, core: Core, logs: Logs, pe
       if (ordinary) {
         if (!features.relayService) return reject("PeerUnsupported");
         features = { ...features, attachments: false, sessionImages: false, artifactFiles: false, unifiedWorkbench: false, resourceAccess: false, projectAvatars: false,
-          pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false,
+          pluginPanels: false, plugins: false, builtinPlugins: false, remoteRun: false, projectDirectories: false, projectSetup: false, avatarNoBackground: false,
           fileSearch: false, logManagement: false, remoteUpdate: false };
       }
       if ("sourcePeerId" in caller) {
