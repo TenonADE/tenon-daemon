@@ -235,5 +235,6 @@ it("背景形状按项目保存，单独换形状不固定推荐，切换头像�
   await client.request({ ...update, icon: { type: "builtin", name: "folder" } });
   const saved = (await other.request({ type: "PreviewProject", path })).project;
   expect(saved).toMatchObject({ avatarShape: "roundedSquare", icon: { type: "builtin", name: "folder" } });
+  expect(await other.request({ ...update, avatarShape: "none" })).toMatchObject({ avatarShape: "none", icon: saved.icon });
   expect(await other.request({ ...update, avatarShape: "circle" })).toMatchObject({ avatarShape: "circle", icon: saved.icon });
 });
