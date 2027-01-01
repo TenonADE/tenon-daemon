@@ -85,7 +85,7 @@ export function updateDevice(file: string, id: string, change: UpdateDevice) {
   return device;
 }
 
-type ProjectEntry = Display & Pick<Project, "avatar" | "avatarSource" | "avatarShape" | "letterColor" | "imageBackground" | "color" | "group" | "pluginIds" | "path"> & { id?: string };
+type ProjectEntry = Display & Pick<Project, "avatar" | "avatarSource" | "avatarShape" | "avatarNoBackground" | "letterColor" | "imageBackground" | "color" | "group" | "pluginIds" | "path"> & { id?: string };
 
 function applySettings(entry: ProjectEntry | string, change: ProjectSettings, avatar?: ProjectAvatar) {
   const item: ProjectEntry = typeof entry === "string" ? { path: entry } : entry;
@@ -103,8 +103,10 @@ function applySettings(entry: ProjectEntry | string, change: ProjectSettings, av
     }
     if (avatar || change.icon || change.icon === null && change.avatar === null) delete item.avatarSource;
   }
-  // 形状和文字渐变随项目保存，图片衬底只属于当前这张上传的图片。
+  // 形状、无背景和文字渐变随项目保存，图片衬底只属于当前这张上传的图片。
   if (change.avatarShape) item.avatarShape = change.avatarShape;
+  if (change.avatarNoBackground === true) item.avatarNoBackground = true;
+  else if (change.avatarNoBackground === false) delete item.avatarNoBackground;
   if (change.letterColor === null) delete item.letterColor;
   else if (change.letterColor) item.letterColor = change.letterColor;
   if (change.imageBackground) {
@@ -219,6 +221,7 @@ function projectsFrom(entries: (string | ProjectEntry)[], deviceId: string): Pro
       name: item.name ?? (basename(path) || path), ...(item.icon !== undefined && { icon: item.icon }),
       ...(item.avatarSource && { avatarSource: item.avatarSource }),
       ...(item.avatarShape && { avatarShape: item.avatarShape }),
+      ...(item.avatarNoBackground && { avatarNoBackground: true }),
       ...(item.letterColor && { letterColor: item.letterColor }),
       ...(item.imageBackground && { imageBackground: item.imageBackground }),
       ...(item.avatar && { avatar: item.avatar }), ...(item.color && { color: item.color }), ...(item.group && { group: item.group }),

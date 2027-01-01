@@ -8,7 +8,7 @@ export const peerFeatures: Required<PeerFeatures> = {
   sessionWorktree: false,
   peerBinding: true, remoteDelegation: true, delegationSync: true, remoteAttention: true, plugins: false,
   backgroundTasks: true, remoteRun: true, agentApproval: true, sessionCollaboration: true, attachments: false, sessionImages: false, artifactFiles: false, unifiedWorkbench: true, resourceAccess: true,
-  sessionManagement: false, lanControl: false, projectDirectories: false, projectSetup: false, assistSettings: false, inputSuggestions: false,
+  sessionManagement: false, lanControl: false, projectDirectories: false, projectSetup: false, avatarNoBackground: false, assistSettings: false, inputSuggestions: false,
   builtinPlugins: false, resultSubmission: false, inputCommands: false, fileSearch: false, messageSearch: false, projectRemoval: false,
   daemonControl: false, pluginPanels: false, usageHistory: false, contextRefresh: false, remoteProjects: true,
   instructionSettings: false, questionCards: false, steerReferences: false, displaySettings: false, logManagement: false, logExport: false, superAgentSettings: false,
@@ -20,7 +20,7 @@ export const peerFeatures: Required<PeerFeatures> = {
 // CLI 和测试客户端也用它发 Hello。CLI 不需要活动摘要、分页快照、心跳、主机地址、WebRTC 直连和远程更新，所以关掉 sessionActivity、snapshotPaging、heartbeat、hostRoutes、directChannel 和 remoteUpdate，由连接按来源开放。
 export const clientFeatures = { ...peerFeatures, heartbeat: false, hostRoutes: false, plugins: true, attachments: true, sessionManagement: true, sessionImport: true,
   sessionWorktree: true, artifactFiles: true, relayEnrollment: true,
-  lanControl: true, projectDirectories: true, projectSetup: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
+  lanControl: true, projectDirectories: true, projectSetup: true, avatarNoBackground: true, assistSettings: true, inputSuggestions: true, builtinPlugins: true,
   resultSubmission: true, inputCommands: true, fileSearch: true, messageSearch: true, projectRemoval: true, daemonControl: true,
   pluginPanels: true, usageHistory: true, contextRefresh: true, instructionSettings: true, questionCards: true, steerReferences: true,
   displaySettings: true, logManagement: true, logExport: true, superAgentSettings: true, topics: true, questionBatches: true, questionSkipping: true, relayControl: true, directAssist: true, peerRelay: true, sessionOrganization: true, readSync: true,
@@ -96,6 +96,10 @@ export function requireFeatures(command: Command, features: PeerFeatures, device
     fail("PeerUnsupported", "Upgrade the daemon to update it remotely");
   }
   const settings = command.type === "AddProject" ? command.settings : command.type === "UpdateProject" ? command : undefined;
+  if (settings?.avatarNoBackground !== undefined &&
+      (!features.avatarNoBackground || !features.projectSetup || !features.projectDirectories || !features.projectAvatars || !features.displaySettings)) {
+    fail("PeerUnsupported", "Upgrade the client and daemon to configure iconless backgrounds");
+  }
   if ((command.type === "CreateDirectory" || command.type === "PreviewProject" || command.type === "AddProject" && settings ||
       command.type === "UpdateProject" && command.expectedAvatarId ||
       settings?.avatarSource || settings?.avatarShape || settings?.letterColor !== undefined || settings?.imageBackground !== undefined) &&
