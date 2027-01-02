@@ -271,7 +271,7 @@ it("指南独立于委派和工作台，仅列当前会话工具，基础说明�
   expect(started.mock.lastCall![0].tenonTools).toEqual(["tenon_guide"]);
   expect(await plain()).toEqual({ topics: ["overview", "replies"] });
   const replies = await plain("replies") as { text: string };
-  for (const kind of ["stats", "chart", "usage", "compare"]) expect(replies.text).toContain("```ui " + kind);
+  for (const kind of ["stats", "chart", "usage", "compare", "choice", "form"]) expect(replies.text).toContain("```ui " + kind);
   await expect(plain("artifacts")).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
   const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
   await client.request(toggle);
