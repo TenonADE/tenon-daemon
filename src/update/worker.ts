@@ -15,6 +15,7 @@ import { paths } from "../paths.js";
 import { packageRoot, version as previous } from "../version.js";
 import { appProcesses, bundledVersion, remove, stagePath } from "./app.js";
 import { unregister } from "./job.js";
+import { stageIncremental } from "./mac-incremental.js";
 import { installedApp, releases } from "./source.js";
 import { active, finish, lockPath, readEntries, saveEntry, useRuntime } from "./state.js";
 
@@ -90,15 +91,16 @@ export function daemonPackage(platform: NodeJS.Platform, arch: string) {
 }
 
 /** 地址只由固定仓库、目标版本和已知文件名拼出，清单不能指定其他位置。 */
-async function download({ lock, targetVersion, progress }: Update, component: "app" | "daemon") {
+async function release({ lock, targetVersion }: Update, component: "app" | "daemon") {
   const prefix = `${releases}/download/v${targetVersion}/`;
   await curl(prefix + "manifest.json", join(lock, "manifest.json"));
   const pkg = daemonPackage(process.platform, process.arch);
   const name = component === "app" ? "Tenon-arm64.zip" : pkg.name;
-  let asset: Asset, version: string;
+  let asset: Asset, version: string, incremental: unknown;
   try {
     const manifest = JSON.parse(readFileSync(join(lock, "manifest.json"), "utf8")) as
-      { version: string; app: Asset; daemon: Asset & { version: string }; linuxDaemon?: Asset & { version: string } };
+      { version: string; incremental?: unknown; app: Asset; daemon: Asset & { version: string }; linuxDaemon?: Asset & { version: string } };
+    incremental = manifest.incremental;
     const runtime = manifest[component === "app" ? "daemon" : pkg.field];
     if (!runtime) throw new Error();
     asset = component === "app" ? manifest.app : runtime;
@@ -108,30 +110,44 @@ async function download({ lock, targetVersion, progress }: Update, component: "a
   } catch {
     throw new UpdateError("verificationFailed", "Invalid release manifest");
   }
-  const file = join(lock, name);
+  return { asset, prefix, version, incremental };
+}
+
+async function download({ progress }: Update, prefix: string, asset: Asset, file: string, offset = 0, total = asset.size) {
   const report = () => progress("downloading", {
-    downloadedBytes: statSync(file, { throwIfNoEntry: false })?.size ?? 0, totalBytes: asset.size,
+    downloadedBytes: offset + (statSync(file, { throwIfNoEntry: false })?.size ?? 0), totalBytes: total,
   });
   report();
   const timer = setInterval(report, 1000);
   try {
-    await curl(prefix + name, file);
+    await curl(prefix + asset.name, file);
   } finally {
     clearInterval(timer);
   }
   const hash = createHash("sha256");
   await pipeline(createReadStream(file), hash);
   if (statSync(file).size !== asset.size || hash.digest("hex") !== asset.sha256) throw new UpdateError("verificationFailed", "Checksum mismatch");
-  return { file, version };
+  report();
 }
 
-async function unpackApp(update: Update, dir: string) {
-  const { file, version } = await download(update, "app");
-  const app = join(dir, "Tenon.app");
-  await exec("/usr/bin/ditto", ["-x", "-k", file, dir]);
+async function verifyApp(app: string, version: string) {
   await exec("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
     .catch(() => { throw new UpdateError("verificationFailed", "Invalid code signature"); });
   if (bundledVersion(app) !== version) throw new UpdateError("verificationFailed", "Unexpected version in the package");
+}
+
+async function unpackApp(update: Update, dir: string) {
+  const { asset, prefix, version, incremental } = await release(update, "app");
+  const app = join(dir, "Tenon.app");
+  const staged = await stageIncremental(incremental, installedApp, dir,
+    (part, file, offset, total) => download(update, prefix, part, file, offset, total),
+    path => verifyApp(path, version));
+  if (!staged) {
+    const file = join(update.lock, asset.name);
+    await download(update, prefix, asset, file);
+    await exec("/usr/bin/ditto", ["-x", "-k", file, dir]);
+    await verifyApp(app, version);
+  }
   return { app, version };
 }
 
@@ -152,10 +168,12 @@ async function updateDaemon(update: Update) {
       renameSync(join(unpacked.app, "Contents", name), join(tree, "Contents", name));
     }
   } else {
-    const downloaded = await download(update, "daemon");
-    ({ version } = downloaded);
+    const releaseInfo = await release(update, "daemon");
+    const file = join(lock, releaseInfo.asset.name);
+    await download(update, releaseInfo.prefix, releaseInfo.asset, file);
+    version = releaseInfo.version;
     progress("installing");
-    await exec("tar", ["-xzf", downloaded.file, "-C", tree]);
+    await exec("tar", ["-xzf", file, "-C", tree]);
     const pkg = JSON.parse(readFileSync(join(tree, "daemon/package.json"), "utf8")) as { version: string };
     if (pkg.version !== version) throw new UpdateError("verificationFailed", "Unexpected version in the package");
   }

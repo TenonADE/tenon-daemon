@@ -22,6 +22,7 @@ import * as app from "../src/update/app.js";
 import { Updates } from "../src/update/index.js";
 import { alive, launch } from "../src/update/job.js";
 import { newerThan, readEntries, saveEntry } from "../src/update/state.js";
+import { packIncremental } from "../src/update/mac-incremental.js";
 import { daemonPackage, runUpdate } from "../src/update/worker.js";
 import { version } from "../src/version.js";
 import { FakeRuntime } from "./fake-runtime.js";
@@ -55,7 +56,8 @@ beforeEach(() => {
 function fakeApp(path: string, release: string) {
   const contents = join(path, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
-  mkdirSync(join(contents, "Resources/daemon"), { recursive: true });
+  mkdirSync(join(contents, "Resources/daemon/node_modules"), { recursive: true });
+  mkdirSync(join(contents, "Frameworks"));
   cpSync("/usr/bin/true", join(contents, "MacOS/Tenon"));
   writeFileSync(join(contents, "Info.plist"), `<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Tenon</string>
 <key>CFBundleIdentifier</key><string>ade.tenon.test</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`);
@@ -390,6 +392,21 @@ it("更新任务换 daemon 时，别处启动 daemon 要等它换完", async () 
   vi.mocked(alive).mockResolvedValue(false);
   expect(await starting).toEqual({ running: true, pid: process.pid });
 });
+
+it.runIf(mac)("已配对的电脑优先增量，损坏退回完整包，两个都坏则保留原版", async () => {
+  for (const mode of ["valid", "corrupt", "both"]) {
+    const test = await worker("app");
+    const part = await packIncremental(test.files);
+    Object.assign(test.manifest, { incremental: part });
+    if (mode !== "valid") writeFileSync(join(test.files, part.patch.name), "broken");
+    if (mode === "both") writeFileSync(join(test.files, test.manifest.app.name), "broken");
+    expect((await test.run()).result).toBe(mode === "both" ? "verificationFailed" : "succeeded");
+    expect(test.requested.map(url => url.split("/").at(-1))).toEqual([
+      "manifest.json", part.patch.name, ...(mode === "valid" ? [] : ["Tenon-arm64.zip"]),
+    ]);
+    expect(test.appVersion()).toBe(mode === "both" ? version : next);
+  }
+}, 15_000);
 
 it.runIf(mac)("App 没开着时只换文件，签名不对或系统不允许修改时保留旧版", async () => {
   const closed = await worker("app");
