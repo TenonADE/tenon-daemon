@@ -2,8 +2,8 @@ import { fail } from "../core/errors.js";
 
 const overview = "For 'what can Tenon do?', use this directory to explain the features available here. Read a topic before acting. Use the listed tools and report what succeeded. Never assume a disabled feature is available.";
 
-const replies = `Use one of these fenced blocks directly in a reply for a small, static visualization. For interaction or long-term storage, use a page artifact if available.
-Write the exact fence info shown below. Optional key: value lines (including title for any kind) need a blank line before the Markdown table. Include a header and separator, match the column counts, escape literal pipes as \\| and close the fence. Invalid or oversized blocks display as code.
+const replies = `Use one of these fenced blocks directly in a reply for a small visualization, a choice or a short form. For richer interaction or long-term storage, use a page artifact if available.
+Write the exact fence info shown below. Optional key: value lines (including title for any kind) need a blank line before the Markdown table. Include a header and separator, match the column counts, escape literal pipes as \\| and close the fence. Invalid or oversized blocks display as a plain table.
 
 Use stats for up to 12 metrics. The third column is optional. Start a change with + or - for a direction arrow.
 \`\`\`ui stats
@@ -40,7 +40,31 @@ recommend: Hosted
 | Criterion | Self-hosted | Hosted |
 | --- | --- | --- |
 | Setup | Manual | **Automatic** |
-\`\`\``;
+\`\`\`
+
+Use choice to offer next steps, with 2–6 distinct options to pick one from. Title is required and should read as the question. The second column is optional. Optionally recommend an exact option name.
+\`\`\`ui choice
+title: What should I do first?
+recommend: Fix the login bug
+
+| Option | Detail |
+| --- | --- |
+| Fix the login bug | Blocks the release |
+| Update the docs | Can wait |
+\`\`\`
+
+Use form to collect 1–4 short values. Title is required. Columns are field, choices, default and hint in that order, and only the first is required. End a field name with * if it must be filled. Separate choices with " / " for a dropdown, or leave them empty for text.
+\`\`\`ui form
+title: Release details
+
+| Field | Choices | Default | Hint |
+| --- | --- | --- | --- |
+| Version * | | 1.0.0 | |
+| Channel * | Beta / Stable | Beta | |
+| Summary | | | What changed |
+\`\`\`
+
+Use at most one choice or form per reply, at the end. The answer arrives as an ordinary user message with the title and the visible values. The user may ignore it, so do not wait or poll. If you cannot continue without a decision, use a question tool when available. Never use these blocks to approve risky actions or grant permissions. Those still go through approvals.`;
 
 const artifacts = `For 'show me artifacts', create a small interactive HTML demo and publish it immediately. Tenon opens the result. No browser is needed. For 'turn this into a page', write a responsive HTML file in the session directory and call publish_artifact with path and title before optional checks. Verify the saved entry with read_artifact. For conversions, keep the original and publish a new artifact without artifactId. For a todo, read it with list_todos(todoId) first, then link the new artifact with update_todo on the same computer without changing status.
 Pages include Tenon theme styles by default. Use --tenon-* variables (bg, card, text, muted, border, accent, on-accent, link, success, warning, error, chart-1 through chart-5, radius, font, mono) and .tenon-card, .tenon-grid, .tenon-tag, .tenon-number. Prefer semantic elements, clear headings and flexible layouts. Avoid writing a whole color scheme. Bundle assets locally. Pages run offline without reliable localStorage.

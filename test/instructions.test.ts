@@ -57,6 +57,7 @@ it("系统提示按有无委派工具取基础说明，用户消息保持原文�
   const c = setup(true);
   const plain = await c.create();
   const tools = await c.create(true);
+  expect(guidePrompt).toContain("charts, comparisons, metrics, quota usage, choices and short forms directly in replies");
   expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base, base + delegation + "\n\n" + approvalPrompt]);
   await c.send(plain, "one", "two");
   expect(c.texts()).toEqual(["one", "two"]);
@@ -271,7 +272,7 @@ it("指南独立于委派和工作台，仅列当前会话工具，基础说明�
   expect(started.mock.lastCall![0].tenonTools).toEqual(["tenon_guide"]);
   expect(await plain()).toEqual({ topics: ["overview", "replies"] });
   const replies = await plain("replies") as { text: string };
-  for (const kind of ["stats", "chart", "usage", "compare"]) expect(replies.text).toContain("```ui " + kind);
+  for (const kind of ["stats", "chart", "usage", "compare", "choice", "form"]) expect(replies.text).toContain("```ui " + kind);
   await expect(plain("artifacts")).rejects.toMatchObject({ detail: { code: "InvalidArguments" } });
   const toggle = { type: "SetPluginEnabled", pluginId: "workbench", enabled: true } as const;
   await client.request(toggle);
