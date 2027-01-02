@@ -57,6 +57,7 @@ it("系统提示按有无委派工具取基础说明，用户消息保持原文�
   const c = setup(true);
   const plain = await c.create();
   const tools = await c.create(true);
+  expect(guidePrompt).toContain("charts, comparisons, metrics, quota usage, choices and short forms directly in replies");
   expect(c.start.mock.calls.map(([input]) => input.instructions)).toEqual([base, base + delegation + "\n\n" + approvalPrompt]);
   await c.send(plain, "one", "two");
   expect(c.texts()).toEqual(["one", "two"]);
