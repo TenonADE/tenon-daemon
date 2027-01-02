@@ -269,7 +269,7 @@ tenon send "$SESSION_ID" "使用默认设置" --reset-config
 - 记录存于 `$TENON_HOME/update-records.json`，保留最近 20 次。进行中占用 `$TENON_HOME/.updating`，与 SSH 更新脚本互斥。SSH 更新进行时两个组件的 `blockedReason` 为 `updating`。
 - 更新后台服务：单独安装的 Mac 用 `daemon-arm64.tgz`，Linux x64 只用 `daemon-linux-x64.tgz`，缺少对应包时保留原版，随 App 安装的从校验通过的 App 里取出运行时，都放进 `runtime/<版本>`，不动 App。停止由旧 daemon 用 `--if-idle` 判断，新版 20 秒内没有握手成功就换回旧版。装了登录项的由登录项启动，登录项随之指向新版。成功后保留新版、上一版和 App 自带的版本。
 - 更换期间，其他地方执行的 `daemon start --detach`（如已打开的 App 重连）会等更换结束，不会抢先启动旧版。
-- macOS App 和随包后台都优先复用本地相同的框架和依赖。框架摘要一致时下载 `Tenon-arm64-incremental.tgz`，依赖变化时追加 `Tenon-arm64-modules.tgz`。在临时目录重组，整树摘要、签名和包内版本都通过才交给原换包流程。旧清单、框架不匹配或增量失败时改用完整的 `Tenon-arm64.zip`。
+- macOS App 和随包后台都优先复用本地相同的框架和依赖。Electron 主框架摘要一致时下载包含新版 Helper 的 `Tenon-arm64-incremental.tgz`，依赖变化时追加 `Tenon-arm64-modules.tgz`。在临时目录重组，整树摘要、签名和包内版本都通过才交给原换包流程。旧清单、框架不匹配或增量失败时改用完整的 `Tenon-arm64.zip`。
 - 更新 App：只处理 `/Applications/Tenon.app`。App 开着时发 SIGTERM，等它退出后替换，再在后台打开，30 秒内没有写入 `TENON_UPDATE_DIR/ready` 就还原。30 秒内没退出则不替换，记 `failed`。App 没开时只换文件。
 - 系统不允许修改 App 时记 `confirmationRequired`。用户需要在“系统设置 → 隐私与安全性 → App 管理”中允许后重试。
 - 日志只记组件、版本、阶段和结果码。

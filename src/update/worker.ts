@@ -105,7 +105,7 @@ async function release({ lock, targetVersion }: Update, component: "app" | "daem
     if (!runtime) throw new Error();
     asset = component === "app" ? manifest.app : runtime;
     ({ version } = runtime);
-    if (manifest.version !== targetVersion || asset.name !== name || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+    if (manifest.version !== targetVersion || asset.name !== name || !/^[a-f0-9]{64}$/.test(asset.sha256) || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
       !/^[a-f0-9]{12}$/.test(version.slice(targetVersion.length + 1)) || !version.startsWith(targetVersion + "+")) throw new Error();
   } catch {
     throw new UpdateError("verificationFailed", "Invalid release manifest");

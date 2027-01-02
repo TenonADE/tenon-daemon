@@ -57,7 +57,17 @@ function fakeApp(path: string, release: string) {
   const contents = join(path, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   mkdirSync(join(contents, "Resources/daemon/node_modules"), { recursive: true });
-  mkdirSync(join(contents, "Frameworks"));
+  // codesign 把 Frameworks 里的目录当成嵌套代码，测试也放一个真正签过名的小框架。
+  const framework = join(contents, "Frameworks/Electron Framework.framework");
+  const current = join(framework, "Versions/A");
+  mkdirSync(join(current, "Resources"), { recursive: true });
+  cpSync("/usr/bin/true", join(current, "Electron Framework"));
+  writeFileSync(join(current, "Resources/Info.plist"), `<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Electron Framework</string><key>CFBundleIdentifier</key><string>ade.tenon.test.framework</string>
+<key>CFBundlePackageType</key><string>FMWK</string></dict></plist>`);
+  symlinkSync("A", join(framework, "Versions/Current"));
+  for (const name of ["Resources", "Electron Framework"]) symlinkSync("Versions/Current/" + name, join(framework, name));
+  execFileSync("codesign", ["--force", "--sign", "-", framework], { stdio: "pipe" });
   cpSync("/usr/bin/true", join(contents, "MacOS/Tenon"));
   writeFileSync(join(contents, "Info.plist"), `<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Tenon</string>
 <key>CFBundleIdentifier</key><string>ade.tenon.test</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`);

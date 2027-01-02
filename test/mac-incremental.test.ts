@@ -9,10 +9,11 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "tenon-parts-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const app = join(root, "Tenon.app");
-  const shell = join(app, "Contents/Frameworks");
+  const shell = join(app, "Contents/Frameworks/Electron Framework.framework");
   const modules = join(app, "Contents/Resources/daemon/node_modules");
   mkdirSync(shell, { recursive: true });
   mkdirSync(modules, { recursive: true });
+  writeFileSync(join(app, "Contents/Frameworks/Helper"), "new helper");
   writeFileSync(join(shell, "engine"), "binary", { mode: 0o755 });
   symlinkSync("engine", join(shell, "current"));
   writeFileSync(join(modules, "library"), "dependency");
@@ -20,6 +21,7 @@ function fixture() {
   const installed = join(root, "installed");
   cpSync(app, installed, { recursive: true, verbatimSymlinks: true });
   writeFileSync(join(installed, "Contents/Resources/app.asar"), "old");
+  writeFileSync(join(installed, "Contents/Frameworks/Helper"), "old helper");
   const stage = mkdtempSync(join(root, "stage-"));
   const fetch = vi.fn(async (asset: { name: string }, file: string, _offset: number, _total: number) => {
     copyFileSync(join(root, asset.name), file);
@@ -44,7 +46,7 @@ it("树摘要覆盖文件、空目录、权限和链接文本，不展开符号�
   symlinkSync("../other", join(shell, "current"));
   const changed = await treeDigest(shell);
   expect(changed).not.toBe(original);
-  writeFileSync(join(root, "Tenon.app/Contents/other"), "not included");
+  writeFileSync(join(root, "Tenon.app/Contents/Frameworks/other"), "not included");
   expect(await treeDigest(shell)).toBe(changed);
 });
 
@@ -70,7 +72,7 @@ mac("旧清单、非固定文件名和框架不匹配时不发出组件请求", 
   for (const data of [undefined, {}, { ...part, patch: { ...part.patch, name: "../app.zip" } }, { ...part, modules: null }]) {
     expect(await stageIncremental(data, installed, stage, fetch, verify)).toBe(false);
   }
-  writeFileSync(join(installed, "Contents/Frameworks/extra"), "unexpected file");
+  writeFileSync(join(installed, "Contents/Frameworks/Electron Framework.framework/extra"), "unexpected file");
   expect(await stageIncremental(part, installed, stage, fetch, verify)).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
   expect(verify).not.toHaveBeenCalled();
@@ -107,7 +109,7 @@ mac("即使组件自身校验通过也不往链接指向的外部目录填入依
   symlinkSync(outside, entry);
   const file = join(root, part.patch.name);
   const { execFileSync } = await import("node:child_process");
-  execFileSync("/usr/bin/tar", ["-czf", file, "--exclude", "Tenon.app/Contents/Frameworks", "Tenon.app"], { cwd: root });
+  execFileSync("/usr/bin/tar", ["-czf", file, "--exclude", "Tenon.app/Contents/Frameworks/Electron Framework.framework", "Tenon.app"], { cwd: root });
   const content = readFileSync(file);
   part.patch = { name: part.patch.name, size: content.length, sha256: createHash("sha256").update(content).digest("hex") };
   expect(await stageIncremental(part, installed, stage, fetch, verify)).toBe(false);

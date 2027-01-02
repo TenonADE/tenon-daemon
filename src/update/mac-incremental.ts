@@ -10,7 +10,8 @@ const exec = promisify(execFile);
 // Electron 会把 app.asar 展开成虚拟目录。校验和删除都必须按磁盘上的原文件来做。
 const fs: typeof FS = createRequire(import.meta.url)(process.versions.electron ? "original-fs" : "node:fs");
 const { lstat, mkdir, readdir, readlink, rename, rm } = fs.promises;
-const frameworks = "Contents/Frameworks";
+// Helper 的版本号和签名会随应用变化，必须随增量包交付。
+const electron = "Contents/Frameworks/Electron Framework.framework";
 const modules = "Contents/Resources/daemon/node_modules";
 const patchFile = "Tenon-arm64-incremental.tgz";
 const modulesFile = "Tenon-arm64-modules.tgz";
@@ -18,7 +19,7 @@ const modulesFile = "Tenon-arm64-modules.tgz";
 interface Asset { name: string; size: number; sha256: string }
 interface Incremental {
   appSha256: string;
-  frameworksSha256: string;
+  electronSha256: string;
   modulesSha256: string;
   patch: Asset;
   modules: Asset;
@@ -59,9 +60,9 @@ export async function packIncremental(output: string): Promise<Incremental> {
     return { name, size: (await lstat(file)).size, sha256: await digest(file) };
   }
   return {
-    patch: await pack(patchFile, output, "--exclude", "Tenon.app/" + frameworks, "--exclude", "Tenon.app/" + modules, "Tenon.app"),
+    patch: await pack(patchFile, output, "--exclude", "Tenon.app/" + electron, "--exclude", "Tenon.app/" + modules, "Tenon.app"),
     modules: await pack(modulesFile, join(app, "Contents/Resources/daemon"), "node_modules"),
-    frameworksSha256: await treeDigest(join(app, frameworks)),
+    electronSha256: await treeDigest(join(app, electron)),
     modulesSha256: await treeDigest(join(app, modules)),
     appSha256: await treeDigest(app),
   };
@@ -87,14 +88,14 @@ export async function stageIncremental(
   verify: (app: string) => Promise<void>,
 ): Promise<boolean> {
   const part = value as Incremental | undefined;
-  if (!part || !valid(part.patch, patchFile) || !valid(part.modules, modulesFile) || !sha(part.frameworksSha256) ||
+  if (!part || !valid(part.patch, patchFile) || !valid(part.modules, modulesFile) || !sha(part.electronSha256) ||
       !sha(part.modulesSha256) || !sha(part.appSha256)) return false;
   const tmp = join(stage, "incremental");
   try { await mkdir(tmp, { mode: 0o700 }); } catch { return false; }
   try {
     if (!(await lstat(installed)).isDirectory()) return false;
-    const shell = await directory(installed, frameworks);
-    if (await treeDigest(shell) !== part.frameworksSha256) return false;
+    const shell = await directory(installed, electron);
+    if (await treeDigest(shell) !== part.electronSha256) return false;
     const deps = await directory(installed, modules);
     const reuse = await treeDigest(deps) === part.modulesSha256;
     const total = part.patch.size + (reuse ? 0 : part.modules.size);
@@ -107,13 +108,14 @@ export async function stageIncremental(
     }
     await unpack(part.patch, 0, tmp);
     const app = await directory(tmp, "Tenon.app");
+    await directory(app, "Contents/Frameworks");
     const daemon = await directory(app, "Contents/Resources/daemon");
-    for (const entry of [frameworks, modules]) {
+    for (const entry of [electron, modules]) {
       if (fs.lstatSync(join(app, entry), { throwIfNoEntry: false })) throw new Error("Unexpected component");
     }
     if (reuse) await exec("/bin/cp", ["-cpR", deps, join(app, modules)]);
     else await unpack(part.modules, part.patch.size, daemon);
-    await exec("/bin/cp", ["-cpR", shell, join(app, frameworks)]);
+    await exec("/bin/cp", ["-cpR", shell, join(app, electron)]);
     if (await treeDigest(app) !== part.appSha256) return false;
     await verify(app);
     await rename(app, join(stage, "Tenon.app"));
